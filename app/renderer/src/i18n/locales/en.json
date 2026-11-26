@@ -1461,5 +1461,11 @@
   "litellm.error.network": "Couldn't reach the gateway. Check the URL, and that you're on the right network or VPN.",
   "litellm.error.unknown": "The gateway answered with an error: {{message}}",
   "litellm.error.listFailed": "Couldn't load the model list ({{message}}).",
-  "liveTranscript.unclear": "Unclear"
+  "liveTranscript.unclear": "Unclear",
+  "speakerVideo.title": "Who is speaking?",
+  "speakerVideo.description": "Starts at {{time}} and pauses where the excerpt ends. Press Play to keep watching.",
+  "speakerVideo.play": "Play",
+  "speakerVideo.pause": "Pause",
+  "speakerVideo.stop": "Stop and close",
+  "speakerVideo.position": "Playback position"
 }
