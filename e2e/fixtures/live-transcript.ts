@@ -36,3 +36,25 @@ export async function emitLiveSegments(
     { sessionName, segments },
   );
 }
+
+/**
+ * Push a `live-transcript-error` from the main process, as main.js does when
+ * the sidecar prints a LIVE_ERROR (e.g. stage 'live_model_missing').
+ */
+export async function emitLiveTranscriptError(
+  app: ElectronApplication,
+  sessionName: string,
+  error: { stage: string; backend?: string; message?: string },
+): Promise<void> {
+  await app.evaluate(
+    ({ BrowserWindow }, payload: { sessionName: string; error: Record<string, unknown> }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (!win) throw new Error('no BrowserWindow to emit into');
+      win.webContents.send('live-transcript-error', {
+        sessionName: payload.sessionName,
+        ...payload.error,
+      });
+    },
+    { sessionName, error },
+  );
+}

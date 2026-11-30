@@ -5,6 +5,7 @@ import { E2E_ENGINE } from '../fixtures/engine';
 import { makeSequentialStereoSpeech, hasMacSpeechTools } from '../fixtures/make-speech-stereo';
 import { spawn } from 'child_process';
 import { existsSync } from 'fs';
+import os from 'os';
 import path from 'path';
 
 /**
@@ -16,9 +17,9 @@ import path from 'path';
  * output on stdout carries the correct `speaker` per channel, with no
  * cross-channel clobber and stable chronological ordering.
  *
- * Requires the real Parakeet model — live-transcript is Parakeet-only (see
- * simple_recorder.py's _LiveVadPipeline._load_shared, which rejects any
- * other configured engine with a LIVE_ERROR). Unlike the whisper-in-CI
+ * Requires the real Parakeet model — every live backend is Parakeet (see
+ * simple_recorder.py's _LiveVadPipeline._load_shared, which picks the live
+ * decoder from live_asr_backend). Unlike the whisper-in-CI
  * fallback the other @pipeline specs use (fixtures/engine.ts), there's no
  * whisper live-transcript path to fall back to, so this can only run where
  * parakeet-mlx actually loads: local Apple Silicon dev machines.
@@ -32,6 +33,12 @@ import path from 'path';
  * real audio capture) — mirrors live-transcript-fallback.t2.spec.ts's
  * direct-CLI pattern, adapted for a long-lived stdin/stdout process instead
  * of a one-shot command.
+ *
+ * Runs once per live backend (config key live_asr_backend). The
+ * fluidaudio-parakeet run needs the CoreML model, which is never downloaded
+ * here: it reads STENOAI_E2E_ASR_MODEL_DIR, else the app's default cache
+ * (read-only; the keystone check below proves nothing was written), and
+ * skips loudly when neither holds the model.
  */
 
 const BACKEND = path.resolve(
@@ -56,10 +63,27 @@ interface RunResult {
   liveError: { stage?: string; error?: string } | null;
 }
 
-function runTranscribeStream(stdinBuffer: Buffer, userDataDir: string): Promise<RunResult> {
+type LiveBackend = 'parakeet' | 'fluidaudio-parakeet';
+
+// Where the fluidaudio-parakeet run reads its CoreML model from.
+const FLUID_MODEL_DIR =
+  process.env.STENOAI_E2E_ASR_MODEL_DIR ||
+  path.join(os.homedir(), 'Library', 'Application Support', 'stenoai', 'models', 'asr', 'parakeet-v3');
+const FLUID_MODEL_MARKER = path.join(
+  FLUID_MODEL_DIR,
+  'parakeet-tdt-0.6b-v3',
+  'Encoder.mlmodelc',
+  'coremldata.bin',
+);
+
+function runTranscribeStream(
+  stdinBuffer: Buffer,
+  userDataDir: string,
+  extraEnv: Record<string, string> = {},
+): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const proc = spawn(BACKEND, ['transcribe-stream'], {
-      env: { ...process.env, STENOAI_USER_DATA_DIR: userDataDir },
+      env: { ...process.env, STENOAI_USER_DATA_DIR: userDataDir, ...extraEnv },
     });
     let buffered = '';
     let stderr = '';
@@ -98,12 +122,17 @@ function runTranscribeStream(stdinBuffer: Buffer, userDataDir: string): Promise<
       }
       resolve({ segments, liveError });
     });
+    // A setup LIVE_ERROR (e.g. a missing model) makes the backend exit
+    // before it has read all of stdin; the resulting EPIPE must not mask the
+    // LIVE_ERROR the close handler reports (and the test turns into a skip).
+    proc.stdin.on('error', () => {});
     proc.stdin.write(stdinBuffer);
     proc.stdin.end();
   });
 }
 
-test('@pipeline stereo LIVE_SEG carries correct per-channel speaker, no cross-channel clobber', async ({
+for (const backend of ['parakeet', 'fluidaudio-parakeet'] as LiveBackend[]) {
+test(`@pipeline stereo LIVE_SEG carries correct per-channel speaker, no cross-channel clobber (${backend})`, async ({
   userDataDir,
 }) => {
   test.setTimeout(120_000);
@@ -131,12 +160,23 @@ test('@pipeline stereo LIVE_SEG carries correct per-channel speaker, no cross-ch
   }
   test.skip(E2E_ENGINE !== 'parakeet', 'live-transcript is Parakeet-only');
 
-  writeUserConfig(userDataDir, { transcription_engine: 'parakeet' });
+  const extraEnv: Record<string, string> = {};
+  if (backend === 'fluidaudio-parakeet') {
+    if (!existsSync(FLUID_MODEL_MARKER)) {
+      // eslint-disable-next-line no-console
+      console.warn(`[t2:@pipeline] SKIPPED live-transcript-speaker (fluidaudio-parakeet): no CoreML model at ${FLUID_MODEL_DIR}`);
+      test.info().annotations.push({ type: 'skip-reason', description: 'CoreML Parakeet model not cached' });
+    }
+    test.skip(!existsSync(FLUID_MODEL_MARKER), 'CoreML Parakeet model not cached');
+    extraEnv.STENOAI_ASR_MODEL_DIR = FLUID_MODEL_DIR;
+  }
+
+  writeUserConfig(userDataDir, { transcription_engine: 'parakeet', live_asr_backend: backend });
 
   const realDirBefore = fileSig(realUserDataDir());
   const { buffer } = makeSequentialStereoSpeech();
 
-  const { segments, liveError } = await runTranscribeStream(buffer, userDataDir);
+  const { segments, liveError } = await runTranscribeStream(buffer, userDataDir, extraEnv);
 
   if (liveError) {
     // A missing/uninstalled model surfaces as LIVE_ERROR, not a process
@@ -181,3 +221,4 @@ test('@pipeline stereo LIVE_SEG carries correct per-channel speaker, no cross-ch
   // Keystone: the real user-data dir is byte-for-byte untouched.
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
 });
+}

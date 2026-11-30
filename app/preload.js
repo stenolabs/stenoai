@@ -297,6 +297,13 @@ const stenoai = {
     get: () => invoke('get-transcription-engine'),
     set: (engine) => invoke('set-transcription-engine', engine),
   },
+  // Live transcription backend, independent of the batch engine above.
+  liveAsrBackend: {
+    get: () => invoke('get-live-asr-backend'),
+    set: (backend) => invoke('set-live-asr-backend', backend),
+    modelStatus: (backend) => invoke('live-asr-model-status', backend),
+    prepareModel: (backend) => invoke('setup-live-asr-models', backend),
+  },
 
   diarizationEngine: {
     get: () => invoke('get-diarization-engine'),
@@ -525,6 +532,7 @@ const stenoai = {
     parakeetPullComplete: (cb) => subscribe('parakeet-pull-complete', cb),
     setupOllamaProgress: (cb) => subscribe('setup-ollama-progress', cb),
     speakerModelsProgress: (cb) => subscribe('speaker-models-progress', cb),
+    liveAsrModelProgress: (cb) => subscribe('live-asr-model-progress', cb),
     liveTranscriptReady: (cb) => subscribe('live-transcript-ready', cb),
     liveTranscriptChunk: (cb) => subscribe('live-transcript-chunk', cb),
     liveTranscriptError: (cb) => subscribe('live-transcript-error', cb),

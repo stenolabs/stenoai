@@ -2913,16 +2913,15 @@ class _LiveVadPipeline:
             print("LIVE_ERROR:" + json.dumps({"stage": "import_numpy"}), flush=True)
             return None
 
-        # Live transcription is Parakeet-only. Whisper users get the
-        # post-stop pipeline (src.transcriber.WhisperTranscriber) and no
-        # live drawer; main.js gates this by not spawning the
-        # `transcribe-stream` sidecar for whisper recordings. The defensive
-        # check below catches anyone driving the CLI directly with a whisper
-        # config.
+        # Live transcription has its own setting (live_asr_backend),
+        # independent of the batch engine: a Whisper or cloud batch user can
+        # still get a live transcript. main.js does not spawn this sidecar
+        # when the setting is "off"; the check below catches anyone driving
+        # the CLI directly.
         try:
             from src.config import get_config
             _cfg = get_config()
-            engine = _cfg.get_transcription_engine()
+            backend = _cfg.get_live_asr_backend()
             language = _cfg.get_language() or "auto"
         except Exception as e:
             print("LIVE_ERROR:" + json.dumps({
@@ -2930,25 +2929,37 @@ class _LiveVadPipeline:
             }), flush=True)
             return None
 
-        if engine != "parakeet":
+        if backend == "off":
             print("LIVE_ERROR:" + json.dumps({
-                "stage": "engine_not_supported_for_live",
-                "engine": engine,
-                "message": (
-                    f"Live transcription is Parakeet-only; engine is {engine!r}. "
-                    "Switch to Parakeet in Settings → Transcribe, or rely on the "
-                    "post-stop transcription pipeline."
-                ),
+                "stage": "live_disabled",
+                "backend": backend,
+                "message": "Live transcription is turned off in Settings → Transcribe.",
+            }), flush=True)
+            return None
+
+        # Never download a model mid-recording: a missing one is reported so
+        # the live panel can offer the download instead (the recording and
+        # the batch transcript are unaffected).
+        if not _live_asr_models_ready(backend):
+            print("LIVE_ERROR:" + json.dumps({
+                "stage": "live_model_missing",
+                "backend": backend,
+                "message": "The live transcription model is not downloaded.",
             }), flush=True)
             return None
 
         try:
-            from src.parakeet import (
-                transcribe_samples, ensure_loaded, model_sample_rate,
-            )
+            if backend == "fluidaudio-parakeet":
+                from src._parakeet_fluid import (
+                    transcribe_samples, ensure_loaded, model_sample_rate,
+                )
+            else:
+                from src.parakeet import (
+                    transcribe_samples, ensure_loaded, model_sample_rate,
+                )
         except ImportError as e:
             print("LIVE_ERROR:" + json.dumps({
-                "stage": "import_parakeet", "error": str(e),
+                "stage": "import_parakeet", "backend": backend, "error": str(e),
             }), flush=True)
             return None
 
@@ -2966,7 +2977,7 @@ class _LiveVadPipeline:
             sr = model_sample_rate()
         except Exception as e:
             print("LIVE_ERROR:" + json.dumps({
-                "stage": f"load_{engine}", "error": str(e),
+                "stage": "load_parakeet", "backend": backend, "error": str(e),
             }), flush=True)
             return None
 
@@ -2981,7 +2992,8 @@ class _LiveVadPipeline:
             return None
 
         ready_payload = {
-            "engine": engine,
+            "engine": "parakeet",
+            "backend": backend,
             "language": language,
             "sample_rate": sr,
             "vad_chunk_samples": VAD_CHUNK_SAMPLES,
@@ -2999,8 +3011,13 @@ class _LiveVadPipeline:
         try:
             ensure_loaded()
         except Exception as e:
+            stage = "ensure_loaded"
+            if backend == "fluidaudio-parakeet":
+                from src._parakeet_fluid import FluidAsrModelsMissing
+                if isinstance(e, FluidAsrModelsMissing):
+                    stage = "live_model_missing"
             print("LIVE_ERROR:" + json.dumps({
-                "stage": "ensure_loaded", "error": str(e),
+                "stage": stage, "backend": backend, "error": str(e),
             }), flush=True)
             return None
 
@@ -3367,7 +3384,14 @@ def transcribe_stream_cmd():
     system-audio path, where the Web Audio capture is downsampled and
     interleaved in the renderer and pushed to us through IPC.
     """
-    _live_stdin_consumer()
+    try:
+        _live_stdin_consumer()
+    finally:
+        # Only loaded for the fluidaudio-parakeet backend. Closing its stdin
+        # lets asr-serve exit now rather than when this process's pipes close.
+        fluid = sys.modules.get("src._parakeet_fluid")
+        if fluid is not None:
+            fluid.close()
 
 
 @cli.command()
@@ -5307,16 +5331,35 @@ def _run_sidecar_with_progress(args: list, timeout: int, on_progress, env=None):
 def _run_speaker_model_command(
     command: str, timeout: int, engine: Optional[str] = None, on_progress=None
 ) -> dict:
-    """Run a non-audio command on the macOS diarization sidecar.
-
-    The sidecar is the single authority for its FluidAudio cache layout. Keep
-    this wrapper deliberately narrow and return only validated JSON so stderr
-    from model loaders never crosses the renderer IPC boundary. With
-    ``on_progress``, validated download progress is relayed as it arrives.
+    """Run a non-audio speaker-diarization command on the macOS sidecar.
 
     ``engine`` targets a specific diarization engine's models (Settings
     preparing a choice before it is saved); unset uses the saved setting, the
-    same engine meeting processing will run.
+    same engine meeting processing will run. With ``on_progress``, validated
+    download progress is relayed as it arrives.
+    """
+    return _run_sidecar_model_command(
+        [command], timeout,
+        status_command=command == "model-status",
+        subject="Speaker diarization",
+        engine=engine,
+        on_progress=on_progress,
+    )
+
+
+def _run_sidecar_model_command(
+    args: list, timeout: int, *, status_command: bool, subject: str,
+    engine: Optional[str] = None, on_progress=None,
+) -> dict:
+    """Run a non-audio model command on the macOS FluidAudio sidecar.
+
+    The sidecar is the single authority for its FluidAudio cache layout. Keep
+    this wrapper deliberately narrow and return only validated JSON so stderr
+    from model loaders never crosses the renderer IPC boundary. Status
+    commands exit 3 when models are missing, which is a valid answer.
+    ``engine`` only matters for the diarization commands (it becomes the
+    sidecar's STENOAI_DIARIZE_ENGINE); the live-ASR commands ignore it. With
+    ``on_progress``, validated download progress is relayed as it arrives.
     """
     import subprocess
     from src.transcriber import _resolve_steno_diarize, _steno_diarize_env
@@ -5326,13 +5369,13 @@ def _run_speaker_model_command(
         return {
             "success": False,
             "ready": False,
-            "error": "Speaker diarization is unavailable on this system",
+            "error": f"{subject} is unavailable on this system",
         }
     try:
         env = _steno_diarize_env(engine=engine)
         if on_progress is None:
             result = subprocess.run(
-                [binary, command],
+                [binary, *args],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -5340,13 +5383,13 @@ def _run_speaker_model_command(
                 env=env,
             )
         else:
-            result = _run_sidecar_with_progress([binary, command], timeout, on_progress, env=env)
+            result = _run_sidecar_with_progress([binary, *args], timeout, on_progress, env=env)
     except (OSError, subprocess.TimeoutExpired):
-        logger.warning("Speaker diarization model command could not complete")
+        logger.warning("%s model command could not complete", subject)
         return {
             "success": False,
             "ready": False,
-            "error": "Speaker diarization model setup could not complete",
+            "error": f"{subject} model setup could not complete",
         }
 
     payload = None
@@ -5372,16 +5415,16 @@ def _run_speaker_model_command(
         ):
             payload = candidate
 
-    allowed_return_codes = {0, 3} if command == "model-status" else {0}
+    allowed_return_codes = {0, 3} if status_command else {0}
     if result.returncode not in allowed_return_codes or payload is None:
         logger.warning(
-            "Speaker diarization model command failed with exit code %s",
-            result.returncode,
+            "%s model command failed with exit code %s",
+            subject, result.returncode,
         )
         return {
             "success": False,
             "ready": False,
-            "error": "Speaker diarization model setup failed",
+            "error": f"{subject} model setup failed",
         }
 
     return {"success": True, **payload}
@@ -5416,6 +5459,119 @@ def prepare_speaker_models(engine: Optional[str]):
     payload = _run_speaker_model_command(
         "prepare-models", timeout=60 * 60, engine=engine, on_progress=relay
     )
+    print(json.dumps(payload))
+    if not payload.get("success") or not payload.get("ready"):
+        sys.exit(1)
+
+
+LIVE_ASR_SIDECAR_MODEL = "parakeet-v3"
+
+
+def _live_asr_model_status(backend: str) -> dict:
+    """Model readiness for a live-transcription backend.
+
+    ``parakeet`` shares its model with batch Parakeet (src.parakeet_models);
+    ``fluidaudio-parakeet`` has its own CoreML cache owned by the sidecar.
+    Returns the same shape as the speaker-model status commands:
+    ``{"success", "ready", ...}``.
+    """
+    if backend == "off":
+        return {"success": True, "ready": True, "backend": backend}
+    if backend == "parakeet":
+        from src.parakeet_models import DEFAULT_MODEL_ID, is_installed
+        return {"success": True, "ready": bool(is_installed(DEFAULT_MODEL_ID)),
+                "backend": backend, "model": DEFAULT_MODEL_ID}
+    if backend == "fluidaudio-parakeet":
+        if sys.platform != "darwin":
+            return {"success": False, "ready": False, "backend": backend,
+                    "error": "This live transcription engine is only available on macOS"}
+        payload = _run_sidecar_model_command(
+            ["asr-model-status", "--model", LIVE_ASR_SIDECAR_MODEL], timeout=15,
+            status_command=True, subject="Live transcription",
+        )
+        return {**payload, "backend": backend}
+    return {"success": False, "ready": False, "backend": backend,
+            "error": f"Unknown live transcription engine: {backend}"}
+
+
+def _live_asr_models_ready(backend: str) -> bool:
+    status = _live_asr_model_status(backend)
+    return bool(status.get("success") and status.get("ready"))
+
+
+_LIVE_ASR_BACKEND_OPTION = click.option(
+    "--backend", "backend", required=True,
+    type=click.Choice(["off", "parakeet", "fluidaudio-parakeet"]),
+)
+
+
+@cli.command(name="get-live-asr-backend")
+def get_live_asr_backend_cmd():
+    """Get the live-transcription backend (independent of the batch engine)."""
+    from src.config import get_config
+    config = get_config()
+    valid = [
+        b for b in config.VALID_LIVE_ASR_BACKENDS
+        if sys.platform == "darwin" or b not in config.MACOS_ONLY_LIVE_ASR_BACKENDS
+    ]
+    print(json.dumps({"backend": config.get_live_asr_backend(), "valid_backends": valid}))
+
+
+@cli.command(name="set-live-asr-backend")
+@click.argument("backend")
+def set_live_asr_backend_cmd(backend: str):
+    """Set the live-transcription backend. Refuses a backend whose model is
+    not downloaded, so the setting can only point at a usable model; the
+    renderer prepares it first with prepare-live-asr-models."""
+    from src.config import get_config
+    config = get_config()
+    if backend not in config.VALID_LIVE_ASR_BACKENDS:
+        print(json.dumps({"success": False, "error": f"Invalid backend: {backend}",
+                          "valid_backends": list(config.VALID_LIVE_ASR_BACKENDS)}))
+        sys.exit(1)
+    if backend in config.MACOS_ONLY_LIVE_ASR_BACKENDS and sys.platform != "darwin":
+        print(json.dumps({"success": False,
+                          "error": "This live transcription engine is only available on macOS"}))
+        sys.exit(1)
+    if not _live_asr_models_ready(backend):
+        print(json.dumps({"success": False, "error": "Model not downloaded",
+                          "code": "model_missing", "backend": backend}))
+        sys.exit(1)
+    if not config.set_live_asr_backend(backend):
+        print(json.dumps({"success": False, "error": "Failed to save setting"}))
+        sys.exit(1)
+    print(json.dumps({"success": True, "backend": backend}))
+
+
+@cli.command(name="live-asr-model-status")
+@_LIVE_ASR_BACKEND_OPTION
+def live_asr_model_status_cmd(backend: str):
+    """Report whether a live-transcription backend's model is downloaded."""
+    print(json.dumps(_live_asr_model_status(backend)))
+
+
+@cli.command(name="prepare-live-asr-models")
+@_LIVE_ASR_BACKEND_OPTION
+def prepare_live_asr_models_cmd(backend: str):
+    """Download the CoreML model for the fluidaudio-parakeet live backend.
+
+    Prints ``LIVE_ASR_MODEL_PROGRESS:{"percent": n, "phase": ...}`` lines while
+    it runs (main.js relays them to the UI), then the JSON status last. The
+    ``parakeet`` backend shares batch Parakeet's model, which the renderer
+    downloads through download-parakeet-model (with progress), so this command
+    only reports its status.
+    """
+    if backend == "fluidaudio-parakeet" and sys.platform == "darwin":
+        def relay(event):
+            print(f"LIVE_ASR_MODEL_PROGRESS:{json.dumps(event)}", flush=True)
+
+        payload = _run_sidecar_model_command(
+            ["asr-prepare-models", "--model", LIVE_ASR_SIDECAR_MODEL], timeout=60 * 60,
+            status_command=False, subject="Live transcription", on_progress=relay,
+        )
+        payload = {**payload, "backend": backend}
+    else:
+        payload = _live_asr_model_status(backend)
     print(json.dumps(payload))
     if not payload.get("success") or not payload.get("ready"):
         sys.exit(1)

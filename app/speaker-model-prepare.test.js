@@ -13,7 +13,7 @@ const READY = JSON.stringify({
   missing_models: [],
 });
 
-function setup(platform = 'darwin') {
+function setup(platform = 'darwin', { throwOnSpawn = false } = {}) {
   const procs = [];
   const progress = [];
   const prepare = createSpeakerModelPreparer({
@@ -22,6 +22,7 @@ function setup(platform = 'darwin') {
     getBackendPath: () => '/synthetic/backend',
     getBackendCwd: () => '/synthetic',
     spawn: (_bin, args, opts) => {
+      if (throwOnSpawn) throw new Error('spawn EACCES');
       assert.equal(args[0], 'prepare-speaker-models');
       assert.equal(opts.cwd, '/synthetic');
       const proc = new EventEmitter();
@@ -127,6 +128,15 @@ test('a different engine waits for the running download instead of racing it', a
   procs[1].emit('close', 1);
   assert.equal(await nemotron, await nemotronAgain);
   assert.equal((await nemotron).success, false);
+});
+
+test('a synchronous spawn throw resolves to the failure instead of rejecting', async () => {
+  const { prepare } = setup('darwin', { throwOnSpawn: true });
+  assert.deepEqual(await prepare(), {
+    success: false, ready: false, error: 'Speaker diarization model setup failed',
+  });
+  // A later download is not stuck behind it.
+  assert.equal((await prepare('nemotron3')).success, false);
 });
 
 test('non-macOS never spawns the backend', async () => {

@@ -819,6 +819,22 @@ export type SetDiarizationEngineResponse =
   | { success: true; engine: DiarizationEngine }
   | { success: false; error: string; error_code?: string; models_ready?: false };
 
+/**
+ * Live (during-recording) transcription backend, set independently of the
+ * batch TranscriptionEngine. 'fluidaudio-parakeet' is macOS-only.
+ */
+export type LiveAsrBackend = 'off' | 'parakeet' | 'fluidaudio-parakeet';
+
+export type GetLiveAsrBackendResponse = Result<{
+  backend: LiveAsrBackend;
+  valid_backends: LiveAsrBackend[];
+}>;
+
+export type LiveAsrModelStatusResponse = Result<{
+  ready: boolean;
+  backend?: LiveAsrBackend;
+}>;
+
 export type GetOpenAiAsrConfigResponse = Result<{
   api_url: string;
   api_key_set: boolean;
@@ -1292,6 +1308,9 @@ export interface SpeakerModelsProgressEvent {
   percent: number;
   phase: 'listing' | 'downloading' | 'compiling';
 }
+/** The Neural Engine live model's download ('setup-live-asr-models'), with
+ *  the same measured-download-then-compile shape. */
+export type LiveAsrModelProgressEvent = SpeakerModelsProgressEvent;
 export interface ParakeetPullCompleteEvent {
   model?: string | null;
   success: boolean;
@@ -1353,7 +1372,9 @@ export interface LiveTranscriptChunkEvent {
 
 export interface LiveTranscriptErrorEvent {
   sessionName: string;
+  /** e.g. 'live_model_missing' when the live model is not downloaded. */
   stage: string;
+  backend?: LiveAsrBackend;
   error?: string;
   message?: string;
 }
@@ -1658,6 +1679,12 @@ export interface StenoaiBridge {
     get: RequestFn<[], GetTranscriptionEngineResponse>;
     set: RequestFn<[engine: TranscriptionEngine], Result<{ engine: TranscriptionEngine }>>;
   };
+  liveAsrBackend: {
+    get: RequestFn<[], GetLiveAsrBackendResponse>;
+    set: RequestFn<[backend: LiveAsrBackend], Result<{ backend: LiveAsrBackend }>>;
+    modelStatus: RequestFn<[backend: LiveAsrBackend], LiveAsrModelStatusResponse>;
+    prepareModel: RequestFn<[backend: LiveAsrBackend], LiveAsrModelStatusResponse>;
+  };
 
   diarizationEngine: {
     get: RequestFn<[], GetDiarizationEngineResponse>;
@@ -1903,6 +1930,7 @@ export interface StenoaiBridge {
     parakeetPullComplete: Subscribe<ParakeetPullCompleteEvent>;
     setupOllamaProgress: Subscribe<SetupOllamaProgressEvent>;
     speakerModelsProgress: Subscribe<SpeakerModelsProgressEvent>;
+    liveAsrModelProgress: Subscribe<LiveAsrModelProgressEvent>;
     liveTranscriptReady: Subscribe<LiveTranscriptReadyEvent>;
     liveTranscriptChunk: Subscribe<LiveTranscriptChunkEvent>;
     liveTranscriptError: Subscribe<LiveTranscriptErrorEvent>;

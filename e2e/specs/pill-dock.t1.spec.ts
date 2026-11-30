@@ -170,15 +170,18 @@ test('resume: the live transcript panel shows the earlier bits carried over from
   await expect(panel.getByText('earlier bit two')).toBeVisible();
 });
 
-test('whisper variant: compact pill has no expand and no pause', async ({ launchApp }) => {
+test('live transcription off: compact pill has no expand and no pause', async ({ launchApp }) => {
+  // Live transcription is its own setting, independent of the batch engine
+  // (a Whisper batch user can still have live text), so "no live panel" is
+  // driven by live_asr_backend = off, not by the engine.
   const { page } = await launchApp({
     mockIpc: true, fakeAudio: true,
-    env: { ...PILL_ENV, STENOAI_E2E_MOCK_ENGINE: 'whisper', STENOAI_E2E_MOCK_WHISPER_INSTALLED: '1' },
+    env: { ...PILL_ENV, STENOAI_E2E_MOCK_LIVE_ASR_BACKEND: 'off' },
   });
   const pill = await startInBackground(page);
 
-  // No live transcript on Whisper: no expand affordance; and no pause —
-  // stop-only, like Parakeet.
+  // No live transcript: no expand affordance; and no pause — stop-only, like
+  // the live variant.
   await expect(pill.getByRole('button', { name: 'Show transcript' })).toHaveCount(0);
   await expect(pill.getByRole('button', { name: 'Pause recording' })).toHaveCount(0);
   await expect(pill.getByRole('button', { name: 'Stop recording' })).toBeVisible();

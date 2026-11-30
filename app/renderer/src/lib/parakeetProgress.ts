@@ -1,5 +1,9 @@
 import { t } from '@/i18n';
-import type { ParakeetPullProgressEvent, SpeakerModelsProgressEvent } from './ipc';
+import type {
+  LiveAsrModelProgressEvent,
+  ParakeetPullProgressEvent,
+  SpeakerModelsProgressEvent,
+} from './ipc';
 
 /** Measured byte totals, when the backend could read the Hub's file sizes. */
 function byteTotals(progress?: ParakeetPullProgressEvent | null) {
@@ -51,4 +55,10 @@ export function speakerModelsProgressLabel(progress: SpeakerModelsProgressEvent)
   return progress.phase === 'compiling'
     ? t('downloads.speakers.preparing')
     : t('downloads.speakers.downloading');
+}
+
+export function liveAsrModelProgressLabel(progress: LiveAsrModelProgressEvent): string {
+  return progress.phase === 'compiling'
+    ? t('downloads.liveAsr.preparing')
+    : t('downloads.liveAsr.downloading');
 }

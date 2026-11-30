@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ipc,
   type DiarizationEngine,
   type ListedModel,
+  type LiveAsrBackend,
   type TranscriptionEngine,
   type ParakeetPullProgressEvent,
   type SpeakerModelsProgressEvent,
@@ -41,6 +42,12 @@ export const diarizationEngineKeys = {
   // Under the shared speaker-models status prefix, so onboarding's
   // invalidation after its download also refreshes Settings.
   models: (engine: DiarizationEngine) => [...speakerModelsStatusKey, engine] as const,
+};
+
+export const liveAsrBackendKeys = {
+  all: ['liveAsrBackend'] as const,
+  current: () => [...liveAsrBackendKeys.all, 'current'] as const,
+  set: () => [...liveAsrBackendKeys.all, 'set'] as const,
 };
 
 export const openaiAsrKeys = {
@@ -877,19 +884,76 @@ export function useSetDiarizationEngine() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Live transcription backend — set independently of the batch engine above,
+// so a Whisper or cloud batch user can still get a live transcript.
+// ---------------------------------------------------------------------------
+
+export function useLiveAsrBackend() {
+  return useQuery({
+    queryKey: liveAsrBackendKeys.current(),
+    queryFn: async (): Promise<{ backend: LiveAsrBackend; validBackends: LiveAsrBackend[] }> => {
+      const raw = unwrap(await ipc().liveAsrBackend.get());
+      return { backend: raw.backend, validBackends: raw.valid_backends };
+    },
+  });
+}
+
 /**
- * Whether live (during-recording) transcription is available: Parakeet only —
- * Whisper never spawns the transcribe-stream sidecar, so it has no live
- * drawer, no partials, and its recording pill keeps Pause/Resume inline.
- * Defaults to parakeet while the query hydrates so the first paint doesn't
- * briefly hide live-only controls. Single-sourced here because the
- * pause-reachability invariant spans PrimaryDock (panel gate), LiveDock
- * (inline controls), and LiveTranscriptBar (footer controls) — they must all
- * agree.
+ * Whether live (during-recording) transcription is on. When it is off, main.js
+ * never spawns the transcribe-stream sidecar, so there is no live drawer, no
+ * partials, and the recording pill keeps Pause/Resume inline. Defaults to on
+ * while the query hydrates so the first paint doesn't briefly hide live-only
+ * controls. Single-sourced here because the pause-reachability invariant spans
+ * PrimaryDock (panel gate), LiveDock (inline controls), LiveTranscriptBar
+ * (footer controls) and the capture tap (useSystemAudioCapture) — they must
+ * all agree.
  */
 export function useLiveTranscriptAvailable(): boolean {
-  const engineQuery = useTranscriptionEngine();
-  return (engineQuery.data ?? 'parakeet') === 'parakeet';
+  const backendQuery = useLiveAsrBackend();
+  return (backendQuery.data?.backend ?? 'parakeet') !== 'off';
+}
+
+/**
+ * Whether any live-backend switch or model download is running. Settings and
+ * the live panel each own a useSetLiveAsrBackend, so both read this to lock
+ * their controls: two overlapping saves would otherwise leave whichever
+ * finished last in effect.
+ */
+export function useLiveAsrBackendBusy(): boolean {
+  return useIsMutating({ mutationKey: liveAsrBackendKeys.set() }) > 0;
+}
+
+/**
+ * Download the model a live backend needs, then save the setting. The CLI
+ * refuses a backend whose model is missing, so the model step runs first:
+ * 'parakeet' shares batch Parakeet's model (downloaded through the existing
+ * Parakeet pull), 'fluidaudio-parakeet' has its own CoreML model. Recording
+ * never downloads; this is the only place the live model is fetched.
+ */
+export function useSetLiveAsrBackend() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationKey: liveAsrBackendKeys.set(),
+    mutationFn: async (backend: LiveAsrBackend) => {
+      if (backend !== 'off') {
+        const status = unwrap(await ipc().liveAsrBackend.modelStatus(backend));
+        if (!status.ready) {
+          if (backend === 'parakeet') {
+            unwrap(await ipc().parakeetModels.pull(null));
+          } else {
+            const prepared = unwrap(await ipc().liveAsrBackend.prepareModel(backend));
+            if (!prepared.ready) throw new Error('Live transcription model download failed');
+          }
+        }
+      }
+      unwrap(await ipc().liveAsrBackend.set(backend));
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: liveAsrBackendKeys.all });
+      qc.invalidateQueries({ queryKey: parakeetKeys.all });
+    },
+  });
 }
 
 // Activating Parakeet must drop a pin Parakeet can't honour as an output
