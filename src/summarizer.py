@@ -666,8 +666,11 @@ class OllamaSummarizer:
         estimated_tokens = (len(transcript) + len(notes or "")) / _CHUNK_SAFETY_CHARS_PER_TOKEN
         return estimated_tokens > num_ctx * 0.8
 
-    def _hierarchical_reduce(self, map_results: list[str], depth: int, progress_callback=None) -> list[str]:
-        """Re-chunk map results that are too large for a single reduce call (max depth 2)."""
+    def _hierarchical_reduce(self, map_results: list[str], depth: int, progress_callback=None, notes: str = None) -> list[str]:
+        """Re-chunk map results that are too large for a single reduce call (max depth 2).
+
+        ``notes`` go into the reduce prompt unchunked, so they count against its budget.
+        """
         if depth > 2:
             raise ValueError(
                 "Meeting is too long to summarize even after chunking — "
@@ -686,9 +689,9 @@ class OllamaSummarizer:
                 progress_callback(i + 1, n)
             new_results.append(self._summarize_chunk(chunk, i + 1, n))
         num_ctx = resolve_num_ctx(self.model_name)
-        combined_tokens = len("\n\n".join(new_results)) / CHARS_PER_TOKEN
+        combined_tokens = (len("\n\n".join(new_results)) + len(notes or "")) / CHARS_PER_TOKEN
         if combined_tokens > num_ctx * 0.7:
-            return self._hierarchical_reduce(new_results, depth + 1, progress_callback)
+            return self._hierarchical_reduce(new_results, depth + 1, progress_callback, notes)
         return new_results
 
     def _single_call_or_map_reduce(self, prompt: str, transcript: str, language: str, notes: str, progress_callback):
@@ -735,9 +738,10 @@ class OllamaSummarizer:
 
         # Check if combined map output fits in a single reduce call
         num_ctx = resolve_num_ctx(self.model_name)
-        combined_tokens = len("\n\n".join(map_results)) / CHARS_PER_TOKEN
+        # Notes are added to the reduce prompt unchunked, so they share its budget.
+        combined_tokens = (len("\n\n".join(map_results)) + len(notes or "")) / CHARS_PER_TOKEN
         if combined_tokens > num_ctx * 0.7:
-            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback)
+            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback, notes=notes)
 
         reduce_prompt = self._create_reduce_prompt(map_results, language, notes)
         if self.ai_provider != "remote":

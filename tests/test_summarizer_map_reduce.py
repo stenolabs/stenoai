@@ -509,6 +509,32 @@ class ContextOverflowTests(unittest.TestCase):
                 s._summarize_chunk("x\n" * 5000, 1, 1)
         self.assertEqual(mock_chat.call_count, 2)  # call + the no-think fallback, no splitting
 
+    def test_short_chunk_overflow_is_reraised_without_splitting(self):
+        s = _make_summarizer()
+        with mock.patch.object(s, '_ensure_ollama_ready'), \
+                mock.patch.object(s.client, 'chat', side_effect=self.OVERFLOW) as mock_chat:
+            with self.assertRaises(Exception) as ctx:
+                s._summarize_chunk("short\n" * 10, 1, 1)
+        self.assertIn("context length", str(ctx.exception))
+        self.assertEqual(mock_chat.call_count, 2)  # call + no-think fallback, no halves
+
+    def test_reduce_budget_counts_notes(self):
+        # Map output alone fits the reduce call; long notes push it over, since
+        # the reduce prompt carries the notes unchunked.
+        s = _make_summarizer()  # num_ctx 8192 -> reduce budget ~5.7K tokens
+        notes = "n" * 30000  # ~7.5K tokens at CHARS_PER_TOKEN
+        with mock.patch.object(s, '_split_into_chunks', return_value=["a", "b"]), \
+                mock.patch.object(s, '_summarize_chunk', return_value="short extract"), \
+                mock.patch.object(s, '_hierarchical_reduce', return_value=["merged"]) as hr, \
+                mock.patch.object(s, '_ensure_ollama_ready'), \
+                mock.patch.object(s, '_chat_stream_no_think', side_effect=lambda *a, **k: iter([{"message": {"content": "ok"}}])):
+            list(s._map_reduce_streaming("t", notes=notes))
+            hr.assert_called_once()
+            self.assertEqual(hr.call_args.kwargs.get("notes"), notes)
+            hr.reset_mock()
+            list(s._map_reduce_streaming("t", notes=None))
+            hr.assert_not_called()
+
     def test_single_call_overflow_falls_back_to_map_reduce(self):
         s = _make_summarizer()
 
