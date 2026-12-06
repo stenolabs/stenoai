@@ -263,3 +263,32 @@ test('Settings offers OpenRouter with friendly model names and a key link', asyn
   await page.getByRole('button', { name: 'Get a key from OpenRouter' }).click();
   await expect.poll(() => openedUrls(app)).toContain('https://openrouter.ai/settings/keys');
 });
+
+test('setup scrolls inside its own clean-scrollbar container, not the page', async ({ launchApp }) => {
+  // On Linux, Chromium draws a permanent classic scrollbar for an overflowing
+  // document. Setup must scroll its own container (scrollbar-clean, hidden
+  // until hover) so the page itself never overflows, at any window height.
+  // Shrink the window as far as its minimum size allows, so the setup content
+  // (taller than any such window) has to scroll.
+  const { app, page } = await launchApp({ mockIpc: true });
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.setContentSize(900, 400);
+  });
+  await expect.poll(() => page.evaluate(() => window.innerHeight)).toBeLessThan(700);
+  await openSetup(page);
+
+  const layout = await page.evaluate(() => {
+    const root = document.querySelector('[data-setup-stage]') as HTMLElement;
+    const doc = document.scrollingElement as HTMLElement;
+    return {
+      clean: root.classList.contains('scrollbar-clean'),
+      overflowY: getComputedStyle(root).overflowY,
+      rootScrolls: root.scrollHeight > root.clientHeight,
+      pageOverflow: doc.scrollHeight - doc.clientHeight,
+    };
+  });
+  expect(layout.clean).toBe(true);
+  expect(layout.overflowY).toBe('auto');
+  expect(layout.rootScrolls).toBe(true);
+  expect(layout.pageOverflow).toBeLessThanOrEqual(0);
+});
