@@ -1055,7 +1055,7 @@ export function Setup() {
                 <Divider />
                 <PrefRow
                   title={t('setup.launch.title')}
-                  hint={t('setup.launch.hint')}
+                  hint={isMac ? t('setup.launch.hint') : t('setup.launch.hintTray')}
                   data-setup-launch
                 >
                   <Switch
