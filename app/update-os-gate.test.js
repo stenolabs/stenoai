@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const {
   isOSUpdateEligible,
+  isFlatpakManagedInstall,
   MIN_MACOS_FOR_AUTOUPDATE,
   darwinFloorForMacos,
 } = require('./update-os-gate');
@@ -140,4 +141,29 @@ test('a malformed floor throws instead of deriving a plausible-looking value', (
   for (const bad of ['sonoma', '14x.4y', '14.', '', '14.4-beta']) {
     assert.throws(() => darwinFloorForMacos(bad), /Unparseable macOS version/, `accepted: ${bad}`);
   }
+});
+
+// --- Flatpak: updates belong to `flatpak update`, not electron-updater ---
+
+test('linux inside a Flatpak is Flatpak-managed', () => {
+  assert.strictEqual(
+    isFlatpakManagedInstall({ platform: 'linux', env: { FLATPAK_ID: 'io.github.stenolabs.StenoAI' } }),
+    true
+  );
+});
+
+test('linux outside a Flatpak (AppImage, .deb) keeps electron-updater', () => {
+  assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux', env: {} }), false);
+  assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux', env: { FLATPAK_ID: '' } }), false);
+});
+
+test('FLATPAK_ID never disables updates on macOS or Windows', () => {
+  for (const platform of ['darwin', 'win32']) {
+    assert.strictEqual(isFlatpakManagedInstall({ platform, env: { FLATPAK_ID: 'x' } }), false);
+  }
+});
+
+test('missing arguments fail safe to not-Flatpak', () => {
+  assert.strictEqual(isFlatpakManagedInstall(), false);
+  assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux' }), false);
 });

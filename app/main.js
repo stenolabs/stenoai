@@ -83,7 +83,7 @@ const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
-const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
 const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
@@ -7934,9 +7934,18 @@ function autoUpdateOSEligible() {
   });
 }
 
+// Flatpak installs update through `flatpak update`; see update-os-gate.js.
+function isFlatpakInstall() {
+  return isFlatpakManagedInstall({ platform: process.platform, env: process.env });
+}
+
 function setupAutoUpdater() {
   if (IS_E2E) {
     sendDebugLog('Auto-updater: skipped (E2E mode)');
+    return;
+  }
+  if (isFlatpakInstall()) {
+    sendDebugLog('Auto-updater: skipped (Flatpak install, updates come from flatpak update)');
     return;
   }
   // Don't check for updates in dev mode
@@ -12191,7 +12200,7 @@ ipcMain.handle('check-for-updates', async () => {
   // tag and waiting for the next scheduled interval. Same guards as
   // setupAutoUpdater(): no-op (and network-free) in e2e/dev, and never on a
   // Mac below the launch floor, which must not download a build it can't run (#432).
-  if (!IS_E2E && app.isPackaged && osEligible) {
+  if (!IS_E2E && app.isPackaged && osEligible && !isFlatpakInstall()) {
     autoUpdater.checkForUpdates().catch(() => {});
   }
   // A check that just succeeded and found nothing settles an earlier FAILED
