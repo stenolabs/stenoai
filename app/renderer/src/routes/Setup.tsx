@@ -956,7 +956,7 @@ export function Setup() {
   const connectedModel = connection.state === 'ok' ? describeModel(connection.model).name : '';
 
   return (
-    <div className="min-h-screen bg-background text-foreground" data-setup-stage={stage}>
+    <div className="scrollbar-clean h-screen overflow-y-auto bg-background text-foreground" data-setup-stage={stage}>
       <div className="mx-auto w-full max-w-[640px] px-4 pb-32 pt-16 sm:px-8 sm:pt-20">
         <header className="mb-6 text-center">
           {stage === 'you' ? (
