@@ -84,6 +84,7 @@ const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-laun
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
 const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const linuxAutostart = require('./linux-autostart');
 const processingLog = require('./processing-log');
 const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
@@ -946,6 +947,10 @@ const OUTLOOK_TOKEN_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/
  */
 function applyLoginItemSetting(enabled) {
   if (IS_E2E || !app.isPackaged) return;
+  if (process.platform === 'linux') {
+    applyLinuxLoginItem(enabled);
+    return;
+  }
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
@@ -954,6 +959,42 @@ function applyLoginItemSetting(enabled) {
     });
   } catch (e) {
     console.warn('setLoginItemSettings failed (non-fatal):', e?.message);
+  }
+}
+
+/**
+ * Linux half of applyLoginItemSetting: setLoginItemSettings is a no-op there.
+ * A Flatpak asks the Background portal (its own ~/.config/autostart is never
+ * read by the session); an AppImage or .deb writes an XDG autostart entry.
+ * See linux-autostart.js. Silent-fail, like the macOS/Windows path.
+ */
+function applyLinuxLoginItem(enabled) {
+  try {
+    if (isFlatpakInstall()) {
+      let command = null;
+      try {
+        command = linuxAutostart.flatpakCommandFromManifest(fs.readFileSync('/app/manifest.json', 'utf8'));
+      } catch (_) { /* no manifest: let the portal use the default command */ }
+      const args = linuxAutostart.buildBackgroundPortalArgs({
+        enabled,
+        command,
+        reason: 'Start Steno in the background when you log in',
+      });
+      const proc = spawn('gdbus', args, { stdio: 'ignore' });
+      proc.on('error', (e) => console.warn('Background portal request failed (non-fatal):', e?.message));
+      return;
+    }
+    const dir = linuxAutostart.autostartDir({ env: process.env, homedir: os.homedir() });
+    const file = path.join(dir, linuxAutostart.AUTOSTART_FILE);
+    if (enabled) {
+      const executable = linuxAutostart.launchExecutable({ env: process.env, execPath: process.execPath });
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, linuxAutostart.buildAutostartDesktopEntry({ executable }));
+    } else {
+      fs.rmSync(file, { force: true });
+    }
+  } catch (e) {
+    console.warn('Linux autostart update failed (non-fatal):', e?.message);
   }
 }
 
