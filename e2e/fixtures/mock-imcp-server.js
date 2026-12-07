@@ -8,7 +8,8 @@
 //   MOCK_IMCP_CALLS     path to a JSON array of call entries, in the shape iMCP
 //                       returns them in `itemListElement`; re-read on every call
 //   MOCK_IMCP_CONTACTS  path to a JSON object mapping a number to the array of
-//                       schema.org Person objects `contacts_search` returns
+//                       schema.org Person objects `contacts_search` returns,
+//                       sent as a JSON-LD graph as iMCP 1.8.3 and later do
 //   MOCK_IMCP_REFUSE=1  close the connection on initialize, as iMCP does when
 //                       the user refuses a client in its approval window
 //
@@ -44,7 +45,7 @@ function callTool(name, args = {}) {
       numberOfItems: items.length, itemListElement: items });
   }
   const contacts = readJson(process.env.MOCK_IMCP_CONTACTS, {});
-  return text(contacts[args.phone] ?? []);
+  return text({ '@context': 'https://schema.org', '@graph': contacts[args.phone] ?? [] });
 }
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
