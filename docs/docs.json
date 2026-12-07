@@ -71,7 +71,8 @@
             "pages": [
               "models/transcription-models",
               "models/summarization-models",
-              "models/remote-ollama"
+              "models/remote-ollama",
+              "models/rapid-mlx"
             ]
           },
           {
