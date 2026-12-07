@@ -77,7 +77,7 @@ rapid-mlx serve qwen3.5-4b-4bit --host 0.0.0.0 --port 8000 \
   --trusted-hosts <mac-lan-ip> <mac-hostname>.local
 ```
 
-In Steno, use `http://<mac-lan-ip>:8000/v1` as **API base URL** and the value of `RAPID_MLX_API_KEY` as **API key**. Audio stays on the recording Mac; the transcript and notes travel over your local network.
+In Steno, use `http://<mac-lan-ip>:8000/v1` as **API base URL** and the value of `RAPID_MLX_API_KEY` as **API key**. Audio stays on the recording Mac; the transcript and notes travel over your local network. The connection is plain HTTP, so the key and meeting text are not encrypted in transit: only do this on a network you trust, or put the server behind a VPN or a TLS proxy.
 
 ## Troubleshooting
 
