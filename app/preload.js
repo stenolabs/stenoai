@@ -221,6 +221,15 @@ const stenoai = {
   chat: {
     save: (data) => invoke('save-chat-sessions', data),
     load: () => invoke('load-chat-sessions'),
+    // Documents attached to a chat (chat-attachments.js). pickAttachments opens
+    // the native file picker; attachFiles takes dropped / pasted File objects
+    // (webUtils resolves their paths here, in the preload, as for audio import);
+    // attachPaths takes absolute paths (drop fallback and the e2e bridge).
+    pickAttachments: () => invoke('chat-attachment-pick'),
+    attachFiles: (files) => invoke('chat-attachment-add', Array.from(files).map((f) => webUtils.getPathForFile(f))),
+    attachPaths: (paths) => invoke('chat-attachment-add', paths),
+    removeAttachment: (id) => invoke('chat-attachment-remove', id),
+    readAttachment: (id) => invoke('chat-attachment-read', id),
   },
 
   folders: {

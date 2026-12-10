@@ -78,6 +78,8 @@ const { registerObsidianIpc } = require('./obsidian-ipc');
 const { registerStenoMcpIpc } = require('./steno-mcp-ipc');
 const { registerMcpActionsIpc } = require('./mcp-actions-ipc');
 const { registerRecipesIpc } = require('./recipes-ipc');
+const chatAttachments = require('./chat-attachments');
+const { registerChatAttachmentsIpc } = require('./chat-attachments-ipc');
 const { createActionsService } = require('./mcp-actions');
 const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
@@ -3958,6 +3960,13 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
       if (validated.error) throw new Error('This meeting is unavailable.');
       payload.file = validated.realPath;
     }
+    // Documents attached to the conversation: the renderer sends ids, main
+    // resolves them to the stored text files (chat-attachments.js), and the
+    // backend fits them into the prompt. An id with no file is dropped.
+    if (payload.attachments) {
+      payload.attachments = chatAttachments.resolveAttachments(chatAttachmentsDir(), payload.attachments);
+      if (!payload.attachments.length) delete payload.attachments;
+    }
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
     const runPlain = () => {
       const query = runChatQuery({
@@ -4547,12 +4556,30 @@ function chatSessionsLegacyPath() {
   return path.join(app.getPath('userData'), CHAT_SESSIONS_LEGACY_FILENAME);
 }
 
+function chatAttachmentsDir() {
+  return path.join(getUserDataDir(), chatAttachments.ATTACHMENTS_DIRNAME);
+}
+
+/** The attachment ids the saved chat sessions refer to, or none when unreadable. */
+function savedChatAttachmentIds() {
+  try {
+    return chatAttachments.referencedAttachmentIds(JSON.parse(fs.readFileSync(chatSessionsV2Path(), 'utf-8')));
+  } catch (_) {
+    return new Set();
+  }
+}
+
 ipcMain.handle('save-chat-sessions', async (event, data) => {
   const filePath = chatSessionsV2Path();
   const tmpPath = `${filePath}.tmp`;
   try {
+    // Attachments belong to messages: one referenced before this save and not
+    // after (a deleted chat) has its stored text deleted too. An attachment a
+    // composer holds but has not sent is referenced by nothing and untouched.
+    const before = savedChatAttachmentIds();
     fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
     fs.renameSync(tmpPath, filePath);
+    chatAttachments.pruneUnreferenced(chatAttachmentsDir(), before, chatAttachments.referencedAttachmentIds(data));
     return { success: true };
   } catch (err) {
     try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
@@ -9211,6 +9238,19 @@ registerFoldersIpc({
 
 // Obsidian vault sync IPC (#413): config toggle + vault picker + conflicts read.
 registerRecipesIpc({ ipcMain, recipesPath: () => path.join(getUserDataDir(), 'recipes.json') });
+
+// Documents attached to a chat: picker / drop / paste → backend extraction →
+// stored text under <userData>/chat-attachments (chat-attachments.js).
+registerChatAttachmentsIpc({
+  ipcMain,
+  dialog,
+  getMainWindow: () => mainWindow,
+  runPythonScript,
+  attachmentsDir: chatAttachmentsDir,
+});
+// Text files no saved chat refers to, older than a day (a crash between
+// attaching and sending), are swept once per launch.
+try { chatAttachments.sweepOrphans(chatAttachmentsDir(), savedChatAttachmentIds()); } catch (_) {}
 
 registerObsidianIpc({
   ipcMain,
