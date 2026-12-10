@@ -54,6 +54,10 @@ class HfCacheDirTests(unittest.TestCase):
     FOLDER = "models--istupakov--parakeet-tdt-0.6b-v3-onnx"
 
     def _resolve(self, **env):
+        # These cases spell out POSIX paths; on Windows expanduser reads
+        # USERPROFILE instead of HOME. The parity test below covers Windows.
+        if sys.platform == "win32":
+            self.skipTest("POSIX path expectations")
         clean = {k: v for k, v in os.environ.items() if k not in _HF_CACHE_VARS}
         clean.update(env)
         clean["HOME"] = "/home/u"

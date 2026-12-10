@@ -314,9 +314,12 @@ test('a window at its minimum size still reaches everything by scrolling', async
     return {
       clean: root.classList.contains('scrollbar-clean'),
       overflowY: getComputedStyle(root).overflowY,
+      rootOverflows: root.scrollHeight > root.clientHeight,
       pageOverflow: doc.scrollHeight - doc.clientHeight,
     };
   });
+  // At this size the content cannot fit, so this really exercises scrolling.
+  expect(layout.rootOverflows).toBe(true);
   // The setup container scrolls (with the hover-only scrollbar), never the page.
   expect(layout.clean).toBe(true);
   expect(layout.overflowY).toBe('auto');
