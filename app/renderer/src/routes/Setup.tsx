@@ -74,6 +74,7 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
+import { launchOnLoginToApplyOnLeave } from '@/lib/launchOnLoginChoice';
 import { cn, isLinux, isMac } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
@@ -520,6 +521,8 @@ export function Setup() {
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
   const launchOnLoginEnabled = launchOnLogin.data ?? true;
+  // Set once the user flips the switch; see launchOnLoginToApplyOnLeave.
+  const launchSwitchTouched = React.useRef(false);
 
   // Onboarding discloses telemetry + launch-on-login, so mark the one-time
   // privacy notice seen on the way out. Without this, an upgrader who had a
@@ -938,10 +941,12 @@ export function Setup() {
 
   const leaveWelcome = (next: Stage = 'engine') => {
     persistName();
-    // Linux registers its login launch only on an explicit choice (main.js
-    // never re-applies it at startup there), and leaving this screen is that
-    // choice for whatever the switch above shows, untouched or not.
-    if (isLinux && launchOnLogin.data !== undefined) setLaunchOnLogin.mutate(launchOnLoginEnabled);
+    const launchOnLeave = launchOnLoginToApplyOnLeave({
+      isLinux,
+      touched: launchSwitchTouched.current,
+      persisted: launchOnLogin.data,
+    });
+    if (launchOnLeave !== null) setLaunchOnLogin.mutate(launchOnLeave);
     startBackgroundWork();
     setStage(next);
   };
@@ -1072,7 +1077,10 @@ export function Setup() {
                 >
                   <Switch
                     checked={launchOnLoginEnabled}
-                    onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
+                    onCheckedChange={(v) => {
+                      launchSwitchTouched.current = true;
+                      setLaunchOnLogin.mutate(v);
+                    }}
                     disabled={launchOnLogin.data === undefined}
                     aria-label={t('setup.launch.title')}
                   />
