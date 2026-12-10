@@ -145,25 +145,42 @@ test('a malformed floor throws instead of deriving a plausible-looking value', (
 
 // --- Flatpak: updates belong to `flatpak update`, not electron-updater ---
 
-test('linux inside a Flatpak is Flatpak-managed', () => {
+const FLATPAK_ENV = { FLATPAK_ID: 'io.github.stenolabs.StenoAI' };
+
+test('linux inside a Flatpak sandbox is Flatpak-managed', () => {
   assert.strictEqual(
-    isFlatpakManagedInstall({ platform: 'linux', env: { FLATPAK_ID: 'io.github.stenolabs.StenoAI' } }),
+    isFlatpakManagedInstall({ platform: 'linux', env: FLATPAK_ENV, hasFlatpakInfo: true }),
     true
   );
 });
 
 test('linux outside a Flatpak (AppImage, .deb) keeps electron-updater', () => {
-  assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux', env: {} }), false);
-  assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux', env: { FLATPAK_ID: '' } }), false);
+  assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux', env: {}, hasFlatpakInfo: false }), false);
+  assert.strictEqual(
+    isFlatpakManagedInstall({ platform: 'linux', env: { FLATPAK_ID: '' }, hasFlatpakInfo: true }),
+    false
+  );
+});
+
+test('a FLATPAK_ID inherited outside the sandbox does not count', () => {
+  // An AppImage started from a Flatpak terminal inherits the variable but has
+  // no /.flatpak-info.
+  assert.strictEqual(
+    isFlatpakManagedInstall({ platform: 'linux', env: FLATPAK_ENV, hasFlatpakInfo: false }),
+    false
+  );
 });
 
 test('FLATPAK_ID never disables updates on macOS or Windows', () => {
   for (const platform of ['darwin', 'win32']) {
-    assert.strictEqual(isFlatpakManagedInstall({ platform, env: { FLATPAK_ID: 'x' } }), false);
+    assert.strictEqual(
+      isFlatpakManagedInstall({ platform, env: { FLATPAK_ID: 'x' }, hasFlatpakInfo: true }),
+      false
+    );
   }
 });
 
 test('missing arguments fail safe to not-Flatpak', () => {
   assert.strictEqual(isFlatpakManagedInstall(), false);
-  assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux' }), false);
+  assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux', env: FLATPAK_ENV }), false);
 });

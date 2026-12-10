@@ -7977,7 +7977,11 @@ function autoUpdateOSEligible() {
 
 // Flatpak installs update through `flatpak update`; see update-os-gate.js.
 function isFlatpakInstall() {
-  return isFlatpakManagedInstall({ platform: process.platform, env: process.env });
+  return isFlatpakManagedInstall({
+    platform: process.platform,
+    env: process.env,
+    hasFlatpakInfo: process.platform === 'linux' && fs.existsSync('/.flatpak-info'),
+  });
 }
 
 function setupAutoUpdater() {
