@@ -37,7 +37,13 @@ const MAX_NAME_CHARS = 255;
 const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SUPPORTED_EXTENSIONS = ['pdf', 'docx', 'txt', 'md', 'csv'];
 const KINDS = new Set(['pdf', 'docx', 'text', 'markdown', 'csv']);
-const ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// A file no saved chat refers to may still be a draft in a composer: it is
+// kept for a week before the launch sweep treats it as a leftover.
+const ORPHAN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+// extract-attachment is one subprocess per file; a document that keeps the
+// parser busy this long is refused rather than left running.
+const EXTRACT_TIMEOUT_MS = 60_000;
+const NAME_NOISE = /[\x00-\x1f\x7f\u2028\u2029]+/g;
 
 const UNSUPPORTED = `Only these document types can be attached: ${SUPPORTED_EXTENSIONS.map((e) => `.${e}`).join(', ')}.`;
 
@@ -59,9 +65,12 @@ function attachmentTextPath(dir, id) {
   return file;
 }
 
+/** A display name fit for a card and a prompt header: one line, no control characters, bounded. */
 function cleanName(name) {
-  const base = path.basename(String(name || '')).trim();
-  return (base || 'document').slice(0, MAX_NAME_CHARS);
+  // Split on both separators: a Windows path arriving on macOS keeps its backslashes.
+  const base = String(name || '').split(/[\\/]/).pop();
+  const clean = base.replace(NAME_NOISE, ' ').replace(/\s+/g, ' ').trim();
+  return (clean || 'document').slice(0, MAX_NAME_CHARS);
 }
 
 /** Validate what the backend printed for one file. */
@@ -158,9 +167,32 @@ function referencedAttachmentIds(blob) {
   return ids;
 }
 
-/** Delete the text of attachments a save dropped: referenced before, not after. */
+/**
+ * The attachment ids the saved chat sessions file refers to. Returns null when
+ * the file is missing or cannot be read or parsed: callers then skip cleanup,
+ * because "nothing is referenced" and "we could not tell" must not be confused
+ * (a corrupt sessions file would otherwise delete every attachment).
+ */
+function readSavedAttachmentIds(sessionsPath) {
+  let raw;
+  try {
+    raw = fs.readFileSync(sessionsPath, 'utf8');
+  } catch (_) {
+    return null;
+  }
+  try {
+    const blob = JSON.parse(raw);
+    if (!blob || typeof blob !== 'object' || !Array.isArray(blob.sessions)) return null;
+    return referencedAttachmentIds(blob);
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Delete the text of attachments a save dropped: referenced before, not after. Skipped when "before" is unknown. */
 function pruneUnreferenced(dir, beforeIds, afterIds) {
   const removed = [];
+  if (!beforeIds || !afterIds) return removed;
   for (const id of beforeIds) {
     if (afterIds.has(id)) continue;
     try {
@@ -178,6 +210,8 @@ function pruneUnreferenced(dir, beforeIds, afterIds) {
  * composer that has not sent yet, so it is kept.
  */
 function sweepOrphans(dir, referencedIds, { now = Date.now(), maxAgeMs = ORPHAN_MAX_AGE_MS } = {}) {
+  // Unknown references (missing or unreadable sessions file): sweep nothing.
+  if (!referencedIds) return [];
   let names;
   try {
     names = fs.readdirSync(dir);
@@ -201,6 +235,45 @@ function sweepOrphans(dir, referencedIds, { now = Date.now(), maxAgeMs = ORPHAN_
   return removed;
 }
 
+/**
+ * Run `extract-attachment <file>` as its own subprocess with a kill timeout.
+ * Resolves stdout; rejects with err.stdout set (the CLI's JSON refusal) on a
+ * non-zero exit, or err.code = 'timeout' when the file took too long to read.
+ * backend / cwd / env may be values or functions (resolved per call, like the
+ * other backend spawns in main.js).
+ */
+function makeRunExtract({ spawn, backend, cwd, env, timeoutMs = EXTRACT_TIMEOUT_MS }) {
+  const resolve = (v) => (typeof v === 'function' ? v() : v);
+  return (filePath) => new Promise((resolvePromise, reject) => {
+    let done = false;
+    let stdout = '';
+    let stderr = '';
+    const proc = spawn(resolve(backend), ['extract-attachment', filePath], { cwd: resolve(cwd), env: resolve(env), windowsHide: true });
+    const finish = (fn, value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch (_) {}
+      const err = new Error('This file took too long to read.');
+      err.code = 'timeout';
+      finish(reject, err);
+    }, timeoutMs);
+    proc.stdout.on('data', (d) => { if (stdout.length < 4 * MAX_TEXT_CHARS) stdout += d.toString('utf8'); });
+    proc.stderr.on('data', (d) => { if (stderr.length < 8192) stderr += d.toString('utf8'); });
+    proc.on('error', (e) => finish(reject, e));
+    proc.on('close', (code) => {
+      if (code === 0) return finish(resolvePromise, stdout);
+      const err = new Error(`extract-attachment exited with code ${code}`);
+      err.stdout = stdout;
+      err.stderr = stderr;
+      finish(reject, err);
+    });
+  });
+}
+
 function failureFromError(err) {
   // runPythonScript rejects with the backend's stdout attached: the CLI prints
   // {success: false, code, error} right before exiting 1 for a refused file.
@@ -221,7 +294,7 @@ function failureFromError(err) {
  * file in a drop does not lose the others; errors carry the file name and a
  * sentence the composer can show.
  */
-async function extractFiles(dir, filePaths, { runPythonScript }) {
+async function extractFiles(dir, filePaths, { runExtract }) {
   const attachments = [];
   const errors = [];
   for (const filePath of filePaths) {
@@ -232,8 +305,7 @@ async function extractFiles(dir, filePaths, { runPythonScript }) {
       continue;
     }
     try {
-      const stdout = await runPythonScript('simple_recorder.py', ['extract-attachment', filePath], true);
-      attachments.push(storeAttachment(dir, parseExtraction(stdout)));
+      attachments.push(storeAttachment(dir, parseExtraction(await runExtract(filePath))));
     } catch (err) {
       errors.push({ name, ...failureFromError(err) });
     }
@@ -241,19 +313,32 @@ async function extractFiles(dir, filePaths, { runPythonScript }) {
   return { attachments, errors };
 }
 
-function validatePaths(paths) {
+/**
+ * A bounded list of absolute file paths, normalised for the platform (so a
+ * Windows path keeps its drive letter and loses "..\" segments). Relative
+ * paths, empty strings and non-strings are refused.
+ */
+function validatePaths(paths, platform = process.platform) {
   if (!Array.isArray(paths) || paths.length === 0) throw new Error('No files to attach.');
   if (paths.length > MAX_FILES_PER_ADD) throw new Error(`Attach up to ${MAX_FILES_PER_ADD} files at a time.`);
-  for (const p of paths) {
-    if (typeof p !== 'string' || !p || p.length > 4096 || !path.isAbsolute(p)) throw new Error('Invalid file path.');
-  }
-  return paths;
+  const impl = platform === 'win32' ? path.win32 : path.posix;
+  return paths.map((p) => {
+    if (typeof p !== 'string' || !p || p.length > 4096 || p.includes('\0')) throw new Error('Invalid file path.');
+    const normalised = impl.normalize(p);
+    if (!impl.isAbsolute(normalised)) throw new Error('Invalid file path.');
+    return normalised;
+  });
 }
 
 module.exports = {
   ATTACHMENTS_DIRNAME,
   MAX_ATTACHMENTS_PER_REQUEST,
   MAX_FILES_PER_ADD,
+  EXTRACT_TIMEOUT_MS,
+  ORPHAN_MAX_AGE_MS,
+  readSavedAttachmentIds,
+  makeRunExtract,
+  cleanName,
   isValidAttachmentId,
   newAttachmentId,
   attachmentTextPath,

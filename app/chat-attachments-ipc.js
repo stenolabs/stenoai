@@ -14,8 +14,10 @@ const {
  * chat-attachment-pick / -add / -remove / -read.
  *   attachmentsDir()  → <userData>/chat-attachments (a function: the data dir
  *                        is only known once the app is ready)
+ *   runExtract(file)  → stdout of `extract-attachment <file>` (chat-attachments.js
+ *                        makeRunExtract: its own subprocess with a kill timeout)
  */
-function registerChatAttachmentsIpc({ ipcMain, dialog, getMainWindow, runPythonScript, attachmentsDir }) {
+function registerChatAttachmentsIpc({ ipcMain, dialog, getMainWindow, runExtract, attachmentsDir }) {
   const fail = (e) => ({ success: false, error: e && e.message ? e.message : 'Failed' });
 
   ipcMain.handle('chat-attachment-pick', async () => {
@@ -26,7 +28,7 @@ function registerChatAttachmentsIpc({ ipcMain, dialog, getMainWindow, runPythonS
         return { success: true, cancelled: true, attachments: [], errors: [] };
       }
       const paths = result.filePaths.slice(0, MAX_FILES_PER_ADD);
-      const outcome = await extractFiles(attachmentsDir(), validatePaths(paths), { runPythonScript });
+      const outcome = await extractFiles(attachmentsDir(), validatePaths(paths), { runExtract });
       if (result.filePaths.length > MAX_FILES_PER_ADD) {
         outcome.errors.push({ name: '', code: 'too-many', error: `Attach up to ${MAX_FILES_PER_ADD} files at a time.` });
       }
@@ -38,7 +40,7 @@ function registerChatAttachmentsIpc({ ipcMain, dialog, getMainWindow, runPythonS
 
   ipcMain.handle('chat-attachment-add', async (_event, paths) => {
     try {
-      const outcome = await extractFiles(attachmentsDir(), validatePaths(paths), { runPythonScript });
+      const outcome = await extractFiles(attachmentsDir(), validatePaths(paths), { runExtract });
       return { success: true, ...outcome };
     } catch (e) {
       return fail(e);

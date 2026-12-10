@@ -18,8 +18,14 @@ const {
   sweepOrphans,
   extractFiles,
   validatePaths,
+  readSavedAttachmentIds,
+  makeRunExtract,
+  cleanName,
   MAX_ATTACHMENTS_PER_REQUEST,
+  ORPHAN_MAX_AGE_MS,
 } = require('./chat-attachments');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
 const { registerChatAttachmentsIpc } = require('./chat-attachments-ipc');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'chat-attachments-'));
@@ -112,13 +118,54 @@ test('a saved chat that drops an attachment deletes its text; others are kept', 
   assert.equal(fs.existsSync(attachmentTextPath(dir, pending.id)), true, 'an unsaved composer attachment survives a save');
 });
 
+test('a corrupt or missing sessions file keeps every attachment (prune and sweep do nothing)', () => {
+  const dir = tmp();
+  const sessions = path.join(tmp(), 'chat_sessions_v2.json');
+  const a = storeAttachment(dir, extracted());
+  const b = storeAttachment(dir, extracted());
+  const old = new Date(Date.now() - 2 * ORPHAN_MAX_AGE_MS);
+  fs.utimesSync(attachmentTextPath(dir, a.id), old, old);
+  fs.utimesSync(attachmentTextPath(dir, b.id), old, old);
+
+  // Missing file: unknown references.
+  assert.equal(readSavedAttachmentIds(sessions), null);
+  assert.deepEqual(sweepOrphans(dir, readSavedAttachmentIds(sessions)), []);
+  assert.deepEqual(pruneUnreferenced(dir, readSavedAttachmentIds(sessions), new Set()), []);
+
+  // Corrupt file: unknown references too.
+  fs.writeFileSync(sessions, '{"sessions":[{"id":"s1","messages":[{"attachments":[{"id":"' + a.id + '"}]}');
+  assert.equal(readSavedAttachmentIds(sessions), null);
+  assert.deepEqual(sweepOrphans(dir, readSavedAttachmentIds(sessions)), []);
+  assert.deepEqual(pruneUnreferenced(dir, readSavedAttachmentIds(sessions), new Set()), []);
+  // Wrong shape: also unknown.
+  fs.writeFileSync(sessions, '[]');
+  assert.equal(readSavedAttachmentIds(sessions), null);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [`${a.id}.txt`, `${b.id}.txt`].sort(), 'nothing deleted');
+
+  // A readable file: the references it holds.
+  fs.writeFileSync(sessions, JSON.stringify({ sessions: [{ id: 's1', messages: [{ role: 'user', attachments: [{ id: a.id }] }] }] }));
+  assert.deepEqual([...readSavedAttachmentIds(sessions)], [a.id]);
+  assert.deepEqual(sweepOrphans(dir, readSavedAttachmentIds(sessions)), [b.id]);
+});
+
+test('a draft attachment survives the sweep for a week', () => {
+  const dir = tmp();
+  const draft = storeAttachment(dir, extracted());
+  const sixDays = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(attachmentTextPath(dir, draft.id), sixDays, sixDays);
+  assert.deepEqual(sweepOrphans(dir, new Set()), []);
+  const eightDays = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(attachmentTextPath(dir, draft.id), eightDays, eightDays);
+  assert.deepEqual(sweepOrphans(dir, new Set()), [draft.id]);
+});
+
 test('the orphan sweep removes old unreferenced text files only', () => {
   const dir = tmp();
   const referenced = storeAttachment(dir, extracted());
   const oldOrphan = storeAttachment(dir, extracted());
   const freshOrphan = storeAttachment(dir, extracted());
   fs.writeFileSync(path.join(dir, 'notes.md'), 'not ours');
-  const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  const old = new Date(Date.now() - 2 * ORPHAN_MAX_AGE_MS);
   fs.utimesSync(attachmentTextPath(dir, oldOrphan.id), old, old);
   fs.utimesSync(attachmentTextPath(dir, referenced.id), old, old);
   const removed = sweepOrphans(dir, new Set([referenced.id]));
@@ -130,38 +177,99 @@ test('the orphan sweep removes old unreferenced text files only', () => {
 test('extractFiles stores each readable document and reports the rest by name', async () => {
   const dir = tmp();
   const calls = [];
-  const runPythonScript = async (_script, args) => {
-    calls.push(args);
-    const file = args[1];
+  const runExtract = async (file) => {
+    calls.push(file);
     if (file.endsWith('locked.pdf')) {
-      const err = new Error('Python script failed with code 1: ');
-      err.stdout = JSON.stringify({ success: false, code: 'encrypted', error: 'This PDF is password protected.' });
+      const err = new Error('extract-attachment exited with code 1');
+      err.stdout = JSON.stringify({ success: false, code: 'encrypted', error: 'Encrypted or password-protected PDFs are not supported yet.' });
       throw err;
     }
     if (file.endsWith('crash.pdf')) throw new Error('boom');
+    if (file.endsWith('slow.pdf')) { const err = new Error('This file took too long to read.'); err.code = 'timeout'; throw err; }
     return JSON.stringify({ success: true, name: path.basename(file), kind: 'pdf', chars: 3, text: 'abc', truncated: false });
   };
-  const { attachments, errors } = await extractFiles(dir, ['/docs/ok.pdf', '/docs/locked.pdf', '/docs/photo.png', '/docs/crash.pdf'], { runPythonScript });
+  const { attachments, errors } = await extractFiles(dir, ['/docs/ok.pdf', '/docs/locked.pdf', '/docs/photo.png', '/docs/crash.pdf', '/docs/slow.pdf'], { runExtract });
   assert.equal(attachments.length, 1);
   assert.equal(attachments[0].name, 'ok.pdf');
   assert.equal(readAttachmentText(dir, attachments[0].id), 'abc');
   assert.deepEqual(errors, [
-    { name: 'locked.pdf', code: 'encrypted', error: 'This PDF is password protected.' },
+    { name: 'locked.pdf', code: 'encrypted', error: 'Encrypted or password-protected PDFs are not supported yet.' },
     { name: 'photo.png', code: 'unsupported', error: 'Only these document types can be attached: .pdf, .docx, .txt, .md, .csv.' },
     { name: 'crash.pdf', code: 'unreadable', error: 'The document could not be read.' },
+    { name: 'slow.pdf', code: 'timeout', error: 'This file took too long to read.' },
   ]);
   // The unsupported file never reaches the backend.
-  assert.deepEqual(calls.map((a) => a[1]), ['/docs/ok.pdf', '/docs/locked.pdf', '/docs/crash.pdf']);
-  assert.deepEqual(calls.map((a) => a[0]), ['extract-attachment', 'extract-attachment', 'extract-attachment']);
+  assert.deepEqual(calls, ['/docs/ok.pdf', '/docs/locked.pdf', '/docs/crash.pdf', '/docs/slow.pdf']);
 });
 
-test('validatePaths wants a bounded list of absolute paths', () => {
-  assert.deepEqual(validatePaths(['/a/b.pdf']), ['/a/b.pdf']);
-  assert.throws(() => validatePaths([]), /No files/);
-  assert.throws(() => validatePaths('x'), /No files/);
-  assert.throws(() => validatePaths(['relative.pdf']), /Invalid file path/);
-  assert.throws(() => validatePaths([1]), /Invalid file path/);
-  assert.throws(() => validatePaths(Array(6).fill('/a.pdf')), /up to 5 files/);
+function fakeProc() {
+  const proc = new EventEmitter();
+  proc.stdout = new PassThrough();
+  proc.stderr = new PassThrough();
+  proc.killed = 0;
+  proc.kill = () => { proc.killed += 1; };
+  return proc;
+}
+
+test('makeRunExtract runs extract-attachment as its own process and kills it after the timeout', async () => {
+  let proc;
+  let spawned;
+  const spawn = (backend, args, options) => { spawned = { backend, args, options }; proc = fakeProc(); return proc; };
+  const run = makeRunExtract({ spawn, backend: () => '/bundle/stenoai', cwd: '/bundle', env: { A: '1' }, timeoutMs: 50 });
+
+  // Success: stdout is the result.
+  const ok = run('/docs/a.pdf');
+  assert.deepEqual(spawned, { backend: '/bundle/stenoai', args: ['extract-attachment', '/docs/a.pdf'], options: { cwd: '/bundle', env: { A: '1' }, windowsHide: true } });
+  proc.stdout.write('{"success":true}');
+  proc.emit('close', 0);
+  assert.equal(await ok, '{"success":true}');
+
+  // A refusal: the CLI's JSON travels on the error.
+  const refused = run('/docs/b.pdf');
+  proc.stdout.write('{"success":false,"code":"unsupported","error":"no"}');
+  proc.emit('close', 1);
+  await assert.rejects(refused, (e) => e.stdout === '{"success":false,"code":"unsupported","error":"no"}');
+
+  // Silence: killed at the deadline with a clear message.
+  const slow = run('/docs/slow.pdf');
+  const started = Date.now();
+  await assert.rejects(slow, { code: 'timeout', message: 'This file took too long to read.' });
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(proc.killed, 1);
+  // A late close after the kill changes nothing.
+  proc.emit('close', null);
+});
+
+test('display names lose control characters, newlines and path prefixes', () => {
+  assert.equal(cleanName('line one\nline two.pdf'), 'line one line two.pdf');
+  assert.equal(cleanName('a\u0000b\u001fc.txt'), 'a b c.txt');
+  assert.equal(cleanName('C:\\Users\\me\\brief.docx'), 'brief.docx');
+  assert.equal(cleanName('/tmp/x/notes.md'), 'notes.md');
+  assert.equal(cleanName(''), 'document');
+  assert.equal(cleanName('x'.repeat(400)).length, 255);
+});
+
+test('validatePaths wants a bounded list of absolute paths, normalised per platform', () => {
+  assert.deepEqual(validatePaths(['/a/b.pdf'], 'darwin'), ['/a/b.pdf']);
+  assert.deepEqual(validatePaths(['/a/../b.pdf'], 'linux'), ['/b.pdf']);
+  assert.throws(() => validatePaths([], 'darwin'), /No files/);
+  assert.throws(() => validatePaths('x', 'darwin'), /No files/);
+  assert.throws(() => validatePaths(['relative.pdf'], 'darwin'), /Invalid file path/);
+  assert.throws(() => validatePaths([1], 'darwin'), /Invalid file path/);
+  assert.throws(() => validatePaths(['/a/b\0.pdf'], 'darwin'), /Invalid file path/);
+  assert.throws(() => validatePaths(Array(6).fill('/a.pdf'), 'darwin'), /up to 5 files/);
+  // Windows: drive letters and UNC paths are absolute; backslashes are kept;
+  // ".." segments collapse; a bare relative path is refused.
+  assert.deepEqual(validatePaths(['C:\\Users\\me\\docs\\a.pdf'], 'win32'), ['C:\\Users\\me\\docs\\a.pdf']);
+  assert.deepEqual(validatePaths(['C:\\Users\\me\\..\\a.pdf'], 'win32'), ['C:\\Users\\a.pdf']);
+  assert.deepEqual(validatePaths(['\\\\server\\share\\a.pdf'], 'win32'), ['\\\\server\\share\\a.pdf']);
+  assert.throws(() => validatePaths(['docs\\a.pdf'], 'win32'), /Invalid file path/);
+  assert.throws(() => validatePaths(['C:a.pdf'], 'win32'), /Invalid file path/);
+  // A Windows path is not absolute on POSIX.
+  assert.throws(() => validatePaths(['C:\\Users\\me\\a.pdf'], 'darwin'), /Invalid file path/);
+  // Ids never accept separators of either kind, so a text path cannot leave the dir.
+  const dir = tmp();
+  for (const bad of ['..\\x', 'a\\b', 'C:\\x', '..']) assert.throws(() => attachmentTextPath(dir, bad), /Invalid attachment id/);
 });
 
 test('the IPC handlers: pick extracts the chosen files, cancel is not an error, remove and read check ids', async () => {
@@ -170,8 +278,8 @@ test('the IPC handlers: pick extracts the chosen files, cancel is not an error, 
   const ipcMain = { handle: (channel, fn) => handlers.set(channel, fn) };
   let dialogResult = { canceled: true, filePaths: [] };
   const dialog = { showOpenDialog: async (_win, options) => { dialog.options = options; return dialogResult; } };
-  const runPythonScript = async (_s, args) => JSON.stringify({ success: true, name: path.basename(args[1]), kind: 'text', chars: 2, text: 'hi', truncated: false });
-  registerChatAttachmentsIpc({ ipcMain, dialog, getMainWindow: () => ({}), runPythonScript, attachmentsDir: () => dir });
+  const runExtract = async (file) => JSON.stringify({ success: true, name: path.basename(file), kind: 'text', chars: 2, text: 'hi', truncated: false });
+  registerChatAttachmentsIpc({ ipcMain, dialog, getMainWindow: () => ({}), runExtract, attachmentsDir: () => dir });
   assert.deepEqual([...handlers.keys()].sort(), ['chat-attachment-add', 'chat-attachment-pick', 'chat-attachment-read', 'chat-attachment-remove']);
 
   assert.deepEqual(await handlers.get('chat-attachment-pick')({}), { success: true, cancelled: true, attachments: [], errors: [] });

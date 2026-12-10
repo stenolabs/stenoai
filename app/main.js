@@ -4560,13 +4560,14 @@ function chatAttachmentsDir() {
   return path.join(getUserDataDir(), chatAttachments.ATTACHMENTS_DIRNAME);
 }
 
-/** The attachment ids the saved chat sessions refer to, or none when unreadable. */
+/**
+ * The attachment ids the saved chat sessions refer to, or null when the file
+ * is missing or unreadable. null means "unknown": the save-time prune and the
+ * launch sweep then delete nothing, so a corrupt sessions file (quarantined on
+ * the next load) never takes the attachments down with it.
+ */
 function savedChatAttachmentIds() {
-  try {
-    return chatAttachments.referencedAttachmentIds(JSON.parse(fs.readFileSync(chatSessionsV2Path(), 'utf-8')));
-  } catch (_) {
-    return new Set();
-  }
+  return chatAttachments.readSavedAttachmentIds(chatSessionsV2Path());
 }
 
 ipcMain.handle('save-chat-sessions', async (event, data) => {
@@ -4576,6 +4577,8 @@ ipcMain.handle('save-chat-sessions', async (event, data) => {
     // Attachments belong to messages: one referenced before this save and not
     // after (a deleted chat) has its stored text deleted too. An attachment a
     // composer holds but has not sent is referenced by nothing and untouched.
+    // With no readable previous file (first save, or a corrupt one) nothing is
+    // pruned: pruneUnreferenced skips a null "before".
     const before = savedChatAttachmentIds();
     fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
     fs.renameSync(tmpPath, filePath);
@@ -9245,11 +9248,19 @@ registerChatAttachmentsIpc({
   ipcMain,
   dialog,
   getMainWindow: () => mainWindow,
-  runPythonScript,
+  // Its own subprocess with a 60 s kill timeout: a hostile or huge document
+  // is refused ("took too long to read") instead of holding a backend process.
+  runExtract: chatAttachments.makeRunExtract({
+    spawn: require('child_process').spawn,
+    backend: () => getBackendPath(),
+    cwd: () => getBackendCwd(),
+    env: () => getBackendEnv(),
+  }),
   attachmentsDir: chatAttachmentsDir,
 });
-// Text files no saved chat refers to, older than a day (a crash between
-// attaching and sending), are swept once per launch.
+// Text files no saved chat refers to, older than a week (a crash between
+// attaching and sending), are swept once per launch. With no readable sessions
+// file the references are unknown and the sweep does nothing.
 try { chatAttachments.sweepOrphans(chatAttachmentsDir(), savedChatAttachmentIds()); } catch (_) {}
 
 registerObsidianIpc({
