@@ -2399,7 +2399,11 @@ function createWindow(options = {}) {
 }
 
 function getTrayIconPath(recording) {
-  const iconName = recording ? 'trayIconRecordingTemplate' : 'trayIconTemplate';
+  // macOS recolours the black template icon for the menu bar; Linux panels
+  // (GNOME's top bar, most others) are dark and show it as is, so Linux gets a
+  // light copy. Windows keeps the template icon.
+  const variant = process.platform === 'linux' ? 'Linux' : 'Template';
+  const iconName = recording ? `trayIconRecording${variant}` : `trayIcon${variant}`;
   if (app.isPackaged) {
     return path.join(process.resourcesPath, 'assets', `${iconName}.png`);
   }
