@@ -4974,6 +4974,18 @@ def chat_context_streaming():
     run_chat_query(_parse_meeting_markdown, _build_chat_corpus, resolve_persisted_output_language)
 
 
+@cli.command(name='extract-attachment')
+@click.argument('file_path', type=click.Path())
+def extract_attachment(file_path):
+    """Extract the text of a document attached to a chat (PDF, .docx, .txt, .md, .csv).
+
+    Prints one JSON object: {success, name, kind, chars, text, truncated}, or
+    {success: false, code, error} with exit 1 for a file that cannot be attached.
+    Reads the file as data only; nothing in it is executed."""
+    from src.attachments import run_extract_attachment
+    run_extract_attachment(file_path)
+
+
 # A concrete, Notion-ready sample note for manually testing Suggested actions
 # and chat-as-an-agent against a real Notion connection. Development only:
 # hidden from --help and never written unless run by hand.

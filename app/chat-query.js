@@ -2,6 +2,9 @@
 
 const MAX_BYTES = 1024 * 1024;
 const ERROR = 'Unable to answer. Check your AI provider and try again.';
+// Documents attached to a question (chat-attachments.js; src/chat_query.py MAX_ATTACHMENTS).
+const MAX_ATTACHMENTS = 5;
+const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 // Stable failure codes from src/ai_errors.py (CHAT_STREAM_ERROR:<code>,
 // CHAT_AGENT_ERROR:<code>). They carry no provider text, so they may travel to
@@ -26,9 +29,20 @@ function validateRequest(request) {
       || !['user', 'assistant'].includes(t.role) || typeof t.content !== 'string' || t.content.length > 4000)
       || history.reduce((sum, t) => sum + t.content.length, 0) > 12000) throw new Error('Invalid conversation history.');
   if (request.folder != null && (typeof request.folder !== 'string' || request.folder.length > 256)) throw new Error('Invalid folder.');
+  // Attached documents arrive as ids + names only; main resolves the ids to the
+  // stored text files (chat-attachments.js) before the backend sees them.
+  const attachments = request.attachments == null ? undefined : request.attachments;
+  if (attachments !== undefined && (!Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS
+      || attachments.some((a) => !a || typeof a !== 'object' || !ATTACHMENT_ID.test(String(a.id))
+        || typeof a.name !== 'string' || !a.name.trim() || a.name.length > 255))) {
+    throw new Error('Invalid attachments.');
+  }
   // Pick fields explicitly: a renderer cannot attach its own live transcript or
   // arbitrary file to a general query. Main resolves trusted context separately.
-  return { scope: request.scope, question: request.question, history, folder: request.scope === 'notes' ? request.folder : undefined };
+  return {
+    scope: request.scope, question: request.question, history, folder: request.scope === 'notes' ? request.folder : undefined,
+    ...(attachments && attachments.length ? { attachments: attachments.map((a) => ({ id: a.id, name: a.name })) } : {}),
+  };
 }
 
 function liveSnapshot(state, maxChars = 100000) {

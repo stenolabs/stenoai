@@ -1,6 +1,6 @@
 // Shared helpers for the Chat tab + conversation view.
 
-import type { AiProvider, CloudProvider } from '@/lib/ipc';
+import type { AiProvider, ChatAttachment, CloudProvider } from '@/lib/ipc';
 import { UI_LOCALE } from './locale';
 
 /** The AI-provider config fields the active-model label reads. */
@@ -196,6 +196,72 @@ export function relativeTime(ts: number): string {
   const months = Math.floor(days / 30);
   if (months < 12) return `${months}mo`;
   return `${Math.floor(months / 12)}y`;
+}
+
+/** Documents one question may carry (main's MAX_ATTACHMENTS_PER_REQUEST / the backend's MAX_ATTACHMENTS). */
+export const MAX_CHAT_ATTACHMENTS = 5;
+
+/**
+ * The documents a question goes out with: those attached to this message plus
+ * the ones attached earlier in the conversation, so a file stays in context
+ * for follow-ups. Newest first when choosing which to keep within the cap,
+ * returned oldest first so the prompt reads in order; the same id once.
+ */
+export function collectRequestAttachments(
+  messages: Array<{ role: 'user' | 'assistant'; attachments?: ChatAttachment[] }>,
+  pending: ChatAttachment[],
+  max: number = MAX_CHAT_ATTACHMENTS,
+): Array<{ id: string; name: string }> {
+  const ordered: ChatAttachment[] = [];
+  for (const m of messages) if (m.role === 'user' && m.attachments) ordered.push(...m.attachments);
+  ordered.push(...pending);
+  const seen = new Set<string>();
+  const kept: ChatAttachment[] = [];
+  for (let i = ordered.length - 1; i >= 0 && kept.length < max; i -= 1) {
+    const a = ordered[i];
+    if (!a || seen.has(a.id)) continue;
+    seen.add(a.id);
+    kept.push(a);
+  }
+  return kept.reverse().map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * How many distinct documents a conversation holds (sent messages plus the
+ * composer's pending ones). Over MAX_CHAT_ATTACHMENTS, the oldest are no
+ * longer sent with questions and the composer says so.
+ */
+export function countConversationAttachments(
+  messages: Array<{ role: 'user' | 'assistant'; attachments?: ChatAttachment[] }>,
+  pending: ChatAttachment[],
+): number {
+  const ids = new Set<string>();
+  for (const m of messages) if (m.role === 'user' && m.attachments) for (const a of m.attachments) ids.add(a.id);
+  for (const a of pending) ids.add(a.id);
+  return ids.size;
+}
+
+const DOCUMENT_FILE = /\.(pdf|docx|txt|md|csv)$/i;
+
+/**
+ * The pasted files the composer can attach: documents by extension, with a
+ * path the preload could resolve. An image-only paste yields nothing, so the
+ * composer leaves the paste event alone.
+ */
+export function pastedDocumentFiles(files: File[], pathFor: (file: File) => string): File[] {
+  return files.filter((f) => {
+    if (!f || typeof f.name !== 'string' || !DOCUMENT_FILE.test(f.name)) return false;
+    try {
+      return Boolean(pathFor(f));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** "12,400" — the character count on an attachment card. */
+export function formatAttachmentChars(chars: number): string {
+  return new Intl.NumberFormat(UI_LOCALE).format(Math.max(0, Math.floor(chars)));
 }
 
 /** Keep follow-up history within the backend contract and the selected scope. */

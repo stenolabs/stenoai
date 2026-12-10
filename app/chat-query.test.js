@@ -24,6 +24,16 @@ test('general requests cannot inject a transcript or file; history is bounded', 
   }
 });
 
+test('attachments travel as bounded id + name pairs only', () => {
+  const ok = validateRequest({ scope: 'notes', question: 'Q', attachments: [{ id: 'att-1', name: 'a.pdf', path: '/etc/passwd', text: 'x' }] });
+  assert.deepEqual(ok.attachments, [{ id: 'att-1', name: 'a.pdf' }]);
+  assert.equal(validateRequest({ scope: 'notes', question: 'Q', attachments: [] }).attachments, undefined);
+  assert.equal(validateRequest({ scope: 'notes', question: 'Q' }).attachments, undefined);
+  for (const attachments of ['x', [{ id: '../x', name: 'a' }], [{ id: 'att-1' }], [{ id: 'att-1', name: ' ' }], Array(6).fill({ id: 'att-1', name: 'a' })]) {
+    assert.throws(() => validateRequest({ scope: 'notes', question: 'Q', attachments }), /Invalid attachments/);
+  }
+});
+
 function harness() {
   const proc = new EventEmitter();
   proc.stdout = new PassThrough(); proc.stderr = new PassThrough(); proc.stdin = new PassThrough();

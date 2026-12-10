@@ -29,7 +29,7 @@ import sys
 import uuid
 
 from src.ai_errors import UNKNOWN, classify_ai_error, configured_provider
-from src.chat_query import MAX_PAYLOAD, build_prompt_parts, emit_step, validate_request
+from src.chat_query import MAX_PAYLOAD, build_prompt_parts, emit_step, user_turn_text, validate_request
 
 MAX_TOOLS = 64
 MAX_TURNS = 40
@@ -342,7 +342,8 @@ def run_step(data, summarizer, parts, on_text=lambda _text: None):
     """One model call. Returns {text, tool_calls} with calls limited to the offered tools."""
     tools = data.get('tools') or []
     step = provider_step(summarizer)
-    result = step(summarizer, system_prompt(parts, bool(tools)), parts['question'], data.get('turns') or [], tools, on_text)
+    # Attached documents ride in the user's turn (fenced), not the system prompt.
+    result = step(summarizer, system_prompt(parts, bool(tools)), user_turn_text(parts), data.get('turns') or [], tools, on_text)
     offered = {t['name'] for t in tools}
     result['tool_calls'] = [c for c in result.get('tool_calls', []) if c.get('name') in offered][:8]
     return result

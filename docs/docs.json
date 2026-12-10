@@ -35,6 +35,7 @@
               "features/editing-notes",
               "features/cookbooks",
               "features/ask-your-meetings",
+              "features/chat-attachments",
               "features/speaker-labels",
               "features/apple-shortcuts"
             ]

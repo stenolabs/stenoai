@@ -163,7 +163,26 @@ export interface ChatRequest {
   folder?: string | null;
   /** The chat conversation asking: a new question declines cards an earlier turn of it still waits on. */
   sessionId?: string;
+  /** Documents attached to this conversation, by id; main resolves them to their stored text. */
+  attachments?: Array<{ id: string; name: string }>;
 }
+
+/** A document attached to a chat message: its extracted text is stored by main (chat-attachments.js). */
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  kind: 'pdf' | 'docx' | 'text' | 'markdown' | 'csv';
+  /** Characters of extracted text kept. */
+  chars: number;
+  /** The text was cut at the extraction cap. */
+  truncated: boolean;
+}
+
+export type AttachmentsResponse = Result<{
+  cancelled?: boolean;
+  attachments: ChatAttachment[];
+  errors: Array<{ name: string; code: string; error: string }>;
+}>;
 
 /** A read tool a chat-agent turn ran ("Searched Linear…"). */
 export interface ChatToolStep {
@@ -174,6 +193,8 @@ export interface ChatToolStep {
   title: string | null;
   /** context steps: how many notes the answer read. */
   count?: number;
+  /** context steps: how many attached documents the answer read. */
+  documents?: number;
   /** connection reads on a custom URL or local command: the arguments, one bounded line. */
   detail?: string;
 }
@@ -202,6 +223,8 @@ export interface ChatSessionsBlob {
       actions?: ChatActionRecord[];
       /** A failed answer: its stable failure code (lib/aiError.ts). */
       error?: string;
+      /** User turns: the documents attached with this message; they stay in context for the rest of the chat. */
+      attachments?: ChatAttachment[];
     }>;
     createdAt: number;
     updatedAt: number;
@@ -1547,6 +1570,14 @@ export interface StenoaiBridge {
   chat: {
     save: RequestFn<[data: ChatSessionsBlob], Result<Record<string, never>>>;
     load: RequestFn<[], LoadChatSessionsResponse>;
+    /** Native picker for documents to attach (PDF, Word, text, Markdown, CSV). */
+    pickAttachments: RequestFn<[], AttachmentsResponse>;
+    /** Dropped or pasted files; the preload resolves their paths. */
+    attachFiles: RequestFn<[files: File[]], AttachmentsResponse>;
+    attachPaths: RequestFn<[paths: string[]], AttachmentsResponse>;
+    removeAttachment: RequestFn<[id: string], Result<{ removed: boolean }>>;
+    /** The stored extracted text, for the preview. */
+    readAttachment: RequestFn<[id: string], Result<{ text: string }>>;
   };
 
   folders: {

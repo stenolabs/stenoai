@@ -9,9 +9,22 @@ import { ipc, type ActionCard, type ApproveActionOptions, type ChatActionRecord,
 import { ResultError } from '@/lib/result';
 import { t } from '@/i18n';
 
-/** "Searched Linear", "Searched your notes", "Read a note". */
+/** "Searched Linear", "Searched your notes", "Read a note", "Read 2 documents · 6 notes". */
 export function stepLabel(step: ChatToolStep): string {
   if (step.source === 'context') {
+    const documents = step.documents ?? 0;
+    if (documents > 0) {
+      const read = documents === 1
+        ? t('chat.trace.readDocuments.one', { count: documents })
+        : t('chat.trace.readDocuments.other', { count: documents });
+      if (step.tool === 'notes' && (step.count ?? 0) > 0) {
+        const count = step.count ?? 0;
+        return read + (count === 1 ? t('chat.trace.andNotes.one', { count }) : t('chat.trace.andNotes.other', { count }));
+      }
+      if (step.tool === 'meeting') return read + (step.title ? t('chat.trace.andMeeting', { title: step.title }) : t('chat.trace.andThisMeeting'));
+      if (step.tool === 'live') return read + t('chat.trace.andLive');
+      return read;
+    }
     if (step.tool === 'notes') {
       const count = step.count ?? 0;
       if (count === 0) return t('chat.trace.noNotes');
