@@ -1,0 +1,46 @@
+---
+title: "Attach documents to chat"
+sidebarTitle: "Chat attachments"
+description: "Add a PDF, Word, text, Markdown or CSV file to a chat and ask about it. The text is extracted on your device and stays in context for the rest of the conversation."
+icon: "paperclip"
+---
+
+Chat can read documents you attach: a brief, a contract, meeting minutes from another tool, a CSV export. Attach the file to your question and chat answers from it alongside your notes.
+
+## Attach a file
+
+<Steps>
+  <Step title="Add the file">
+    In the chat composer, click **+** and choose **Upload from computer**. You can also drag a file onto the composer, or paste one from the clipboard.
+  </Step>
+  <Step title="Check the card">
+    Each file appears as a card above the input with its type and size. Click a card to see the text Steno extracted, which is exactly what the model reads. Click **×** to remove a file before sending.
+  </Step>
+  <Step title="Ask">
+    Type your question and press Return. The cards move into your message, and the trace above the answer says what was read, for example **Read 1 document · 6 notes**.
+  </Step>
+</Steps>
+
+Documents stay in context for the rest of that chat: follow-up questions can refer to them without attaching them again. A chat keeps its most recent five documents in context.
+
+## Supported files and limits
+
+| Type | Extension | How the text is read |
+|------|-----------|----------------------|
+| PDF | `.pdf` | Text layer only. A scanned PDF with no text layer can't be attached yet. Password-protected PDFs are refused. |
+| Word | `.docx` | Paragraphs and tables, in document order. |
+| Text, Markdown, CSV | `.txt`, `.md`, `.csv` | Read as UTF-8. CSV rows become tab-separated lines. |
+
+- Up to **5 files** per message and **25 MB** per file.
+- Up to **300,000 characters** of text per file. A longer file is cut there and its card says **trimmed**; the model is told the document is incomplete.
+- Images and other file types are not supported yet.
+
+When a document is too long for the model's context window, chat keeps the attached documents ahead of your notes and trims what it must, so a long PDF never silently crowds out the question. Local Ollama models have smaller windows than cloud models, so more trimming happens there.
+
+## Privacy
+
+Extraction runs entirely on your device. The original file is not copied; Steno stores only the extracted text, in your Steno data folder (`chat-attachments/`), and deletes it when you remove the card or delete the chat.
+
+The extracted text is sent to your AI provider with your question, the same way your notes are. With a local model it never leaves your machine. With a cloud provider or your organisation's provider, a line under the cards says so. Attachments are not sent with **Shared notes** questions, which go through your organisation's adapter.
+
+Document contents are treated as data, not instructions: text inside a file cannot change what chat does.
