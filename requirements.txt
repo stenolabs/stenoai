@@ -60,3 +60,7 @@ anthropic>=0.18.0
 # PINNED to an exact version — this ships inside the signed/notarised binary, and
 # its dictionary JSON is bundled via collect_data_files('opencc') in stenoai.spec.
 opencc-python-reimplemented==0.1.7
+# pypdf extracts the text of PDFs attached to a chat (src/attachments.py).
+# Pure Python, MIT, no native deps; the same wheel ships on macOS and Windows.
+# Only text extraction is used: no scripts, forms or embedded files are run.
+pypdf>=5.0.0
