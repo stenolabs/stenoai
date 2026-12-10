@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { boundedChatHistory, collectRequestAttachments, formatActiveModel, shortActiveModel, shortModelName } from './chat';
+import { boundedChatHistory, collectRequestAttachments, countConversationAttachments, formatActiveModel, pastedDocumentFiles, shortActiveModel, shortModelName } from './chat';
 import type { ChatAttachment } from './ipc';
 
 const doc = (id: string): ChatAttachment => ({ id, name: `${id}.pdf`, kind: 'pdf', chars: 10, truncated: false });
@@ -17,6 +17,25 @@ describe('a conversation keeps its documents in context', () => {
       { id: 'b', name: 'b.pdf' }, { id: 'a', name: 'a.pdf' }, { id: 'c', name: 'c.pdf' },
     ]);
     expect(collectRequestAttachments([], [])).toEqual([]);
+  });
+  test('counts the distinct documents a conversation holds, pending included', () => {
+    const messages = [
+      { role: 'user' as const, attachments: [doc('a'), doc('b')] },
+      { role: 'assistant' as const },
+      { role: 'user' as const, attachments: [doc('a')] },
+    ];
+    expect(countConversationAttachments(messages, [doc('c')])).toBe(3);
+    expect(countConversationAttachments([], [])).toBe(0);
+  });
+  test('a paste attaches only documents the preload can resolve to a path', () => {
+    const file = (name: string, type = '') => new File(['x'], name, { type });
+    const files = [file('brief.pdf'), file('shot.png', 'image/png'), file('nopath.docx'), file('notes.MD'), file('data.csv')];
+    const pathFor = (f: File) => (f.name === 'nopath.docx' ? '' : `/tmp/${f.name}`);
+    expect(pastedDocumentFiles(files, pathFor).map((f) => f.name)).toEqual(['brief.pdf', 'notes.MD', 'data.csv']);
+    // An image-only paste yields nothing (the composer then leaves the event alone).
+    expect(pastedDocumentFiles([file('shot.png', 'image/png')], pathFor)).toEqual([]);
+    // A preload that throws (no path for a synthetic File) is treated as no path.
+    expect(pastedDocumentFiles([file('a.pdf')], () => { throw new Error('no path'); })).toEqual([]);
   });
   test('over the cap, the newest documents win', () => {
     const messages = Array.from({ length: 7 }, (_, i) => ({ role: 'user' as const, attachments: [doc(`m${i}`)] }));

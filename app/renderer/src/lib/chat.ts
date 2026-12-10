@@ -226,6 +226,39 @@ export function collectRequestAttachments(
   return kept.reverse().map(({ id, name }) => ({ id, name }));
 }
 
+/**
+ * How many distinct documents a conversation holds (sent messages plus the
+ * composer's pending ones). Over MAX_CHAT_ATTACHMENTS, the oldest are no
+ * longer sent with questions and the composer says so.
+ */
+export function countConversationAttachments(
+  messages: Array<{ role: 'user' | 'assistant'; attachments?: ChatAttachment[] }>,
+  pending: ChatAttachment[],
+): number {
+  const ids = new Set<string>();
+  for (const m of messages) if (m.role === 'user' && m.attachments) for (const a of m.attachments) ids.add(a.id);
+  for (const a of pending) ids.add(a.id);
+  return ids.size;
+}
+
+const DOCUMENT_FILE = /\.(pdf|docx|txt|md|csv)$/i;
+
+/**
+ * The pasted files the composer can attach: documents by extension, with a
+ * path the preload could resolve. An image-only paste yields nothing, so the
+ * composer leaves the paste event alone.
+ */
+export function pastedDocumentFiles(files: File[], pathFor: (file: File) => string): File[] {
+  return files.filter((f) => {
+    if (!f || typeof f.name !== 'string' || !DOCUMENT_FILE.test(f.name)) return false;
+    try {
+      return Boolean(pathFor(f));
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** "12,400" — the character count on an attachment card. */
 export function formatAttachmentChars(chars: number): string {
   return new Intl.NumberFormat(UI_LOCALE).format(Math.max(0, Math.floor(chars)));

@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { ipc, type AiProvider, type ChatAttachment, type CloudProvider } from '@/lib/ipc';
-import { MAX_CHAT_ATTACHMENTS, formatAttachmentChars } from '@/lib/chat';
+import { MAX_CHAT_ATTACHMENTS, formatAttachmentChars, pastedDocumentFiles } from '@/lib/chat';
 import { t } from '@/i18n';
 
 /** Mirrors src/attachments.py MAX_FILE_BYTES, for the menu's hint only. */
@@ -388,8 +388,11 @@ export function useComposerAttachments({ enabled = true }: { enabled?: boolean }
 
   const onPaste = React.useCallback(
     (e: React.ClipboardEvent) => {
-      const files = Array.from(e.clipboardData?.files ?? []);
-      if (!enabled || files.length === 0) return;
+      if (!enabled) return;
+      // Only documents with a resolvable path are ours. An image-only paste
+      // (a screenshot) is left to the input, since images are not supported yet.
+      const files = pastedDocumentFiles(Array.from(e.clipboardData?.files ?? []), (f) => ipc().recording.getPathForFile(f));
+      if (files.length === 0) return;
       e.preventDefault();
       addFiles(files);
     },

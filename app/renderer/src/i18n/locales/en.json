@@ -1253,6 +1253,7 @@
   "chat.attach.provider.custom": "your custom endpoint",
   "chat.attach.orgNotice": "Attachments aren't sent with Shared notes questions. Pick another context to ask about them.",
   "chat.attach.tooMany": "Attach up to {{max}} files per message.",
+  "chat.attach.olderNotIncluded": "Each question carries the {{max}} most recent documents in this chat; older ones aren't included.",
   "chat.attach.failed": "{{name}}: {{error}}",
   "aiError.provider.ollama": "Ollama",
   "aiError.provider.remote": "your Ollama server",

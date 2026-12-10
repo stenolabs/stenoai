@@ -39,6 +39,8 @@ import {
   boundedChatHistory,
   bucketKey,
   collectRequestAttachments,
+  countConversationAttachments,
+  MAX_CHAT_ATTACHMENTS,
   deriveSessionName,
   toBucketLabel,
   chatProviderReady,
@@ -197,6 +199,11 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
     if (totalItems === 0) return;
     rowVirtualizer.scrollToIndex(totalItems - 1, { align: 'end' });
   }, [totalItems, streamingContent, rowVirtualizer]);
+
+  // More documents in this chat than one question can carry: the oldest stay
+  // out (collectRequestAttachments keeps the newest), and the composer says so.
+  const documentOverflow =
+    !isOrgScope(scopeFolderId) && countConversationAttachments(messages, attach.pending) > MAX_CHAT_ATTACHMENTS;
 
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const submit = async (raw: string) => {
@@ -534,12 +541,17 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
             }}
             {...attach.dropProps}
           >
-          {(attach.pending.length > 0 || attach.error) && (
+          {(attach.pending.length > 0 || attach.error || documentOverflow) && (
             <div className="mb-2 flex flex-col gap-2 px-1 pt-1" data-testid="chat-attachments-pending">
               <AttachmentCards attachments={attach.pending} onOpen={setPreviewAttachment} onRemove={attach.remove} />
               {attach.error && (
                 <p role="alert" className="px-1 text-[12px]" style={{ color: 'var(--danger)' }}>
                   {attach.error}
+                </p>
+              )}
+              {documentOverflow && (
+                <p className="px-1 text-[11.5px]" style={{ color: 'var(--fg-muted)' }} data-testid="chat-attachment-overflow">
+                  {t('chat.attach.olderNotIncluded', { max: MAX_CHAT_ATTACHMENTS })}
                 </p>
               )}
               {attach.pending.length > 0 && (isOrgScope(scopeFolderId)
