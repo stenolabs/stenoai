@@ -2660,6 +2660,36 @@ function install({ ipcMain }) {
     }, 20);
     return { success: true, card };
   };
+  // Chat attachments (chat-attachments.js). The picker is a native dialog, so
+  // under mock IPC STENOAI_E2E_ATTACHMENT=<name> stands in for the user's choice:
+  // each pick "extracts" one document of that name; its text lives here so the
+  // preview reads it back; remove deletes it (the spec checks both).
+  const attachmentTexts = new Map();
+  global.__mockAttachments = attachmentTexts;
+  let attachmentSeq = 0;
+  const mockAttachment = (name) => {
+    attachmentSeq += 1;
+    const id = `att-e2e-${attachmentSeq}`;
+    const ext = String(name).split('.').pop().toLowerCase();
+    const kind = { pdf: 'pdf', docx: 'docx', md: 'markdown', csv: 'csv' }[ext] || 'text';
+    const text = `Extracted text of ${name}: the Q3 roadmap ships document attachments.`;
+    attachmentTexts.set(id, text);
+    return { id, name, kind, chars: text.length, truncated: process.env.STENOAI_E2E_ATTACHMENT_TRIMMED === '1' };
+  };
+  MOCKS['chat-attachment-pick'] = async () => {
+    const name = process.env.STENOAI_E2E_ATTACHMENT;
+    if (!name) return { success: true, cancelled: true, attachments: [], errors: [] };
+    return { success: true, attachments: [mockAttachment(name)], errors: [] };
+  };
+  MOCKS['chat-attachment-add'] = async (_event, paths) => ({
+    success: true,
+    attachments: (Array.isArray(paths) ? paths : []).filter((p) => /\.(pdf|docx|txt|md|csv)$/i.test(p)).map((p) => mockAttachment(p.split(/[\\/]/).pop())),
+    errors: (Array.isArray(paths) ? paths : []).filter((p) => !/\.(pdf|docx|txt|md|csv)$/i.test(p)).map((p) => ({ name: p.split(/[\\/]/).pop(), code: 'unsupported', error: 'Only these document types can be attached: .pdf, .docx, .txt, .md, .csv.' })),
+  });
+  MOCKS['chat-attachment-remove'] = async (_event, id) => ({ success: true, removed: attachmentTexts.delete(id) });
+  MOCKS['chat-attachment-read'] = async (_event, id) => (attachmentTexts.has(id)
+    ? { success: true, text: attachmentTexts.get(id) }
+    : { success: false, error: 'This attachment is no longer available.' });
   let chatData = null;
   MOCKS['load-chat-sessions'] = async () => ({ success: true, data: chatData });
   MOCKS['save-chat-sessions'] = async (_event, data) => {
@@ -2692,9 +2722,15 @@ function install({ ipcMain }) {
       return originalOn(channel, (event, queryId, request) => {
         global.__mockIpcCalls.push({ channel, args: [queryId, request] });
         const reply = process.env.STENOAI_E2E_CHAT_REPLY || '1. First point\n\n2. Second point\n\n3. Third point';
+        // What the answer read, as the backend reports it (src/chat_query.py
+        // context_step): the notes count plus the attached documents the
+        // request carried, so the trace line can say "Read 1 document · 3 notes".
+        const documents = Array.isArray(request && request.attachments) ? request.attachments.length : 0;
+        const contextStep = { id: 'context', source: 'context', connection: '', tool: 'notes', count: DEMO ? DEMO_MEETINGS.length : 3, title: null, ...(documents ? { documents } : {}) };
         // Tests release held answers explicitly to exercise recording transitions.
         const finish = () => {
           if (event.sender.isDestroyed()) return;
+          if (documents) event.sender.send('query-tool-step', { queryId, step: contextStep });
           event.sender.send('query-chunk', { queryId, chunk: reply });
           event.sender.send('query-done', { queryId, success: true });
         };
@@ -2746,7 +2782,7 @@ function install({ ipcMain }) {
           // Word by word, holding before the last word until __finishChat.
           const words = reply.split(/(?<= )/);
           const send = (c, d) => { if (!event.sender.isDestroyed()) event.sender.send(c, { queryId, ...d }); };
-          send('query-tool-step', { step: { id: 'context', source: 'context', connection: '', tool: 'notes', count: DEMO ? DEMO_MEETINGS.length : 3, title: null } });
+          send('query-tool-step', { step: contextStep });
           // STENOAI_E2E_CHAT_STREAM_MS slows the stream to a readable pace (demo tour).
           const stepMs = Number(process.env.STENOAI_E2E_CHAT_STREAM_MS) || 20;
           words.slice(0, -1).forEach((w, i) => setTimeout(() => send('query-chunk', { chunk: w }), 400 + stepMs * i));

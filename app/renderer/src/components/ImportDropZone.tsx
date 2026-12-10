@@ -44,7 +44,22 @@ export function ImportDropZone() {
 
     // Drag events fire for any drag (incl. internal note→folder drags); only
     // react to OS file drags, which carry the 'Files' type.
+    // A drag of documents only (PDF, Word, text, CSV) is headed for the chat
+    // composer's attachments, not the audio importer: no overlay for it. File
+    // names are not readable until the drop, but item MIME types are.
+    const DOCUMENT_TYPES = new Set([
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'text/plain',
+      'text/markdown',
+      'text/csv',
+    ]);
+    const documentsOnly = (e: DragEvent) => {
+      const items = Array.from(e.dataTransfer?.items ?? []);
+      return items.length > 0 && items.every((i) => i.kind === 'file' && DOCUMENT_TYPES.has(i.type));
+    };
     const hasFiles = (e: DragEvent) =>
+      !documentsOnly(e) &&
       !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
 
     // enter/leave fire per child element crossed; a depth counter avoids the

@@ -21,7 +21,15 @@ import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { useAiProvider } from '@/hooks/useAi';
 import { useUserName } from '@/hooks/useSettings';
 import { useOrgSession } from '@/hooks/useOrg';
-import { GLOBAL_SCOPE, bucketKey, deriveSessionName, toBucketLabel, chatProviderReady } from '@/lib/chat';
+import { GLOBAL_SCOPE, bucketKey, collectRequestAttachments, deriveSessionName, toBucketLabel, chatProviderReady } from '@/lib/chat';
+import {
+  AttachMenu,
+  AttachmentCards,
+  AttachmentPreviewDialog,
+  AttachmentPrivacyHint,
+  useComposerAttachments,
+} from '@/components/chat/ComposerAttachments';
+import type { ChatAttachment } from '@/lib/ipc';
 import { BUILTIN_RECIPES, PresetGlyph, PRESET_COLORS, type Recipe } from '@/lib/recipes';
 import { Mascot } from '@/components/Mascot';
 import { ModelIndicator } from '@/components/ModelIndicator';
@@ -145,6 +153,11 @@ export function Chat() {
     chatProviderReady(provider.data) || (isAdapter && orgSignedIn);
   const orgScopeActive = scopeFolderId === ORG_SHARED_SCOPE;
   const ready = providerReady || orgScopeActive;
+  // Documents attached to the question being written (cards above the input).
+  // Shared-notes questions go through the org adapter, which has no channel
+  // for them, so attaching is off in that scope and a notice says why.
+  const attach = useComposerAttachments({ enabled: ready && !orgScopeActive });
+  const [previewAttachment, setPreviewAttachment] = React.useState<ChatAttachment | null>(null);
 
   // Recents = global-scope chats only (sessions started from THIS tab),
   // never the in-meeting AskBar history.
@@ -190,6 +203,9 @@ export function Chat() {
     submittingRef.current = true;
     setSubmitError(null);
     let createdSessionId: string | null = null;
+    // The documents go with the message (they stay in context for follow-ups);
+    // the composer lets go of them once the message is on disk.
+    const attachments = isOrgScope ? [] : attach.pending;
     try {
       createdSessionId = await chat.createSession(deriveSessionName(q), scopeFolderId);
       await chat.appendMessage(createdSessionId, {
@@ -197,12 +213,17 @@ export function Chat() {
         context: scopeFolderId ?? 'notes',
         content: q,
         ts: Date.now(),
+        ...(attachments.length ? { attachments } : {}),
       });
       setInput('');
+      if (attachments.length) attach.clear();
 
       // Streaming for both local AND org scope — startGlobalStream picks
       // the right backend internally based on folderId.
-      const streamId = streaming.startGlobalStream(q, scopeFolderId, undefined, createdSessionId);
+      const streamId = streaming.startGlobalStream(
+        q, scopeFolderId, undefined, createdSessionId,
+        collectRequestAttachments([], attachments),
+      );
       // Record the handoff under THIS sessionId so a fast double-submit
       // can't clobber an earlier in-flight stream before the conversation
       // page mounts and claims it.
@@ -302,8 +323,23 @@ export function Chat() {
               className="glass-input-wrapper mb-12 p-3 relative"
               style={{
                 opacity: ready ? 1 : 0.6,
+                ...(attach.dragOver ? { outline: '2px dashed var(--border-subtle)', outlineOffset: 2 } : {}),
               }}
+              {...attach.dropProps}
             >
+              {(attach.pending.length > 0 || attach.error) && (
+                <div className="mb-2 flex flex-col gap-2 px-1 pt-1" data-testid="chat-attachments-pending">
+                  <AttachmentCards attachments={attach.pending} onOpen={setPreviewAttachment} onRemove={attach.remove} />
+                  {attach.error && (
+                    <p role="alert" className="px-1 text-[12px]" style={{ color: 'var(--danger)' }}>
+                      {attach.error}
+                    </p>
+                  )}
+                  {attach.pending.length > 0 && (orgScopeActive
+                    ? <p className="px-1 text-[11.5px]" style={{ color: 'var(--fg-muted)' }} data-testid="chat-attachment-org-notice">{t('chat.attach.orgNotice')}</p>
+                    : <AttachmentPrivacyHint provider={provider.data} />)}
+                </div>
+              )}
               <div className="relative">
                 {ready && !input && !presetsOpen && !isFocused && <TypewriterPlaceholder index={suggestedIndex} setIndex={setSuggestedIndex} />}
                 <input
@@ -314,6 +350,7 @@ export function Chat() {
                   onFocus={() => setIsFocused(true)}
                   onBlur={() => setIsFocused(false)}
                   onChange={(e) => setInput(e.target.value)}
+                  onPaste={attach.onPaste}
                   onKeyDown={(e) => {
                     if (slash.onKeyDown(e)) return;
                     if (e.key === 'Tab' && input === '' && ready) {
@@ -334,6 +371,7 @@ export function Chat() {
               </div>
           <div className="flex items-center justify-between gap-2 px-2 pb-1">
             <div className="flex items-center gap-1">
+              <AttachMenu onUpload={() => void attach.pick()} disabled={!ready || orgScopeActive} busy={attach.busy} />
               <FolderScopePicker value={scopeFolderId} onChange={setScopeFolderId} />
               <ModelIndicator provider={provider.data} />
             </div>
@@ -367,6 +405,7 @@ export function Chat() {
             />
           </PopoverContent>
         </Popover>
+        <AttachmentPreviewDialog attachment={previewAttachment} onClose={() => setPreviewAttachment(null)} />
 
         <section className="mt-6 flex-1 w-full">
           <SectionHead

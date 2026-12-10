@@ -1,6 +1,6 @@
 // Shared helpers for the Chat tab + conversation view.
 
-import type { AiProvider, CloudProvider } from '@/lib/ipc';
+import type { AiProvider, ChatAttachment, CloudProvider } from '@/lib/ipc';
 import { UI_LOCALE } from './locale';
 
 /** The AI-provider config fields the active-model label reads. */
@@ -196,6 +196,39 @@ export function relativeTime(ts: number): string {
   const months = Math.floor(days / 30);
   if (months < 12) return `${months}mo`;
   return `${Math.floor(months / 12)}y`;
+}
+
+/** Documents one question may carry (main's MAX_ATTACHMENTS_PER_REQUEST / the backend's MAX_ATTACHMENTS). */
+export const MAX_CHAT_ATTACHMENTS = 5;
+
+/**
+ * The documents a question goes out with: those attached to this message plus
+ * the ones attached earlier in the conversation, so a file stays in context
+ * for follow-ups. Newest first when choosing which to keep within the cap,
+ * returned oldest first so the prompt reads in order; the same id once.
+ */
+export function collectRequestAttachments(
+  messages: Array<{ role: 'user' | 'assistant'; attachments?: ChatAttachment[] }>,
+  pending: ChatAttachment[],
+  max: number = MAX_CHAT_ATTACHMENTS,
+): Array<{ id: string; name: string }> {
+  const ordered: ChatAttachment[] = [];
+  for (const m of messages) if (m.role === 'user' && m.attachments) ordered.push(...m.attachments);
+  ordered.push(...pending);
+  const seen = new Set<string>();
+  const kept: ChatAttachment[] = [];
+  for (let i = ordered.length - 1; i >= 0 && kept.length < max; i -= 1) {
+    const a = ordered[i];
+    if (!a || seen.has(a.id)) continue;
+    seen.add(a.id);
+    kept.push(a);
+  }
+  return kept.reverse().map(({ id, name }) => ({ id, name }));
+}
+
+/** "12,400" — the character count on an attachment card. */
+export function formatAttachmentChars(chars: number): string {
+  return new Intl.NumberFormat(UI_LOCALE).format(Math.max(0, Math.floor(chars)));
 }
 
 /** Keep follow-up history within the backend contract and the selected scope. */

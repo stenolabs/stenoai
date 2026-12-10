@@ -38,10 +38,19 @@ import {
   GLOBAL_SCOPE,
   boundedChatHistory,
   bucketKey,
+  collectRequestAttachments,
   deriveSessionName,
   toBucketLabel,
   chatProviderReady,
 } from '@/lib/chat';
+import {
+  AttachMenu,
+  AttachmentCards,
+  AttachmentPreviewDialog,
+  AttachmentPrivacyHint,
+  useComposerAttachments,
+} from '@/components/chat/ComposerAttachments';
+import type { ChatAttachment } from '@/lib/ipc';
 import { consumePendingNewChat } from '@/routes/Chat';
 import { renderMarkdown } from '@/lib/markdown';
 import { aiErrorCode, aiErrorSavedText } from '@/lib/aiError';
@@ -81,6 +90,10 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
   // cloud provider configured — the cloud-key gate becomes irrelevant.
   const isOrgScope = (s: string | null | undefined) => s === ORG_SHARED_SCOPE;
   const ready = providerReady || isOrgScope(scopeFolderId);
+  // Documents attached to the next message. Earlier messages' documents stay
+  // in context on their own (collectRequestAttachments); these are the new ones.
+  const attach = useComposerAttachments({ enabled: ready && !isOrgScope(scopeFolderId) });
+  const [previewAttachment, setPreviewAttachment] = React.useState<ChatAttachment | null>(null);
 
   // Make THIS session the active one as soon as the route mounts so
   // chat.activeSession / chat.appendMessage operate on the right record
@@ -192,19 +205,26 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
     submittingRef.current = true;
     setSubmitError(null);
     let appended = false;
+    const attachments = isOrgScope(scopeFolderId) ? [] : attach.pending;
     try {
       await chat.appendMessage(session.id, {
         role: 'user',
         context: scopeFolderId ?? 'notes',
         content: q,
         ts: Date.now(),
+        ...(attachments.length ? { attachments } : {}),
       });
       appended = true;
       setInput('');
+      if (attachments.length) attach.clear();
 
-      // Follow-ups include only bounded history from the selected context.
+      // Follow-ups include only bounded history from the selected context, and
+      // every document attached so far in this conversation (newest kept first).
       const history = boundedChatHistory(session.messages ?? [], scopeFolderId ?? 'notes', 'notes');
-      const streamId = streaming.startGlobalStream(q, scopeFolderId, history, session.id);
+      const streamId = streaming.startGlobalStream(
+        q, scopeFolderId, history, session.id,
+        collectRequestAttachments(session.messages ?? [], attachments),
+      );
       trackChatTurn({ sessionId: session.id, streamId, context: scopeFolderId ?? 'notes' });
     } catch (err) {
       // Disk write / IPC / streaming setup can all fail. Surface the error.
@@ -227,7 +247,10 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
     const at = list.map((m) => m.role).lastIndexOf('user');
     if (at === -1) return;
     const history = boundedChatHistory(list.slice(0, at), scopeFolderId ?? 'notes', 'notes');
-    const streamId = streaming.startGlobalStream(list[at].content, scopeFolderId, history, session.id);
+    const streamId = streaming.startGlobalStream(
+      list[at].content, scopeFolderId, history, session.id,
+      collectRequestAttachments(list.slice(0, at + 1), []),
+    );
     trackChatTurn({ sessionId: session.id, streamId, context: scopeFolderId ?? 'notes' });
   };
 
@@ -439,6 +462,8 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
                         role={role}
                         content={content}
                         live={isStreamingBubble}
+                        attachments={msg?.role === 'user' ? msg.attachments : undefined}
+                        onOpenAttachment={setPreviewAttachment}
                       />
                     )}
                   </div>
@@ -503,15 +528,31 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
             data-tip-anchor="chat-composer"
             className="rounded-2xl border p-3 transition-shadow focus-within:shadow-[var(--shadow-md)]"
             style={{
-              borderColor: 'var(--border-subtle)',
+              borderColor: attach.dragOver ? 'var(--fg-2)' : 'var(--border-subtle)',
+              borderStyle: attach.dragOver ? 'dashed' : undefined,
               background: 'var(--surface-raised)',
             }}
+            {...attach.dropProps}
           >
+          {(attach.pending.length > 0 || attach.error) && (
+            <div className="mb-2 flex flex-col gap-2 px-1 pt-1" data-testid="chat-attachments-pending">
+              <AttachmentCards attachments={attach.pending} onOpen={setPreviewAttachment} onRemove={attach.remove} />
+              {attach.error && (
+                <p role="alert" className="px-1 text-[12px]" style={{ color: 'var(--danger)' }}>
+                  {attach.error}
+                </p>
+              )}
+              {attach.pending.length > 0 && (isOrgScope(scopeFolderId)
+                ? <p className="px-1 text-[11.5px]" style={{ color: 'var(--fg-muted)' }} data-testid="chat-attachment-org-notice">{t('chat.attach.orgNotice')}</p>
+                : <AttachmentPrivacyHint provider={provider.data} />)}
+            </div>
+          )}
           <input
             ref={inputRef}
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={attach.onPaste}
             onKeyDown={(e) => {
               // Same '/' recipe menu as the entry page: a leading slash opens
               // it and the text after it filters; a slash mid-sentence is text.
@@ -528,6 +569,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
           />
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-1">
+              <AttachMenu onUpload={() => void attach.pick()} disabled={!ready || isStreaming || isOrgScope(scopeFolderId)} busy={attach.busy} />
               <FolderScopePicker value={scopeFolderId} onChange={(scope) => {
                 if (!session) return;
                 setScopeFolderId(scope);
@@ -583,6 +625,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
               />
             </PopoverContent>
           </Popover>
+          <AttachmentPreviewDialog attachment={previewAttachment} onClose={() => setPreviewAttachment(null)} />
         </div>
       </div>
     </MeetingsShell>
@@ -594,10 +637,15 @@ function Bubble({
   role,
   content,
   live,
+  attachments,
+  onOpenAttachment,
 }: {
   role: 'user' | 'assistant';
   content: string;
   live?: boolean;
+  /** User turns: the documents sent with this message, shown as cards above the text. */
+  attachments?: ChatAttachment[];
+  onOpenAttachment?: (attachment: ChatAttachment) => void;
 }) {
   const isUser = role === 'user';
   return (
@@ -610,6 +658,9 @@ function Bubble({
           fontFamily: 'var(--font-sans)',
         }}
       >
+        {isUser && attachments && attachments.length > 0 && (
+          <AttachmentCards attachments={attachments} onOpen={onOpenAttachment} className="mb-2" />
+        )}
         {/* User turns are typed plain text — render as-is to preserve any
             literal asterisks/backticks. Assistant turns get full markdown. */}
         {isUser ? (

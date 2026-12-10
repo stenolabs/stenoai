@@ -109,6 +109,7 @@ export function useStreamingQuery() {
     folderId?: string | null,
     history?: Array<{ role: 'user' | 'assistant'; content: string }>,
     sessionId?: string,
+    attachments?: Array<{ id: string; name: string }>,
   ): string => {
     const id = newId();
     setStreams((prev) => ({
@@ -188,6 +189,10 @@ export function useStreamingQuery() {
         folder: folderId === GENERAL_SCOPE ? undefined : folderId,
         history: history ?? [],
         ...(sessionId ? { sessionId } : {}),
+        // Attached documents go with local/cloud questions only: the org
+        // adapter's shared-notes chat has no channel for them (lib/orgChat.ts),
+        // and the composer says so when that scope is active.
+        ...(attachments?.length ? { attachments } : {}),
       });
     }
     return id;
