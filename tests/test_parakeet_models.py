@@ -44,6 +44,93 @@ def _fake_hub_modules(offline: bool = False, reset_sessions=None) -> dict[str, o
     }
 
 
+_HF_CACHE_VARS = ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME")
+
+
+class HfCacheDirTests(unittest.TestCase):
+    """_hf_cache_dir_for must name the directory huggingface_hub downloads to."""
+
+    MODEL = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+    FOLDER = "models--istupakov--parakeet-tdt-0.6b-v3-onnx"
+
+    def _resolve(self, **env):
+        # These cases spell out POSIX paths; on Windows expanduser reads
+        # USERPROFILE instead of HOME. The parity test below covers Windows.
+        if sys.platform == "win32":
+            self.skipTest("POSIX path expectations")
+        clean = {k: v for k, v in os.environ.items() if k not in _HF_CACHE_VARS}
+        clean.update(env)
+        clean["HOME"] = "/home/u"
+        with patch.dict(os.environ, clean, clear=True):
+            return parakeet_models._hf_cache_dir_for(self.MODEL)
+
+    def test_default_is_home_cache(self):
+        self.assertEqual(self._resolve(), Path("/home/u/.cache/huggingface/hub") / self.FOLDER)
+
+    def test_xdg_cache_home_is_honoured(self):
+        # Flatpak sets XDG_CACHE_HOME to the app's private cache; the hub
+        # downloads there, so is_installed and refs/main must look there too.
+        self.assertEqual(
+            self._resolve(XDG_CACHE_HOME="/home/u/.var/app/x/cache"),
+            Path("/home/u/.var/app/x/cache/huggingface/hub") / self.FOLDER,
+        )
+
+    def test_hf_home_wins_over_xdg(self):
+        self.assertEqual(
+            self._resolve(XDG_CACHE_HOME="/xdg", HF_HOME="/hf"),
+            Path("/hf/hub") / self.FOLDER,
+        )
+
+    def test_hub_cache_vars_win_over_homes(self):
+        self.assertEqual(
+            self._resolve(XDG_CACHE_HOME="/xdg", HF_HOME="/hf", HUGGINGFACE_HUB_CACHE="/legacy"),
+            Path("/legacy") / self.FOLDER,
+        )
+        self.assertEqual(
+            self._resolve(HUGGINGFACE_HUB_CACHE="/legacy", HF_HUB_CACHE="/new"),
+            Path("/new") / self.FOLDER,
+        )
+
+    def test_tilde_and_vars_expand_like_the_hub(self):
+        self.assertEqual(self._resolve(HF_HOME="~/hf"), Path("/home/u/hf/hub") / self.FOLDER)
+        self.assertEqual(
+            self._resolve(HF_HUB_CACHE="$HOME/hub-cache"), Path("/home/u/hub-cache") / self.FOLDER
+        )
+
+    def test_matches_installed_huggingface_hub(self):
+        # Parity with the real resolution, where the hub is importable. The hub
+        # reads its constants once at import, so load a fresh copy per case.
+        try:
+            import importlib.util
+
+            spec = importlib.util.find_spec("huggingface_hub.constants")
+        except (ImportError, ValueError):
+            spec = None
+        if spec is None:
+            self.skipTest("huggingface_hub not installed")
+        import importlib
+
+        cases = [
+            {},
+            {"XDG_CACHE_HOME": "/xdg"},
+            {"XDG_CACHE_HOME": "/xdg", "HF_HOME": "~/hf"},
+            {"HF_HOME": "/hf", "HUGGINGFACE_HUB_CACHE": "/legacy"},
+            {"HUGGINGFACE_HUB_CACHE": "/legacy", "HF_HUB_CACHE": "$HOME/new"},
+        ]
+        for env in cases:
+            with self.subTest(env=env):
+                clean = {k: v for k, v in os.environ.items() if k not in _HF_CACHE_VARS}
+                clean.update(env)
+                clean["HOME"] = "/home/u"
+                with patch.dict(os.environ, clean, clear=True):
+                    fresh = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(fresh)
+                    self.assertEqual(
+                        parakeet_models._hf_cache_dir_for(self.MODEL),
+                        Path(fresh.HF_HUB_CACHE) / self.FOLDER,
+                    )
+
+
 class IsInstalledTests(unittest.TestCase):
     def setUp(self):
         self._cache = TemporaryDirectory()

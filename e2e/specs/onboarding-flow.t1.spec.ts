@@ -263,3 +263,73 @@ test('Settings offers OpenRouter with friendly model names and a key link', asyn
   await page.getByRole('button', { name: 'Get a key from OpenRouter' }).click();
   await expect.poll(() => openedUrls(app)).toContain('https://openrouter.ai/settings/keys');
 });
+
+/** Content-size the window and wait for the renderer to see it. */
+async function resizeWindow(app: ElectronApplication, page: Page, width: number, height: number) {
+  await app.evaluate(
+    ({ BrowserWindow }, [w, h]) => {
+      BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!);
+    },
+    [width, height],
+  );
+  await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(height);
+}
+
+/** How far the setup screen overflows its window, in px (<= 0 fits). */
+const setupOverflow = (page: Page) =>
+  page.evaluate(() => {
+    const root = document.querySelector('[data-setup-stage]') as HTMLElement;
+    return root.scrollHeight - root.clientHeight;
+  });
+
+test('setup fits the default window on every step, with no scrolling', async ({ launchApp }) => {
+  // The default window is 1188x844 (main.js). Linux shows a classic scrollbar for
+  // any overflow and a scrollable first screen reads as unfinished, so each step
+  // must fit outright. 800 leaves room for a desktop's title bar.
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+  });
+  await resizeWindow(app, page, 1188, 800);
+  await openSetup(page);
+  expect(await setupOverflow(page), 'step 1 (You)').toBeLessThanOrEqual(0);
+
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'How should Steno think?' })).toBeVisible();
+  expect(await setupOverflow(page), 'step 2 (How Steno thinks)').toBeLessThanOrEqual(0);
+
+  await page.getByRole('button', { name: 'Begin setup' }).click();
+  await expect(page.getByRole('heading', { name: "You're ready" })).toBeVisible();
+  expect(await setupOverflow(page), 'step 3 (ready)').toBeLessThanOrEqual(0);
+});
+
+test('a window at its minimum size still reaches everything by scrolling', async ({ launchApp }) => {
+  const { app, page } = await launchApp({ mockIpc: true });
+  await resizeWindow(app, page, 1000, 600);
+  await openSetup(page);
+
+  const layout = await page.evaluate(() => {
+    const root = document.querySelector('[data-setup-stage]') as HTMLElement;
+    const doc = document.scrollingElement as HTMLElement;
+    return {
+      clean: root.classList.contains('scrollbar-clean'),
+      overflowY: getComputedStyle(root).overflowY,
+      rootOverflows: root.scrollHeight > root.clientHeight,
+      pageOverflow: doc.scrollHeight - doc.clientHeight,
+    };
+  });
+  // At this size the content cannot fit, so this really exercises scrolling.
+  expect(layout.rootOverflows).toBe(true);
+  // The setup container scrolls (with the hover-only scrollbar), never the page.
+  expect(layout.clean).toBe(true);
+  expect(layout.overflowY).toBe('auto');
+  expect(layout.pageOverflow).toBeLessThanOrEqual(0);
+
+  // The heading is not clipped above the fold, and Continue and the footer are
+  // reachable by scrolling.
+  await expect(page.getByRole('heading', { name: 'Welcome to Steno' })).toBeInViewport();
+  await page.getByRole('button', { name: 'Continue', exact: true }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeInViewport();
+  await page.getByText('Report an issue').scrollIntoViewIfNeeded();
+  await expect(page.getByText('Report an issue')).toBeInViewport();
+});

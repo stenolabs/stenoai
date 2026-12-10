@@ -30,6 +30,32 @@ assert_binary() {
     fi
 }
 
+# Extract a zip into a directory, overwriting existing files. unzip is not on
+# every runner: the windows-latest image from 2026-12 dropped it from Git Bash.
+# Fall back to Python's zipfile (every build job sets up Python), then 7-Zip.
+# zipfile drops Unix exec bits, which only matters off Windows, and there unzip
+# is present; the zips extracted here are Windows-only today anyway.
+extract_zip() {
+    local zip="$1" dest="$2" py
+    if command -v unzip > /dev/null 2>&1; then
+        unzip -o -q "$zip" -d "$dest"
+        return
+    fi
+    for py in python3 python py; do
+        # Skip the Windows Store alias: it exists but only opens the Store.
+        if command -v "$py" > /dev/null 2>&1 && "$py" -c 'import zipfile' > /dev/null 2>&1; then
+            "$py" -m zipfile -e "$zip" "$dest"
+            return
+        fi
+    done
+    if command -v 7z > /dev/null 2>&1; then
+        7z x -y -bd "-o$dest" "$zip" > /dev/null
+        return
+    fi
+    echo "Cannot extract $zip: none of unzip, python3/python/py or 7z is available" >&2
+    exit 1
+}
+
 # Conservative floors: the real binaries are tens of MB, while an HTML error page
 # or a truncated transfer is orders of magnitude below these.
 MIN_FFMPEG_BYTES=5000000
@@ -119,7 +145,7 @@ case "$(uname -s)" in
         curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_URL" -o "$BIN_DIR/ffmpeg.zip"
         cd "$BIN_DIR"
         # Zip nests under a versioned dir; pull just ffmpeg.exe into bin/.
-        unzip -o ffmpeg.zip -d ffmpeg-extract > /dev/null
+        extract_zip ffmpeg.zip ffmpeg-extract
         find ffmpeg-extract -name 'ffmpeg.exe' -exec mv {} . \;
         rm -rf ffmpeg-extract ffmpeg.zip
         assert_binary ffmpeg.exe "$MIN_FFMPEG_BYTES"
@@ -175,7 +201,7 @@ find . -maxdepth 3 -type f \( -name ollama -o -name ollama.exe \) -exec mv {} {}
 
 # Extract based on file type
 if [[ "$OLLAMA_FILE" == *.zip ]]; then
-    unzip -o "$OLLAMA_FILE"
+    extract_zip "$OLLAMA_FILE" .
 elif [[ "$OLLAMA_FILE" == *.zst ]]; then
     tar --zstd -xf "$OLLAMA_FILE"
 else

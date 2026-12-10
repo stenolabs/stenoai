@@ -160,28 +160,39 @@ _REQUIRED_SNAPSHOT_FILES: dict[str, tuple[str, ...]] = {
 def _hf_cache_dir_for(model_id: str) -> Path:
     """HuggingFace hub cache directory for a given repo id.
 
-    HF's on-disk layout is ``<hub>/models--<org>--<repo>/``. Resolution
-    matches huggingface_hub's own precedence:
+    HF's on-disk layout is ``<hub>/models--<org>--<repo>/``. This must find
+    the directory huggingface_hub itself downloads into, so it mirrors the
+    hub's resolution in ``huggingface_hub/constants.py`` step for step:
 
     1. ``HF_HUB_CACHE`` — newest, preferred env var.
     2. ``HUGGINGFACE_HUB_CACHE`` — older alias still honoured by HF.
     3. ``$HF_HOME/hub`` — when only the umbrella home is set.
-    4. ``~/.cache/huggingface/hub`` — platform default.
+    4. ``$XDG_CACHE_HOME/huggingface/hub`` — the XDG cache. Flatpak sets
+       ``XDG_CACHE_HOME`` to the app's private cache, so skipping this step
+       had the download land there while ``is_installed`` and the
+       ``refs/main`` repair looked in ``~/.cache``: a complete model that
+       never loaded offline.
+    5. ``~/.cache/huggingface/hub`` — platform default.
+
+    Like the hub, ``HF_HOME`` and the final hub path get ``~`` and ``$VAR``
+    expansion, and a variable that is set counts even when empty (the hub uses
+    ``os.getenv(name, default)``, not ``or``).
 
     Without HF_HUB_CACHE in the precedence chain, anyone using the
     modern env var would see ``is_installed`` falsely report False even
     after a successful download.
     """
-    hub_cache = (
-        os.environ.get("HF_HUB_CACHE")
-        or os.environ.get("HUGGINGFACE_HUB_CACHE")
+    default_home = os.path.join(os.path.expanduser("~"), ".cache")
+    hf_home = os.path.expandvars(
+        os.path.expanduser(
+            os.getenv(
+                "HF_HOME",
+                os.path.join(os.getenv("XDG_CACHE_HOME", default_home), "huggingface"),
+            )
+        )
     )
-    if not hub_cache:
-        hf_home = os.environ.get("HF_HOME")
-        if hf_home:
-            hub_cache = str(Path(hf_home) / "hub")
-        else:
-            hub_cache = str(Path.home() / ".cache" / "huggingface" / "hub")
+    legacy_hub_cache = os.getenv("HUGGINGFACE_HUB_CACHE", os.path.join(hf_home, "hub"))
+    hub_cache = os.path.expandvars(os.path.expanduser(os.getenv("HF_HUB_CACHE", legacy_hub_cache)))
     folder_name = "models--" + model_id.replace("/", "--")
     return Path(hub_cache) / folder_name
 

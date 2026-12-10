@@ -74,7 +74,8 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
-import { cn, isMac } from '@/lib/utils';
+import { launchChoiceAfterFailedWrite, launchOnLoginToApplyOnLeave } from '@/lib/launchOnLoginChoice';
+import { cn, isLinux, isMac } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
@@ -520,6 +521,9 @@ export function Setup() {
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
   const launchOnLoginEnabled = launchOnLogin.data ?? true;
+  // The switch's latest choice while it stands (null: untouched, or its write
+  // failed and was rolled back); see launchOnLoginToApplyOnLeave.
+  const launchSwitchChoice = React.useRef<boolean | null>(null);
 
   // Onboarding discloses telemetry + launch-on-login, so mark the one-time
   // privacy notice seen on the way out. Without this, an upgrader who had a
@@ -938,6 +942,12 @@ export function Setup() {
 
   const leaveWelcome = (next: Stage = 'engine') => {
     persistName();
+    const launchOnLeave = launchOnLoginToApplyOnLeave({
+      isLinux,
+      touched: launchSwitchChoice.current !== null,
+      persisted: launchOnLogin.data,
+    });
+    if (launchOnLeave !== null) setLaunchOnLogin.mutate(launchOnLeave);
     startBackgroundWork();
     setStage(next);
   };
@@ -956,8 +966,16 @@ export function Setup() {
   const connectedModel = connection.state === 'ok' ? describeModel(connection.model).name : '';
 
   return (
-    <div className="min-h-screen bg-background text-foreground" data-setup-stage={stage}>
-      <div className="mx-auto w-full max-w-[640px] px-4 pb-32 pt-16 sm:px-8 sm:pt-20">
+    // The whole setup fits the default window: the steps sit centred above a
+    // footer (debug console, report link) that rests on the bottom edge. The
+    // page scrolls only as a fallback, for a window shrunk towards its minimum
+    // size or an open debug console; my-auto (not justify-center) centres, so
+    // an overflowing step scrolls from its top instead of being clipped.
+    <div
+      className="scrollbar-clean flex h-screen flex-col overflow-y-auto bg-background text-foreground"
+      data-setup-stage={stage}
+    >
+      <div className="mx-auto my-auto w-full max-w-[640px] px-4 py-6 sm:px-8">
         <header className="mb-6 text-center">
           {stage === 'you' ? (
             <>
@@ -1055,12 +1073,22 @@ export function Setup() {
                 <Divider />
                 <PrefRow
                   title={t('setup.launch.title')}
-                  hint={t('setup.launch.hint')}
+                  hint={isMac ? t('setup.launch.hint') : t('setup.launch.hintTray')}
                   data-setup-launch
                 >
                   <Switch
                     checked={launchOnLoginEnabled}
-                    onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
+                    onCheckedChange={(v) => {
+                      launchSwitchChoice.current = v;
+                      setLaunchOnLogin.mutate(v, {
+                        onError: () => {
+                          launchSwitchChoice.current = launchChoiceAfterFailedWrite(
+                            launchSwitchChoice.current,
+                            v,
+                          );
+                        },
+                      });
+                    }}
                     disabled={launchOnLogin.data === undefined}
                     aria-label={t('setup.launch.title')}
                   />
@@ -1445,7 +1473,10 @@ export function Setup() {
           )}
         </div>
 
-        <div className="mt-12 border-t border-border pt-4">
+      </div>
+
+      <footer className="mx-auto w-full max-w-[640px] shrink-0 px-4 pb-3 sm:px-8">
+        <div className="border-t border-border pt-3">
           <button
             type="button"
             onClick={() => setDebugOpen((o) => !o)}
@@ -1456,13 +1487,13 @@ export function Setup() {
             <span aria-hidden="true">{debugOpen ? '−' : '+'}</span>
           </button>
           {debugOpen && (
-            <pre className="mt-3 h-64 overflow-auto rounded border border-border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+            <pre className="mt-3 h-64 max-h-[35vh] overflow-auto rounded border border-border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
               {logs.length === 0 ? t('setup.debugEmpty') : logs.join('\n')}
             </pre>
           )}
         </div>
 
-        <div className="mt-8 text-center text-xs text-muted-foreground">
+        <div className="mt-2 text-center text-xs text-muted-foreground">
           <a
             href="https://github.com/stenolabs/stenoai/issues"
             target="_blank"
@@ -1472,7 +1503,7 @@ export function Setup() {
             {t('setup.reportIssue')}
           </a>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }

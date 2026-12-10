@@ -147,8 +147,33 @@ function darwinFloorForMacos(macosVersion) {
   return `${darwinMajor}.${minor}.0`;
 }
 
+/**
+ * Whether this install is managed by Flatpak rather than by electron-updater.
+ *
+ * Inside a Flatpak, /app is a read-only OSTree deployment and updates arrive
+ * through `flatpak update` (or GNOME Software). electron-updater has no Linux
+ * provider for that: it would download an AppImage it can never install and
+ * then offer a Restart that changes nothing. Flatpak sets FLATPAK_ID in every
+ * sandboxed process and mounts /.flatpak-info in every sandbox. Both must hold:
+ * FLATPAK_ID alone is inherited by anything started from a Flatpak (an
+ * AppImage launched from a Flatpak terminal or IDE), which is not sandboxed.
+ * Linux-only on purpose, so a stray variable can never switch updates off on
+ * macOS or Windows.
+ *
+ * @param {Object} o
+ * @param {string} o.platform        process.platform
+ * @param {Object} o.env             process.env
+ * @param {boolean} o.hasFlatpakInfo whether /.flatpak-info exists
+ * @returns {boolean} true when updates belong to Flatpak, not to the app
+ */
+function isFlatpakManagedInstall({ platform, env, hasFlatpakInfo } = {}) {
+  if (platform !== 'linux' || hasFlatpakInfo !== true) return false;
+  return typeof env?.FLATPAK_ID === 'string' && env.FLATPAK_ID.length > 0;
+}
+
 module.exports = {
   isOSUpdateEligible,
+  isFlatpakManagedInstall,
   MIN_MACOS_FOR_AUTOUPDATE,
   MACOS_TO_DARWIN_MAJOR,
   darwinFloorForMacos,

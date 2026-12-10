@@ -83,7 +83,8 @@ const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
-const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const linuxAutostart = require('./linux-autostart');
 const processingLog = require('./processing-log');
 const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
@@ -946,6 +947,10 @@ const OUTLOOK_TOKEN_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/
  */
 function applyLoginItemSetting(enabled) {
   if (IS_E2E || !app.isPackaged) return;
+  if (process.platform === 'linux') {
+    applyLinuxLoginItem(enabled);
+    return;
+  }
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
@@ -954,6 +959,45 @@ function applyLoginItemSetting(enabled) {
     });
   } catch (e) {
     console.warn('setLoginItemSettings failed (non-fatal):', e?.message);
+  }
+}
+
+/**
+ * Linux half of applyLoginItemSetting: setLoginItemSettings is a no-op there.
+ * A Flatpak asks the Background portal; an AppImage or .deb writes an XDG
+ * autostart entry. Runs only on an explicit toggle, never at startup; see
+ * linux-autostart.js for why. Silent-fail, like the macOS/Windows path.
+ */
+function applyLinuxLoginItem(enabled) {
+  const result = linuxAutostart.applyLinuxLoginItem({
+    enabled,
+    isFlatpak: isFlatpakInstall(),
+    env: process.env,
+    homedir: os.homedir(),
+    execPath: process.execPath,
+    fs,
+    spawn,
+    log: (m) => sendDebugLog(`[linux-autostart] ${m}`),
+  });
+  sendDebugLog(`[linux-autostart] ${enabled ? 'enable' : 'disable'}: ${result}`);
+}
+
+/**
+ * Whether a Linux desktop can show Steno's tray icon right now: the icon is
+ * switched on and a StatusNotifier host is on the session bus. Stock GNOME
+ * has none without an extension, and a login launch hidden there would leave
+ * Steno running with no way to open it. Any doubt (no gdbus, timeout) is a no.
+ */
+function linuxTrayCanShowSteno() {
+  if (!loadShowMenuBarIconEnabled()) return false;
+  try {
+    const probe = require('child_process').spawnSync('gdbus', linuxAutostart.STATUS_NOTIFIER_PROBE_ARGS, {
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    return linuxAutostart.parseNameHasOwner(probe.stdout);
+  } catch (_) {
+    return false;
   }
 }
 
@@ -2255,6 +2299,10 @@ if (!gotSingleInstanceLock) {
           ? Boolean(app.getLoginItemSettings().wasOpenedAtLogin)
           : process.argv.includes('--hidden');
       launchedHidden = openedAtLogin && launchOnLoginEnabled;
+      // Linux only stays hidden where a tray can bring the window back.
+      if (launchedHidden && process.platform === 'linux' && !linuxTrayCanShowSteno()) {
+        launchedHidden = false;
+      }
     } catch (e) {
       console.warn('Failed to resolve login-launch state (non-fatal):', e?.message);
     }
@@ -2501,8 +2549,14 @@ if (!gotSingleInstanceLock) {
     // and existing configs missing the key fall back to true (registering the
     // login item on this launch), while a user who turned it off persists false
     // and stays unregistered. Idempotent; no-op under E2E / dev (see helper).
+    //
+    // Not on Linux: there the item is registered only when the user chooses it
+    // (Setup or Settings), so an upgrade never opts existing users in and a
+    // Flatpak does not call the Background portal on every launch.
     try {
-      applyLoginItemSetting(readConfigFlag(configJsonPath(), 'launch_on_login'));
+      if (process.platform !== 'linux') {
+        applyLoginItemSetting(readConfigFlag(configJsonPath(), 'launch_on_login'));
+      }
     } catch (e) {
       console.warn('Failed to apply launch-on-login setting at startup:', e?.message);
     }
@@ -7934,9 +7988,22 @@ function autoUpdateOSEligible() {
   });
 }
 
+// Flatpak installs update through `flatpak update`; see update-os-gate.js.
+function isFlatpakInstall() {
+  return isFlatpakManagedInstall({
+    platform: process.platform,
+    env: process.env,
+    hasFlatpakInfo: process.platform === 'linux' && fs.existsSync('/.flatpak-info'),
+  });
+}
+
 function setupAutoUpdater() {
   if (IS_E2E) {
     sendDebugLog('Auto-updater: skipped (E2E mode)');
+    return;
+  }
+  if (isFlatpakInstall()) {
+    sendDebugLog('Auto-updater: skipped (Flatpak install, updates come from flatpak update)');
     return;
   }
   // Don't check for updates in dev mode
@@ -12191,7 +12258,7 @@ ipcMain.handle('check-for-updates', async () => {
   // tag and waiting for the next scheduled interval. Same guards as
   // setupAutoUpdater(): no-op (and network-free) in e2e/dev, and never on a
   // Mac below the launch floor, which must not download a build it can't run (#432).
-  if (!IS_E2E && app.isPackaged && osEligible) {
+  if (!IS_E2E && app.isPackaged && osEligible && !isFlatpakInstall()) {
     autoUpdater.checkForUpdates().catch(() => {});
   }
   // A check that just succeeded and found nothing settles an earlier FAILED

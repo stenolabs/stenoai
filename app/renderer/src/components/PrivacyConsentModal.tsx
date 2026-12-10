@@ -19,6 +19,7 @@ import {
   useTelemetrySetting,
 } from '@/hooks/useSettings';
 import { t } from '@/i18n';
+import { isMac } from '@/lib/utils';
 
 /**
  * One-time, soft privacy disclosure for existing installs upgrading into the
@@ -91,7 +92,11 @@ export function PrivacyConsentModal({ open }: { open: boolean }) {
           </SettingRow>
           <SettingRow
             label={t('privacyConsent.launchAtLogin.label')}
-            description={t('privacyConsent.launchAtLogin.description')}
+            description={
+              isMac
+                ? t('privacyConsent.launchAtLogin.description')
+                : t('privacyConsent.launchAtLogin.descriptionTray')
+            }
             noBorder
           >
             <Switch
