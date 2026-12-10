@@ -29,9 +29,12 @@ from xml.etree import ElementTree
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_TEXT_CHARS = 300_000
-# The largest .docx part we are willing to inflate: a zip bomb's declared size
-# is checked before reading. Generous for text (it is XML), tiny for anything else.
-MAX_DOCX_XML_BYTES = 64 * 1024 * 1024
+# The largest .docx text part we are willing to inflate: a zip bomb's declared
+# size is checked before reading. 8 MB of WordprocessingML is far beyond
+# MAX_TEXT_CHARS of prose (the XML overhead is roughly 2-4x the text).
+MAX_DOCX_XML_BYTES = 8 * 1024 * 1024
+# Display names are shown on cards and written into prompt headers.
+MAX_NAME_CHARS = 120
 MAX_PDF_PAGES = 2000
 
 KINDS = {
@@ -44,6 +47,17 @@ KINDS = {
 
 _WORD_NS = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 _CONTROL_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+_NAME_NOISE = re.compile(r'[\x00-\x1f\x7f\u2028\u2029]+')
+
+
+def safe_name(name) -> str:
+    """A file name fit for a card and a prompt header: one line, no control
+    characters, bounded length. Also strips path separators a caller forgot."""
+    text = str(name or '')
+    text = text.replace('\\', '/').rsplit('/', 1)[-1]
+    text = _NAME_NOISE.sub(' ', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    return (text or 'document')[:MAX_NAME_CHARS]
 
 
 class AttachmentError(Exception):
@@ -91,15 +105,17 @@ def _read_pdf(path: Path) -> str:
     try:
         reader = PdfReader(str(path))
         if reader.is_encrypted:
-            # Try the empty user password many "protected" PDFs use; anything
-            # else needs a password we do not ask for.
+            # Try the empty user password many "protected" PDFs use. Anything
+            # else (a real password, or AES encryption, which needs the
+            # `cryptography` package this build does not ship) is refused with
+            # one clear message rather than a provider-style generic error.
             try:
                 if not reader.decrypt(''):
-                    raise AttachmentError('encrypted', 'This PDF is password protected.')
+                    raise AttachmentError('encrypted', 'Encrypted or password-protected PDFs are not supported yet.')
             except AttachmentError:
                 raise
             except Exception as exc:
-                raise AttachmentError('encrypted', 'This PDF is password protected.') from exc
+                raise AttachmentError('encrypted', 'Encrypted or password-protected PDFs are not supported yet.') from exc
         pages = []
         total = 0
         for index, page in enumerate(reader.pages):
@@ -135,20 +151,28 @@ def _read_docx(path: Path) -> str:
                 # tree parse of WordprocessingML, and iterparse keeps memory flat.
                 paragraphs = []
                 current: list[str] = []
+                total = 0  # running count: the cap check stays O(1) per paragraph
                 for _event, element in ElementTree.iterparse(stream, events=('end',)):
                     tag = element.tag
                     if tag == f'{_WORD_NS}t':
-                        current.append(element.text or '')
+                        piece = element.text or ''
+                        current.append(piece)
+                        total += len(piece)
                     elif tag == f'{_WORD_NS}tab':
                         current.append('\t')
+                        total += 1
                     elif tag in (f'{_WORD_NS}br', f'{_WORD_NS}cr'):
                         current.append('\n')
+                        total += 1
                     elif tag == f'{_WORD_NS}p':
                         paragraphs.append(''.join(current))
                         current = []
-                        element.clear()
-                        if sum(len(p) for p in paragraphs) > MAX_TEXT_CHARS:
-                            break
+                        total += 1
+                    # Every end tag is released: a document of a million empty
+                    # runs costs no memory, and a long one stops at the cap.
+                    element.clear()
+                    if total > MAX_TEXT_CHARS:
+                        break
                 if current:
                     paragraphs.append(''.join(current))
     except AttachmentError:
@@ -199,7 +223,7 @@ def extract_attachment(file_path: str | Path) -> dict:
     if truncated:
         text = text[:MAX_TEXT_CHARS]
     return {
-        'name': path.name,
+        'name': safe_name(path.name),
         'kind': kind,
         'chars': len(text),
         'text': text,
