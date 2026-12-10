@@ -29,7 +29,7 @@ import sys
 import uuid
 
 from src.ai_errors import UNKNOWN, classify_ai_error, configured_provider
-from src.chat_query import MAX_PAYLOAD, build_prompt_parts, emit_step, validate_request
+from src.chat_query import MAX_PAYLOAD, attachments_section, build_prompt_parts, emit_step, validate_request
 
 MAX_TOOLS = 64
 MAX_TURNS = 40
@@ -88,6 +88,7 @@ def system_prompt(parts, with_tools):
     return (
         f"{parts['instructions']}"
         + (f"\n\n{AGENT_INSTRUCTIONS}" if with_tools else '')
+        + (f"\n\n{attachments_section(parts).rstrip()}" if parts.get('attachments') else '')
         + f"\n\nCONTEXT SCOPE: {parts['scope']}\nMEETING CONTEXT:\n{parts['context']}"
         + f"\n\nCONVERSATION SO FAR:\n{parts['history'] or '(none)'}"
     )
