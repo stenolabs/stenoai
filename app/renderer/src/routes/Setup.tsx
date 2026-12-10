@@ -956,8 +956,16 @@ export function Setup() {
   const connectedModel = connection.state === 'ok' ? describeModel(connection.model).name : '';
 
   return (
-    <div className="scrollbar-clean h-screen overflow-y-auto bg-background text-foreground" data-setup-stage={stage}>
-      <div className="mx-auto w-full max-w-[640px] px-4 pb-32 pt-16 sm:px-8 sm:pt-20">
+    // The whole setup fits the default window: the steps sit centred above a
+    // footer (debug console, report link) that rests on the bottom edge. The
+    // page scrolls only as a fallback, for a window shrunk towards its minimum
+    // size or an open debug console; my-auto (not justify-center) centres, so
+    // an overflowing step scrolls from its top instead of being clipped.
+    <div
+      className="scrollbar-clean flex h-screen flex-col overflow-y-auto bg-background text-foreground"
+      data-setup-stage={stage}
+    >
+      <div className="mx-auto my-auto w-full max-w-[640px] px-4 py-6 sm:px-8">
         <header className="mb-6 text-center">
           {stage === 'you' ? (
             <>
@@ -1445,7 +1453,10 @@ export function Setup() {
           )}
         </div>
 
-        <div className="mt-12 border-t border-border pt-4">
+      </div>
+
+      <footer className="mx-auto w-full max-w-[640px] shrink-0 px-4 pb-3 sm:px-8">
+        <div className="border-t border-border pt-3">
           <button
             type="button"
             onClick={() => setDebugOpen((o) => !o)}
@@ -1456,13 +1467,13 @@ export function Setup() {
             <span aria-hidden="true">{debugOpen ? '−' : '+'}</span>
           </button>
           {debugOpen && (
-            <pre className="mt-3 h-64 overflow-auto rounded border border-border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+            <pre className="mt-3 h-64 max-h-[35vh] overflow-auto rounded border border-border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
               {logs.length === 0 ? t('setup.debugEmpty') : logs.join('\n')}
             </pre>
           )}
         </div>
 
-        <div className="mt-8 text-center text-xs text-muted-foreground">
+        <div className="mt-2 text-center text-xs text-muted-foreground">
           <a
             href="https://github.com/stenolabs/stenoai/issues"
             target="_blank"
@@ -1472,7 +1483,7 @@ export function Setup() {
             {t('setup.reportIssue')}
           </a>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }
