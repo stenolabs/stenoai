@@ -74,7 +74,7 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
-import { launchOnLoginToApplyOnLeave } from '@/lib/launchOnLoginChoice';
+import { launchChoiceAfterFailedWrite, launchOnLoginToApplyOnLeave } from '@/lib/launchOnLoginChoice';
 import { cn, isLinux, isMac } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
@@ -521,8 +521,9 @@ export function Setup() {
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
   const launchOnLoginEnabled = launchOnLogin.data ?? true;
-  // Set once the user flips the switch; see launchOnLoginToApplyOnLeave.
-  const launchSwitchTouched = React.useRef(false);
+  // The switch's latest choice while it stands (null: untouched, or its write
+  // failed and was rolled back); see launchOnLoginToApplyOnLeave.
+  const launchSwitchChoice = React.useRef<boolean | null>(null);
 
   // Onboarding discloses telemetry + launch-on-login, so mark the one-time
   // privacy notice seen on the way out. Without this, an upgrader who had a
@@ -943,7 +944,7 @@ export function Setup() {
     persistName();
     const launchOnLeave = launchOnLoginToApplyOnLeave({
       isLinux,
-      touched: launchSwitchTouched.current,
+      touched: launchSwitchChoice.current !== null,
       persisted: launchOnLogin.data,
     });
     if (launchOnLeave !== null) setLaunchOnLogin.mutate(launchOnLeave);
@@ -1078,8 +1079,15 @@ export function Setup() {
                   <Switch
                     checked={launchOnLoginEnabled}
                     onCheckedChange={(v) => {
-                      launchSwitchTouched.current = true;
-                      setLaunchOnLogin.mutate(v);
+                      launchSwitchChoice.current = v;
+                      setLaunchOnLogin.mutate(v, {
+                        onError: () => {
+                          launchSwitchChoice.current = launchChoiceAfterFailedWrite(
+                            launchSwitchChoice.current,
+                            v,
+                          );
+                        },
+                      });
                     }}
                     disabled={launchOnLogin.data === undefined}
                     aria-label={t('setup.launch.title')}

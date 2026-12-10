@@ -20,3 +20,16 @@ export function launchOnLoginToApplyOnLeave({
   if (!isLinux || touched || persisted === undefined) return null;
   return persisted;
 }
+
+/**
+ * The switch's pending choice after one of its writes failed. useToggleSetting
+ * rolls the switch back on failure, so the failed choice no longer stands and
+ * leaving setup must apply what the switch shows again (return null). A
+ * failure of an older write, superseded by a later toggle, changes nothing.
+ */
+export function launchChoiceAfterFailedWrite(
+  current: boolean | null,
+  failed: boolean
+): boolean | null {
+  return current === failed ? null : current;
+}
