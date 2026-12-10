@@ -66,7 +66,9 @@ const MINIMAL_WAV_BASE64 = buildSilentWavBase64(SILENT_WAV_SECONDS, SILENT_WAV_S
 // DetailContent renders without a backend.
 const SEED_MEETING = {
   session_info: {
-    name: 'Epsilon Planning',
+    // STENOAI_E2E_SEED_MEETING_NAME renames it (a placeholder-like title such
+    // as "TBD" for the share-send-to T1); every other spec keeps the default.
+    name: process.env.STENOAI_E2E_SEED_MEETING_NAME || 'Epsilon Planning',
     summary_file: process.env.STENOAI_E2E_EDIT_MARKDOWN === '1' ? 'epsilon_summary.md' : 'epsilon_summary.json',
     processed_at: '2026-06-19T12:00:00Z',
     duration_seconds: 1500,
@@ -1863,6 +1865,11 @@ function install({ ipcMain }) {
       }
       const delay = Number(process.env.STENOAI_E2E_SHARE_DELAY_MS || 0);
       if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      // STENOAI_E2E_SHARE_FALLBACK=1: answer as the real handler does when the
+      // PDF render failed and the fallback text was shared instead.
+      if (kind === 'pdf' && process.env.STENOAI_E2E_SHARE_FALLBACK === '1' && typeof fallbackText === 'string') {
+        return { success: true, fallback: 'text' };
+      }
       return { success: true };
     },
 

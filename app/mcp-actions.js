@@ -1199,12 +1199,12 @@ function createActionsService({
       const connection = getConnection(connectionId);
       if (!connection || connection.kind !== 'notion') throw new ActionError('connection-unavailable', 'Connect Notion first');
       const result = await proposeChatAction(summaryPath, { connectionId: connection.id, simple: 'create_page', arguments: args, reason: '' });
-      if (result.rejected) throw new ActionError('invalid-arguments', 'The note has nothing to send');
+      if (result.rejected) throw new ActionError('invalid-arguments', 'Give the note a title before sending it');
       return result;
     }
     if (target === 'email') {
       const result = await proposeChatAction(summaryPath, { connectionId: email.EMAIL_CONNECTION_ID, tool: email.EMAIL_TOOL_NAME, arguments: args, reason: '' });
-      if (result.rejected) throw new ActionError('invalid-arguments', 'The note has nothing to send');
+      if (result.rejected) throw new ActionError('invalid-arguments', 'Give the note a title before sending it');
       return result;
     }
     throw new ActionError('invalid-input', 'Unknown destination');

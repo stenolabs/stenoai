@@ -4880,6 +4880,12 @@ ipcMain.handle('share-system-locale', () => {
 //   - Files are never deleted during the session (see share-temp.js).
 // Returns { success } only; success means the sheet opened, since popup() has no
 // completion callback and the app never learns the destination.
+// Upper bounds on what the renderer may hand the share handler. A designed
+// PDF's HTML is ~150 KB of fonts plus the note; a fallback text is the note
+// alone. Anything far past these is a bug or abuse, not a note.
+const SHARE_PAYLOAD_MAX_BYTES = 20 * 1024 * 1024;
+const SHARE_FALLBACK_TEXT_MAX_BYTES = 5 * 1024 * 1024;
+
 ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor, fallbackText) => {
   try {
     if (kind !== 'pdf' && kind !== 'text') {
@@ -4888,6 +4894,18 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     if (typeof payload !== 'string' || payload.length === 0) {
       return { success: false, error: 'No content to share.' };
     }
+    if (Buffer.byteLength(payload, 'utf8') > SHARE_PAYLOAD_MAX_BYTES) {
+      return { success: false, error: 'The note is too large to share.' };
+    }
+    // An oversized fallback is dropped rather than refused: it only matters
+    // if the PDF render fails, and the PDF itself may be fine.
+    const usableFallback =
+      kind === 'pdf' &&
+      typeof fallbackText === 'string' &&
+      fallbackText.trim() !== '' &&
+      Buffer.byteLength(fallbackText, 'utf8') <= SHARE_FALLBACK_TEXT_MAX_BYTES
+        ? fallbackText
+        : null;
 
     // Fail before rendering: a stray call off darwin must not pay for a 15
     // second PDF render just to be refused. In an unpackaged e2e run we
@@ -4919,11 +4937,16 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     let textual = kind !== 'pdf';
     if (kind === 'pdf') {
       try {
+        // Test-only seam (unpackaged e2e): make the render fail so the
+        // fallback below is reachable without breaking Chromium.
+        if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_FORCE_PDF_RENDER_FAIL === '1') {
+          throw new Error('PDF render failed (forced by e2e seam)');
+        }
         bytes = await renderHtmlToPdf(payload);
       } catch (renderErr) {
-        if (typeof fallbackText !== 'string' || !fallbackText.trim()) throw renderErr;
+        if (usableFallback === null) throw renderErr;
         console.warn('[share] PDF render failed, sharing the note as text instead');
-        bytes = fallbackText;
+        bytes = usableFallback;
         textual = true;
         targetPath = path.join(dir, `${path.basename(base, path.extname(base)) || 'notes'}.txt`);
         base = path.basename(targetPath);
@@ -4955,7 +4978,10 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     // file went. The path is returned ONLY here - outside the seam the renderer
     // has no business knowing, and a leaked absolute path is exactly what the
     // basename reduction exists to prevent.
-    if (ALLOW_E2E_PATH_SEAMS) return { success: true, path: targetPath };
+    // `fallback: 'text'` tells the renderer the PDF did not happen, so it can
+    // say so instead of leaving the user to find a .txt in the share sheet.
+    const sharedAs = textual && kind === 'pdf' ? { fallback: 'text' } : {};
+    if (ALLOW_E2E_PATH_SEAMS) return { success: true, path: targetPath, ...sharedAs };
 
     // Re-check rather than trust the entry gate above: this is the line that
     // stops `new undefined(...)` from taking the main process down.
@@ -4985,7 +5011,7 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
       }
     }
     menu.popup(popupOptions);
-    return { success: true };
+    return { success: true, ...sharedAs };
   } catch (err) {
     return { success: false, error: String(err && err.message ? err.message : err) };
   }

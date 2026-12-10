@@ -23,3 +23,8 @@ test('the local-command confirmation seam is gated on ALLOW_E2E_PATH_SEAMS', () 
 test('ALLOW_E2E_PATH_SEAMS itself requires an unpackaged app', () => {
   assert.match(source, /const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app\.isPackaged;/);
 });
+
+test('the forced PDF render failure seam is gated on ALLOW_E2E_PATH_SEAMS', () => {
+  assert.match(source, /ALLOW_E2E_PATH_SEAMS && process\.env\.STENOAI_E2E_FORCE_PDF_RENDER_FAIL === '1'/);
+  assert.equal(source.match(/STENOAI_E2E_FORCE_PDF_RENDER_FAIL/g).length, 1, 'read in exactly one place');
+});

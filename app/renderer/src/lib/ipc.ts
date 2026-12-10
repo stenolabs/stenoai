@@ -1977,7 +1977,8 @@ export interface StenoaiBridge {
         /** kind 'pdf' only: shared as a .txt instead if the PDF render fails. */
         fallbackText?: string,
       ],
-      Result<Record<string, never>>
+      /** fallback 'text': the PDF render failed and the note was shared as text. */
+      Result<{ fallback?: 'text' }>
     >;
     /** The OS locale with its region (en-GB, en-US): picks Letter or A4 for PDFs. */
     systemLocale: RequestFn<[], string>;

@@ -160,3 +160,68 @@ test('Email draft sends the note through the built-in email action', async ({ la
   expect(call.arguments.subject).toBe('Epsilon Planning');
   expect(call.arguments.body).toContain('SUMMARY\nThe team agreed to ship on Friday');
 });
+
+test('a note titled "TBD" still sends, with the meeting date added to the title', async ({
+  launchApp,
+}) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_SEED_MEETING: '1', STENOAI_E2E_SEED_MEETING_NAME: 'TBD' },
+  });
+  await openDetail(page);
+  const menu = await openShareMenu(page);
+  await menu.getByRole('button', { name: 'Email draft' }).click();
+  await expect(menu.getByRole('button', { name: 'Review it below the note' })).toBeVisible();
+  const calls = await app.evaluate(
+    () => (global as unknown as { __actionsProposedShare?: unknown[] }).__actionsProposedShare ?? [],
+  );
+  const subject = (calls[0] as { arguments: { subject: string } }).arguments.subject;
+  expect(subject.startsWith('TBD — ')).toBe(true);
+  expect(subject.length).toBeGreaterThan('TBD — '.length);
+});
+
+test('Send to Notion sends the open report, properties and body, like the PDF and email', async ({
+  launchApp,
+}) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_SEED_MEETING: '1',
+      STENOAI_E2E_SEED_REPORT: 'frontmatter',
+      STENOAI_E2E_SEED_ACTIONS: 'notion',
+    },
+  });
+  await openDetail(page);
+  await page.getByTestId('note-view-menu-trigger').click();
+  await page.getByTestId('note-view-menu').getByRole('button', { name: /^Client Call/ }).click();
+  await expect(page.getByText('The Bcc field stayed empty until the signature was recreated.')).toBeVisible();
+
+  const menu = await openShareMenu(page);
+  await menu.getByRole('button', { name: 'Send to Notion' }).click();
+  await expect(menu.getByRole('button', { name: 'Review it below the note' })).toBeVisible();
+  const calls = await app.evaluate(
+    () => (global as unknown as { __actionsProposedShare?: unknown[] }).__actionsProposedShare ?? [],
+  );
+  const content = (calls[0] as { arguments: { content: string } }).arguments.content;
+  expect(content).toContain('**client:** Erika Mustermann');
+  expect(content).toContain('The Bcc field stayed empty until the signature was recreated.');
+  // The frontmatter block itself is not sent as text.
+  expect(content).not.toContain('---\ntitle:');
+  // The Standard note's summary did not ride along.
+  expect(content).not.toContain('The team agreed to ship on Friday');
+});
+
+test('when the PDF falls back to text, the note view says so', async ({ launchApp }) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_SEED_MEETING: '1',
+      STENOAI_E2E_SHARE_CAPABLE: '1',
+      STENOAI_E2E_SHARE_FALLBACK: '1',
+    },
+  });
+  await openDetail(page);
+  const menu = await openShareMenu(page);
+  await menu.getByRole('button', { name: /Share PDF/ }).click();
+  await expect(page.getByRole('status').filter({ hasText: "Couldn't make the PDF, shared as text" })).toBeVisible();
+});

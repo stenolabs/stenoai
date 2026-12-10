@@ -227,6 +227,7 @@
   "noteShare.sending": "Sending…",
   "noteShare.reviewBelow": "Review it below the note",
   "noteShare.sendFailed": "Couldn't send the note: {{error}}",
+  "noteShare.sharedAsText": "Couldn't make the PDF, shared as text",
   "pdf.kicker": "Meeting notes",
   "pdf.untitled": "Untitled note",
   "pdf.reportFallback": "Report",

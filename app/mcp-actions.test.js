@@ -583,11 +583,28 @@ test('share to Notion / email: a card under the note, run at once only on an "Al
 
   // The Notion shape is pinned to a Notion connection; placeholders and unknown targets are refused.
   await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: other.id, arguments: { title: 'x' } }), /Connect Notion/);
-  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'TBD' } }), /nothing to send/);
+  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'TBD' } }), /Give the note a title/);
   await assert.rejects(svc.proposeShare(summary, { target: 'linear', arguments: {} }), /Unknown destination/);
 
   // Email: the built-in draft, proposed (Email is not trusted by default).
   const mail = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'Release sync', body: 'Ship Friday.' } });
   assert.equal(mail.card.status, 'proposed');
   assert.equal(mail.card.tool, 'draft_email');
+});
+
+test('share respects the org policy: actions off, or email drafts off', async () => {
+  let policy = { actionsEnabled: false, endpointAllowlist: null, managed: true };
+  const svc = service({ getPolicy: async () => policy });
+  const args = { subject: 'Release sync', body: 'Ship Friday.' };
+
+  await assert.rejects(svc.proposeShare(summary, { target: 'email', arguments: args }), (e) => e.code === 'disabled-by-org');
+  assert.deepEqual(await svc.getCards(summary), [], 'nothing filed');
+
+  policy = { actionsEnabled: true, endpointAllowlist: null, managed: true, emailDraftsAllowed: false };
+  await assert.rejects(svc.proposeShare(summary, { target: 'email', arguments: args }), (e) => e.code === 'email-not-allowed');
+  assert.deepEqual(await svc.getCards(summary), [], 'nothing filed');
+
+  policy = { actionsEnabled: true, endpointAllowlist: null, managed: false, emailDraftsAllowed: true };
+  const ok = await svc.proposeShare(summary, { target: 'email', arguments: args });
+  assert.equal(ok.card.status, 'proposed');
 });

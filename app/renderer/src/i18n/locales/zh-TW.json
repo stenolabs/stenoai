@@ -122,6 +122,7 @@
   "noteShare.sending": "傳送中…",
   "noteShare.reviewBelow": "請在筆記下方確認",
   "noteShare.sendFailed": "無法傳送筆記：{{error}}",
+  "noteShare.sharedAsText": "無法產生 PDF，已改以文字分享",
   "pdf.kicker": "會議筆記",
   "pdf.untitled": "未命名筆記",
   "pdf.reportFallback": "報告",

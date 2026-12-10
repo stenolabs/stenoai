@@ -107,6 +107,17 @@ export function markdownToMrkdwn(markdown: string): string {
   return out.join('\n');
 }
 
+// [label](url "title"): a URL may hold one level of balanced parentheses
+// (Wikipedia's Foo_(bar)), which a plain [^)]+ would cut short.
+const URL_PART = String.raw`((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?`;
+const MD_IMAGE = new RegExp(String.raw`!\[([^\]]*)\]\(` + URL_PART + String.raw`\)`, 'g');
+const MD_LINK = new RegExp(String.raw`\[([^\]]+)\]\(` + URL_PART + String.raw`\)`, 'g');
+
+function linkText(label: string, url: string): string {
+  const text = label.trim();
+  return !text || text === url ? url : `${text} (${url})`;
+}
+
 function inline(text: string): string {
   // Code spans are protected first so their contents are never reformatted.
   const spans: string[] = [];
@@ -115,8 +126,11 @@ function inline(text: string): string {
     return `\uE000${spans.length - 1}\uE000`;
   });
   s = s
-    .replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, (_m, alt: string, url: string) => `<${url}|${alt || url}>`)
-    .replace(/\[([^\]]+)\]\(([^)\s]+)[^)]*\)/g, (_m, label: string, url: string) => `<${url}|${label}>`)
+    // The text is pasted into Slack's composer, not sent through the API, so
+    // <url|label> would arrive literally. A link reads as "label (url)", and
+    // the composer turns the URL into a link itself.
+    .replace(MD_IMAGE, (_m, alt: string, url: string) => linkText(alt, url))
+    .replace(MD_LINK, (_m, label: string, url: string) => linkText(label, url))
     // Italic first, into a placeholder, so the bold rewrite below cannot be
     // read back as italic.
     .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\*)/g, '$1\uE001$2\uE001')
@@ -242,4 +256,29 @@ export function buildEmailText(
     blocks.push(`${labels.participants.toUpperCase()}\n${sections.participants.join(', ')}`);
   }
   return blocks.join('\n\n');
+}
+
+// ── Titles for connected apps ────────────────────────────────────────────
+
+// Titles that read as "no title yet". The actions path refuses these as
+// placeholders (they are what a model writes when it has no value), so a note
+// really called "TBD" gets the date added instead of being refused.
+const PLACEHOLDER_TITLES = /^(tbd|tbc|todo|n\/a|na|none|null|unknown|untitled( note| meeting)?|new (note|meeting)|placeholder|\?+|\.{3}|…|-+)$/i;
+
+/**
+ * The title a Notion page or email subject gets: the note's own name, unless
+ * it is empty or placeholder-like, in which case the meeting date is added so
+ * the send still goes through and the page is findable.
+ */
+export function shareTitle(name: string, date: string | undefined, untitled: string): string {
+  const base = name.trim();
+  if (base && !PLACEHOLDER_TITLES.test(base)) return base;
+  const head = base || untitled;
+  return date?.trim() ? `${head} — ${date.trim()}` : `${head} — ${untitled}`;
+}
+
+/** An open report back as Markdown: its properties as lines, then the body. */
+export function reportAsMarkdown(report: ShareTextReport): string {
+  const props = report.properties.map(([key, value]) => `**${key}:** ${propertyText(value)}`);
+  return [props.join('\n'), report.body.trim()].filter(Boolean).join('\n\n');
 }

@@ -89,7 +89,13 @@ import { buildTranscriptBundle, defaultExportFilename } from '@/lib/transcriptBu
 import { buildNotesCopyText, type StructuredNoteSections } from '@/lib/notesCopy';
 import { buildNotesMarkdown } from '@/lib/notesMarkdown';
 import { buildNotesHtml, hasNotesContent } from '@/lib/notesPdf';
-import { buildEmailText, buildSlackMrkdwn, type ShareTextReport } from '@/lib/noteShareText';
+import {
+  buildEmailText,
+  buildSlackMrkdwn,
+  reportAsMarkdown,
+  shareTitle,
+  type ShareTextReport,
+} from '@/lib/noteShareText';
 import { toneForSeed } from '@/components/cookbooks/CookbookCover';
 import { classifyTemplate } from '@/lib/cookbooks';
 import { actionsKeys, useActionsOverview } from '@/hooks/useActions';
@@ -1041,6 +1047,22 @@ function DetailContent({
   type ShareEntry = 'notes-pdf' | 'notes-md' | 'transcript';
   const [sharing, setSharing] = React.useState<ShareEntry | null>(null);
 
+  // A non-error outcome worth telling the user about (the PDF fell back to
+  // text). Shown under the header like exportError, as a polite status.
+  const [shareNotice, setShareNotice] = React.useState<string | null>(null);
+  const shareNoticeTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showShareNotice = (message: string) => {
+    setShareNotice(message);
+    if (shareNoticeTimer.current) clearTimeout(shareNoticeTimer.current);
+    shareNoticeTimer.current = setTimeout(() => setShareNotice(null), 8000);
+  };
+  React.useEffect(
+    () => () => {
+      if (shareNoticeTimer.current) clearTimeout(shareNoticeTimer.current);
+    },
+    []
+  );
+
   const runShare = async (
     entry: ShareEntry,
     kind: 'pdf' | 'text',
@@ -1065,6 +1087,10 @@ function DetailContent({
       const res = await ipc().share.shareFile(kind, filename, payload, anchor, fallbackText);
       if (!res.success) {
         setExportError(`Couldn't share ${what}: ${res.error || 'unknown error'}`);
+      } else if (res.fallback === 'text') {
+        // The PDF render failed and the note went to the sheet as text: say
+        // so, or the user finds a .txt attachment with no explanation.
+        showShareNotice(t('noteShare.sharedAsText'));
       }
     } catch (error) {
       setExportError(`Couldn't share ${what}: ${getErrorMessage(error)}`);
@@ -1165,21 +1191,29 @@ function DetailContent({
       setSendingTo(null);
     }
   };
+  // A placeholder-like name ("TBD") would be refused as a model placeholder,
+  // so the meeting date is added to it rather than the send failing.
+  const sendTitle = () => shareTitle(info.name || '', formatDetailDate(info) || undefined, t('pdf.untitled'));
   const sendToNotion = (connectionId: string) => {
-    const markdown = buildNotesMarkdown(noteSections, reportForExport);
+    // The note on screen, as PDF and email send it: the open report (its
+    // properties and body) or the Standard note.
+    const markdown = buildNotesMarkdown(
+      noteSections,
+      shareReport ? { content: reportAsMarkdown(shareReport) } : null
+    );
     // Notion takes the title as the page title, so the body starts after it.
     const content = markdown.replace(/^# .*\n?/, '').trim();
     return sendToApp(`notion:${connectionId}`, {
       target: 'notion',
       connectionId,
-      arguments: { title: (info.name || '').trim() || t('pdf.untitled'), content },
+      arguments: { title: sendTitle(), content },
     });
   };
   const sendEmailDraft = () =>
     sendToApp(EMAIL_SEND_KEY, {
       target: 'email',
       arguments: {
-        subject: (info.name || '').trim() || t('pdf.untitled'),
+        subject: sendTitle(),
         body: buildEmailText(noteSections, shareReport, shareLabels),
       },
     });
@@ -1603,7 +1637,7 @@ function DetailContent({
                   disabled={!canExportNotesPdf || notesExportBlocked}
                 >
                   <MenuBrandMark brand="slack" />
-                  <span aria-live="polite">
+                  <span>
                     {copiedFor === 'slack' ? t('noteShare.copiedForSlack') : t('noteShare.copyForSlack')}
                   </span>
                 </button>
@@ -1620,10 +1654,26 @@ function DetailContent({
                   disabled={!canExportNotesPdf || notesExportBlocked}
                 >
                   <Mail className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
-                  <span aria-live="polite">
+                  <span>
                     {copiedFor === 'email' ? t('noteShare.copiedForEmail') : t('noteShare.copyForEmail')}
                   </span>
                 </button>
+                {/* One polite status region for the group's outcomes (copied,
+                    sent, waiting for review), so they are announced; the
+                    entries' own labels change too, for sighted users. */}
+                <span className="sr-only" role="status" aria-live="polite">
+                  {copiedFor === 'slack'
+                    ? t('noteShare.copiedForSlack')
+                    : copiedFor === 'email'
+                      ? t('noteShare.copiedForEmail')
+                      : sentTo
+                        ? sentTo.outcome === 'review'
+                          ? t('noteShare.reviewBelow')
+                          : sentTo.key === EMAIL_SEND_KEY
+                            ? t('noteShare.emailDraftOpened')
+                            : t('noteShare.sentToNotion')
+                        : ''}
+                </span>
                 {canSendToApps &&
                   notionConnections.map((c) => (
                     <button
@@ -1635,7 +1685,7 @@ function DetailContent({
                       disabled={!canExportNotesPdf || notesExportBlocked || sendingTo !== null}
                     >
                       <MenuBrandMark brand="notion" />
-                      <span aria-live="polite">
+                      <span>
                         {sendLabel(
                           `notion:${c.id}`,
                           notionConnections.length > 1 && c.account
@@ -1655,7 +1705,7 @@ function DetailContent({
                     disabled={!canExportNotesPdf || notesExportBlocked || sendingTo !== null}
                   >
                     <Mail className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
-                    <span aria-live="polite">
+                    <span>
                       {sendLabel(EMAIL_SEND_KEY, t('noteShare.emailDraft'), t('noteShare.emailDraftOpened'))}
                     </span>
                   </button>
@@ -1810,6 +1860,14 @@ function DetailContent({
             {exportError}
           </p>
         )}
+        <p
+          role="status"
+          aria-live="polite"
+          className={cn('text-[12.5px]', !shareNotice && 'sr-only')}
+          style={{ color: 'var(--fg-2)' }}
+        >
+          {shareNotice}
+        </p>
 
         {deleteError && (
           <p role="alert" className="text-[12.5px]" style={{ color: 'var(--danger)' }}>
