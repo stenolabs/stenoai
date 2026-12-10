@@ -74,7 +74,7 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
-import { cn, isMac } from '@/lib/utils';
+import { cn, isLinux, isMac } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
@@ -938,6 +938,10 @@ export function Setup() {
 
   const leaveWelcome = (next: Stage = 'engine') => {
     persistName();
+    // Linux registers its login launch only on an explicit choice (main.js
+    // never re-applies it at startup there), and leaving this screen is that
+    // choice for whatever the switch above shows, untouched or not.
+    if (isLinux && launchOnLogin.data !== undefined) setLaunchOnLogin.mutate(launchOnLoginEnabled);
     startBackgroundWork();
     setStage(next);
   };

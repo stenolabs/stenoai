@@ -11,6 +11,9 @@ const {
   buildAutostartDesktopEntry,
   buildBackgroundPortalArgs,
   flatpakCommandFromManifest,
+  STATUS_NOTIFIER_PROBE_ARGS,
+  parseNameHasOwner,
+  applyLinuxLoginItem,
 } = require('./linux-autostart');
 
 test('autostart dir honours an absolute XDG_CONFIG_HOME', () => {
@@ -40,7 +43,18 @@ test('an AppImage autostarts its stable file path, not the /tmp mount', () => {
 test('Exec arguments are quoted per the Desktop Entry spec', () => {
   assert.strictEqual(quoteExecArg('/opt/Steno/stenoai'), '/opt/Steno/stenoai');
   assert.strictEqual(quoteExecArg('/home/u/My Apps/Steno.AppImage'), '"/home/u/My Apps/Steno.AppImage"');
-  assert.strictEqual(quoteExecArg('/a/$x"`\\'), '"/a/\\$x\\"\\`\\\\"');
+  // % starts a field code, so a literal one is doubled.
+  assert.strictEqual(quoteExecArg('/home/u/100%/Steno.AppImage'), '/home/u/100%%/Steno.AppImage');
+  // Inside quotes " ` $ \ get a backslash; the string-level escape then
+  // doubles every backslash, so a literal backslash is four in the file.
+  assert.strictEqual(quoteExecArg('/a/$x"`\\b'), '"/a/\\\\$x\\\\"\\\\`\\\\\\\\b"');
+});
+
+test('arguments that would break out of the Exec line are refused', () => {
+  assert.strictEqual(quoteExecArg('/tmp/x\nExec=evil'), null);
+  assert.strictEqual(quoteExecArg('/tmp/x\rY'), null);
+  assert.strictEqual(quoteExecArg(''), null);
+  assert.strictEqual(buildAutostartDesktopEntry({ executable: '/tmp/x\nY' }), null);
 });
 
 test('the autostart entry launches hidden', () => {
@@ -81,4 +95,118 @@ test('manifest command is read only when it is a plain command name', () => {
   assert.strictEqual(flatpakCommandFromManifest('{"command":"rm -rf /"}'), null);
   assert.strictEqual(flatpakCommandFromManifest('{}'), null);
   assert.strictEqual(flatpakCommandFromManifest('not json'), null);
+});
+
+test('the tray probe asks the session bus for a StatusNotifier host', () => {
+  assert.strictEqual(STATUS_NOTIFIER_PROBE_ARGS.at(-1), 'org.kde.StatusNotifierWatcher');
+  assert.strictEqual(parseNameHasOwner('(true,)\n'), true);
+  for (const out of ['(false,)\n', '', undefined, 'Error: ...']) {
+    assert.strictEqual(parseNameHasOwner(out), false);
+  }
+});
+
+// --- applyLinuxLoginItem with injected side effects ---
+
+function fakeFs({ manifest } = {}) {
+  const calls = [];
+  return {
+    calls,
+    readFileSync: (p) => {
+      calls.push(['read', p]);
+      if (manifest === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return manifest;
+    },
+    mkdirSync: (p, o) => calls.push(['mkdir', p, o]),
+    writeFileSync: (p, data) => calls.push(['write', p, data]),
+    rmSync: (p, o) => calls.push(['rm', p, o]),
+  };
+}
+
+function fakeSpawn({ exitCode = 0, error } = {}) {
+  const calls = [];
+  const spawn = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    const handlers = {};
+    const proc = { on: (ev, fn) => { handlers[ev] = fn; return proc; } };
+    setImmediate(() => {
+      if (error) handlers.error?.(error);
+      else handlers.exit?.(exitCode);
+    });
+    return proc;
+  };
+  return { spawn, calls };
+}
+
+const base = { env: {}, homedir: '/home/u', execPath: '/opt/Steno/stenoai' };
+
+test('AppImage/.deb: enabling writes the autostart entry', () => {
+  const fs = fakeFs();
+  const { spawn, calls } = fakeSpawn();
+  const result = applyLinuxLoginItem({ ...base, enabled: true, isFlatpak: false, fs, spawn });
+  assert.strictEqual(result, 'wrote');
+  assert.deepStrictEqual(fs.calls[0], ['mkdir', '/home/u/.config/autostart', { recursive: true }]);
+  assert.strictEqual(fs.calls[1][1], '/home/u/.config/autostart/stenoai.desktop');
+  assert.match(fs.calls[1][2], /\nExec=\/opt\/Steno\/stenoai --hidden\n/);
+  assert.strictEqual(calls.length, 0);
+});
+
+test('AppImage/.deb: disabling removes the entry, missing or not', () => {
+  const fs = fakeFs();
+  const result = applyLinuxLoginItem({ ...base, enabled: false, isFlatpak: false, fs, spawn: fakeSpawn().spawn });
+  assert.strictEqual(result, 'removed');
+  assert.deepStrictEqual(fs.calls, [['rm', '/home/u/.config/autostart/stenoai.desktop', { force: true }]]);
+});
+
+test('an unwritable executable path writes nothing', () => {
+  const fs = fakeFs();
+  const logs = [];
+  const result = applyLinuxLoginItem({
+    ...base,
+    env: { APPIMAGE: '/tmp/a\nb.AppImage' },
+    enabled: true,
+    isFlatpak: false,
+    fs,
+    spawn: fakeSpawn().spawn,
+    log: (m) => logs.push(m),
+  });
+  assert.strictEqual(result, 'skipped');
+  assert.deepStrictEqual(fs.calls, []);
+  assert.strictEqual(logs.length, 1);
+});
+
+test('a filesystem error is reported, never thrown', () => {
+  const fs = { ...fakeFs(), mkdirSync: () => { throw new Error('EACCES'); } };
+  const logs = [];
+  const result = applyLinuxLoginItem({
+    ...base, enabled: true, isFlatpak: false, fs, spawn: fakeSpawn().spawn, log: (m) => logs.push(m),
+  });
+  assert.strictEqual(result, 'failed');
+  assert.match(logs[0], /EACCES/);
+});
+
+test('Flatpak: asks the portal with the manifest command, writes no file', () => {
+  const fs = fakeFs({ manifest: '{"command":"steno"}' });
+  const { spawn, calls } = fakeSpawn();
+  const result = applyLinuxLoginItem({ ...base, enabled: true, isFlatpak: true, fs, spawn });
+  assert.strictEqual(result, 'portal');
+  assert.strictEqual(calls[0].cmd, 'gdbus');
+  assert.match(calls[0].args.at(-1), /'commandline': <\['steno', '--hidden'\]>/);
+  assert.deepStrictEqual(fs.calls, [['read', '/app/manifest.json']]);
+});
+
+test('Flatpak without a manifest lets the portal use the default command', () => {
+  const { spawn, calls } = fakeSpawn();
+  applyLinuxLoginItem({ ...base, enabled: true, isFlatpak: true, fs: fakeFs(), spawn });
+  assert.doesNotMatch(calls[0].args.at(-1), /commandline/);
+});
+
+test('Flatpak: a missing gdbus or a failed request is logged', async () => {
+  const logs = [];
+  const missing = fakeSpawn({ error: new Error('spawn gdbus ENOENT') });
+  applyLinuxLoginItem({ ...base, enabled: true, isFlatpak: true, fs: fakeFs(), spawn: missing.spawn, log: (m) => logs.push(m) });
+  const failed = fakeSpawn({ exitCode: 1 });
+  applyLinuxLoginItem({ ...base, enabled: false, isFlatpak: true, fs: fakeFs(), spawn: failed.spawn, log: (m) => logs.push(m) });
+  await new Promise((r) => setImmediate(r));
+  assert.match(logs[0], /ENOENT/);
+  assert.match(logs[1], /code 1/);
 });

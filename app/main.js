@@ -964,37 +964,40 @@ function applyLoginItemSetting(enabled) {
 
 /**
  * Linux half of applyLoginItemSetting: setLoginItemSettings is a no-op there.
- * A Flatpak asks the Background portal (its own ~/.config/autostart is never
- * read by the session); an AppImage or .deb writes an XDG autostart entry.
- * See linux-autostart.js. Silent-fail, like the macOS/Windows path.
+ * A Flatpak asks the Background portal; an AppImage or .deb writes an XDG
+ * autostart entry. Runs only on an explicit toggle, never at startup; see
+ * linux-autostart.js for why. Silent-fail, like the macOS/Windows path.
  */
 function applyLinuxLoginItem(enabled) {
+  const result = linuxAutostart.applyLinuxLoginItem({
+    enabled,
+    isFlatpak: isFlatpakInstall(),
+    env: process.env,
+    homedir: os.homedir(),
+    execPath: process.execPath,
+    fs,
+    spawn,
+    log: (m) => sendDebugLog(`[linux-autostart] ${m}`),
+  });
+  sendDebugLog(`[linux-autostart] ${enabled ? 'enable' : 'disable'}: ${result}`);
+}
+
+/**
+ * Whether a Linux desktop can show Steno's tray icon right now: the icon is
+ * switched on and a StatusNotifier host is on the session bus. Stock GNOME
+ * has none without an extension, and a login launch hidden there would leave
+ * Steno running with no way to open it. Any doubt (no gdbus, timeout) is a no.
+ */
+function linuxTrayCanShowSteno() {
+  if (!loadShowMenuBarIconEnabled()) return false;
   try {
-    if (isFlatpakInstall()) {
-      let command = null;
-      try {
-        command = linuxAutostart.flatpakCommandFromManifest(fs.readFileSync('/app/manifest.json', 'utf8'));
-      } catch (_) { /* no manifest: let the portal use the default command */ }
-      const args = linuxAutostart.buildBackgroundPortalArgs({
-        enabled,
-        command,
-        reason: 'Start Steno in the background when you log in',
-      });
-      const proc = spawn('gdbus', args, { stdio: 'ignore' });
-      proc.on('error', (e) => console.warn('Background portal request failed (non-fatal):', e?.message));
-      return;
-    }
-    const dir = linuxAutostart.autostartDir({ env: process.env, homedir: os.homedir() });
-    const file = path.join(dir, linuxAutostart.AUTOSTART_FILE);
-    if (enabled) {
-      const executable = linuxAutostart.launchExecutable({ env: process.env, execPath: process.execPath });
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(file, linuxAutostart.buildAutostartDesktopEntry({ executable }));
-    } else {
-      fs.rmSync(file, { force: true });
-    }
-  } catch (e) {
-    console.warn('Linux autostart update failed (non-fatal):', e?.message);
+    const probe = require('child_process').spawnSync('gdbus', linuxAutostart.STATUS_NOTIFIER_PROBE_ARGS, {
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    return linuxAutostart.parseNameHasOwner(probe.stdout);
+  } catch (_) {
+    return false;
   }
 }
 
@@ -2296,6 +2299,10 @@ if (!gotSingleInstanceLock) {
           ? Boolean(app.getLoginItemSettings().wasOpenedAtLogin)
           : process.argv.includes('--hidden');
       launchedHidden = openedAtLogin && launchOnLoginEnabled;
+      // Linux only stays hidden where a tray can bring the window back.
+      if (launchedHidden && process.platform === 'linux' && !linuxTrayCanShowSteno()) {
+        launchedHidden = false;
+      }
     } catch (e) {
       console.warn('Failed to resolve login-launch state (non-fatal):', e?.message);
     }
@@ -2542,8 +2549,14 @@ if (!gotSingleInstanceLock) {
     // and existing configs missing the key fall back to true (registering the
     // login item on this launch), while a user who turned it off persists false
     // and stays unregistered. Idempotent; no-op under E2E / dev (see helper).
+    //
+    // Not on Linux: there the item is registered only when the user chooses it
+    // (Setup or Settings), so an upgrade never opts existing users in and a
+    // Flatpak does not call the Background portal on every launch.
     try {
-      applyLoginItemSetting(readConfigFlag(configJsonPath(), 'launch_on_login'));
+      if (process.platform !== 'linux') {
+        applyLoginItemSetting(readConfigFlag(configJsonPath(), 'launch_on_login'));
+      }
     } catch (e) {
       console.warn('Failed to apply launch-on-login setting at startup:', e?.message);
     }
