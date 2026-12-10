@@ -1096,7 +1096,7 @@
         "Launch on login",
         "Launch on login",
         "Start Steno automatically when you log in (hidden in the menu bar).",
-        "Start Steno automatically when you log in (hidden in the system tray).",
+        "Start Steno automatically when you log in, hidden in the system tray when your desktop has one.",
         "To help find and fix failures, Steno sends anonymous usage data — never your recordings, transcripts, or notes. Steno also starts automatically when you log in. Both are on by default and you can change either one anytime in Settings."
       ],
       "uncertain": [
@@ -3665,7 +3665,7 @@
         "Speaker models ready",
         "Speaker models ready",
         "Start Steno automatically when you log in (hidden in the menu bar). You can change this any time in Settings.",
-        "Start Steno automatically when you log in (hidden in the system tray). You can change this any time in Settings.",
+        "Start Steno automatically when you log in, hidden in the system tray when your desktop has one. You can change this any time in Settings.",
         "Start a note now and talk for half a minute. Stop it whenever you like and Steno writes it up.",
         "Start your first note",
         "Steno Setup Commands and output will appear here...",
@@ -4396,7 +4396,7 @@
         "Show in system tray",
         "Show upcoming meetings on the home screen",
         "Start Steno automatically when you log in, hidden in the menu bar. Turn off to launch it manually.",
-        "Start Steno automatically when you log in, hidden in the system tray. Turn off to launch it manually.",
+        "Start Steno automatically when you log in, hidden in the system tray when your desktop has one. Turn off to launch it manually.",
         "Start or stop recording from anywhere with {{…}}. Turn off if it conflicts with another app.",
         "System",
         "System",
