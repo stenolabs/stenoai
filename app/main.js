@@ -4859,6 +4859,17 @@ function shareSheetAvailable() {
 // is what actually keeps a stray call from crashing the process.
 ipcMain.handle('share-capability', () => shareSheetAvailable());
 
+// The OS locale with its region (en-GB, en-US), for the PDF's paper size:
+// Letter in the US and a few neighbours, A4 elsewhere. navigator.language in
+// the renderer is the UI language, which often has no region or the wrong one.
+ipcMain.handle('share-system-locale', () => {
+  try {
+    return app.getSystemLocale() || app.getLocale() || 'en-US';
+  } catch (_) {
+    return 'en-US';
+  }
+});
+
 // Hand a note to the native macOS share sheet (AirDrop, Mail, Messages, Notes).
 // Follows the same split as the three export handlers above: the renderer builds
 // the content, we own the bytes. Differences from them, all deliberate:
@@ -4869,7 +4880,13 @@ ipcMain.handle('share-capability', () => shareSheetAvailable());
 //   - Files are never deleted during the session (see share-temp.js).
 // Returns { success } only; success means the sheet opened, since popup() has no
 // completion callback and the app never learns the destination.
-ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor) => {
+// Upper bounds on what the renderer may hand the share handler. A designed
+// PDF's HTML is ~150 KB of fonts plus the note; a fallback text is the note
+// alone. Anything far past these is a bug or abuse, not a note.
+const SHARE_PAYLOAD_MAX_BYTES = 20 * 1024 * 1024;
+const SHARE_FALLBACK_TEXT_MAX_BYTES = 5 * 1024 * 1024;
+
+ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor, fallbackText) => {
   try {
     if (kind !== 'pdf' && kind !== 'text') {
       return { success: false, error: 'Unsupported share type.' };
@@ -4877,6 +4894,18 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     if (typeof payload !== 'string' || payload.length === 0) {
       return { success: false, error: 'No content to share.' };
     }
+    if (Buffer.byteLength(payload, 'utf8') > SHARE_PAYLOAD_MAX_BYTES) {
+      return { success: false, error: 'The note is too large to share.' };
+    }
+    // An oversized fallback is dropped rather than refused: it only matters
+    // if the PDF render fails, and the PDF itself may be fine.
+    const usableFallback =
+      kind === 'pdf' &&
+      typeof fallbackText === 'string' &&
+      fallbackText.trim() !== '' &&
+      Buffer.byteLength(fallbackText, 'utf8') <= SHARE_FALLBACK_TEXT_MAX_BYTES
+        ? fallbackText
+        : null;
 
     // Fail before rendering: a stray call off darwin must not pay for a 15
     // second PDF render just to be refused. In an unpackaged e2e run we
@@ -4898,11 +4927,33 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     }
 
     const dir = shareTempDir(app.getPath('temp'));
-    const targetPath = path.join(dir, base);
+    let targetPath = path.join(dir, base);
 
     // Rasterise BEFORE touching the destination, so a render failure leaves no
-    // file behind. Mirrors export-note-pdf.
-    const bytes = kind === 'pdf' ? await renderHtmlToPdf(payload) : payload;
+    // file behind. Mirrors export-note-pdf. When the render fails and the
+    // renderer sent the note as plain text too, share that instead: the user
+    // asked to send the note, and a text file still gets it there.
+    let bytes;
+    let textual = kind !== 'pdf';
+    if (kind === 'pdf') {
+      try {
+        // Test-only seam (unpackaged e2e): make the render fail so the
+        // fallback below is reachable without breaking Chromium.
+        if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_FORCE_PDF_RENDER_FAIL === '1') {
+          throw new Error('PDF render failed (forced by e2e seam)');
+        }
+        bytes = await renderHtmlToPdf(payload);
+      } catch (renderErr) {
+        if (usableFallback === null) throw renderErr;
+        console.warn('[share] PDF render failed, sharing the note as text instead');
+        bytes = usableFallback;
+        textual = true;
+        targetPath = path.join(dir, `${path.basename(base, path.extname(base)) || 'notes'}.txt`);
+        base = path.basename(targetPath);
+      }
+    } else {
+      bytes = payload;
+    }
 
     // Atomic write: tmp file in the SAME directory, then rename into place.
     // Sharing the same note twice overwrites the first file, which is fine: the
@@ -4914,7 +4965,7 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     // here can already read the notes we put here.
     const tmpPath = path.join(dir, `.${base}.${require('crypto').randomBytes(6).toString('hex')}.tmp`);
     try {
-      await fs.promises.writeFile(tmpPath, bytes, kind === 'pdf' ? undefined : 'utf-8');
+      await fs.promises.writeFile(tmpPath, bytes, textual ? 'utf-8' : undefined);
       await fs.promises.rename(tmpPath, targetPath);
     } catch (writeErr) {
       try { await fs.promises.unlink(tmpPath); } catch (_) {}
@@ -4927,7 +4978,10 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     // file went. The path is returned ONLY here - outside the seam the renderer
     // has no business knowing, and a leaked absolute path is exactly what the
     // basename reduction exists to prevent.
-    if (ALLOW_E2E_PATH_SEAMS) return { success: true, path: targetPath };
+    // `fallback: 'text'` tells the renderer the PDF did not happen, so it can
+    // say so instead of leaving the user to find a .txt in the share sheet.
+    const sharedAs = textual && kind === 'pdf' ? { fallback: 'text' } : {};
+    if (ALLOW_E2E_PATH_SEAMS) return { success: true, path: targetPath, ...sharedAs };
 
     // Re-check rather than trust the entry gate above: this is the line that
     // stops `new undefined(...)` from taking the main process down.
@@ -4957,7 +5011,7 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
       }
     }
     menu.popup(popupOptions);
-    return { success: true };
+    return { success: true, ...sharedAs };
   } catch (err) {
     return { success: false, error: String(err && err.message ? err.message : err) };
   }

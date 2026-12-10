@@ -1,33 +1,46 @@
 /**
- * Builds the self-contained, print-quality HTML for the "Save notes as PDF…"
- * export in MeetingDetail. Pure (like buildNotesCopyText / buildTranscriptBundle)
- * so the section selection + HTML escaping are unit-testable: the renderer hands
- * the finished HTML string to the `export-note-pdf` IPC, and the main process
- * owns only the HTML→PDF render + file write (mirrors the export-transcript
- * seam, where the renderer builds the artifact and main just writes bytes).
+ * Builds the self-contained, print-quality HTML for the note's PDF exports
+ * ("Save notes as PDF…" and "Share PDF…" in MeetingDetail). Pure (like
+ * buildNotesCopyText) so section selection, escaping and the page setup are
+ * unit-testable: the renderer hands the finished HTML to the main process,
+ * which only rasterises it (renderHtmlToPdf) and writes the bytes.
  *
- * The document commits to Steno's light paper+ink look — a PDF is a fixed
- * printed artifact, not a themed UI surface, so it is deliberately not
- * theme-aware. Fonts + logo are embedded as base64 data URIs (brandAssets.ts)
- * so the render needs no filesystem or network access at runtime.
+ * The document is typeset in Steno's own language, the one the Cookbooks page
+ * uses: a generative cover strip seeded from the note, the title in the Ovo
+ * display serif, a small-caps metadata row, then the note with numbered serif
+ * section heads. It commits to the light paper+ink palette whatever the app
+ * theme, because a PDF is a printed artifact, not a themed surface. Fonts and
+ * the mark are embedded as data URIs (brandAssets.ts, pdfFonts.ts), so the
+ * render needs no filesystem or network access and looks the same everywhere.
+ *
+ * Safety: every dynamic value passes through escapeHtml (or cssString inside
+ * the stylesheet). The one exception is a report's contentHtml, see below. The
+ * document's CSP is `default-src 'none'`, so it can load nothing and run no
+ * script even if markup did get in.
  */
 
 import { OVO_FONT_WOFF2_BASE64, STENO_LOGO_SVG_BASE64 } from '@/lib/brandAssets';
+import { INTER_VARIABLE_WOFF2_BASE64, JETBRAINS_MONO_WOFF2_BASE64 } from '@/lib/pdfFonts';
 import type { StructuredNoteSections } from '@/lib/notesCopy';
+import { splitOwner } from '@/lib/noteShareText';
+import { coverSvgMarkup } from '@/components/cookbooks/coverSvg';
+import type { CoverTone } from '@/components/cookbooks/CookbookCover';
+import type { CookbookCategory } from '@/lib/cookbooks';
+import { t } from '@/i18n';
 
 // The PDF builder consumes the same decomposed Standard-note shape as the
-// clipboard export (one source of truth — see notesCopy.ts). `meta` is a
-// pre-formatted "date · duration"-style line, omitted when empty.
+// clipboard export (one source of truth, see notesCopy.ts). `meta` is a
+// pre-formatted "date · duration" line, used when the options below do not
+// carry the date and duration separately.
 export type NotesPdfInput = StructuredNoteSections;
 
 /**
- * A generated template report, ready to drop into the branded shell.
+ * A generated template report, ready to drop into the document.
  *
  * `contentHtml` is PRE-RENDERED by the caller, deliberately: a report is
  * free-form markdown, and the only way to guarantee the PDF matches what the
  * detail view shows is to serialise the very same renderer (react-markdown)
  * rather than grow a second markdown implementation here that would drift.
- * Keeping the markdown out of this module also keeps it pure and React-free.
  *
  * That means this one value is injected WITHOUT escaping, so its provenance
  * matters: react-markdown does not emit raw HTML from its input unless
@@ -38,6 +51,23 @@ export type NotesPdfInput = StructuredNoteSections;
 export interface NotesPdfReport {
   templateName: string;
   contentHtml: string;
+  /** The cookbook's id seeds the cover art, as on the Cookbooks page. */
+  cookbookId?: string;
+  cookbookCategory?: CookbookCategory;
+  cookbookTone?: CoverTone;
+}
+
+/** Everything about the document that is not the note's own text. */
+export interface NotesPdfOptions {
+  /** Stable per note (the summary file): seeds the cover art. */
+  seedId?: string;
+  /** BCP 47 locale of the OS, for the paper size and the export date. */
+  locale?: string;
+  exportedAt?: Date;
+  date?: string;
+  duration?: string;
+  /** The space (folder) the note is filed in. */
+  space?: string;
 }
 
 // Escape the five characters that are unsafe in HTML text/attribute context, so
@@ -53,10 +83,32 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * A CSS string literal for `content:`. Everything but letters, digits, spaces
+ * and a little punctuation is written as a CSS hex escape, so no value can
+ * close the string, the rule, or the <style> element around it.
+ */
+export function cssString(value: string): string {
+  let out = '"';
+  for (const ch of value) {
+    out += /^[A-Za-z0-9 .,:-]$/.test(ch) ? ch : `\\${ch.codePointAt(0)!.toString(16)} `;
+  }
+  return `${out}"`;
+}
+
+// Regions that print on US Letter; everywhere else uses A4.
+const LETTER_REGIONS = new Set(['US', 'CA', 'MX', 'PH', 'PR', 'CL', 'CO', 'VE', 'GT', 'CR', 'PA', 'DO', 'SV', 'NI']);
+
+/** The paper size for a locale: Letter for en-US and the other Letter regions, A4 elsewhere. */
+export function paperSizeForLocale(locale: string | undefined): 'Letter' | 'A4' {
+  if (!locale) return 'A4';
+  const region = /^[A-Za-z]{2,3}(?:[-_][A-Za-z]{4})?[-_]([A-Za-z]{2})\b/.exec(locale)?.[1];
+  return region && LETTER_REGIONS.has(region.toUpperCase()) ? 'Letter' : 'A4';
+}
+
 // True when there is at least one note section worth exporting. Callers disable
 // the Save-as-PDF action on an empty note (a transcript-only or failed note has
-// no structured content to render), matching how the .md export disables on an
-// empty transcript bundle.
+// no structured content to render).
 export function hasNotesContent(input: NotesPdfInput): boolean {
   return Boolean(
     input.summary?.trim() ||
@@ -66,55 +118,71 @@ export function hasNotesContent(input: NotesPdfInput): boolean {
   );
 }
 
-function listItems(items: string[]): string {
-  return items.map((i) => `      <li>${escapeHtml(i)}</li>`).join('\n');
+function heading(index: number, label: string): string {
+  const n = String(index).padStart(2, '0');
+  return `<h2><span class="idx">${n}</span>${escapeHtml(label)}</h2>`;
 }
 
-export function buildNotesHtml(input: NotesPdfInput, activeReport?: NotesPdfReport | null): string {
+export function buildNotesHtml(
+  input: NotesPdfInput,
+  activeReport?: NotesPdfReport | null,
+  options: NotesPdfOptions = {},
+): string {
   // A report carries its own content, so it is exportable even when the
   // Standard note is empty (a transcript-only note can still have one).
   const reportHtml = activeReport?.contentHtml?.trim();
   if (!reportHtml && !hasNotesContent(input)) return '';
 
-  const title = (input.name ?? '').trim() || 'Untitled note';
-  const summary = input.summary?.trim();
+  const title = (input.name ?? '').trim() || t('pdf.untitled');
 
-  const sections: string[] = [];
-
-  // When a report is open it REPLACES the Standard sections — the PDF must show
-  // what's on screen, not both (matches buildNotesCopyText's short-circuit).
-  if (reportHtml) {
-    const label = escapeHtml((activeReport?.templateName || 'Report').trim());
-    return renderDocument(title, input.meta, [
-      `  <section>
-    <h2>${label}</h2>
-    <div class="report">
+  // When a report is open it REPLACES the Standard sections: the PDF must show
+  // what is on screen, not both (matches buildNotesCopyText's short-circuit).
+  if (reportHtml && activeReport) {
+    const name = (activeReport.templateName || '').trim() || t('pdf.reportFallback');
+    return renderDocument({
+      title,
+      input,
+      options,
+      kicker: name,
+      cookbook: name,
+      cover: {
+        seedId: activeReport.cookbookId || name,
+        category: activeReport.cookbookCategory ?? 'briefings',
+        tone: activeReport.cookbookTone ?? 'ink',
+      },
+      body: `  <section class="report">
 ${reportHtml}
-    </div>
   </section>`,
-    ]);
+    });
   }
 
+  const sections: string[] = [];
+  let n = 0;
+  const summary = input.summary?.trim();
   if (summary) {
-    sections.push(`  <section>
-    <h2>Summary</h2>
-    <p class="summary">${escapeHtml(summary)}</p>
+    const paragraphs = summary
+      .split(/\n\s*\n/)
+      .map((p) => `    <p class="lead">${escapeHtml(p.trim())}</p>`)
+      .join('\n');
+    sections.push(`  <section class="summary">
+    ${heading(++n, t('meeting.summary'))}
+${paragraphs}
   </section>`);
   }
 
   if (input.discussionAreas.length) {
     const rows = input.discussionAreas
       .map((a) => {
-        const t = escapeHtml((a.title || 'Discussion topic').trim());
+        const topic = escapeHtml((a.title || t('pdf.topicFallback')).trim());
         const analysis = a.analysis?.trim();
         return analysis
-          ? `      <li><span class="lead">${t}:</span> ${escapeHtml(analysis)}</li>`
-          : `      <li><span class="lead">${t}</span></li>`;
+          ? `      <li><span class="topic">${topic}</span><span class="analysis">${escapeHtml(analysis)}</span></li>`
+          : `      <li><span class="topic">${topic}</span></li>`;
       })
       .join('\n');
     sections.push(`  <section>
-    <h2>Key Topics</h2>
-    <ul>
+    ${heading(++n, t('meeting.keyTopics'))}
+    <ul class="topics">
 ${rows}
     </ul>
   </section>`);
@@ -122,44 +190,103 @@ ${rows}
 
   if (input.keyPoints.length) {
     sections.push(`  <section>
-    <h2>Key Points</h2>
-    <ul>
-${listItems(input.keyPoints)}
+    ${heading(++n, t('meeting.keyPoints'))}
+    <ul class="points">
+${input.keyPoints.map((p) => `      <li>${escapeHtml(p)}</li>`).join('\n')}
     </ul>
   </section>`);
   }
 
   if (input.actionItems.length) {
+    const rows = input.actionItems
+      .map((item) => {
+        const { owner, text } = splitOwner(item);
+        const who = owner ? `<strong class="owner">${escapeHtml(owner)}</strong> — ` : '';
+        return `      <li><span class="box"></span><span>${who}${escapeHtml(text)}</span></li>`;
+      })
+      .join('\n');
     sections.push(`  <section class="actions">
-    <h2>Action Items</h2>
-    <ul>
-${listItems(input.actionItems)}
+    ${heading(++n, t('meeting.actionItems'))}
+    <ul class="checklist">
+${rows}
     </ul>
   </section>`);
   }
 
-  if (input.participants.length) {
-    sections.push(`  <section>
-    <h2>Participants</h2>
-    <p>${escapeHtml(input.participants.join(', '))}</p>
-  </section>`);
-  }
+  return renderDocument({
+    title,
+    input,
+    options,
+    kicker: t('pdf.kicker'),
+    cover: { seedId: options.seedId || title, category: 'briefings', tone: 'ink' },
+    body: sections.join('\n'),
+  });
+}
 
-  return renderDocument(title, input.meta, sections);
+interface DocumentParts {
+  title: string;
+  input: NotesPdfInput;
+  options: NotesPdfOptions;
+  kicker: string;
+  cookbook?: string;
+  cover: { seedId: string; category: CookbookCategory; tone: CoverTone };
+  body: string;
+}
+
+function metaRow(parts: DocumentParts): string {
+  const { input, options, cookbook } = parts;
+  const cells: [string, string][] = [];
+  const date = options.date?.trim();
+  const duration = options.duration?.trim();
+  if (date) cells.push([t('pdf.meta.date'), date]);
+  if (duration) cells.push([t('pdf.meta.duration'), duration]);
+  // Without the separate fields, the pre-formatted line still says when.
+  if (!date && !duration && input.meta?.trim()) cells.push([t('pdf.meta.date'), input.meta.trim()]);
+  if (options.space?.trim()) cells.push([t('pdf.meta.space'), options.space.trim()]);
+  if (cookbook) cells.push([t('pdf.meta.cookbook'), cookbook]);
+  const people = input.participants.map((p) => p.trim()).filter(Boolean);
+
+  if (!cells.length && !people.length) return '';
+  const cellHtml = cells
+    .map(([label, value]) => `      <div class="cell"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
+    .join('\n');
+  const peopleHtml = people.length
+    ? `\n      <div class="cell wide"><dt>${escapeHtml(t('meeting.participantsTitle'))}</dt><dd>${escapeHtml(people.join(', '))}</dd></div>`
+    : '';
+  return `    <dl class="meta">
+${cellHtml}${peopleHtml}
+    </dl>`;
 }
 
 /**
- * The branded shell: masthead, title block, whatever sections it is handed, and
- * the footer. Shared by both paths (Standard note and open report) so the two
- * can never drift apart on chrome, fonts or layout.
+ * The document shell: cover strip, title block, the body, and the running
+ * footer. Shared by the Standard note and the report path so the two can never
+ * drift apart on chrome, fonts or layout.
  */
-function renderDocument(title: string, meta: string | undefined, sections: string[]): string {
-  const metaLine = meta?.trim()
-    ? `  <div class="meta">${escapeHtml(meta.trim())}</div>`
-    : '';
+function renderDocument(parts: DocumentParts): string {
+  const { title, options, kicker, cover, body } = parts;
+  const paper = paperSizeForLocale(options.locale);
+  let exported: string;
+  try {
+    exported = new Intl.DateTimeFormat(options.locale || undefined, { dateStyle: 'long' }).format(
+      options.exportedAt ?? new Date(),
+    );
+  } catch {
+    exported = (options.exportedAt ?? new Date()).toISOString().slice(0, 10);
+  }
+  // "Page {{page}} of {{pages}}" split around its counters, so the sentence
+  // stays translatable while the numbers come from the print engine.
+  const [beforePage = '', between = '', afterPages = ''] = t('pdf.footer.page', {
+    page: '\u0000',
+    pages: '\u0000',
+  }).split('\u0000');
+  const pageContent = `${cssString(beforePage)} counter(page) ${cssString(between)} counter(pages) ${cssString(afterPages)}`;
+  const exportedContent = cssString(t('pdf.footer.exported', { date: exported }));
+  const art = coverSvgMarkup({ ...cover, width: 720, height: 150 });
+  const lang = /^[A-Za-z]{2,3}$/.exec((options.locale || 'en').split(/[-_]/)[0])?.[0] ?? 'en';
 
   return `<!doctype html>
-<html lang="en">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'">
@@ -168,162 +295,230 @@ function renderDocument(title: string, meta: string | undefined, sections: strin
   @font-face {
     font-family: 'Ovo';
     src: url(data:font/woff2;base64,${OVO_FONT_WOFF2_BASE64}) format('woff2');
-    font-weight: 400;
-    font-style: normal;
+    font-weight: 400; font-style: normal;
   }
-  @page { size: A4; margin: 18mm 16mm 16mm; }
+  @font-face {
+    font-family: 'Inter';
+    src: url(data:font/woff2;base64,${INTER_VARIABLE_WOFF2_BASE64}) format('woff2');
+    font-weight: 100 900; font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrains Mono';
+    src: url(data:font/woff2;base64,${JETBRAINS_MONO_WOFF2_BASE64}) format('woff2');
+    font-weight: 400; font-style: normal;
+  }
+  @page {
+    size: ${paper};
+    margin: 20mm 20mm 22mm;
+    /* The paper fills the whole sheet, margins included, not just the body. */
+    background: #FAF9F5;
+    @bottom-left {
+      content: "Steno";
+      font-family: 'Ovo', Georgia, serif; font-size: 10pt; color: #1B1B19;
+      padding-left: 6mm; vertical-align: top; padding-top: 6mm;
+      background: url(data:image/svg+xml;base64,${STENO_LOGO_SVG_BASE64}) no-repeat 0 6.2mm / 4.2mm 4.2mm;
+    }
+    @bottom-center {
+      content: ${exportedContent};
+      font-family: 'Inter', sans-serif; font-size: 7.5pt; color: #6B6B66;
+      vertical-align: top; padding-top: 6.6mm;
+    }
+    @bottom-right {
+      content: ${pageContent};
+      font-family: 'Inter', sans-serif; font-size: 7.5pt; color: #6B6B66;
+      vertical-align: top; padding-top: 6.6mm;
+    }
+  }
   :root {
     --paper-0: #FAF9F5;
     --paper-1: #F5F3EC;
+    --paper-2: #EFEBE1;
     --ink-900: #1B1B19;
+    --ink-700: #3D3D39;
     --ink-500: #6B6B66;
     --rule: #E3E0D6;
-    /* Text sits inset from the content box on both sides, while the full-width
-       rules, masthead/footer borders, and the action-item fill span the whole
-       box — so the ink rules and paper tint overflow past the text measure
-       symmetrically, left and right. */
-    --inset: 11mm;
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0;
     background: var(--paper-0);
     color: var(--ink-900);
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
-    font-size: 10.5pt;
-    line-height: 1.55;
+    font-family: 'Inter', -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+    font-size: 9.75pt;
+    line-height: 1.6;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-  .masthead {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 var(--inset) 10px; border-bottom: 1.5px solid var(--ink-900);
-  }
-  .brand { display: flex; align-items: center; gap: 9px; }
-  .brand img { width: 26px; height: 26px; display: block; }
-  .brand .wordmark { font-family: 'Ovo', Georgia, serif; font-size: 17pt; letter-spacing: 0.01em; line-height: 1; }
-  .masthead-meta { text-align: right; }
-  .masthead .kicker { font-size: 7.5pt; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-500); }
-  .masthead .site { margin-top: 3px; font-size: 8pt; letter-spacing: 0.02em; color: var(--ink-900); }
-  .title-block { margin: 26px 0; padding: 0 var(--inset); }
-  h1 {
-    font-family: 'Ovo', Georgia, serif; font-size: 24pt; font-weight: 400;
-    line-height: 1.18; letter-spacing: -0.005em; margin: 0 0 10px; max-width: 30ch;
-  }
-  .meta { font-size: 9pt; color: var(--ink-500); }
-  section { margin-bottom: 22px; }
-  h2 {
-    font-size: 8pt; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
-    color: var(--ink-500); margin: 0 0 9px; padding: 0 var(--inset) 5px;
-    border-bottom: 1px solid var(--rule); break-after: avoid;
-  }
-  /* Running text insets to match the section labels; the h2 rule above spans
-     the full box (border-box), so it overflows past the text on both sides. */
-  section > p, section > ul { padding-left: var(--inset); padding-right: var(--inset); }
-  .summary { font-family: 'Ovo', Georgia, serif; font-size: 12pt; line-height: 1.6; margin: 0; }
   p { margin: 0; }
-  ul { margin: 0; padding: 0; list-style: none; }
-  li { position: relative; padding-left: 16px; margin-bottom: 8px; break-inside: avoid; }
-  li::before {
-    content: ''; position: absolute; left: 2px; top: 0.62em;
-    width: 4px; height: 4px; border-radius: 50%; background: var(--ink-900);
+  ul, ol { margin: 0; padding: 0; }
+
+  /* Cover: the cookbook art as a strip, then the title block. */
+  .cover {
+    height: 34mm; border-radius: 3mm; overflow: hidden;
+    border: 0.5pt solid rgba(27, 27, 25, 0.12);
   }
-  li .lead { font-weight: 600; }
+  .cover svg { display: block; width: 100%; height: 100%; }
+  .kicker {
+    margin: 9mm 0 3mm;
+    font-size: 7pt; font-weight: 600; letter-spacing: 0.18em; text-transform: uppercase;
+    color: var(--ink-500);
+  }
+  h1 {
+    font-family: 'Ovo', Georgia, serif; font-weight: 400;
+    font-size: 27pt; line-height: 1.12; letter-spacing: -0.02em;
+    margin: 0 0 7mm; max-width: 34ch; overflow-wrap: anywhere;
+  }
+  .meta {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3.5mm 6mm;
+    margin: 0 0 9mm; padding: 4mm 0; border-top: 0.75pt solid var(--ink-900);
+    border-bottom: 0.5pt solid var(--rule);
+  }
+  .meta .cell { min-width: 0; }
+  .meta .wide { grid-column: 1 / -1; }
+  .meta dt {
+    font-size: 6.5pt; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--ink-500); margin: 0 0 1mm;
+  }
+  .meta dd { margin: 0; font-size: 9pt; line-height: 1.45; overflow-wrap: anywhere; }
+
+  /* Sections: numbered serif heads over a hairline. */
+  section { margin: 0 0 8mm; }
+  h2 {
+    display: flex; align-items: baseline; gap: 3mm;
+    font-family: 'Ovo', Georgia, serif; font-weight: 400; font-size: 14.5pt;
+    letter-spacing: -0.01em; line-height: 1.2;
+    margin: 0 0 3.5mm; padding-bottom: 2mm; border-bottom: 0.5pt solid var(--rule);
+    break-after: avoid;
+  }
+  h2 .idx {
+    font-family: 'Inter', sans-serif; font-size: 7pt; font-weight: 600;
+    letter-spacing: 0.12em; color: var(--ink-500);
+  }
+  .lead {
+    font-family: 'Ovo', Georgia, serif; font-size: 12.5pt; line-height: 1.55;
+    margin: 0 0 3mm; overflow-wrap: anywhere;
+  }
+  .lead:last-child { margin-bottom: 0; }
+  li { list-style: none; break-inside: avoid; overflow-wrap: anywhere; }
+
+  /* Key topics: the topic is a run-in head over its analysis. */
+  .topics li { margin: 0 0 3mm; padding-left: 5mm; position: relative; }
+  .topics li::before {
+    content: ''; position: absolute; left: 0; top: 0.8em; width: 2.4mm; height: 0.75pt;
+    background: var(--ink-900);
+  }
+  .topics .topic { display: block; font-weight: 600; }
+  .topics .analysis { display: block; color: var(--ink-700); }
+
+  /* Key points: hanging bullets. */
+  .points li { margin: 0 0 2mm; padding-left: 5mm; position: relative; }
+  .points li::before {
+    content: ''; position: absolute; left: 0.4mm; top: 0.62em; width: 1.3mm; height: 1.3mm;
+    border-radius: 50%; background: var(--ink-900);
+  }
+
+  /* Action items: checkbox rows on a tinted panel. */
   .actions {
-    background: var(--paper-1); border: 1px solid var(--rule); border-radius: 8px;
-    padding: 14px 0 8px; break-inside: avoid;
+    background: var(--paper-1); border: 0.5pt solid var(--rule); border-radius: 2.5mm;
+    padding: 4.5mm 5mm 2.5mm;
   }
-  .actions h2 { border-bottom: none; padding-bottom: 0; margin-bottom: 8px; }
-  .actions li::before {
-    border-radius: 1px; top: 0.55em; width: 5px; height: 5px;
-    background: none; border: 1.2px solid var(--ink-900);
+  .actions h2 { border-bottom-color: #DDD8CB; }
+  .checklist li { display: flex; gap: 3mm; margin: 0 0 2.2mm; }
+  .checklist .box {
+    flex: none; width: 3mm; height: 3mm; margin-top: 0.38em;
+    border: 0.8pt solid var(--ink-900); border-radius: 0.6mm; background: var(--paper-0);
   }
-  /* An open template report is free-form markdown (react-markdown output), so
-     it brings element types the structured note never emits — headings inside
-     the body, ordered lists, emphasis, code, quotes, tables. Style them here;
-     without this they would inherit the structured note's list rules and lose
-     their numbering and hierarchy. */
-  .report { padding: 0 var(--inset); }
-  .report > :first-child { margin-top: 0; }
-  .report h1, .report h2, .report h3, .report h4 {
-    font-family: 'Ovo', Georgia, serif; font-weight: 400; color: var(--ink-900);
-    letter-spacing: 0; text-transform: none; border-bottom: none;
-    margin: 16px 0 7px; padding: 0; break-after: avoid;
-  }
-  .report h1 { font-size: 15pt; }
-  .report h2 { font-size: 13pt; }
-  .report h3 { font-size: 11.5pt; }
-  .report h4 { font-size: 10.5pt; font-weight: 600; }
-  .report p { margin: 0 0 9px; }
-  .report ul, .report ol { margin: 0 0 10px; padding-left: 18px; }
-  .report ul { list-style: disc; }
-  .report ol { list-style: decimal; }
-  .report li { padding-left: 0; margin-bottom: 5px; }
-  .report li::before { content: none; }
-  .report li::marker { color: var(--ink-900); }
-  .report strong { font-weight: 600; }
-  .report blockquote {
-    margin: 0 0 10px; padding-left: 12px;
-    border-left: 2px solid var(--rule); color: var(--ink-500);
-  }
-  .report code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9pt;
-    background: var(--paper-1); padding: 1px 4px; border-radius: 3px;
-  }
-  .report pre {
-    margin: 0 0 10px; padding: 10px; background: var(--paper-1);
-    border: 1px solid var(--rule); border-radius: 6px; overflow-wrap: break-word;
-    white-space: pre-wrap; break-inside: avoid;
-  }
-  .report pre code { background: none; padding: 0; }
-  .report table { width: 100%; border-collapse: collapse; margin: 0 0 10px; font-size: 9.5pt; }
-  .report th, .report td {
-    border: 1px solid var(--rule); padding: 5px 7px; text-align: left; vertical-align: top;
-    overflow-wrap: anywhere;
-  }
-  .report th { background: var(--paper-1); font-weight: 600; }
-  .report hr { border: none; border-top: 1px solid var(--rule); margin: 14px 0; }
-  /* A report that opens with YAML frontmatter puts its properties first, as
-     the same <dl> the detail view shows (ReportProperties in markdown.tsx).
-     Its Tailwind classes do nothing here, so the layout is restated, and its
-     inline colours use the app's tokens, mapped onto the paper palette. */
+  .checklist .owner { font-weight: 600; }
+
+  /* A cookbook report: free-form markdown (react-markdown output), set in
+     the same voice as the structured note. The app's colour tokens it uses
+     inline are mapped onto the paper palette. */
   .report {
     --surface-raised: var(--paper-1);
     --border-subtle: var(--rule);
     --fg-1: var(--ink-900);
     --fg-2: var(--ink-500);
   }
+  .report > :first-child { margin-top: 0; }
+  .report h1, .report h2, .report h3, .report h4 {
+    font-family: 'Ovo', Georgia, serif; font-weight: 400; color: var(--ink-900);
+    letter-spacing: -0.01em; max-width: none; display: block;
+    margin: 7mm 0 2.5mm; padding: 0; border: none; break-after: avoid;
+  }
+  .report h1 { font-size: 17pt; }
+  .report h2 { font-size: 14.5pt; padding-bottom: 2mm; border-bottom: 0.5pt solid var(--rule); }
+  .report h3 { font-size: 12pt; }
+  .report h4 {
+    font-family: 'Inter', sans-serif; font-size: 7pt; font-weight: 600;
+    letter-spacing: 0.16em; text-transform: uppercase; color: var(--ink-500);
+  }
+  .report p { margin: 0 0 3mm; }
+  .report ul, .report ol { margin: 0 0 3.5mm; padding-left: 5mm; }
+  .report ul > li { list-style: none; position: relative; margin: 0 0 1.6mm; }
+  .report ul > li::before {
+    content: ''; position: absolute; left: -4.6mm; top: 0.62em; width: 1.3mm; height: 1.3mm;
+    border-radius: 50%; background: var(--ink-900);
+  }
+  .report ol > li { list-style: decimal; margin: 0 0 1.6mm; padding-left: 1mm; }
+  .report ol > li::marker { font-size: 8pt; font-weight: 600; color: var(--ink-500); }
+  .report li > ul, .report li > ol { margin: 1.6mm 0 0; }
+  .report strong { font-weight: 600; }
+  .report a { color: var(--ink-900); text-decoration: underline; text-decoration-thickness: 0.5pt; }
+  .report blockquote {
+    margin: 0 0 3.5mm; padding: 0.5mm 0 0.5mm 4.5mm; border-left: 1.5pt solid var(--ink-900);
+    font-family: 'Ovo', Georgia, serif; font-size: 11pt; color: var(--ink-700);
+  }
+  .report blockquote p:last-child { margin-bottom: 0; }
+  .report code {
+    font-family: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; font-size: 8.25pt;
+    background: var(--paper-2); padding: 0.3mm 1.2mm; border-radius: 0.8mm;
+  }
+  .report pre {
+    margin: 0 0 3.5mm; padding: 3.5mm 4mm; background: var(--paper-1);
+    border: 0.5pt solid var(--rule); border-radius: 2mm;
+    white-space: pre-wrap; overflow-wrap: anywhere; break-inside: avoid;
+  }
+  .report pre code { background: none; padding: 0; font-size: 8pt; line-height: 1.55; }
+  .report table {
+    width: 100%; border-collapse: collapse; margin: 1mm 0 4.5mm; font-size: 8.75pt;
+    font-variant-numeric: tabular-nums;
+  }
+  .report thead { display: table-header-group; }
+  .report tr { break-inside: avoid; }
+  .report th {
+    text-align: left; font-size: 6.75pt; font-weight: 600; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--ink-500);
+    padding: 0 3mm 2mm 0; border-bottom: 0.75pt solid var(--ink-900); vertical-align: bottom;
+  }
+  .report th + th, .report td + td { padding-left: 3mm; }
+  .report td {
+    padding: 2mm 3mm 2mm 0; border-bottom: 0.5pt solid var(--rule); vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .report hr { border: none; border-top: 0.5pt solid var(--rule); margin: 6mm 0; }
+  .report input[type='checkbox'] { margin: 0 2mm 0 0; }
+  /* A report that opens with YAML frontmatter puts its properties first, as
+     the same <dl> the detail view shows (ReportProperties in markdown.tsx).
+     Its Tailwind classes do nothing here, so the layout is restated in the
+     metadata row's language: small-caps keys beside their values. */
   .report dl {
-    display: grid; column-gap: 14px; row-gap: 3px;
-    margin: 0 0 14px; padding: 8px 10px; border-radius: 6px;
-    font-size: 9.5pt; break-inside: avoid;
+    display: grid; grid-template-columns: minmax(28mm, max-content) 1fr; column-gap: 6mm; row-gap: 1.8mm;
+    margin: 0 0 7mm; padding: 4mm 5mm; border-radius: 2.5mm;
+    font-size: 9pt; break-inside: avoid;
+  }
+  .report dt {
+    font-size: 6.5pt; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
+    padding-top: 0.6mm;
   }
   .report dd { margin: 0; }
-  footer {
-    margin-top: 30px; padding: 10px var(--inset) 0; border-top: 1px solid var(--rule);
-    font-size: 8pt; color: var(--ink-500); letter-spacing: 0.02em;
-  }
 </style>
 </head>
 <body>
-  <div class="masthead">
-    <div class="brand">
-      <img src="data:image/svg+xml;base64,${STENO_LOGO_SVG_BASE64}" alt="Steno">
-      <span class="wordmark">steno</span>
-    </div>
-    <div class="masthead-meta">
-      <div class="kicker">Meeting Notes</div>
-      <div class="site">www.stenoai.co</div>
-    </div>
-  </div>
-  <div class="title-block">
-    <h1>${escapeHtml(title)}</h1>
-${metaLine}
-  </div>
-${sections.join('\n')}
-  <footer>
-    <span>Steno is the privacy-first AI notepad for highly sensitive conversations.</span>
-  </footer>
+  <div class="cover">${art}</div>
+  <div class="kicker">${escapeHtml(kicker)}</div>
+  <h1>${escapeHtml(title)}</h1>
+${metaRow(parts)}
+${body}
 </body>
 </html>`;
 }

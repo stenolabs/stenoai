@@ -22,7 +22,7 @@ import path from 'path';
  * not reclaim these files.
  */
 
-type ShareResult = { success: boolean; error?: string; path?: string };
+type ShareResult = { success: boolean; error?: string; path?: string; fallback?: string };
 type StenoWindow = Window & {
   stenoai: {
     share: {
@@ -32,6 +32,7 @@ type StenoWindow = Window & {
         defaultFilename: string,
         payload: string,
         anchor: { x: number; y: number },
+        fallbackText?: string,
       ) => Promise<ShareResult>;
     };
   };
@@ -53,17 +54,19 @@ const share = (
   kind: string,
   filename: string,
   payload: string,
+  fallbackText?: string,
 ) =>
   page
     .evaluate(
-      ([k, f, p, a]) =>
+      ([k, f, p, a, t]) =>
         (window as StenoWindow).stenoai.share.shareFile(
           k as string,
           f as string,
           p as string,
           a as { x: number; y: number },
+          t as string | undefined,
         ),
-      [kind, filename, payload, ANCHOR] as const,
+      [kind, filename, payload, ANCHOR, fallbackText] as const,
     )
     .then((res) => {
       if (res.path) written.push(res.path);
@@ -175,4 +178,35 @@ test('the share capability follows the platform, not the user agent', async ({ l
   // future Electron dropping the export: it would fail here rather than crash
   // the main process on `new undefined(...)`.
   expect(canShare).toBe(process.platform === 'darwin');
+});
+
+test('a failed PDF render shares the note as text and says so', async ({ launchApp }) => {
+  // The seam makes the real render throw; everything after it is the real handler.
+  const { page } = await launchApp({ env: { STENOAI_E2E_FORCE_PDF_RENDER_FAIL: '1' } });
+  const text = 'Epsilon Planning\n\nSUMMARY\nThe team agreed to ship on Friday.';
+
+  const res = await share(page, 'pdf', '2026-07-30-epsilon-planning.pdf', HTML, text);
+  expect(res.success).toBe(true);
+  expect(res.fallback).toBe('text');
+  expect(path.basename(res.path!)).toBe('2026-07-30-epsilon-planning.txt');
+  expect(readFileSync(res.path!, 'utf8')).toBe(text);
+
+  // Without a fallback text the failure surfaces instead, and nothing is written.
+  const bare = await share(page, 'pdf', '2026-07-30-epsilon-planning.pdf', HTML);
+  expect(bare.success).toBe(false);
+  expect(bare.path).toBeUndefined();
+});
+
+test('share-note-file refuses an oversized payload and ignores an oversized fallback', async ({
+  launchApp,
+}) => {
+  const { page } = await launchApp({ env: { STENOAI_E2E_FORCE_PDF_RENDER_FAIL: '1' } });
+  const huge = await share(page, 'text', 'huge.md', 'x'.repeat(21 * 1024 * 1024));
+  expect(huge.success).toBe(false);
+  expect(huge.path).toBeUndefined();
+
+  // An over-cap fallback is dropped, so the forced render failure surfaces.
+  const bigFallback = await share(page, 'pdf', 'big.pdf', HTML, 'y'.repeat(6 * 1024 * 1024));
+  expect(bigFallback.success).toBe(false);
+  expect(bigFallback.path).toBeUndefined();
 });
