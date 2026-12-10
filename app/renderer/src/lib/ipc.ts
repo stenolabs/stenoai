@@ -1094,6 +1094,10 @@ export interface ActionAuditEntry {
   link?: string;
   error?: string;
 }
+/** A "Send to" destination from the note's Share menu, with the fields Steno filled in. */
+export type ShareActionInput =
+  | { target: 'notion'; connectionId: string; arguments: { title: string; content: string } }
+  | { target: 'email'; arguments: { subject: string; body: string } };
 /** Options for approving a card: alwaysAllow also marks the connection "Always allow". */
 export interface ApproveActionOptions {
   alwaysAllow?: boolean;
@@ -1812,6 +1816,11 @@ export interface StenoaiBridge {
       Result<{ card: ActionCard }> | ActionsFailure
     >;
     dismiss: RequestFn<[summaryFile: string, cardId: string], Result<{ cards: ActionCard[] }>>;
+    /** "Send to" from the Share menu. `auto`: the app is "Always allow" and it already ran. */
+    proposeShare: RequestFn<
+      [summaryFile: string, input: ShareActionInput],
+      Result<{ card: ActionCard; auto?: boolean }> | ActionsFailure
+    >;
     recent: RequestFn<[limit?: number], Result<{ entries: ActionAuditEntry[] }>>;
   };
 
@@ -1965,9 +1974,13 @@ export interface StenoaiBridge {
         defaultFilename: string,
         payload: string,
         anchor: { x: number; y: number },
+        /** kind 'pdf' only: shared as a .txt instead if the PDF render fails. */
+        fallbackText?: string,
       ],
       Result<Record<string, never>>
     >;
+    /** The OS locale with its region (en-GB, en-US): picks Letter or A4 for PDFs. */
+    systemLocale: RequestFn<[], string>;
   };
 
   dialog: {

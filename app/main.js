@@ -4859,6 +4859,17 @@ function shareSheetAvailable() {
 // is what actually keeps a stray call from crashing the process.
 ipcMain.handle('share-capability', () => shareSheetAvailable());
 
+// The OS locale with its region (en-GB, en-US), for the PDF's paper size:
+// Letter in the US and a few neighbours, A4 elsewhere. navigator.language in
+// the renderer is the UI language, which often has no region or the wrong one.
+ipcMain.handle('share-system-locale', () => {
+  try {
+    return app.getSystemLocale() || app.getLocale() || 'en-US';
+  } catch (_) {
+    return 'en-US';
+  }
+});
+
 // Hand a note to the native macOS share sheet (AirDrop, Mail, Messages, Notes).
 // Follows the same split as the three export handlers above: the renderer builds
 // the content, we own the bytes. Differences from them, all deliberate:
@@ -4869,7 +4880,7 @@ ipcMain.handle('share-capability', () => shareSheetAvailable());
 //   - Files are never deleted during the session (see share-temp.js).
 // Returns { success } only; success means the sheet opened, since popup() has no
 // completion callback and the app never learns the destination.
-ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor) => {
+ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor, fallbackText) => {
   try {
     if (kind !== 'pdf' && kind !== 'text') {
       return { success: false, error: 'Unsupported share type.' };
@@ -4898,11 +4909,28 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     }
 
     const dir = shareTempDir(app.getPath('temp'));
-    const targetPath = path.join(dir, base);
+    let targetPath = path.join(dir, base);
 
     // Rasterise BEFORE touching the destination, so a render failure leaves no
-    // file behind. Mirrors export-note-pdf.
-    const bytes = kind === 'pdf' ? await renderHtmlToPdf(payload) : payload;
+    // file behind. Mirrors export-note-pdf. When the render fails and the
+    // renderer sent the note as plain text too, share that instead: the user
+    // asked to send the note, and a text file still gets it there.
+    let bytes;
+    let textual = kind !== 'pdf';
+    if (kind === 'pdf') {
+      try {
+        bytes = await renderHtmlToPdf(payload);
+      } catch (renderErr) {
+        if (typeof fallbackText !== 'string' || !fallbackText.trim()) throw renderErr;
+        console.warn('[share] PDF render failed, sharing the note as text instead');
+        bytes = fallbackText;
+        textual = true;
+        targetPath = path.join(dir, `${path.basename(base, path.extname(base)) || 'notes'}.txt`);
+        base = path.basename(targetPath);
+      }
+    } else {
+      bytes = payload;
+    }
 
     // Atomic write: tmp file in the SAME directory, then rename into place.
     // Sharing the same note twice overwrites the first file, which is fine: the
@@ -4914,7 +4942,7 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     // here can already read the notes we put here.
     const tmpPath = path.join(dir, `.${base}.${require('crypto').randomBytes(6).toString('hex')}.tmp`);
     try {
-      await fs.promises.writeFile(tmpPath, bytes, kind === 'pdf' ? undefined : 'utf-8');
+      await fs.promises.writeFile(tmpPath, bytes, textual ? 'utf-8' : undefined);
       await fs.promises.rename(tmpPath, targetPath);
     } catch (writeErr) {
       try { await fs.promises.unlink(tmpPath); } catch (_) {}

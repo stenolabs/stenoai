@@ -1186,10 +1186,34 @@ function createActionsService({
     return { card: enrichCard(card, p) };
   }
 
+  /**
+   * "Send to" from a note's Share menu: the user picked a destination and
+   * Steno filled in the note, so no model is involved. Only two shapes are
+   * accepted, each pinned to its connection kind: a Notion page (the curated
+   * create_page simple action) and the built-in email draft. The card then
+   * goes through the same path as a suggested one: shown for approval under
+   * the note, or run at once when the connection is marked "Always allow".
+   */
+  async function proposeShare(summaryPath, { target, connectionId, arguments: args } = {}) {
+    if (target === 'notion') {
+      const connection = getConnection(connectionId);
+      if (!connection || connection.kind !== 'notion') throw new ActionError('connection-unavailable', 'Connect Notion first');
+      const result = await proposeChatAction(summaryPath, { connectionId: connection.id, simple: 'create_page', arguments: args, reason: '' });
+      if (result.rejected) throw new ActionError('invalid-arguments', 'The note has nothing to send');
+      return result;
+    }
+    if (target === 'email') {
+      const result = await proposeChatAction(summaryPath, { connectionId: email.EMAIL_CONNECTION_ID, tool: email.EMAIL_TOOL_NAME, arguments: args, reason: '' });
+      if (result.rejected) throw new ActionError('invalid-arguments', 'The note has nothing to send');
+      return result;
+    }
+    throw new ActionError('invalid-input', 'Unknown destination');
+  }
+
   return {
     list, addCustom, addLocal, shutdown, connectConnector, authorize, cancelAuthorize, refreshTools, setEnabled, remove, setAutoSuggest, setAutoApprove,
     getCards, suggest, approve, dismiss, recent, hasUsableConnections,
-    chatToolset, callReadTool, proposeChatAction,
+    chatToolset, callReadTool, proposeChatAction, proposeShare,
     // exposed for tests
     _stores: { connections, secrets, audit, cardsFile, local },
   };

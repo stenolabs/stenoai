@@ -223,14 +223,22 @@ test('Save notes as .md passes markdown, not the running text Copy notes builds'
   }
 });
 
-const SHARE_ENTRIES = [/Share notes as PDF/, /Share notes as \.md/, /Share transcript/];
+const SHARE_ENTRIES = [/Share PDF/, /Share notes as \.md/, /Share transcript/];
 
 function shareCalls(logFile: string) {
   try {
     return readFileSync(logFile, 'utf8')
       .split('\n')
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { kind: string; defaultFilename: string; payloadHead: string });
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            kind: string;
+            defaultFilename: string;
+            payloadHead: string;
+            fallbackText: string | null;
+          }
+      );
   } catch {
     return [];
   }
@@ -274,12 +282,14 @@ test('the share entries render when a share sheet exists, and pass the right fil
 
     // Notes as PDF hands over the same branded HTML the save path builds, under
     // a dated .pdf name - the filename is what the recipient reads.
-    await menu.getByRole('button', { name: /Share notes as PDF/ }).click();
+    await menu.getByRole('button', { name: /Share PDF/ }).click();
     await expect.poll(() => shareCalls(logFile).length, { timeout: 10_000 }).toBe(1);
     let call = shareCalls(logFile)[0];
     expect(call.kind).toBe('pdf');
     expect(call.defaultFilename).toMatch(/^\d{4}-\d{2}-\d{2}-epsilon-planning\.pdf$/);
     expect(call.payloadHead).toContain('<!doctype html>');
+    // The note also goes as plain text, which main shares if the render fails.
+    expect(call.fallbackText).toContain('Epsilon Planning');
 
     // A share does not dismiss the menu (unlike a copy), so the next entry is
     // clicked in the same open menu.
@@ -323,7 +333,7 @@ test('a share in flight shows Preparing and swallows a second click', async ({ l
   try {
     await openDetail(page);
     const menu = await openShareMenu(page);
-    await menu.getByRole('button', { name: /Share notes as PDF/ }).click();
+    await menu.getByRole('button', { name: /Share PDF/ }).click();
 
     // The menu stays open and the clicked entry says what it is doing. Without
     // this the user sees nothing happen for up to 15 seconds.
@@ -340,7 +350,7 @@ test('a share in flight shows Preparing and swallows a second click', async ({ l
     await expect.poll(() => shareCalls(logFile).length, { timeout: 5_000 }).toBe(1);
 
     // It resolves back to its own label rather than staying stuck.
-    await expect(menu.getByRole('button', { name: /Share notes as PDF/ })).toBeEnabled({
+    await expect(menu.getByRole('button', { name: /Share PDF/ })).toBeEnabled({
       timeout: 10_000,
     });
   } finally {
@@ -387,7 +397,7 @@ test('Share notes as PDF shares the open template report, like the save entry', 
     await expect(page.getByText('Pipeline healthy')).toBeVisible();
 
     const menu = await openShareMenu(page);
-    await menu.getByRole('button', { name: /Share notes as PDF/ }).click();
+    await menu.getByRole('button', { name: /Share PDF/ }).click();
     await expect.poll(() => shareCalls(logFile).length, { timeout: 10_000 }).toBe(1);
 
     const html = readFileSync(payloadFile, 'utf8');
@@ -395,9 +405,9 @@ test('Share notes as PDF shares the open template report, like the save entry', 
     // The report arrives RENDERED, the same react-markdown output the detail
     // view shows and the save path writes.
     expect(html).toContain('<li>Pipeline healthy</li>');
-    expect(html).toContain('>Status Report</h2>');
+    expect(html).toContain('<div class="kicker">Status Report</div>');
     // The Standard note's sections did NOT ride along instead.
-    expect(html).not.toContain('>Key Topics</h2>');
+    expect(html).not.toContain('>Key topics</h2>');
     // Reasoning stays stripped on the way into an outbound channel.
     expect(html).not.toContain('secret chain of thought');
     // Brand chrome is the save path's, unchanged.

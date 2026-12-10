@@ -14,6 +14,7 @@ import {
   Download,
   FileDown,
   FileText,
+  Mail,
   PackageOpen,
   Folder as FolderIcon,
   Globe,
@@ -88,7 +89,13 @@ import { buildTranscriptBundle, defaultExportFilename } from '@/lib/transcriptBu
 import { buildNotesCopyText, type StructuredNoteSections } from '@/lib/notesCopy';
 import { buildNotesMarkdown } from '@/lib/notesMarkdown';
 import { buildNotesHtml, hasNotesContent } from '@/lib/notesPdf';
-import { unwrap } from '@/lib/result';
+import { buildEmailText, buildSlackMrkdwn, type ShareTextReport } from '@/lib/noteShareText';
+import { toneForSeed } from '@/components/cookbooks/CookbookCover';
+import { classifyTemplate } from '@/lib/cookbooks';
+import { actionsKeys, useActionsOverview } from '@/hooks/useActions';
+import { actionErrorMessage } from '@/lib/actionErrors';
+import { BRAND_LOGOS, MULTICOLOR_LOGOS } from '@/routes/connect/brandLogos';
+import { ResultError, unwrap } from '@/lib/result';
 import { cn } from '@/lib/utils';
 import { navigate, setNavigationGuard } from '@/lib/router';
 import { NoteMarkdown, ReportProperties, splitFrontmatter, stripReasoning } from '@/lib/markdown';
@@ -137,6 +144,41 @@ function MenuDivider() {
       className="mx-2 my-1 h-px"
       style={{ background: 'var(--border-subtle)' }}
     />
+  );
+}
+
+// A menu-sized brand mark for the "Send to" entries: Slack in its own colours,
+// Notion in ink. Decorative; the entry's label names the destination.
+function MenuBrandMark({ brand }: { brand: 'slack' | 'notion' }) {
+  if (brand === 'slack') {
+    const logo = MULTICOLOR_LOGOS.slack;
+    return (
+      <svg viewBox={logo.viewBox} className="size-[13px] shrink-0" aria-hidden>
+        {logo.paths.map((p) => (
+          <path key={p.fill} d={p.d} fill={p.fill} />
+        ))}
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" className="size-[13px] shrink-0" aria-hidden>
+      <path d={BRAND_LOGOS.notion.path} fill="var(--fg-1)" />
+    </svg>
+  );
+}
+
+// In-flight key of the built-in email draft (Notion keys carry the connection id).
+const EMAIL_SEND_KEY = 'email';
+
+// Small-caps group label inside the Share menu ("Send to").
+function MenuGroupLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      className="px-3 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em]"
+      style={{ color: 'var(--fg-2)' }}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -808,6 +850,17 @@ function DetailContent({
   // Markdown has no concept of it, so react-markdown renders the delimiters as
   // a rule and a heading underline (see splitFrontmatter). Split once here,
   // and both the view and the PDF render the same two halves.
+  // The OS locale (with region) picks Letter or A4; the space names the folder
+  // the note is filed in. Both only label the PDF.
+  const systemLocale = useQuery({
+    queryKey: ['share', 'systemLocale'],
+    queryFn: () => ipc().share.systemLocale(),
+    staleTime: Infinity,
+  });
+  const foldersQuery = useFolders();
+  const noteFolderIds = meeting.folders ?? info.folders ?? [];
+  const spaceName = (foldersQuery.data ?? []).find((f) => noteFolderIds.includes(f.id))?.name;
+
   const reportParts = React.useMemo(
     () => splitFrontmatter(activeReport ? stripReasoning(activeReport.content) : ''),
     [activeReport],
@@ -843,8 +896,24 @@ function DetailContent({
                 <NoteMarkdown>{reportParts.body}</NoteMarkdown>
               </>,
             ),
+            // The cookbook's own cover, as its tile on the Cookbooks page draws it.
+            cookbookId: activeReport.template_id,
+            cookbookCategory: classifyTemplate({
+              id: activeReport.template_id,
+              name: activeReport.template_name,
+              prompt: templates.find((tpl) => tpl.id === activeReport.template_id)?.prompt ?? '',
+            }),
+            cookbookTone: toneForSeed(activeReport.template_id || activeReport.template_name),
           }
-        : null
+        : null,
+      {
+        seedId: summaryFile,
+        locale: systemLocale.data || navigator.language,
+        exportedAt: new Date(),
+        date: formatDetailDate(info) || undefined,
+        duration: formatDuration(info.duration_seconds) || undefined,
+        space: spaceName,
+      }
     );
 
   // Hands finished HTML to the export-note-pdf IPC, which rasterises + writes it.
@@ -979,6 +1048,7 @@ function DetailContent({
     filename: string,
     payload: string,
     trigger: HTMLElement,
+    fallbackText?: string,
   ) => {
     // The disabled attribute already blocks the second click; this is what
     // actually holds if a re-render lands between the click and the state
@@ -992,7 +1062,7 @@ function DetailContent({
     setSharing(entry);
     setExportError(null);
     try {
-      const res = await ipc().share.shareFile(kind, filename, payload, anchor);
+      const res = await ipc().share.shareFile(kind, filename, payload, anchor, fallbackText);
       if (!res.success) {
         setExportError(`Couldn't share ${what}: ${res.error || 'unknown error'}`);
       }
@@ -1002,6 +1072,125 @@ function DetailContent({
       setSharing(null);
     }
   };
+
+  // ── Send to ─────────────────────────────────────────────────────────
+  // The open report in the shape the text builders take, frontmatter apart.
+  const shareReport: ShareTextReport | null = activeReport
+    ? { templateName: activeReport.template_name, body: reportParts.body, properties: reportParts.properties }
+    : null;
+  const shareLabels = {
+    summary: t('meeting.summary'),
+    keyTopics: t('meeting.keyTopics'),
+    keyPoints: t('meeting.keyPoints'),
+    actionItems: t('meeting.actionItems'),
+    participants: t('meeting.participantsTitle'),
+  };
+
+  // Copy for Slack / for email: the entry's own label says it landed, then the
+  // menu closes, the same feedback the other copies give.
+  const [copiedFor, setCopiedFor] = React.useState<'slack' | 'email' | null>(null);
+  const copyFor = async (target: 'slack' | 'email') => {
+    if (notesExportBlocked || !canExportNotesPdf) return false;
+    setExportError(null);
+    const text =
+      target === 'slack'
+        ? buildSlackMrkdwn(noteSections, shareReport, shareLabels)
+        : buildEmailText(noteSections, shareReport, shareLabels);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedFor(target);
+      setTimeout(() => setCopiedFor(null), 1500);
+      return true;
+    } catch (error) {
+      setExportError(t('noteShare.copyFailed', { error: getErrorMessage(error) }));
+      return false;
+    }
+  };
+
+  // Connected apps that can take the note: enabled, signed in, allowed by the
+  // org, and offering the tool. Nothing shows for a connection that is not set
+  // up, so the group only lists places the note can actually go.
+  const actionsOverview = useActionsOverview();
+  const actionsPolicy = actionsOverview.data?.policy;
+  const notionConnections = (actionsOverview.data?.connections ?? []).filter(
+    (c) =>
+      c.kind === 'notion' &&
+      c.enabled &&
+      c.status === 'ok' &&
+      !c.blockedByPolicy &&
+      c.tools.some((tool) => /create[-_]?pages?$/i.test(tool.name))
+  );
+  const emailConnection = (actionsOverview.data?.connections ?? []).find(
+    (c) => c.kind === 'email' && c.enabled && !c.blockedByPolicy
+  );
+  const canSendToApps = Boolean(actionsPolicy?.actionsEnabled);
+  const canEmailDraft = canSendToApps && Boolean(emailConnection) && actionsPolicy?.emailDraftsAllowed !== false;
+
+  // Which send is in flight, and what the last one did: ran ('sent', the app
+  // is "Always allow") or is waiting for approval as a card under the note.
+  const [sendingTo, setSendingTo] = React.useState<string | null>(null);
+  const [sentTo, setSentTo] = React.useState<{ key: string; outcome: 'sent' | 'review' } | null>(null);
+  const sendToApp = async (
+    key: string,
+    input: Parameters<ReturnType<typeof ipc>['actions']['proposeShare']>[1]
+  ) => {
+    if (sendingTo || notesExportBlocked || !canExportNotesPdf) return;
+    setSendingTo(key);
+    setExportError(null);
+    try {
+      const res = await ipc().actions.proposeShare(routeSummaryFile, input);
+      if (!res.success) {
+        setExportError(
+          t('noteShare.sendFailed', {
+            error: actionErrorMessage(new ResultError(res.error || '', res.error_code)),
+          })
+        );
+        return;
+      }
+      void qc.invalidateQueries({ queryKey: actionsKeys.all });
+      const outcome = res.auto ? 'sent' : 'review';
+      setSentTo({ key, outcome });
+      setTimeout(() => setSentTo((cur) => (cur?.key === key ? null : cur)), 2500);
+      if (outcome === 'review') {
+        // The card waits under the note: bring it into view once it renders.
+        setTimeout(() => {
+          document
+            .querySelector('[data-testid="suggested-actions"]')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 300);
+      }
+    } catch (error) {
+      setExportError(t('noteShare.sendFailed', { error: getErrorMessage(error) }));
+    } finally {
+      setSendingTo(null);
+    }
+  };
+  const sendToNotion = (connectionId: string) => {
+    const markdown = buildNotesMarkdown(noteSections, reportForExport);
+    // Notion takes the title as the page title, so the body starts after it.
+    const content = markdown.replace(/^# .*\n?/, '').trim();
+    return sendToApp(`notion:${connectionId}`, {
+      target: 'notion',
+      connectionId,
+      arguments: { title: (info.name || '').trim() || t('pdf.untitled'), content },
+    });
+  };
+  const sendEmailDraft = () =>
+    sendToApp(EMAIL_SEND_KEY, {
+      target: 'email',
+      arguments: {
+        subject: (info.name || '').trim() || t('pdf.untitled'),
+        body: buildEmailText(noteSections, shareReport, shareLabels),
+      },
+    });
+  const sendLabel = (key: string, idle: string, sent: string) =>
+    sendingTo === key
+      ? t('noteShare.sending')
+      : sentTo?.key === key
+        ? sentTo.outcome === 'sent'
+          ? sent
+          : t('noteShare.reviewBelow')
+        : idle;
 
   const summary = meeting.summary?.trim();
   // Seeded from what the read-only note actually shows, reasoning stripped.
@@ -1254,7 +1443,7 @@ function DetailContent({
                   <Share className="size-[14px]" />
                 </button>
               </PopoverTrigger>
-              <PopoverContent align="end" className="w-60 p-1" data-testid="note-share-menu">
+              <PopoverContent align="end" className="w-64 p-1" data-testid="note-share-menu">
                 {/* Disabled while a summary/report stream is on screen - the
                     clipboard would otherwise get the old note while the body
                     shows the in-flux streamed text. */}
@@ -1320,15 +1509,20 @@ function DetailContent({
                   <Download className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
                   {t('meeting.saveTranscriptAs')}
                 </button>
-                {/* Native share sheet (AirDrop, Mail, Messages, Notes). macOS
-                    only, and rendered only when the main process says a sheet
-                    exists. Share transcript stands as its own entry rather than
-                    riding along inside a combined action: it puts the full
-                    verbatim transcript into an outbound channel, and that
-                    deserves a deliberate click. */}
+                {/* Send to: everywhere the note can go from here. The native
+                    share sheet (macOS only, and rendered only when the main
+                    process says a sheet exists) is where Slack, Mail and
+                    Messages live, so its PDF entry says so. Share transcript
+                    stands as its own entry rather than riding along inside a
+                    combined action: it puts the full verbatim transcript into
+                    an outbound channel, and that deserves a deliberate click.
+                    Copy for Slack / email work on every platform, which is
+                    what Windows gets instead of a sheet. Connected apps list
+                    only connections that are set up and allowed. */}
+                <MenuDivider />
+                <MenuGroupLabel>{t('noteShare.sendTo')}</MenuGroupLabel>
                 {canShareToSheet && (
                   <>
-                    <MenuDivider />
                     <button
                       type="button"
                       className={MENU_ENTRY_CLASS}
@@ -1340,13 +1534,21 @@ function DetailContent({
                           'notes',
                           defaultExportFilename(meeting, 'pdf'),
                           buildNotesPdfHtml(),
-                          e.currentTarget
+                          e.currentTarget,
+                          buildEmailText(noteSections, shareReport, shareLabels)
                         )
                       }
                       disabled={!canExportNotesPdf || notesExportBlocked || sharing !== null}
                     >
-                      <FileDown className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
-                      {sharing === 'notes-pdf' ? t('noteShare.preparing') : t('noteShare.notesPdf')}
+                      <Share className="size-[13px] shrink-0 self-start mt-[3px]" style={{ color: 'var(--fg-2)' }} />
+                      <span className="flex min-w-0 flex-col">
+                        <span>
+                          {sharing === 'notes-pdf' ? t('noteShare.preparing') : t('noteShare.notesPdf')}
+                        </span>
+                        <span className="text-[11.5px]" style={{ color: 'var(--fg-2)' }}>
+                          {t('noteShare.notesPdfHint')}
+                        </span>
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -1387,6 +1589,76 @@ function DetailContent({
                       {sharing === 'transcript' ? t('noteShare.preparing') : t('noteShare.transcript')}
                     </button>
                   </>
+                )}
+                <button
+                  type="button"
+                  className={MENU_ENTRY_CLASS}
+                  style={{ color: 'var(--fg-1)' }}
+                  onClick={() => {
+                    const epoch = shareEpoch.current;
+                    void copyFor('slack').then((ok) => {
+                      if (ok) closeShareAfterCopy(epoch);
+                    });
+                  }}
+                  disabled={!canExportNotesPdf || notesExportBlocked}
+                >
+                  <MenuBrandMark brand="slack" />
+                  <span aria-live="polite">
+                    {copiedFor === 'slack' ? t('noteShare.copiedForSlack') : t('noteShare.copyForSlack')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={MENU_ENTRY_CLASS}
+                  style={{ color: 'var(--fg-1)' }}
+                  onClick={() => {
+                    const epoch = shareEpoch.current;
+                    void copyFor('email').then((ok) => {
+                      if (ok) closeShareAfterCopy(epoch);
+                    });
+                  }}
+                  disabled={!canExportNotesPdf || notesExportBlocked}
+                >
+                  <Mail className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
+                  <span aria-live="polite">
+                    {copiedFor === 'email' ? t('noteShare.copiedForEmail') : t('noteShare.copyForEmail')}
+                  </span>
+                </button>
+                {canSendToApps &&
+                  notionConnections.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={MENU_ENTRY_CLASS}
+                      style={{ color: 'var(--fg-1)' }}
+                      onClick={() => void sendToNotion(c.id)}
+                      disabled={!canExportNotesPdf || notesExportBlocked || sendingTo !== null}
+                    >
+                      <MenuBrandMark brand="notion" />
+                      <span aria-live="polite">
+                        {sendLabel(
+                          `notion:${c.id}`,
+                          notionConnections.length > 1 && c.account
+                            ? t('noteShare.sendToNotionAccount', { account: c.account })
+                            : t('noteShare.sendToNotion'),
+                          t('noteShare.sentToNotion')
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                {canEmailDraft && (
+                  <button
+                    type="button"
+                    className={MENU_ENTRY_CLASS}
+                    style={{ color: 'var(--fg-1)' }}
+                    onClick={() => void sendEmailDraft()}
+                    disabled={!canExportNotesPdf || notesExportBlocked || sendingTo !== null}
+                  >
+                    <Mail className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
+                    <span aria-live="polite">
+                      {sendLabel(EMAIL_SEND_KEY, t('noteShare.emailDraft'), t('noteShare.emailDraftOpened'))}
+                    </span>
+                  </button>
                 )}
               </PopoverContent>
             </Popover>

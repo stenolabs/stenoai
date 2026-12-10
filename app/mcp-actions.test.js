@@ -557,3 +557,37 @@ test('always allow: approve with alwaysAllow trusts the app; later suggestions a
   // And it survives a restart either way.
   assert.equal((await service().list()).connections.find((c) => c.id === added.id).autoApprove, false);
 });
+
+test('share to Notion / email: a card under the note, run at once only on an "Always allow" app; other kinds refused', async () => {
+  const { NOTION_LIKE_TOOLS } = require('../e2e/fixtures/mock-mcp-server');
+  mock = await startMockMcpServer({ auth: 'none', tools: NOTION_LIKE_TOOLS });
+  const svc = service();
+  const notion = svc._stores.connections.add({ name: 'Notion', url: mock.url, kind: 'notion', auth: 'none' });
+  await svc.refreshTools(notion.id);
+  const other = svc._stores.connections.add({ name: 'Other', url: mock.url, kind: 'custom', auth: 'none' });
+
+  // Not trusted: a proposed card under the note, nothing sent.
+  const first = await svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship Friday.' } });
+  assert.equal(first.auto, undefined);
+  assert.equal(first.card.status, 'proposed');
+  assert.equal(first.card.tool, 'notion-create-pages');
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.id), [first.card.id], 'filed under the note');
+  assert.deepEqual(mock.calls(), []);
+
+  // Trusted: runs straight away through approve().
+  await svc.setAutoApprove(notion.id, true);
+  const second = await svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship Friday.' } });
+  assert.equal(second.auto, true);
+  assert.equal(second.card.status, 'done');
+  assert.deepEqual(mock.calls(), [{ name: 'notion-create-pages', args: { pages: [{ properties: { title: 'Release sync' }, content: 'Ship Friday.' }] } }]);
+
+  // The Notion shape is pinned to a Notion connection; placeholders and unknown targets are refused.
+  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: other.id, arguments: { title: 'x' } }), /Connect Notion/);
+  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'TBD' } }), /nothing to send/);
+  await assert.rejects(svc.proposeShare(summary, { target: 'linear', arguments: {} }), /Unknown destination/);
+
+  // Email: the built-in draft, proposed (Email is not trusted by default).
+  const mail = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'Release sync', body: 'Ship Friday.' } });
+  assert.equal(mail.card.status, 'proposed');
+  assert.equal(mail.card.tool, 'draft_email');
+});

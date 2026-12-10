@@ -109,6 +109,19 @@ function registerMcpActionsIpc({ ipcMain, getService, validateMeetingFilePath, l
     return { card: await getService().approve(realPath, requireId(cardId), args, { alwaysAllow }) };
   }));
 
+  // "Send to" in a note's Share menu: a Notion page or an email draft built
+  // from the note, as a card under it (run at once on an "Always allow" app).
+  ipcMain.handle('actions-propose-share', wrap('actions-propose-share', async (summaryFile, input) => {
+    const realPath = await notePath(summaryFile);
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ActionError('invalid-input', 'Invalid destination');
+    const { target, connectionId, arguments: args } = input;
+    if (target !== 'notion' && target !== 'email') throw new ActionError('invalid-input', 'Unknown destination');
+    if (target === 'notion') requireId(connectionId);
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new ActionError('invalid-arguments', 'Arguments must be an object');
+    if (Buffer.byteLength(JSON.stringify(args)) > MAX_ARGS_BYTES) throw new ActionError('invalid-arguments', 'Arguments are too large');
+    return getService().proposeShare(realPath, { target, connectionId, arguments: args });
+  }));
+
   ipcMain.handle('actions-set-auto-approve', wrap('actions-set-auto-approve', async (id, value) => {
     if (typeof value !== 'boolean') throw new ActionError('invalid-input', 'Invalid setting');
     return { connection: await getService().setAutoApprove(requireId(id), value) };

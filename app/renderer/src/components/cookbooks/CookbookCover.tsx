@@ -223,6 +223,18 @@ const MOTIFS: Record<Motif, (w: number, h: number, rand: () => number) => React.
   survey,
 };
 
+/**
+ * The cover's line-work for one seed, as SVG children (stroke/fill inherit
+ * from the parent group). Pure: the same seed, category and size always draw
+ * the same art, which is what lets the PDF export (coverSvg.tsx) reuse it.
+ */
+export function drawCoverArt(seedId: string, category: CookbookCategory, w: number, h: number): React.ReactNode {
+  const seed = seedFromId(seedId);
+  const rand = seededRandom(seed);
+  const motif = CATEGORY_MOTIFS[category][seed % 7 < 4 ? 0 : 1];
+  return MOTIFS[motif](w, h, rand);
+}
+
 export interface CookbookCoverProps {
   seedId: string;
   category: CookbookCategory;
@@ -247,12 +259,7 @@ export function CookbookCover({
   const uid = React.useId().replace(/:/g, '');
   const resolvedTone = tone ?? toneForSeed(seedId);
   const [w, h] = SIZES[shape];
-  const art = React.useMemo(() => {
-    const seed = seedFromId(seedId);
-    const rand = seededRandom(seed);
-    const motif = CATEGORY_MOTIFS[category][seed % 7 < 4 ? 0 : 1];
-    return MOTIFS[motif](w, h, rand);
-  }, [seedId, category, w, h]);
+  const art = React.useMemo(() => drawCoverArt(seedId, category, w, h), [seedId, category, w, h]);
   const Glyph = CATEGORY_GLYPHS[category];
 
   return (
