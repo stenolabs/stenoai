@@ -10,6 +10,7 @@ const { inspectCAF, LIMITS, TransferError } = require('./meeting-transfer-codec'
 const STORE_DOCUMENT_LIMIT = 100 * 1024 * 1024;
 const EPOCH = Date.UTC(2001, 0, 1) / 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV']);
 
 class StoreError extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -61,7 +62,7 @@ function transcriptFingerprint(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT } = {}) {
+async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT, link = fs.link } = {}) {
   // A caller may impose a smaller bound (including in tests), never relax the
   // document limit shared with the application's summary reader.
   if (!Number.isSafeInteger(documentLimit) || documentLimit < 1 || documentLimit > STORE_DOCUMENT_LIMIT) {
@@ -139,10 +140,25 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
     const handle = await fs.open(staged, 'wx', 0o600);
     try { await handle.writeFile(serialized); await handle.sync(); } finally { await handle.close(); }
     try {
-      await fs.link(staged, summaryFile);
+      await link(staged, summaryFile);
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+      if (error.code === 'EEXIST') return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+      // FAT/exFAT volumes and some network shares (a custom storage location
+      // on Windows or Linux) have no hard links. Fall back to an exclusive
+      // create, which still never replaces an existing meeting.
+      if (!NO_HARD_LINKS.has(error.code)) throw error;
+      try {
+        const published = await fs.open(summaryFile, 'wx', 0o600);
+        try { await published.writeFile(serialized); await published.sync(); } catch (writeError) {
+          await published.close();
+          await fs.unlink(summaryFile).catch(() => {});
+          throw writeError;
+        }
+        await published.close();
+      } catch (createError) {
+        if (createError.code !== 'EEXIST') throw createError;
+        return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+      }
     }
     published = true;
     await fs.unlink(staged).catch(() => {});

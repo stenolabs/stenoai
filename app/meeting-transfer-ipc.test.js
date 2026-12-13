@@ -22,6 +22,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
   let checkBox = false;
   let source = null;
   let shared = null;
+  const boxes = [];
   const meeting = { session_info: { name: 'Synthetic export' }, user_notes: 'Synthetic agenda', transcript: 'Synthetic transcript' };
   const file = path.join(root, 'fixture.stenomeeting');
   await writePackage(file, { meeting: { sourceMeetingID: ID, title: 'Synthetic meeting', createdAt: 500000000, sourceStatus: 'ready' }, notes: 'Synthetic agenda' });
@@ -31,7 +32,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
     ipcMain: { handle: (name, callback) => { handlers[name] = callback; } },
     dialog: {
       showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
-      showMessageBox: async () => ({ response, checkboxChecked: checkBox }),
+      showMessageBox: async (_win, options) => { boxes.push(options); return { response, checkboxChecked: checkBox }; },
       showSaveDialog: async () => { if (onSave) await onSave(); return { canceled: false, filePath: destination }; },
     },
     getMainWindow: () => win, exposeMainWindow() {}, isBusy: () => busy,
@@ -44,7 +45,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
   });
   return { root, app, events, webContents, file, destination, service, meeting,
     invoke: (name, ...args) => handlers[name]({ sender: webContents }, ...args),
-    response: value => { response = value; }, shared: () => shared,
+    response: value => { response = value; }, shared: () => shared, boxes,
     source: value => { source = value; },
     includeAudio: value => { checkBox = value; },
   };
@@ -95,12 +96,40 @@ test('import cancellation leaves no library, and busy states reject before dialo
   assert.equal((await blocked.invoke('import-meeting-package', blocked.file)).error_code, 'busy');
   assert.equal(blocked.events.length, 0);
 });
-test('non-macOS readiness is harmless, while transfer operations remain unavailable', async t => {
-  const ctx = await setup(t, { platform: 'win32' });
-  assert.equal((await ctx.invoke('meeting-transfer-ready')).success, true);
-  assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).error_code, 'unsupported_platform');
-  assert.equal(ctx.app.listenerCount('open-file'), 0);
-});
+for (const platform of ['win32', 'linux']) {
+  test(`${platform} imports from the picker and the command line without macOS open-file`, async t => {
+    const ctx = await setup(t, { platform });
+    assert.equal(ctx.app.listenerCount('open-file'), 0);
+    const picked = await ctx.invoke('import-meeting-package');
+    assert.equal(picked.success, true);
+    assert.equal(picked.duplicate, false);
+    await ctx.invoke('meeting-transfer-ready');
+    // A file manager may launch the app with a path relative to its directory.
+    assert.equal(ctx.service.openFile(path.basename(ctx.file), path.dirname(ctx.file)), true);
+    await until(() => ctx.events.length === 2);
+    assert.equal(ctx.events[1].value.duplicate, true);
+    assert.equal(ctx.service.openFile('--no-sandbox'), false);
+  });
+  test(`${platform} export saves without the macOS share menu`, async t => {
+    const ctx = await setup(t, { platform });
+    ctx.response(0);
+    const result = await ctx.invoke('export-meeting-package', 'synthetic');
+    assert.equal(result.success, true);
+    assert.equal(ctx.shared(), null);
+    const pkg = await readPackage(ctx.destination);
+    try { assert.equal(pkg.notes, 'Synthetic agenda'); } finally { await pkg.cleanup(); }
+    const exportBox = ctx.boxes.at(-1);
+    assert.deepEqual(exportBox.buttons, ['Save…', 'Cancel']);
+    assert.equal(exportBox.cancelId, 1);
+    assert.doesNotMatch(exportBox.detail, /AirDrop/);
+  });
+  test(`${platform} export treats its last button as Cancel`, async t => {
+    const ctx = await setup(t, { platform });
+    ctx.response(1);
+    assert.equal((await ctx.invoke('export-meeting-package', 'synthetic')).cancelled, true);
+    await assert.rejects(fs.stat(ctx.destination), { code: 'ENOENT' });
+  });
+}
 test('export excludes available audio by default and shares only the completed saved file', async t => {
   const ctx = await setup(t);
   ctx.source('/synthetic/recording.wav');
@@ -215,4 +244,27 @@ test('copy rechecks the opened file against the pre-dialog identity', async t =>
   await fs.rename(source + '.new', source);
   await assert.rejects(copyRegularFile(source, target, identity), { code: 'source_changed' });
   await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+});
+test('command-line arguments become packages only for local .stenomeeting files', () => {
+  const { packageFromArgument } = require('./meeting-transfer-ipc');
+  const { pathToFileURL } = require('node:url');
+  const cwd = path.resolve(os.tmpdir(), 'steno-argv');
+  const absolute = path.join(cwd, 'My Meeting.stenomeeting');
+  assert.equal(packageFromArgument(absolute, undefined, 'linux'), absolute);
+  assert.equal(packageFromArgument('My Meeting.stenomeeting', cwd, 'linux'), absolute);
+  // Desktop entries use %U, so GNOME and KDE hand over file:// URIs.
+  assert.equal(packageFromArgument(pathToFileURL(absolute).href, undefined, 'linux'), absolute);
+  assert.equal(packageFromArgument('FILE.STENOMEETING'.toLowerCase(), cwd, 'linux'), path.join(cwd, 'file.stenomeeting'));
+  for (const ignored of ['.', '--no-sandbox', '--open=x.stenomeeting', '-x.stenomeeting',
+    'stenoai://record/start?name=a.stenomeeting', 'https://example.invalid/a.stenomeeting',
+    'notes.txt', '', null, 42]) {
+    assert.equal(packageFromArgument(ignored, cwd, 'linux'), null, String(ignored));
+  }
+  // A relative path needs a trustworthy working directory.
+  assert.equal(packageFromArgument('a.stenomeeting', undefined, 'linux'), null);
+  assert.equal(packageFromArgument('a.stenomeeting', 'relative/dir', 'linux'), null);
+  assert.equal(packageFromArgument('a.stenomeeting', {}, 'linux'), null);
+  // Windows network paths would make Steno contact another host before any prompt.
+  assert.equal(packageFromArgument('//server/share/a.stenomeeting', undefined, 'win32'), null);
+  assert.equal(packageFromArgument('\\\\server\\share\\a.stenomeeting', undefined, 'win32'), null);
 });

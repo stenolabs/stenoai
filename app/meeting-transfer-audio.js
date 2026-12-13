@@ -39,7 +39,7 @@ async function findAudioSource(summaryFile, baseDirs, extensions) {
 
 function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120000, graceMs = 1000 } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawnProcess(binary, args, { stdio: 'ignore' });
+    const proc = spawnProcess(binary, args, { stdio: 'ignore', windowsHide: true });
     let failed = false;
     let escalation;
     const timeout = setTimeout(() => {
@@ -201,7 +201,11 @@ async function convertTransferAudio(input, target, {
   if (!native || multichannelWave || !['.wav', '.caf', '.webm'].includes(extension)) {
     if (!ffmpeg) throw { code: 'unsupported_audio' };
     pcm = native ? path.join(path.dirname(target), 'normalized.caf') : target;
-    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', '-c:a', 'pcm_f32le', '-f', 'caf', pcm]);
+    // The native encoder takes float input. Without it the CAF is the shipped
+    // track itself: 16-bit PCM halves its size and loses nothing audible from
+    // a recording that was already lossy (Opus/WebM) or 16-bit (WAV).
+    const codec = native ? 'pcm_f32le' : 'pcm_s16le';
+    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', '-c:a', codec, '-f', 'caf', pcm]);
     if (!native) return inspectCAF(target);
     const normalized = await inspectCAF(pcm);
     if (normalized.channelCount > 2) {

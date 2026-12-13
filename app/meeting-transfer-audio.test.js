@@ -299,3 +299,40 @@ test('Opus CAF accepts long recordings and still rejects inconsistent packet cou
     await assert.rejects(inspectCAF(target), { code: 'unsupported_audio' });
   }
 });
+
+// Windows and Linux have no native helper: ffmpeg writes the shipped track as
+// 16-bit PCM CAF. Use the bundled ffmpeg when built, else one on PATH.
+function portableFFmpeg() {
+  const name = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  for (const dir of ['../dist/stenoai', '../dist/stenoai/_internal']) {
+    const bundled = path.resolve(__dirname, dir, name);
+    if (require('node:fs').existsSync(bundled)) return bundled;
+  }
+  const found = require('node:child_process').spawnSync(name, ['-version'], { stdio: 'ignore' });
+  return found.status === 0 ? name : null;
+}
+const ffmpegPath = portableFFmpeg();
+// The platform argument only decides native vs portable, so one run covers
+// Windows and Linux; the Windows T2 lane exercises the real ffmpeg.exe.
+for (const platform of [process.platform === 'win32' ? 'win32' : 'linux']) {
+  test(`${platform} exports WAV and WebM recordings as 16-bit PCM CAF without the native helper`, { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-transfer-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const wav = path.join(root, 'stereo.wav');
+    makeWav(wav, { seconds: 0.5, sampleRate: 48000, channels: 2 });
+    const webm = path.join(root, 'silence.webm');
+    await fs.writeFile(webm, makeWebMOpus());
+    for (const input of [wav, webm]) {
+      const target = path.join(root, `${path.basename(input)}.caf`);
+      const original = await fs.readFile(input);
+      const result = await convertTransferAudio(input, target, { nativeHelper: 'must-not-run', ffmpeg: ffmpegPath, platform, arch: 'x64' });
+      const caf = await fs.readFile(target);
+      const desc = caf.indexOf('desc', 8, 'latin1') + 12;
+      assert.equal(caf.toString('latin1', desc + 8, desc + 12), 'lpcm');
+      assert.equal(caf.readUInt32BE(desc + 28), 16);
+      assert.equal(result.sampleRate, 48000);
+      assert.equal(result.sha256, (await inspectCAF(target)).sha256);
+      assert.deepEqual(await fs.readFile(input), original);
+    }
+  });
+}

@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
+const { fileURLToPath } = require('node:url');
 const { sameAudioSource, sameFileIdentity } = require('./meeting-transfer-audio');
 const { readPackage, writePackage } = require('./meeting-transfer-codec');
 const { importIntoLibrary, makeExportContent, importedAudioSources } = require('./meeting-transfer-store');
@@ -20,7 +21,6 @@ const COPY = {
   unsafe_storage: 'Steno could not safely access the meeting storage.',
   empty_package: 'This meeting has no notes, transcript, or selected audio to export.',
   busy: 'Wait until recording and processing have finished, then try again.',
-  unsupported_platform: 'Steno package sharing is currently available on macOS.',
   transfer_failed: 'The Steno package could not be transferred. Check available disk space and try again.',
 };
 
@@ -41,8 +41,10 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
     serial = next.catch(() => {});
     return next;
   };
+  // Electron's ShareMenu (and with it AirDrop) exists only on macOS. Every
+  // other step is platform-neutral, so other platforms save without sharing.
+  const canShare = platform === 'darwin';
   const guard = (summaryFile) => {
-    if (platform !== 'darwin') throw { code: 'unsupported_platform' };
     if (isBusy(summaryFile)) throw { code: 'busy' };
   };
   const currentWindow = () => {
@@ -93,13 +95,18 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         && snapshot.meeting.steno_transfer.audio.length > 0;
       const sourceAudio = hasImportedAudio ? null : await findAudioSource(snapshot.realPath).catch(() => null);
       const canIncludeAudio = hasImportedAudio || !!sourceAudio;
+      const buttons = canShare ? ['Save and share…', 'Save…', 'Cancel'] : ['Save…', 'Cancel'];
+      const cancelId = buttons.length - 1;
       const selection = await dialog.showMessageBox(win, {
         type: 'question', title: 'Export Steno package', message: snapshot.meeting.session_info.name || 'Meeting',
-        detail: 'The package includes the saved notes, summary and transcript. It is not encrypted. After saving, choose AirDrop in the sharing menu to send it to another device.',
-        buttons: ['Save and share…', 'Save…', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
+        detail: canShare
+          ? 'The package includes the saved notes, summary and transcript. It is not encrypted. After saving, choose AirDrop in the sharing menu to send it to another device.'
+          : 'The package includes the saved notes, summary and transcript. It is not encrypted. Copy the saved file to the other device to open it there.',
+        buttons, defaultId: 0, cancelId, noLink: true,
         ...(canIncludeAudio ? { checkboxLabel: 'Include audio', checkboxChecked: false } : {}),
       });
-      if (selection.response === 2) return { success: true, cancelled: true };
+      if (selection.response === cancelId) return { success: true, cancelled: true };
+      const share = canShare && selection.response === 0;
       const selected = await dialog.showSaveDialog(win, {
         title: 'Save Steno package', defaultPath: 'Meeting.stenomeeting',
         filters: [{ name: 'Steno meeting', extensions: ['stenomeeting'] }],
@@ -129,7 +136,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       // The writer uses exclusive create: even a save-dialog overwrite
       // confirmation never allows us to truncate a pre-existing package.
       await writePackage(destination, content);
-      if (selection.response === 0) {
+      if (share) {
         // ShareMenu supplies no transfer-completed event. Share the deliberately
         // saved file, which remains available after the menu closes.
         makeShareMenu({ filePaths: [destination] }).popup({ window: win });
@@ -153,8 +160,9 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       }).catch(() => {});
     }
   };
-  const openFile = (file) => {
-    if (typeof file !== 'string' || path.extname(file).toLowerCase() !== '.stenomeeting') return false;
+  const openFile = (arg, workingDirectory) => {
+    const file = packageFromArgument(arg, workingDirectory, platform);
+    if (!file) return false;
     if (pendingFiles.length < 32 && !pendingFiles.includes(file)) pendingFiles.push(file);
     drain();
     return true;
@@ -189,6 +197,25 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
   return { openFile };
 }
 
+// macOS delivers absolute paths through open-file. Windows and Linux pass the
+// file on the command line: a path relative to the launching directory, or a
+// file:// URI from a desktop entry's %U. Switches, other URL schemes (such as
+// stenoai:// shortcuts) and Windows network paths are never treated as packages.
+function packageFromArgument(arg, workingDirectory, platform = process.platform) {
+  if (typeof arg !== 'string' || !arg || arg.startsWith('-')) return null;
+  let file = arg;
+  if (/^file:/i.test(arg)) {
+    try { file = fileURLToPath(arg); } catch { return null; }
+  } else if (/^[a-z][a-z0-9+.-]+:/i.test(arg)) return null;
+  if (path.extname(file).toLowerCase() !== '.stenomeeting') return null;
+  if (!path.isAbsolute(file)) {
+    if (typeof workingDirectory !== 'string' || !path.isAbsolute(workingDirectory)) return null;
+    file = path.resolve(workingDirectory, file);
+  }
+  if (platform === 'win32' && /^[\\/]{2}/.test(file)) return null;
+  return file;
+}
+
 // Capture a fixed local source before decoding/converting it. Never pass a
 // renderer-supplied arbitrary file into ffmpeg through the export handler.
 async function copyRegularFile(source, target, expectedIdentity) {
@@ -214,4 +241,4 @@ async function copyRegularFile(source, target, expectedIdentity) {
   } finally { await handle.close(); }
 }
 
-module.exports = { registerMeetingTransferIpc, copyRegularFile, safeFailure };
+module.exports = { registerMeetingTransferIpc, copyRegularFile, safeFailure, packageFromArgument };

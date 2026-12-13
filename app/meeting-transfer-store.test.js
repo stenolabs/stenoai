@@ -166,3 +166,27 @@ test('export rejects a media root replaced with a symlink even when track hashes
   await assert.rejects(importedAudioSources(meeting, imported.summaryFile), { code: 'unsafe_storage' });
   assert.equal((await fs.readdir(path.join(moved, meeting.steno_transfer.mediaDirectory))).length, 1);
 });
+
+test('a volume without hard links publishes by exclusive create and still deduplicates', async t => {
+  const root = await setup(t);
+  const output = path.join(root, 'output');
+  const noLinks = async () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }); };
+  const pkg = await packageAt(t, root, 'nolinks', fixture());
+  const result = await importIntoLibrary(pkg, output, { link: noLinks });
+  assert.equal(result.duplicate, false);
+  const meeting = JSON.parse(await fs.readFile(result.summaryFile, 'utf8'));
+  assert.equal(meeting.user_notes, 'Synthetic private agenda');
+  assert.deepEqual((await fs.readdir(output)).filter(name => !name.startsWith('.')), [path.basename(result.summaryFile)]);
+  assert.equal((await importIntoLibrary(pkg, output, { link: noLinks })).duplicate, true);
+  const changed = await packageAt(t, root, 'nolinks-changed', fixture('Changed agenda'));
+  await assert.rejects(importIntoLibrary(changed, output, { link: noLinks }), { code: 'transfer_conflict' });
+});
+
+test('other hard-link failures are not mistaken for a missing feature', async t => {
+  const root = await setup(t);
+  const output = path.join(root, 'output');
+  const pkg = await packageAt(t, root, 'linkfail', fixture());
+  const failing = async () => { throw Object.assign(new Error('disk'), { code: 'EIO' }); };
+  await assert.rejects(importIntoLibrary(pkg, output, { link: failing }), { code: 'EIO' });
+  assert.deepEqual((await fs.readdir(output)).filter(name => !name.startsWith('.')), []);
+});

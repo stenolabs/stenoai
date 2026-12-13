@@ -77,28 +77,65 @@ test("dropping a .stenomeeting package imports it through the meeting-transfer p
   await expect.poll(() => mockCalls(app)).toContain("import-meeting-package");
 });
 
-test("meeting-transfer actions stay hidden on Windows", async ({
-  launchApp,
-}) => {
-  const { page } = await launchApp({
-    mockIpc: true,
-    env: { ...TRANSFER_ENV, STENOAI_E2E_RENDERER_PLATFORM: "win32" },
-  });
+for (const platform of ["win32", "linux"]) {
+  test(`meeting-transfer actions are available on ${platform}`, async ({
+    launchApp,
+    userDataDir,
+  }) => {
+    const { app, page } = await launchApp({
+      mockIpc: true,
+      env: { ...TRANSFER_ENV, STENOAI_E2E_RENDERER_PLATFORM: platform },
+    });
 
-  await page.getByRole("button", { name: "Recording options" }).click();
-  await expect(
-    page.getByRole("button", { name: "Import Steno package…" }),
-  ).toHaveCount(0);
+    await page.getByRole("button", { name: "Recording options" }).click();
+    await page.getByRole("button", { name: "Import Steno package…" }).click();
+    await expect(page).toHaveURL(/#\/meetings\/imported-swift-note_summary\.md/);
+    await expect.poll(() => mockCalls(app)).toContain("import-meeting-package");
 
-  await page.evaluate(() => {
-    window.location.hash = "#/meetings/imported-swift-note_summary.md";
+    await expect(page.getByTestId("meeting-detail")).toBeVisible();
+    await page.getByRole("button", { name: "More options" }).click();
+    await expect(
+      page.getByRole("button", { name: "Share Steno package…" }),
+    ).toBeEnabled();
+
+    // Drag and drop takes the same route as on macOS.
+    const packagePath = path.join(userDataDir, "dropped.stenomeeting");
+    writeFileSync(packagePath, "synthetic T1 package bytes");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.id = "meeting-transfer-drop-fixture";
+      document.body.appendChild(input);
+    });
+    await page.setInputFiles("#meeting-transfer-drop-fixture", packagePath);
+    const before = (await mockCalls(app)).filter(
+      (call) => call === "import-meeting-package",
+    ).length;
+    await page.evaluate(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        "#meeting-transfer-drop-fixture",
+      )!;
+      const transfer = new DataTransfer();
+      transfer.items.add(input.files![0]);
+      window.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: transfer,
+        }),
+      );
+    });
+    await expect
+      .poll(
+        async () =>
+          (await mockCalls(app)).filter(
+            (call) => call === "import-meeting-package",
+          ).length,
+      )
+      .toBe(before + 1);
   });
-  await expect(page.getByTestId("meeting-detail")).toBeVisible();
-  await page.getByRole("button", { name: "More options" }).click();
-  await expect(
-    page.getByRole("button", { name: "Share Steno package…" }),
-  ).toHaveCount(0);
-});
+}
 
 test("Share Steno package is disabled while the note is processing", async ({
   launchApp,
