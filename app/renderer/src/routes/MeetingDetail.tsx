@@ -86,11 +86,12 @@ import {
 import { useActiveMeeting } from '@/lib/askBarContext';
 import { ipc, type Meeting, type Report, type Template } from '@/lib/ipc';
 import { buildTranscriptBundle, defaultExportFilename } from '@/lib/transcriptBundle';
-import { buildNotesCopyText, type StructuredNoteSections } from '@/lib/notesCopy';
+import type { StructuredNoteSections } from '@/lib/notesCopy';
 import { buildNotesMarkdown } from '@/lib/notesMarkdown';
 import { buildNotesHtml, hasNotesContent } from '@/lib/notesPdf';
 import {
   buildEmailText,
+  buildNotesClipboardHtml,
   buildSlackMrkdwn,
   reportAsMarkdown,
   shareTitle,
@@ -930,17 +931,55 @@ function DetailContent({
     }
   };
 
-  // Copies whichever note is on screen: the open template report when one is
-  // selected, otherwise the Standard structured note.
-  const copyNotes = () => {
-    if (notesExportBlocked) return;
-    const text = buildNotesCopyText(
+  // Copies whichever note is on screen (the open report, or the Standard
+  // note) in two formats at once: text/html, clean semantic markup that Gmail,
+  // Outlook, Notion and Google Docs paste as formatted text, and text/plain,
+  // the Markdown that Obsidian, GitHub and editors want. Where the rich
+  // clipboard API is missing it falls back to the Markdown alone. Returns
+  // whether the copy landed, so the menu only self-closes on success.
+  const copyNotes = async () => {
+    if (notesExportBlocked) return false;
+    setExportError(null);
+    const markdown = buildNotesMarkdown(noteSections, reportForExport);
+    const html = buildNotesClipboardHtml(
       noteSections,
-      activeReport ? { content: stripReasoning(activeReport.content) } : null
+      activeReport
+        ? {
+            templateName: activeReport.template_name,
+            contentHtml: renderToStaticMarkup(
+              <>
+                <ReportProperties properties={reportParts.properties} />
+                <NoteMarkdown>{reportParts.body}</NoteMarkdown>
+              </>,
+            ),
+          }
+        : null,
+      {
+        summary: t('meeting.summary'),
+        keyTopics: t('meeting.keyTopics'),
+        keyPoints: t('meeting.keyPoints'),
+        actionItems: t('meeting.actionItems'),
+        participants: t('meeting.participantsTitle'),
+      }
     );
-    void navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      if (typeof ClipboardItem !== 'undefined' && typeof navigator.clipboard.write === 'function') {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([markdown], { type: 'text/plain' }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(markdown);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+      return true;
+    } catch (error) {
+      setExportError(t('noteShare.copyFailed', { error: getErrorMessage(error) }));
+      return false;
+    }
   };
 
   // The active report, reasoning stripped, in the shape the note builders take.
@@ -1103,14 +1142,11 @@ function DetailContent({
 
   // Copy for Slack / for email: the entry's own label says it landed, then the
   // menu closes, the same feedback the other copies give.
-  const [copiedFor, setCopiedFor] = React.useState<'slack' | 'email' | null>(null);
-  const copyFor = async (target: 'slack' | 'email') => {
+  const [copiedFor, setCopiedFor] = React.useState<'slack' | null>(null);
+  const copyFor = async (target: 'slack') => {
     if (notesExportBlocked || !canExportNotesPdf) return false;
     setExportError(null);
-    const text =
-      target === 'slack'
-        ? buildSlackMrkdwn(noteSections, shareReport, shareLabels)
-        : buildEmailText(noteSections, shareReport, shareLabels);
+    const text = buildSlackMrkdwn(noteSections, shareReport, shareLabels);
     try {
       await navigator.clipboard.writeText(text);
       setCopiedFor(target);
@@ -1475,13 +1511,16 @@ function DetailContent({
                   className={MENU_ENTRY_CLASS}
                   style={{ color: 'var(--fg-1)' }}
                   onClick={() => {
-                    copyNotes();
-                    closeShareAfterCopy(shareEpoch.current);
+                    // Captured BEFORE the await, as for the transcript copy.
+                    const epoch = shareEpoch.current;
+                    void copyNotes().then((ok) => {
+                      if (ok) closeShareAfterCopy(epoch);
+                    });
                   }}
                   disabled={notesExportBlocked}
                 >
                   <Copy className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
-                  {copied ? t('meeting.copied') : t('meeting.copyNotes')}
+                  {copied ? t('noteShare.copiedNotes') : t('meeting.copyNotes')}
                 </button>
                 <button
                   type="button"
@@ -1630,31 +1669,14 @@ function DetailContent({
                     {copiedFor === 'slack' ? t('noteShare.copiedForSlack') : t('noteShare.copyForSlack')}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className={MENU_ENTRY_CLASS}
-                  style={{ color: 'var(--fg-1)' }}
-                  onClick={() => {
-                    const epoch = shareEpoch.current;
-                    void copyFor('email').then((ok) => {
-                      if (ok) closeShareAfterCopy(epoch);
-                    });
-                  }}
-                  disabled={!canExportNotesPdf || notesExportBlocked}
-                >
-                  <Mail className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
-                  <span>
-                    {copiedFor === 'email' ? t('noteShare.copiedForEmail') : t('noteShare.copyForEmail')}
-                  </span>
-                </button>
                 {/* One polite status region for the group's outcomes (copied,
                     sent, waiting for review), so they are announced; the
                     entries' own labels change too, for sighted users. */}
                 <span className="sr-only" role="status" aria-live="polite">
                   {copiedFor === 'slack'
                     ? t('noteShare.copiedForSlack')
-                    : copiedFor === 'email'
-                      ? t('noteShare.copiedForEmail')
+                    : copied
+                      ? t('noteShare.copiedNotes')
                       : sentTo
                         ? sentTo.outcome === 'review'
                           ? t('noteShare.reviewBelow')

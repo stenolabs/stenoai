@@ -1,8 +1,9 @@
 /**
- * Text versions of a note for pasting elsewhere: Slack (mrkdwn) and email
- * (plain text). Pure, like buildNotesCopyText, and fed the same decomposed
- * note, so "Copy for Slack" and "Copy for email" always carry whichever note
- * is on screen: the open report when there is one, otherwise the Standard note.
+ * Versions of a note for pasting elsewhere: Slack (mrkdwn), the rich HTML that
+ * "Copy notes" puts on the clipboard beside its Markdown, and email (plain
+ * text). Pure and fed the same decomposed note, so each always carries
+ * whichever note is on screen: the open report when there is one, otherwise
+ * the Standard note.
  */
 
 import type { StructuredNoteSections } from '@/lib/notesCopy';
@@ -200,6 +201,132 @@ export function buildSlackMrkdwn(
     blocks.push(`${bold(labels.participants)} ${sections.participants.join(', ')}`);
   }
   return blocks.join('\n\n');
+}
+
+// ── Copy notes: rich HTML ────────────────────────────────────────────────
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Escaped text with bare http(s) URLs turned into links, so a URL in the note
+ * stays clickable in Slack, Gmail or a doc. Only http and https become links;
+ * the href is escaped like any other attribute value.
+ */
+function textWithLinks(text: string): string {
+  const out: string[] = [];
+  let last = 0;
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g)) {
+    const index = m.index ?? 0;
+    out.push(escapeHtml(text.slice(last, index)));
+    const url = escapeHtml(m[0]);
+    out.push(`<a href="${url}">${url}</a>`);
+    last = index + m[0].length;
+  }
+  out.push(escapeHtml(text.slice(last)));
+  return out.join('');
+}
+
+// What survives into the pasted HTML: structure only. Everything else is
+// unwrapped to its text, and every attribute but a link's http(s) href goes,
+// so no class, inline style or app token fights the target app's own look.
+const KEEP_TAGS = new Set([
+  'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'BR', 'HR', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I',
+  'DEL', 'S', 'CODE', 'PRE', 'BLOCKQUOTE', 'A', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DL', 'DT', 'DD',
+]);
+
+/**
+ * Strip rendered report HTML (react-markdown via renderToStaticMarkup) down
+ * to clean semantic markup for the clipboard. Runs on a detached document, so
+ * nothing in it is ever loaded or executed.
+ */
+export function cleanClipboardHtml(html: string): string {
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+  const walk = (node: Element) => {
+    for (const child of Array.from(node.children)) {
+      walk(child);
+      if (!KEEP_TAGS.has(child.tagName)) {
+        // Unwrap: keep the text and kept descendants, drop the element.
+        if (/^(SCRIPT|STYLE|IFRAME|OBJECT|EMBED|TEMPLATE|SVG|IMG|INPUT|BUTTON)$/i.test(child.tagName)) {
+          child.remove();
+        } else {
+          child.replaceWith(...Array.from(child.childNodes));
+        }
+        continue;
+      }
+      const href = child.tagName === 'A' ? child.getAttribute('href') : null;
+      for (const attr of Array.from(child.attributes)) child.removeAttribute(attr.name);
+      if (href && /^https?:\/\//i.test(href)) child.setAttribute('href', href);
+    }
+  };
+  walk(doc.body);
+  return doc.body.innerHTML;
+}
+
+/** An open report for the HTML copy: its rendered content (properties + body). */
+export interface ClipboardHtmlReport {
+  templateName: string;
+  /** react-markdown output (trusted renderer, no raw HTML); cleaned here. */
+  contentHtml: string;
+}
+
+/**
+ * The note as clean semantic HTML for "Copy notes": what Slack, Gmail,
+ * Outlook, Notion and Google Docs take from a paste. A title heading, the
+ * meta line, h2 sections, lists, owners in bold on action items. All note
+ * text is escaped; no styles.
+ */
+export function buildNotesClipboardHtml(
+  sections: StructuredNoteSections,
+  report: ClipboardHtmlReport | null,
+  labels: ShareTextLabels = DEFAULT_SHARE_LABELS,
+): string {
+  const parts: string[] = [`<h1>${escapeHtml(sections.name.trim() || 'Untitled note')}</h1>`];
+  if (sections.meta?.trim()) parts.push(`<p><em>${escapeHtml(sections.meta.trim())}</em></p>`);
+
+  if (report) {
+    parts.push(`<h2>${escapeHtml(report.templateName.trim() || 'Report')}</h2>`);
+    const content = cleanClipboardHtml(report.contentHtml);
+    if (content.trim()) parts.push(content);
+    return parts.join('\n');
+  }
+
+  const summary = sections.summary?.trim();
+  if (summary) {
+    parts.push(`<h2>${escapeHtml(labels.summary)}</h2>`);
+    for (const p of summary.split(/\n\s*\n/)) parts.push(`<p>${textWithLinks(p.trim())}</p>`);
+  }
+  if (sections.discussionAreas.length) {
+    parts.push(`<h2>${escapeHtml(labels.keyTopics)}</h2>`, '<ul>');
+    for (const a of sections.discussionAreas) {
+      const head = `<strong>${escapeHtml(a.title.trim())}</strong>`;
+      parts.push(a.analysis?.trim() ? `<li>${head} — ${textWithLinks(a.analysis.trim())}</li>` : `<li>${head}</li>`);
+    }
+    parts.push('</ul>');
+  }
+  if (sections.keyPoints.length) {
+    parts.push(`<h2>${escapeHtml(labels.keyPoints)}</h2>`, '<ul>');
+    for (const p of sections.keyPoints) parts.push(`<li>${textWithLinks(p.trim())}</li>`);
+    parts.push('</ul>');
+  }
+  if (sections.actionItems.length) {
+    parts.push(`<h2>${escapeHtml(labels.actionItems)}</h2>`, '<ul>');
+    for (const item of sections.actionItems) {
+      const { owner, text } = splitOwner(item);
+      parts.push(owner ? `<li><strong>${escapeHtml(owner)}</strong> — ${textWithLinks(text)}</li>` : `<li>${textWithLinks(text)}</li>`);
+    }
+    parts.push('</ul>');
+  }
+  if (sections.participants.length) {
+    parts.push(`<h2>${escapeHtml(labels.participants)}</h2>`, `<p>${escapeHtml(sections.participants.join(', '))}</p>`);
+  }
+  return parts.join('\n');
 }
 
 // ── Email ────────────────────────────────────────────────────────────────

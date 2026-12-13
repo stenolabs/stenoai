@@ -3,9 +3,9 @@ import { openShareMenu } from '../fixtures/share-menu';
 import type { Page } from '@playwright/test';
 
 /**
- * T1 - renderer-only, mock IPC. The Share menu's "Send to" group: Copy for
- * Slack / Copy for email (every platform; what Windows gets instead of a share
- * sheet), the macOS sheet's "Share PDF…" entry, and the connected-app entries,
+ * T1 - renderer-only, mock IPC. The Share menu's "Send to" group and copies:
+ * Copy for Slack and the two-format Copy notes (every platform; what Windows
+ * gets instead of a share sheet), the macOS sheet's "Share PDF…" entry, and the connected-app entries,
  * which must appear only for connections that exist.
  *
  * Seams (see app/e2e-mock-ipc.js): STENOAI_E2E_SEED_MEETING seeds "Epsilon
@@ -62,19 +62,47 @@ test('Copy for Slack puts Slack mrkdwn on the clipboard and says where to paste 
   expect(text).not.toMatch(/^#|\*\*/m);
 });
 
-test('Copy for email puts clean plain text on the clipboard', async ({ launchApp }) => {
+test('Copy notes writes HTML for email and docs and Markdown for editors, in one copy', async ({
+  launchApp,
+}) => {
   const { page } = await launchApp({ mockIpc: true, env: { STENOAI_E2E_SEED_MEETING: '1' } });
   await openDetail(page);
-  await installClipboardRecorder(page);
+  // A recorder for the rich clipboard API: one write, every format it carried.
+  await page.evaluate(() => {
+    const w = window as unknown as { __clipboardItems: Record<string, string>[] };
+    w.__clipboardItems = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: () => Promise.reject(new Error('expected the rich write')),
+        write: async (items: ClipboardItem[]) => {
+          for (const item of items) {
+            const formats: Record<string, string> = {};
+            for (const type of item.types) formats[type] = await (await item.getType(type)).text();
+            w.__clipboardItems.push(formats);
+          }
+        },
+      },
+    });
+  });
 
   const menu = await openShareMenu(page);
-  await menu.getByRole('button', { name: 'Copy for email' }).click();
-  await expect(menu.getByRole('button', { name: 'Copied — paste into an email' })).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Copy for email' })).toHaveCount(0);
+  await menu.getByRole('button', { name: 'Copy notes' }).click();
+  await expect(menu.getByRole('button', { name: 'Copied: paste into email or a doc' })).toBeVisible();
 
-  const [text] = await clipboardWrites(page);
-  expect(text.startsWith('Epsilon Planning\n')).toBe(true);
-  expect(text).toContain('\n\nSUMMARY\nThe team agreed to ship on Friday; Bob owns the release notes.');
-  expect(text).not.toContain('*');
+  const items = await page.evaluate(
+    () => (window as unknown as { __clipboardItems: Record<string, string>[] }).__clipboardItems,
+  );
+  expect(items).toHaveLength(1);
+  const html = items[0]['text/html'];
+  const text = items[0]['text/plain'];
+  expect(html).toContain('<h1>Epsilon Planning</h1>');
+  expect(html).toContain('<h2>Summary</h2>');
+  expect(html).toContain('<p>The team agreed to ship on Friday; Bob owns the release notes.</p>');
+  expect(html).not.toMatch(/\sstyle=|\sclass=/);
+  expect(text.startsWith('# Epsilon Planning')).toBe(true);
+  expect(text).toContain('## Summary');
 });
 
 test('without a share sheet (Windows) the copy entries stay and Share PDF is absent', async ({

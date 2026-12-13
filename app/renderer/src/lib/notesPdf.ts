@@ -1,7 +1,7 @@
 /**
  * Builds the self-contained, print-quality HTML for the note's PDF exports
  * ("Save notes as PDF…" and "Share PDF…" in MeetingDetail). Pure (like
- * buildNotesCopyText) so section selection, escaping and the page setup are
+ * buildNotesMarkdown) so section selection, escaping and the page setup are
  * unit-testable: the renderer hands the finished HTML to the main process,
  * which only rasterises it (renderHtmlToPdf) and writes the bytes.
  *
@@ -127,7 +127,7 @@ export function buildNotesHtml(
   const title = (input.name ?? '').trim() || t('pdf.untitled');
 
   // When a report is open it REPLACES the Standard sections: the PDF must show
-  // what is on screen, not both (matches buildNotesCopyText's short-circuit).
+  // what is on screen, not both (as Copy notes does).
   if (reportHtml && activeReport) {
     const name = (activeReport.templateName || '').trim() || t('pdf.reportFallback');
     return renderDocument({

@@ -98,7 +98,7 @@ test('a copy flips its own label to Copied and then dismisses the menu', async (
   // Inside a menu the old checkmark feedback would be dismissed with the
   // popover before it registered, so the label carries the confirmation and the
   // menu stays up for a beat.
-  await expect(menu.getByRole('button', { name: 'Copied' })).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Copied: paste into email or a doc' })).toBeVisible();
   await expect(menu).toBeHidden({ timeout: 5_000 });
 });
 
@@ -211,8 +211,7 @@ test('Save notes as .md passes markdown, not the running text Copy notes builds'
       .toContain('# Epsilon Planning');
 
     const md = readFileSync(outFile, 'utf8');
-    // Real markdown headings, not notesCopy's uppercase labels - the assertion
-    // that separates the third builder from the one it sits next to.
+    // Real markdown headings, not the email text's uppercase labels.
     expect(md).toContain('## Summary');
     expect(md).toContain('## Participants');
     expect(md).toContain('Alice, Bob');

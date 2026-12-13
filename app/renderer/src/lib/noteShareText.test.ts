@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import {
   buildEmailText,
+  buildNotesClipboardHtml,
   buildSlackMrkdwn,
   markdownToMrkdwn,
   reportAsMarkdown,
@@ -145,5 +146,66 @@ describe('reportAsMarkdown', () => {
     expect(reportAsMarkdown({ templateName: 'R', properties: [['client', 'Acme']], body: '## Outcome\n\nShip.' })).toBe(
       '**client:** Acme\n\n## Outcome\n\nShip.',
     );
+  });
+});
+
+describe('buildNotesClipboardHtml', () => {
+  test('clean semantic HTML: headings, paragraphs, lists, owners in bold, links', () => {
+    const html = buildNotesClipboardHtml(
+      { ...note, summary: 'Plan is at https://example.com/plan. Ship it.' },
+      null,
+    );
+    expect(html).toContain('<h1>Weekly sync</h1>');
+    expect(html).toContain('<p><em>Mon, Jun 23, 2026 · 45m</em></p>');
+    expect(html).toContain('<h2>Summary</h2>');
+    expect(html).toContain(
+      '<p>Plan is at <a href="https://example.com/plan">https://example.com/plan</a>. Ship it.</p>',
+    );
+    expect(html).toContain('<li><strong>Roadmap</strong> — Q3 priorities agreed.</li>');
+    expect(html).toContain('<h2>Action items</h2>');
+    expect(html).toContain('<li><strong>Casey Example</strong> — draft the announcement</li>');
+    expect(html).toContain('<li>Book the venue</li>');
+    expect(html).toContain('<h2>Participants</h2>\n<p>Casey Example, Morgan Example</p>');
+    // Nothing that would fight the target app's styles.
+    expect(html).not.toMatch(/\sstyle=|\sclass=/);
+  });
+
+  test('escapes all note text', () => {
+    const html = buildNotesClipboardHtml(
+      {
+        ...note,
+        name: '<script>alert(1)</script>',
+        summary: 'a < b & "c" javascript:alert(1)',
+        keyPoints: ['<img src=x onerror=1>'],
+        actionItems: ['Eve: <b>x</b>'],
+        participants: ['A & B'],
+      },
+      null,
+    );
+    expect(html).not.toMatch(/<script|<img|<b>/);
+    expect(html).toContain('<h1>&lt;script&gt;alert(1)&lt;/script&gt;</h1>');
+    expect(html).toContain('a &lt; b &amp; &quot;c&quot; javascript:alert(1)');
+    expect(html).toContain('<li><strong>Eve</strong> — &lt;b&gt;x&lt;/b&gt;</li>');
+    expect(html).not.toContain('href="javascript');
+  });
+
+  test('a report: its rendered content, stripped to structure', () => {
+    const html = buildNotesClipboardHtml(note, {
+      templateName: 'Status Report',
+      contentHtml:
+        '<dl class="grid" style="background:var(--x)"><dt style="color:red">client</dt><dd>Acme</dd></dl>' +
+        '<h2 class="x">Outcome</h2><p>See <a href="https://x.test/a" target="_blank" onclick="evil()">doc</a>' +
+        ' and <a href="javascript:alert(1)">bad</a></p><div><span data-x="1">kept text</span></div>' +
+        '<script>evil()</script><img src="x"><table><tr><td>1</td></tr></table>',
+    });
+    expect(html).toContain('<h2>Status Report</h2>');
+    expect(html).toContain('<dl><dt>client</dt><dd>Acme</dd></dl>');
+    expect(html).toContain('<h2>Outcome</h2>');
+    expect(html).toContain('<a href="https://x.test/a">doc</a>');
+    expect(html).toContain('<a>bad</a>');
+    expect(html).toContain('kept text');
+    expect(html).toContain('<table>');
+    expect(html).not.toMatch(/style=|class=|onclick|target=|data-x|<script|<img|<div|<span|javascript:/);
+    expect(html).not.toContain('Ship v2 in July');
   });
 });
