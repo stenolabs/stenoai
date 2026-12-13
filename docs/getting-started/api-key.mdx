@@ -13,8 +13,9 @@ Steno writes notes and answers chat with a local model by default. To use a fast
 | **OpenRouter** | The easiest start. One key gives you many models from different companies. |
 | **OpenAI** | GPT models, from the makers of ChatGPT. |
 | **Anthropic** | Claude models. |
+| **LiteLLM** | Your organisation's LiteLLM gateway. You need its URL and, if it uses them, a virtual key; no account with a provider. See [Use LiteLLM with Steno](/getting-started/litellm). |
 
-AWS Bedrock and custom OpenAI-compatible endpoints are also supported. Set them up in **Settings → AI**; see [Summarization models](/models/summarization-models#using-a-cloud-model). If your organisation runs a [LiteLLM](/getting-started/litellm) proxy or another OpenAI-compatible gateway, use the custom endpoint with the proxy's URL and key.
+AWS Bedrock and custom OpenAI-compatible endpoints (such as vLLM) are also supported. Set them up under **Other providers** during setup or in **Settings → AI**; see [Summarization models](/models/summarization-models#using-a-cloud-model).
 
 ## Create a key
 
@@ -66,7 +67,7 @@ Treat your key like a password. Don't share it or paste it anywhere except Steno
 
 ## Add the key to Steno
 
-**During setup**: on **How should Steno think?**, choose **Cloud**, pick your provider, and paste the key in **Paste your API key**. Click **Connect**.
+**During setup**: on **How should Steno think?**, choose **Cloud**, then pick **OpenRouter** or **Anthropic or OpenAI** (use the **Anthropic | OpenAI** toggle to choose which). Paste the key in **Paste your API key** and click **Connect**. Steno recognises `sk-ant-` keys as Anthropic and other `sk-` keys as OpenAI, and moves the toggle for you.
 
 **Later**: open **Settings → AI**, set **AI provider** to **Cloud API**, choose the **Service**, and paste the key in **API key**. Click **Test connection**.
 

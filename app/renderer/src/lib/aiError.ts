@@ -50,7 +50,8 @@ export interface AiErrorCopy {
 const AI_SETTINGS = '/settings?tab=ai';
 
 // Billing pages for providers whose accounts run on prepaid credit or a plan.
-// A custom endpoint has no known billing page, so it gets AI settings instead.
+// A custom endpoint or LiteLLM gateway has no known billing page (budgets are
+// set by whoever runs it), so it gets AI settings instead.
 const BILLING_URLS: Record<string, string> = {
   openai: 'https://platform.openai.com/settings/organization/billing/overview',
   anthropic: 'https://console.anthropic.com/settings/billing',
@@ -63,6 +64,7 @@ const CLOUD_NAMES: Record<string, () => string> = {
   anthropic: () => t('aiError.provider.anthropic'),
   bedrock: () => t('aiError.provider.bedrock'),
   openrouter: () => t('aiError.provider.openrouter'),
+  litellm: () => t('aiError.provider.litellm'),
 };
 
 /** A short, human name for whichever provider answers chat right now. */

@@ -1,63 +1,73 @@
 ---
 title: "Use LiteLLM with Steno"
-description: "Point Steno's custom endpoint at a LiteLLM proxy, or any other OpenAI-compatible gateway, and use whichever models your organisation routes through it."
+description: "Connect Steno to your organisation's LiteLLM gateway: a gateway URL, an optional virtual key, and a model picked from the gateway's own list."
 icon: "route"
 ---
 
-[LiteLLM](https://docs.litellm.ai) is an open-source proxy that puts one OpenAI-compatible API in front of many model providers, with the keys, routing, spend limits and logging managed centrally. If your organisation runs one, Steno can use it as its cloud model: pick **Custom endpoint** and point it at the proxy. The same steps work for any other OpenAI-compatible gateway, such as vLLM or a self-hosted server.
+[LiteLLM](https://docs.litellm.ai) is an open-source gateway that puts one OpenAI-compatible API in front of many model providers, with keys, routing, spend limits and logging managed centrally. If your organisation runs one, choose **LiteLLM** in Steno and it uses the models your gateway offers.
 
-## Set it up
+## What you need
 
-You need three things from whoever runs the proxy.
+Ask whoever runs the gateway for these.
 
 | Field | What to enter |
 |-------|---------------|
-| **API base URL** | The proxy's address with the `/v1` path, for example `https://litellm.example.com/v1`. Steno calls `/chat/completions` and `/models` below it. |
-| **API key** | A LiteLLM virtual key (it starts with `sk-`). A proxy admin creates it in the LiteLLM UI or with `POST /key/generate`; it decides which models you can reach and how much you can spend. |
-| **Model** | A model name the proxy exposes, such as `gpt-4o-mini`. Names are whatever the proxy's `model_list` defines, not necessarily the upstream provider's id. |
+| **Gateway URL** | The gateway's address, for example `https://litellm.example.com`. With or without `/v1`: Steno adds it. A pasted `…/v1/chat/completions` works too. It must start with `http://` or `https://`. |
+| **Virtual key** | Optional. A LiteLLM virtual key (it starts with `sk-`) if your gateway uses them. A gateway admin creates it in the LiteLLM UI or with `POST /key/generate`; it decides which models you can reach and how much you can spend. Leave it empty if your gateway needs no key. |
+| **Model** | Picked from the gateway's model list. Names are whatever the gateway's `model_list` defines, not necessarily the upstream provider's id. |
+
+## Set it up
 
 <Steps>
-  <Step title="Choose the custom endpoint">
-    **During setup**: on **How should Steno think?**, choose **Cloud**, open **Other providers** and pick **Custom endpoint (LiteLLM, vLLM, …)**.
+  <Step title="Choose LiteLLM">
+    **During setup**: on **How should Steno think?**, choose **Cloud**, then the **LiteLLM** card.
 
-    **Later**: open **Settings → AI**, set **AI provider** to **Cloud API** and set **Service** to **Custom endpoint (LiteLLM, vLLM, …)**.
+    **Later**: open **Settings → AI**, set **AI provider** to **Cloud API** and **Service** to **LiteLLM gateway**.
   </Step>
-  <Step title="Enter the base URL and key">
-    Paste the proxy URL into **API base URL** and the virtual key into **API key**.
+  <Step title="Enter the gateway URL and key">
+    Paste the address into **Gateway URL** and, if you have one, the key into **Virtual key**.
   </Step>
-  <Step title="Connect and pick a model">
-    **During setup**: click **Connect** and finish setup. To choose the proxy's model, open **Settings → AI** afterwards.
-
-    **In Settings → AI**: click **Test connection** to load the proxy's model list. Pick a model from the list or choose **Custom…** to enter the name your proxy admin gave you. If there is no list, enter the name directly in the **Model** field.
+  <Step title="Load models and pick one">
+    Click **Load models**. Steno asks the gateway for `GET /v1/models` and fills the **Model** picker. If the gateway does not answer the list, type the model name your gateway admin gave you instead.
+  </Step>
+  <Step title="Test the connection">
+    Click **Test connection**. Steno sends one tiny chat completion through the gateway with the chosen model. Once it answers, finish setup.
   </Step>
 </Steps>
 
-The key is stored encrypted on this device and is only ever sent to the proxy.
+The virtual key is stored encrypted on this device and is only ever sent to your gateway. The model list request goes to the gateway and nowhere else.
 
-## What works through the proxy
+## What works through the gateway
 
-Steno talks to a custom endpoint exactly as it talks to OpenAI, so everything the OpenAI path supports works here:
+Steno talks to LiteLLM with the same OpenAI client it uses for OpenAI, so everything the OpenAI path supports works here:
 
 - **Streaming**: notes and chat answers stream as the model writes them.
-- **Tool calling**: Ask uses OpenAI-style tool calls to search your meetings and look up notes. The model behind the proxy needs to support tools; most current hosted models do.
-- **Model list**: **Test connection** reads `/models`, so the picker shows what your key is allowed to use.
+- **Tool calling**: Ask uses OpenAI-style tool calls to search your meetings and look up notes. The model behind the gateway needs to support tools; most current hosted models do. A model that rejects tools falls back to plain chat.
+- **Budgets**: when a virtual key or team is over its LiteLLM budget, Steno says so instead of showing a generic error.
 
 <Note>
-Steno sends a plain bearer key in the `Authorization` header and calls the OpenAI chat-completions API. Gateways that need a different header or an extra query parameter, such as Azure OpenAI's `api-key` header and `api-version`, are not supported directly; put LiteLLM or a similar proxy in front of them instead.
+Steno sends a plain bearer key in the `Authorization` header and calls the OpenAI chat-completions API. A gateway without virtual keys gets a placeholder bearer, which LiteLLM ignores when auth is off.
 </Note>
 
-## What is sent to the proxy
+## Already using the custom endpoint?
 
-Steno sends the proxy text for these tasks.
+Earlier versions reached LiteLLM through **Custom endpoint (LiteLLM, vLLM, …)**. That keeps working exactly as before; nothing is changed for you. To switch, choose **LiteLLM gateway** in **Settings → AI**, enter the same URL and key, and pick a model. Every cloud service shares one saved key, so moving to or from LiteLLM removes it: a gateway key is never sent to another provider, or the other way round. The service menu says "Your saved key will be removed" on those options; paste the right key after switching.
+
+The custom endpoint stays available for other OpenAI-compatible servers, such as vLLM.
+
+## What is sent to the gateway
+
+Steno sends the gateway text for these tasks.
 
 - **Notes**: the transcript and any notes you typed.
 - **Chat**: your question and the meeting context you selected.
 - **Suggested actions**: the note's title, summary and action items.
 
-Recording runs on your computer. Transcription also runs on your computer by default. If you separately enable cloud transcription, Steno sends audio to the endpoint you configure for speech-to-text. Your organisation controls what its LiteLLM proxy logs or forwards upstream. See [Confidential use cases](/privacy/confidential-use-cases) before using a cloud model for confidential recordings.
+Recording runs on your computer. Transcription also runs on your computer by default. If you separately enable cloud transcription, Steno sends audio to the endpoint you configure for speech-to-text. Your organisation controls what its LiteLLM gateway logs or forwards upstream. See [Confidential use cases](/privacy/confidential-use-cases) before using a cloud model for confidential recordings.
 
 ## Troubleshooting
 
-- **401 or "invalid API key"**: the virtual key is wrong, expired or was revoked. Ask the proxy admin for a new one.
-- **404 on Test connection**: the base URL is probably missing `/v1`, or the proxy is served under a path prefix. Copy the URL exactly as the admin gave it.
-- **The model list is empty**: ask your proxy admin for the exact model name and enter it in **Settings → AI → Model**. Setup's **Connect** requires the proxy to answer `/models` successfully.
+- **"The gateway didn't accept that virtual key"**: the key is wrong, expired or was revoked. Ask the gateway admin for a new one.
+- **"Couldn't reach the gateway"**: check the URL, and that you are on the network or VPN the gateway is reachable from.
+- **The model list does not load**: the gateway may not expose `/v1/models` to your key. Type the model name instead and click **Test connection**.
+- **"The gateway answered with an error"** on the test: usually the model name is not one the gateway knows, or your key may not use it. Pick another model or ask your gateway admin.

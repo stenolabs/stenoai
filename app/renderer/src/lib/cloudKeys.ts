@@ -5,8 +5,9 @@
 import type { CloudProvider } from '@/lib/ipc';
 import { ResultError } from '@/lib/result';
 
-/** The providers onboarding walks people through. Bedrock and custom
- *  endpoints stay available under "Other providers" and in Settings. */
+/** The key-based providers onboarding walks people through. LiteLLM has its
+ *  own card (a gateway URL, not a key page); Bedrock and custom endpoints stay
+ *  available under "Other providers" and in Settings. */
 export type GuidedProvider = 'openai' | 'anthropic' | 'openrouter';
 
 export const GUIDED_PROVIDERS: readonly GuidedProvider[] = ['openrouter', 'openai', 'anthropic'];
@@ -39,7 +40,7 @@ const KINDS: readonly CloudErrorKind[] = ['invalid_key', 'no_credit', 'network',
 
 // Mirrors classify_cloud_error in src/cloud_providers.py, for errors that did
 // not come back with a code (IPC failures, older backends).
-const NO_CREDIT = /\b402\b|insufficient[_ ]quota|insufficient credits|credit balance|billing|exceeded your current quota|payment required/i;
+const NO_CREDIT = /\b402\b|insufficient[_ ]quota|insufficient credits|credit balance|billing|exceeded your current quota|payment required|budget[_ ]exceeded|budget has been exceeded/i;
 const INVALID_KEY = /\b401\b|\b403\b|invalid[_ ]api[_ ]key|incorrect api key|authentication|unauthori[sz]ed|no auth credentials|invalid x-api-key|user not found/i;
 const NETWORK = /connection error|connecterror|timed out|timeout|name or service not known|nodename nor servname|getaddrinfo|network is unreachable|temporary failure in name resolution|failed to establish|connection refused|urlopen error|enotfound|econnrefused/i;
 
@@ -56,4 +57,42 @@ export function cloudErrorKind(error: unknown): CloudErrorKind {
 
 export function isGuidedProvider(p: CloudProvider): p is GuidedProvider {
   return (GUIDED_PROVIDERS as readonly string[]).includes(p);
+}
+
+/** LiteLLM's OpenAI-compatible routes people paste along with the address. */
+const OPENAI_ENDPOINT_SUFFIXES = ['/chat/completions', '/completions', '/models'];
+
+/**
+ * The OpenAI-compatible base for a LiteLLM gateway address, or null when it is
+ * not a plain http(s) URL. Mirrors normalize_gateway_url in
+ * src/cloud_providers.py: "https://litellm.example.com", ".../v1", a trailing
+ * slash or a pasted ".../v1/chat/completions" all become
+ * "https://litellm.example.com/v1". Credentials, a query or a fragment in the
+ * URL are refused (the virtual key has its own field).
+ */
+export function normalizeGatewayUrl(raw: string): string | null {
+  const text = (raw ?? '').trim();
+  if (!/^https?:\/\//i.test(text) || text.includes('?') || text.includes('#')) return null;
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (!url.hostname || url.username || url.password) return null;
+  let path = url.pathname.replace(/\/+$/, '');
+  for (const suffix of OPENAI_ENDPOINT_SUFFIXES) {
+    if (path.endsWith(suffix)) {
+      path = path.slice(0, -suffix.length).replace(/\/+$/, '');
+      break;
+    }
+  }
+  if (!path.endsWith('/v1')) path = `${path}/v1`;
+  return `${url.protocol}//${url.host}${path}`;
+}
+
+/** The gateway's host, for telling people where a request goes. */
+export function gatewayHost(raw: string): string {
+  const base = normalizeGatewayUrl(raw);
+  return base ? new URL(base).host : '';
 }

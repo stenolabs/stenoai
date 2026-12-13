@@ -1,0 +1,367 @@
+"""LiteLLM as a first-class cloud provider.
+
+Covers the config surface (valid provider, default model, existing 'custom'
+configs untouched), gateway URL normalisation and its http(s)-only rule, the
+OpenAI client wiring (normalised /v1 base, optional virtual key), model listing
+(parse + failures), the tiny-completion connection test, the CLI commands that
+wrap them, and the chat agent's adapter choice. No network: listing takes an
+injectable ``urlopen`` and the completion an injectable client factory.
+"""
+
+import io
+import json
+import os
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from click.testing import CliRunner
+
+import simple_recorder
+from src import ai_errors, chat_agent
+from src.cloud_providers import (
+    LITELLM_DEFAULT_MODEL,
+    LITELLM_NO_KEY,
+    check_gateway_completion,
+    classify_cloud_error,
+    is_http_url,
+    key_required,
+    list_gateway_models,
+    normalize_gateway_url,
+    openai_client_kwargs,
+    parse_models_payload,
+)
+from src.config import Config
+
+
+def _config(tmp_dir, contents=None):
+    path = Path(tmp_dir) / "config.json"
+    path.write_text(json.dumps(contents or {}))
+    return Config(config_path=path), path
+
+
+def _env_without_key():
+    return {k: v for k, v in os.environ.items() if k != "STENOAI_CLOUD_API_KEY"}
+
+
+class LiteLlmConfigTests(unittest.TestCase):
+    def test_litellm_is_a_valid_cloud_provider_with_its_own_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, path = _config(tmp)
+            self.assertTrue(config.set_cloud_provider("litellm"))
+            self.assertEqual(config.get_cloud_provider(), "litellm")
+            self.assertEqual(config.get_cloud_model(), LITELLM_DEFAULT_MODEL)
+            self.assertEqual(json.loads(path.read_text())["cloud_provider"], "litellm")
+
+    def test_config_default_matches_the_provider_module(self):
+        self.assertEqual(Config.CLOUD_MODEL_DEFAULTS["litellm"], LITELLM_DEFAULT_MODEL)
+
+    def test_existing_custom_endpoint_is_left_as_custom(self):
+        stored = {
+            "ai_provider": "cloud",
+            "cloud_provider": "custom",
+            "cloud_api_url": "http://litellm.internal:4000/v1",
+            "cloud_models": {"custom": "team-gpt"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            config, path = _config(tmp, stored)
+            self.assertEqual(config.get_cloud_provider(), "custom")
+            self.assertEqual(config.get_cloud_api_url(), "http://litellm.internal:4000/v1")
+            self.assertEqual(config.get_cloud_model(), "team-gpt")
+            self.assertEqual(json.loads(path.read_text()).get("cloud_provider"), "custom")
+        # The custom client is built exactly as before (no /v1 rewriting).
+        self.assertEqual(
+            openai_client_kwargs("custom", "k", "http://gw:4000/openai"),
+            {"api_key": "k", "base_url": "http://gw:4000/openai"},
+        )
+
+    def test_model_is_remembered_per_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp)
+            config.set_cloud_provider("litellm")
+            config.set_cloud_model("claude-team")
+            config.set_cloud_provider("custom")
+            self.assertEqual(config.get_cloud_model(), "gpt-4o-mini")
+            config.set_cloud_provider("litellm")
+            self.assertEqual(config.get_cloud_model(), "claude-team")
+
+
+class GatewayUrlTests(unittest.TestCase):
+    def test_normalises_to_the_v1_base(self):
+        cases = {
+            "https://litellm.example.com": "https://litellm.example.com/v1",
+            "https://litellm.example.com/": "https://litellm.example.com/v1",
+            "https://litellm.example.com/v1": "https://litellm.example.com/v1",
+            "https://litellm.example.com/v1/": "https://litellm.example.com/v1",
+            "  HTTPS://litellm.example.com/v1/chat/completions ": "https://litellm.example.com/v1",
+            "http://localhost:4000": "http://localhost:4000/v1",
+            "http://10.0.0.5:4000/models": "http://10.0.0.5:4000/v1",
+            "https://gw.example.com/litellm": "https://gw.example.com/litellm/v1",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_gateway_url(raw), expected)
+                # Idempotent: a stored URL normalises to itself.
+                self.assertEqual(normalize_gateway_url(expected), expected)
+
+    def test_rejects_anything_but_plain_http_urls(self):
+        for raw in (
+            "",
+            "   ",
+            "litellm.example.com",
+            "ftp://litellm.example.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:sk-secret@litellm.example.com",
+            "https://litellm.example.com/v1?x=1",
+            "https://litellm.example.com/#frag",
+            "https://",
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    normalize_gateway_url(raw)
+
+    def test_is_http_url(self):
+        self.assertTrue(is_http_url("https://x.example/v1"))
+        self.assertTrue(is_http_url("http://localhost:4000"))
+        self.assertFalse(is_http_url("ftp://x.example"))
+        self.assertFalse(is_http_url("x.example"))
+        self.assertFalse(is_http_url(""))
+
+
+class LiteLlmClientTests(unittest.TestCase):
+    def test_client_kwargs_use_the_normalised_base_and_key(self):
+        self.assertEqual(
+            openai_client_kwargs("litellm", "sk-virtual", "https://gw.example.com"),
+            {"api_key": "sk-virtual", "base_url": "https://gw.example.com/v1"},
+        )
+
+    def test_no_key_gateway_gets_a_placeholder_bearer(self):
+        kwargs = openai_client_kwargs("litellm", "", "http://localhost:4000/v1")
+        self.assertEqual(kwargs["api_key"], LITELLM_NO_KEY)
+        self.assertFalse(key_required("litellm"))
+        for provider in ("openai", "anthropic", "bedrock", "custom", "openrouter"):
+            self.assertTrue(key_required(provider))
+
+    def test_summarizer_builds_a_litellm_client_without_a_key(self):
+        from src.summarizer import OllamaSummarizer
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {
+                "ai_provider": "cloud",
+                "cloud_provider": "litellm",
+                "cloud_api_url": "https://gw.example.com",
+                "cloud_models": {"litellm": "team-claude"},
+            })
+            with mock.patch.dict(os.environ, _env_without_key(), clear=True), \
+                    mock.patch("openai.OpenAI") as fake_openai:
+                s = OllamaSummarizer(config=config)
+            self.assertEqual(s.cloud_provider, "litellm")
+            self.assertEqual(s.model_name, "team-claude")
+            fake_openai.assert_called_once_with(api_key=LITELLM_NO_KEY, base_url="https://gw.example.com/v1")
+
+    def test_summarizer_still_requires_a_key_for_custom(self):
+        from src.summarizer import OllamaSummarizer
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {
+                "ai_provider": "cloud", "cloud_provider": "custom", "cloud_api_url": "https://gw.example.com/v1",
+            })
+            with mock.patch.dict(os.environ, _env_without_key(), clear=True):
+                with self.assertRaises(ValueError):
+                    OllamaSummarizer(config=config)
+
+    def test_chat_uses_the_openai_tool_calling_adapter(self):
+        s = SimpleNamespace(ai_provider="cloud", cloud_provider="litellm")
+        self.assertIs(chat_agent.provider_step(s), chat_agent._openai_step)
+
+
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _urlopen(outcome):
+    calls = []
+
+    def urlopen(req, timeout=None):
+        calls.append(req)
+        if isinstance(outcome, Exception):
+            raise outcome
+        body = outcome if isinstance(outcome, bytes) else json.dumps(outcome).encode("utf-8")
+        return _Resp(body)
+
+    urlopen.calls = calls
+    return urlopen
+
+
+class ModelListingTests(unittest.TestCase):
+    def test_parse_keeps_order_drops_wildcards_duplicates_and_junk(self):
+        payload = {"object": "list", "data": [
+            {"id": "gpt-4o-mini", "object": "model"},
+            {"id": "claude-sonnet"},
+            {"id": "anthropic/*"},
+            {"id": "gpt-4o-mini"},
+            {"id": "  "},
+            {"id": 42},
+            "nonsense",
+            {"no_id": True},
+        ]}
+        self.assertEqual(parse_models_payload(payload), ["gpt-4o-mini", "claude-sonnet"])
+        self.assertEqual(parse_models_payload({}), [])
+        self.assertEqual(parse_models_payload({"data": "x"}), [])
+        self.assertEqual(parse_models_payload(None), [])
+
+    def test_lists_models_from_the_gateway_only(self):
+        urlopen = _urlopen({"data": [{"id": "team-gpt"}, {"id": "team-claude"}]})
+        out = list_gateway_models("https://gw.example.com", "sk-virtual", urlopen=urlopen)
+        self.assertEqual(out, {"success": True, "models": ["team-gpt", "team-claude"]})
+        self.assertEqual(len(urlopen.calls), 1)
+        req = urlopen.calls[0]
+        self.assertEqual(req.full_url, "https://gw.example.com/v1/models")
+        self.assertEqual(req.get_header("Authorization"), "Bearer sk-virtual")
+
+    def test_no_key_sends_no_authorization_header(self):
+        urlopen = _urlopen({"data": [{"id": "m"}]})
+        list_gateway_models("http://localhost:4000/v1", "", urlopen=urlopen)
+        self.assertIsNone(urlopen.calls[0].get_header("Authorization"))
+
+    def test_rejected_key_is_invalid_key(self):
+        err = urllib.error.HTTPError(
+            "https://gw.example.com/v1/models", 401, "Unauthorized", {},
+            io.BytesIO(b'{"error":{"message":"Authentication Error, Invalid proxy server token passed"}}'),
+        )
+        out = list_gateway_models("https://gw.example.com", "sk-bad", urlopen=_urlopen(err))
+        self.assertFalse(out["success"])
+        self.assertEqual(out["error_code"], "invalid_key")
+        self.assertIn("401", out["error"])
+
+    def test_unreachable_gateway_is_network(self):
+        out = list_gateway_models(
+            "https://gw.example.com", "", urlopen=_urlopen(urllib.error.URLError("[Errno 61] Connection refused")),
+        )
+        self.assertFalse(out["success"])
+        self.assertEqual(out["error_code"], "network")
+
+    def test_non_json_answer_is_a_failure(self):
+        out = list_gateway_models("https://gw.example.com", "", urlopen=_urlopen(b"<html>login</html>"))
+        self.assertFalse(out["success"])
+        self.assertEqual(out["error_code"], "unknown")
+
+    def test_bad_url_never_makes_a_request(self):
+        urlopen = _urlopen({"data": []})
+        out = list_gateway_models("file:///etc/passwd", "", urlopen=urlopen)
+        self.assertFalse(out["success"])
+        self.assertEqual(out["error_code"], "invalid_url")
+        self.assertEqual(urlopen.calls, [])
+
+
+class CompletionCheckTests(unittest.TestCase):
+    def _factory(self, error=None):
+        made = {}
+
+        def factory(**kwargs):
+            made["kwargs"] = kwargs
+
+            def create(**body):
+                made["body"] = body
+                if error:
+                    raise error
+                return SimpleNamespace(choices=[])
+
+            return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+        return factory, made
+
+    def test_tiny_completion_through_the_openai_client(self):
+        factory, made = self._factory()
+        out = check_gateway_completion("https://gw.example.com", "sk-v", "team-gpt", client_factory=factory)
+        self.assertEqual(out, {"success": True, "model": "team-gpt"})
+        self.assertEqual(made["kwargs"], {"api_key": "sk-v", "base_url": "https://gw.example.com/v1"})
+        self.assertEqual(made["body"]["model"], "team-gpt")
+        self.assertLessEqual(made["body"]["max_tokens"], 16)
+
+    def test_failure_is_classified(self):
+        factory, _ = self._factory(RuntimeError("Error code: 401 - Authentication Error"))
+        out = check_gateway_completion("https://gw.example.com", "sk-bad", "m", client_factory=factory)
+        self.assertFalse(out["success"])
+        self.assertEqual(out["error_code"], "invalid_key")
+
+    def test_no_model_is_refused_before_any_request(self):
+        factory, made = self._factory()
+        out = check_gateway_completion("https://gw.example.com", "", "  ", client_factory=factory)
+        self.assertFalse(out["success"])
+        self.assertEqual(made, {})
+
+    def test_budget_exceeded_reads_as_no_credit(self):
+        self.assertEqual(
+            classify_cloud_error("Error code: 400 - Budget has been exceeded! Current cost: 10.1"), "no_credit",
+        )
+        exc = SimpleNamespace(body={"error": {"type": "budget_exceeded"}})
+        self.assertEqual(ai_errors._classify_one(exc), ai_errors.QUOTA)
+
+
+class CliTests(unittest.TestCase):
+    def _run(self, config, *args, env=None):
+        runner = CliRunner()
+        with mock.patch("src.config.get_config", return_value=config):
+            if env is not None:
+                with mock.patch.dict(os.environ, env, clear=True):
+                    result = runner.invoke(simple_recorder.cli, list(args))
+            else:
+                result = runner.invoke(simple_recorder.cli, list(args))
+        self.assertEqual(result.exit_code, 0, result.output)
+        return json.loads(result.output.strip().splitlines()[-1])
+
+    def test_set_cloud_api_url_normalises_for_litellm_and_refuses_non_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, path = _config(tmp, {"cloud_provider": "litellm"})
+            out = self._run(config, "set-cloud-api-url", "https://gw.example.com/")
+            self.assertTrue(out["success"])
+            self.assertEqual(json.loads(path.read_text())["cloud_api_url"], "https://gw.example.com/v1")
+            out = self._run(config, "set-cloud-api-url", "ftp://gw.example.com")
+            self.assertFalse(out["success"])
+            self.assertEqual(json.loads(path.read_text())["cloud_api_url"], "https://gw.example.com/v1")
+
+    def test_set_cloud_api_url_leaves_custom_urls_as_typed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, path = _config(tmp, {"cloud_provider": "custom"})
+            self.assertTrue(self._run(config, "set-cloud-api-url", "http://gw:4000/openai")["success"])
+            self.assertEqual(json.loads(path.read_text())["cloud_api_url"], "http://gw:4000/openai")
+
+    def test_list_cloud_models_only_for_litellm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {"cloud_provider": "openai"})
+            self.assertFalse(self._run(config, "list-cloud-models")["success"])
+
+    def test_list_cloud_models_calls_the_configured_gateway(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {"cloud_provider": "litellm", "cloud_api_url": "https://gw.example.com/v1"})
+            env = {**_env_without_key(), "STENOAI_CLOUD_API_KEY": "sk-v"}
+            with mock.patch("src.cloud_providers.list_gateway_models",
+                            return_value={"success": True, "models": ["a"]}) as listed:
+                out = self._run(config, "list-cloud-models", env=env)
+            self.assertEqual(out, {"success": True, "models": ["a"]})
+            listed.assert_called_once_with("https://gw.example.com/v1", "sk-v")
+
+    def test_test_cloud_api_runs_for_litellm_without_a_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {
+                "cloud_provider": "litellm", "cloud_api_url": "https://gw.example.com/v1",
+                "cloud_models": {"litellm": "team-gpt"},
+            })
+            with mock.patch("src.cloud_providers.check_gateway_completion",
+                            return_value={"success": True, "model": "team-gpt"}) as completion, \
+                    mock.patch("src.cloud_providers.list_gateway_models",
+                               return_value={"success": False, "error": "x", "error_code": "network"}):
+                out = self._run(config, "test-cloud-api", env=_env_without_key())
+            completion.assert_called_once_with("https://gw.example.com/v1", "", "team-gpt")
+            self.assertEqual(out, {"success": True, "model": "team-gpt", "models": []})
+
+
+if __name__ == "__main__":
+    unittest.main()

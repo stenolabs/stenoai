@@ -2809,7 +2809,11 @@ class Config:
     # --- AI provider settings ---
 
     VALID_AI_PROVIDERS = ("local", "remote", "cloud", "adapter")
-    VALID_CLOUD_PROVIDERS = ("openai", "anthropic", "bedrock", "custom", "openrouter")
+    # 'litellm' and 'custom' share one OpenAI-compatible code path and the
+    # cloud_api_url key; 'litellm' is the named, guided choice for an
+    # organisation's LiteLLM gateway. An existing 'custom' config is never
+    # rewritten to 'litellm' -- it keeps working exactly as before.
+    VALID_CLOUD_PROVIDERS = ("openai", "anthropic", "bedrock", "custom", "openrouter", "litellm")
 
     # AWS Bedrock has ~30 regions; we surface the common ones in the UI but
     # accept any value as set_bedrock_region trusts the caller. Defaulting to
@@ -2893,6 +2897,9 @@ class Config:
         # Kept in step with src.cloud_providers.OPENROUTER_DEFAULT_MODEL
         # (asserted by tests/test_openrouter_provider.py).
         "openrouter": "google/gemini-2.5-flash",
+        # Kept in step with src.cloud_providers.LITELLM_DEFAULT_MODEL. Gateway
+        # model names are the admin's; setup replaces this with a listed one.
+        "litellm": "gpt-4o-mini",
     }
 
     def get_cloud_provider(self) -> str:

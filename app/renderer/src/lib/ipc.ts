@@ -377,7 +377,7 @@ export type MicPermissionStatus =
   | 'unknown';
 
 export type AiProvider = 'local' | 'remote' | 'cloud' | 'adapter';
-export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter';
+export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter' | 'litellm';
 
 // ---------- response envelopes ----------
 export type AppVersionResponse = Result<{ version: string; name: string }>;
@@ -1828,6 +1828,8 @@ export interface StenoaiBridge {
     setBedrockInferenceProfile: RequestFn<[profile: string], Result<Record<string, never>>>;
     /** `warning: 'no_credit'`: the key works but its spending limit is used up (OpenRouter). */
     testCloudApi: RequestFn<[], Result<{ models?: string[]; warning?: 'no_credit' }>>;
+    /** LiteLLM only: the models the configured gateway lists (GET /v1/models). */
+    listCloudModels: RequestFn<[], Result<{ models: string[] }>>;
   };
 
   calendar: {
