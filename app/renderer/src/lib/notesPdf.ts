@@ -5,8 +5,8 @@
  * unit-testable: the renderer hands the finished HTML to the main process,
  * which only rasterises it (renderHtmlToPdf) and writes the bytes.
  *
- * The document is typeset in Steno's own language, the one the Cookbooks page
- * uses: a generative cover strip seeded from the note, the title in the Ovo
+ * The document keeps Steno's masthead (mark, wordmark, "Meeting Notes" and the
+ * site) and its tagline footer, around a typeset body: the title in the Ovo
  * display serif, a small-caps metadata row, then the note with numbered serif
  * section heads. It commits to the light paper+ink palette whatever the app
  * theme, because a PDF is a printed artifact, not a themed surface. Fonts and
@@ -23,9 +23,6 @@ import { OVO_FONT_WOFF2_BASE64, STENO_LOGO_SVG_BASE64 } from '@/lib/brandAssets'
 import { INTER_VARIABLE_WOFF2_BASE64, JETBRAINS_MONO_WOFF2_BASE64 } from '@/lib/pdfFonts';
 import type { StructuredNoteSections } from '@/lib/notesCopy';
 import { splitOwner } from '@/lib/noteShareText';
-import { coverSvgMarkup } from '@/components/cookbooks/coverSvg';
-import type { CoverTone } from '@/components/cookbooks/CookbookCover';
-import type { CookbookCategory } from '@/lib/cookbooks';
 import { t } from '@/i18n';
 
 // The PDF builder consumes the same decomposed Standard-note shape as the
@@ -51,16 +48,10 @@ export type NotesPdfInput = StructuredNoteSections;
 export interface NotesPdfReport {
   templateName: string;
   contentHtml: string;
-  /** The cookbook's id seeds the cover art, as on the Cookbooks page. */
-  cookbookId?: string;
-  cookbookCategory?: CookbookCategory;
-  cookbookTone?: CoverTone;
 }
 
 /** Everything about the document that is not the note's own text. */
 export interface NotesPdfOptions {
-  /** Stable per note (the summary file): seeds the cover art. */
-  seedId?: string;
   /** BCP 47 locale of the OS, for the paper size and the export date. */
   locale?: string;
   exportedAt?: Date;
@@ -145,11 +136,6 @@ export function buildNotesHtml(
       options,
       kicker: name,
       cookbook: name,
-      cover: {
-        seedId: activeReport.cookbookId || name,
-        category: activeReport.cookbookCategory ?? 'briefings',
-        tone: activeReport.cookbookTone ?? 'ink',
-      },
       body: `  <section class="report">
 ${reportHtml}
   </section>`,
@@ -217,8 +203,6 @@ ${rows}
     title,
     input,
     options,
-    kicker: t('pdf.kicker'),
-    cover: { seedId: options.seedId || title, category: 'briefings', tone: 'ink' },
     body: sections.join('\n'),
   });
 }
@@ -227,9 +211,9 @@ interface DocumentParts {
   title: string;
   input: NotesPdfInput;
   options: NotesPdfOptions;
-  kicker: string;
+  /** Above the title: the cookbook's name for a report (the masthead already says "Meeting Notes"). */
+  kicker?: string;
   cookbook?: string;
-  cover: { seedId: string; category: CookbookCategory; tone: CoverTone };
   body: string;
 }
 
@@ -264,7 +248,7 @@ ${cellHtml}${peopleHtml}
  * drift apart on chrome, fonts or layout.
  */
 function renderDocument(parts: DocumentParts): string {
-  const { title, options, kicker, cover, body } = parts;
+  const { title, options, kicker, body } = parts;
   const paper = paperSizeForLocale(options.locale);
   let exported: string;
   try {
@@ -282,7 +266,7 @@ function renderDocument(parts: DocumentParts): string {
   }).split('\u0000');
   const pageContent = `${cssString(beforePage)} counter(page) ${cssString(between)} counter(pages) ${cssString(afterPages)}`;
   const exportedContent = cssString(t('pdf.footer.exported', { date: exported }));
-  const art = coverSvgMarkup({ ...cover, width: 720, height: 150 });
+  const tagline = cssString(t('pdf.footer.tagline'));
   const lang = /^[A-Za-z]{2,3}$/.exec((options.locale || 'en').split(/[-_]/)[0])?.[0] ?? 'en';
 
   return `<!doctype html>
@@ -313,20 +297,14 @@ function renderDocument(parts: DocumentParts): string {
     /* The paper fills the whole sheet, margins included, not just the body. */
     background: #FAF9F5;
     @bottom-left {
-      content: "Steno";
-      font-family: 'Ovo', Georgia, serif; font-size: 10pt; color: #1B1B19;
-      padding-left: 6mm; vertical-align: top; padding-top: 6mm;
-      background: url(data:image/svg+xml;base64,${STENO_LOGO_SVG_BASE64}) no-repeat 0 6.2mm / 4.2mm 4.2mm;
-    }
-    @bottom-center {
-      content: ${exportedContent};
+      content: ${tagline};
       font-family: 'Inter', sans-serif; font-size: 7.5pt; color: #6B6B66;
-      vertical-align: top; padding-top: 6.6mm;
+      vertical-align: top; padding-top: 6.6mm; width: 60%;
     }
     @bottom-right {
-      content: ${pageContent};
+      content: ${exportedContent} "   \\00b7   " ${pageContent};
       font-family: 'Inter', sans-serif; font-size: 7.5pt; color: #6B6B66;
-      vertical-align: top; padding-top: 6.6mm;
+      vertical-align: top; padding-top: 6.6mm; white-space: pre; width: 40%; text-align: right;
     }
   }
   :root {
@@ -352,14 +330,23 @@ function renderDocument(parts: DocumentParts): string {
   p { margin: 0; }
   ul, ol { margin: 0; padding: 0; }
 
-  /* Cover: the cookbook art as a strip, then the title block. */
-  .cover {
-    height: 34mm; border-radius: 3mm; overflow: hidden;
-    border: 0.5pt solid rgba(27, 27, 25, 0.12);
+  /* Masthead: the mark and wordmark left, "Meeting Notes" and the site right,
+     over an ink rule. */
+  .masthead {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 3mm; border-bottom: 0.75pt solid var(--ink-900);
   }
-  .cover svg { display: block; width: 100%; height: 100%; }
+  .brand { display: flex; align-items: center; gap: 2.5mm; }
+  .brand img { width: 7.5mm; height: 7.5mm; display: block; }
+  .brand .wordmark { font-family: 'Ovo', Georgia, serif; font-size: 17pt; letter-spacing: 0.01em; line-height: 1; }
+  .masthead-meta { text-align: right; }
+  .masthead-meta .label {
+    font-size: 6.5pt; font-weight: 600; letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-500);
+  }
+  .masthead-meta .site { margin-top: 0.8mm; font-size: 8pt; letter-spacing: 0.01em; color: var(--ink-900); }
+  .title-block { margin-top: 11mm; }
   .kicker {
-    margin: 9mm 0 3mm;
+    margin: 0 0 3mm;
     font-size: 7pt; font-weight: 600; letter-spacing: 0.18em; text-transform: uppercase;
     color: var(--ink-500);
   }
@@ -370,7 +357,7 @@ function renderDocument(parts: DocumentParts): string {
   }
   .meta {
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3.5mm 6mm;
-    margin: 0 0 9mm; padding: 4mm 0; border-top: 0.75pt solid var(--ink-900);
+    margin: 0 0 9mm; padding: 4mm 0; border-top: 0.5pt solid var(--rule);
     border-bottom: 0.5pt solid var(--rule);
   }
   .meta .cell { min-width: 0; }
@@ -514,9 +501,20 @@ function renderDocument(parts: DocumentParts): string {
 </style>
 </head>
 <body>
-  <div class="cover">${art}</div>
-  <div class="kicker">${escapeHtml(kicker)}</div>
-  <h1>${escapeHtml(title)}</h1>
+  <div class="masthead">
+    <div class="brand">
+      <img src="data:image/svg+xml;base64,${STENO_LOGO_SVG_BASE64}" alt="Steno">
+      <span class="wordmark">steno</span>
+    </div>
+    <div class="masthead-meta">
+      <div class="label">${escapeHtml(t('pdf.kicker'))}</div>
+      <div class="site">www.stenoai.co</div>
+    </div>
+  </div>
+  <div class="title-block">
+${kicker ? `  <div class="kicker">${escapeHtml(kicker)}</div>
+` : ''}  <h1>${escapeHtml(title)}</h1>
+  </div>
 ${metaRow(parts)}
 ${body}
 </body>

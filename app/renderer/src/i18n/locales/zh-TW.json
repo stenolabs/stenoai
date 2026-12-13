@@ -133,6 +133,7 @@
   "pdf.meta.cookbook": "食譜集",
   "pdf.footer.page": "第 {{page}} 頁，共 {{pages}} 頁",
   "pdf.footer.exported": "匯出於 {{date}}",
+  "pdf.footer.tagline": "Steno 是以隱私為優先的 AI 筆記本，專為高度敏感的對話而設計。",
   "app.rendererCrashed": "渲染器當機：",
   "liveDock.stillPreparing": "仍在準備中…",
   "liveDock.preparing": "準備中…",

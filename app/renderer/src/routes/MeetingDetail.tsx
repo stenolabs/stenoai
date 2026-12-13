@@ -96,8 +96,6 @@ import {
   shareTitle,
   type ShareTextReport,
 } from '@/lib/noteShareText';
-import { toneForSeed } from '@/components/cookbooks/CookbookCover';
-import { classifyTemplate } from '@/lib/cookbooks';
 import { actionsKeys, useActionsOverview } from '@/hooks/useActions';
 import { actionErrorMessage } from '@/lib/actionErrors';
 import { BRAND_LOGOS, MULTICOLOR_LOGOS } from '@/routes/connect/brandLogos';
@@ -902,18 +900,9 @@ function DetailContent({
                 <NoteMarkdown>{reportParts.body}</NoteMarkdown>
               </>,
             ),
-            // The cookbook's own cover, as its tile on the Cookbooks page draws it.
-            cookbookId: activeReport.template_id,
-            cookbookCategory: classifyTemplate({
-              id: activeReport.template_id,
-              name: activeReport.template_name,
-              prompt: templates.find((tpl) => tpl.id === activeReport.template_id)?.prompt ?? '',
-            }),
-            cookbookTone: toneForSeed(activeReport.template_id || activeReport.template_name),
           }
         : null,
       {
-        seedId: summaryFile,
         locale: systemLocale.data || navigator.language,
         exportedAt: new Date(),
         date: formatDetailDate(info) || undefined,

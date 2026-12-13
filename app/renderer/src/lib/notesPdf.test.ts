@@ -52,22 +52,29 @@ describe('buildNotesHtml', () => {
     );
     // Participants live in the metadata row now, not a section of their own.
     expect(html).toContain('<dt>Participants</dt><dd>Casey Example, Morgan Example</dd>');
-    // Embedded type, the cover art and the running footer.
+    // Embedded type, the brand masthead and the running footer.
     expect(html).toContain("font-family: 'Ovo'");
     expect(html).toContain("font-family: 'Inter'");
     expect(html).toContain("font-family: 'JetBrains Mono'");
-    expect(html).toContain('<div class="cover"><svg');
+    expect(html).toContain('<span class="wordmark">steno</span>');
+    expect(html).toContain('<div class="label">Meeting notes</div>');
+    expect(html).toContain('www.stenoai.co');
+    expect(html).toContain('data:image/svg+xml;base64,');
     expect(html).toContain('counter(page)');
     expect(html).toContain('counter(pages)');
-    expect(html).toContain('data:image/svg+xml;base64,');
+    // The tagline, as a CSS string in the footer margin box.
+    expect(html).toContain(cssString('Steno is the privacy-first AI notepad for highly sensitive conversations.'));
+    // No generative cover strip.
+    expect(html).not.toContain('class="cover"');
   });
 
   test('loads nothing remote and carries no script', () => {
-    const html = buildNotesHtml(full, null, { seedId: 'a_summary.json', space: 'Product' });
+    const html = buildNotesHtml(full, null, { space: 'Product' });
     expect(html).toContain("default-src 'none'");
     expect(html).not.toMatch(/<script/i);
-    expect(html).not.toMatch(/https?:\/\/(?!www\.w3\.org\/2000\/svg)/);
-    expect(html).not.toContain('stenoai.co');
+    // The masthead names the site as text; nothing is fetched or linked.
+    expect(html).not.toMatch(/https?:\/\//);
+    expect(html).not.toMatch(/<a\s/);
   });
 
   test('escapes HTML in every dynamic field (no markup injection)', () => {
@@ -135,19 +142,10 @@ describe('buildNotesHtml', () => {
 
   test('footer: page X of Y and the export date, as CSS strings that cannot break out', () => {
     const html = buildNotesHtml(full, null, { locale: 'en-GB', exportedAt: new Date('2026-12-10T12:00:00Z') });
-    expect(html).toContain('content: "Page " counter(page) " of " counter(pages) "";');
-    expect(html).toContain('content: "Exported 10 December 2026";');
+    expect(html).toContain(
+      'content: "Exported 10 December 2026" "   \\00b7   " "Page " counter(page) " of " counter(pages) "";',
+    );
     expect(cssString('a"b\\c</style>')).toBe('"a\\22 b\\5c c\\3c \\2f style\\3e "');
-  });
-
-  test('the cover art is seeded from the note: stable per note, different across notes', () => {
-    const cover = (html: string) => /<div class="cover">([\s\S]*?)<\/div>/.exec(html)?.[1];
-    const a1 = cover(buildNotesHtml(full, null, { seedId: 'a_summary.json' }));
-    const a2 = cover(buildNotesHtml({ ...full, name: 'Renamed' }, null, { seedId: 'a_summary.json' }));
-    const b = cover(buildNotesHtml(full, null, { seedId: 'b_summary.json' }));
-    expect(a1).toBeTruthy();
-    expect(a1).toBe(a2);
-    expect(a1).not.toBe(b);
   });
 
   test('omits empty sections and the meta line', () => {
@@ -233,12 +231,6 @@ describe('buildNotesHtml with an open template report', () => {
     expect(html).not.toContain('>Key topics</h2>');
     expect(html).not.toContain('Ship v2 in July');
     expect(html).not.toContain('Casey Example: draft the announcement');
-  });
-
-  test('uses its cookbook\'s cover tone and art', () => {
-    const html = buildNotesHtml(full, { ...report, cookbookId: 'sales-call', cookbookCategory: 'interviews', cookbookTone: 'clay' });
-    expect(html).toContain('fill="#E2BFA8"');
-    expect(buildNotesHtml(full, report)).toContain('fill="#1B1B19"');
   });
 
   test('keeps the brand chrome, title and meta line', () => {

@@ -238,6 +238,7 @@
   "pdf.meta.cookbook": "Cookbook",
   "pdf.footer.page": "Page {{page}} of {{pages}}",
   "pdf.footer.exported": "Exported {{date}}",
+  "pdf.footer.tagline": "Steno is the privacy-first AI notepad for highly sensitive conversations.",
   "app.rendererCrashed": "Renderer crashed:",
   "liveDock.stillPreparing": "Still preparing…",
   "liveDock.preparing": "Preparing…",

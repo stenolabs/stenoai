@@ -60,9 +60,9 @@ test('Save notes as PDF passes the renderer-built branded HTML to export-note-pd
     expect(html).toContain('<h1>Epsilon Planning</h1>');
     expect(html).toContain('@font-face');
     expect(html).toContain('data:image/svg+xml;base64,');
-    // The running footer, and no URLs anywhere in the document.
+    // The brand masthead and the tagline footer with page numbers.
+    expect(html).toContain('www.stenoai.co');
     expect(html).toContain('counter(pages)');
-    expect(html).not.toContain('stenoai.co');
     // The seeded meeting's structured note carried through.
     expect(html).toContain('>Summary</h2>');
   } finally {
