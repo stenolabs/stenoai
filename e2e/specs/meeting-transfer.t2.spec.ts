@@ -251,9 +251,11 @@ test.describe("meeting transfer", () => {
 
     const imported = await importPackage(page);
     expect(imported).toMatchObject({ success: true, duplicate: false });
+    // The app resolves paths with the native realpath, which expands Windows
+    // 8.3 short names (RUNNER~1) that the JavaScript realpathSync keeps.
     expect(imported.summaryFile).toBe(
       path.join(
-        realpathSync(path.join(userDataDir, "output")),
+        realpathSync.native(path.join(userDataDir, "output")),
         `transfer_${UUID.toLowerCase()}_summary.json`,
       ),
     );
@@ -424,7 +426,7 @@ test.describe("meeting transfer", () => {
       .poll(() => page.evaluate(() => (globalThis as any).__argvTransferEvents.length))
       .toBe(1);
     const summaryFile = path.join(
-      realpathSync(path.join(userDataDir, "output")),
+      realpathSync.native(path.join(userDataDir, "output")),
       `transfer_${UUID.toLowerCase()}_summary.json`,
     );
     expect(await page.evaluate(() => (globalThis as any).__argvTransferEvents))
@@ -743,7 +745,7 @@ test.describe("meeting transfer", () => {
       `transfer_${sourceID}_summary.json`,
     );
     expect(path.dirname(expectedSummary)).toBe(
-      realpathSync(path.join(userDataDir, "output")),
+      realpathSync.native(path.join(userDataDir, "output")),
     );
 
     const mediaFile = path.join(
