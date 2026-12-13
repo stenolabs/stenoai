@@ -8,7 +8,7 @@ const { EventEmitter } = require('node:events');
 const { writePackage, readPackage } = require('./meeting-transfer-codec');
 const { registerMeetingTransferIpc } = require('./meeting-transfer-ipc');
 const ID = '11111111-2222-4333-8444-555555555555';
-async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint } = {}) {
+async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'steno-transfer-ipc-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const handlers = {};
@@ -40,7 +40,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
     readMeeting: async () => ({ realPath: path.join(root, 'output', 'original_summary.json'), fingerprint: fingerprint ? fingerprint() : 'same',
       meeting }),
     findAudioSource: findAudio || (async () => source),
-    prepareAudio: async () => { throw new Error('Audio must not be read without selection'); },
+    prepareAudio: prepareAudio || (async () => { throw new Error('Audio must not be read without selection'); }),
     makeShareMenu: (items) => ({ popup: () => { shared = items; } }),
   });
   return { root, app, events, webContents, file, destination, service, meeting,
@@ -104,11 +104,14 @@ for (const platform of ['win32', 'linux']) {
     assert.equal(picked.success, true);
     assert.equal(picked.duplicate, false);
     await ctx.invoke('meeting-transfer-ready');
+    assert.equal(ctx.service.openFile('--no-sandbox'), false);
+    // Real paths follow the host's rules; the Windows parsing rules are
+    // covered on every host by the packageFromArgument test.
+    if ((platform === 'win32') !== (process.platform === 'win32')) return;
     // A file manager may launch the app with a path relative to its directory.
     assert.equal(ctx.service.openFile(path.basename(ctx.file), path.dirname(ctx.file)), true);
     await until(() => ctx.events.length === 2);
     assert.equal(ctx.events[1].value.duplicate, true);
-    assert.equal(ctx.service.openFile('--no-sandbox'), false);
   });
   test(`${platform} export saves without the macOS share menu`, async t => {
     const ctx = await setup(t, { platform });
@@ -264,7 +267,38 @@ test('command-line arguments become packages only for local .stenomeeting files'
   assert.equal(packageFromArgument('a.stenomeeting', undefined, 'linux'), null);
   assert.equal(packageFromArgument('a.stenomeeting', 'relative/dir', 'linux'), null);
   assert.equal(packageFromArgument('a.stenomeeting', {}, 'linux'), null);
-  // Windows network paths would make Steno contact another host before any prompt.
-  assert.equal(packageFromArgument('//server/share/a.stenomeeting', undefined, 'win32'), null);
-  assert.equal(packageFromArgument('\\\\server\\share\\a.stenomeeting', undefined, 'win32'), null);
+  // On Linux a colon is an ordinary filename character, not a URL scheme.
+  assert.equal(packageFromArgument('notes:2026.stenomeeting', cwd, 'linux'), path.posix.join(cwd, 'notes:2026.stenomeeting'));
+  // Windows rules apply on every host, so these run on Linux and macOS too.
+  const win = 'C:\\Users\\Ben\\Desktop';
+  assert.equal(packageFromArgument('C:\\Users\\Ben\\Desktop\\a.stenomeeting', undefined, 'win32'), 'C:\\Users\\Ben\\Desktop\\a.stenomeeting');
+  assert.equal(packageFromArgument('C:/Users/Ben/a.stenomeeting', undefined, 'win32'), 'C:\\Users\\Ben\\a.stenomeeting');
+  assert.equal(packageFromArgument('a.stenomeeting', win, 'win32'), 'C:\\Users\\Ben\\Desktop\\a.stenomeeting');
+  assert.equal(packageFromArgument('..\\b.stenomeeting', win, 'win32'), 'C:\\Users\\Ben\\b.stenomeeting');
+  assert.equal(packageFromArgument('file:///C:/Users/Ben/My%20Meeting.stenomeeting', undefined, 'win32'), 'C:\\Users\\Ben\\My Meeting.stenomeeting');
+  for (const ignored of [
+    // Network and device paths would make Steno contact another host or device.
+    '//server/share/a.stenomeeting', '\\\\server\\share\\a.stenomeeting', 'file://server/share/a.stenomeeting',
+    '\\\\?\\C:\\a.stenomeeting', '\\\\.\\pipe\\a.stenomeeting',
+    // Root- and drive-relative paths depend on per-drive state.
+    '\\Users\\a.stenomeeting', '/Users/a.stenomeeting', 'C:a.stenomeeting',
+    'stenoai:record.stenomeeting', 'notes:2026.stenomeeting',
+    // Reserved device names.
+    'NUL.stenomeeting', 'con.stenomeeting', 'C:\\x\\com1.stenomeeting',
+  ]) assert.equal(packageFromArgument(ignored, win, 'win32'), null, ignored);
+  assert.equal(packageFromArgument('stenoai:x.stenomeeting', cwd, 'linux'), null);
+  // The launching directory itself must be fully qualified and local.
+  for (const directory of ['\\\\server\\share', '\\Users', 'C:', 'relative']) {
+    assert.equal(packageFromArgument('a.stenomeeting', directory, 'win32'), null, directory);
+  }
+});
+test('an export whose own audio cannot be converted does not tell the user to ask a sender', async t => {
+  const ctx = await setup(t, { platform: 'linux', prepareAudio: async () => { throw { code: 'unsupported_audio' }; } });
+  ctx.source({ sourcePath: '/recordings/original.webm', identity: { dev: 1n, ino: 2n, size: 3n, mtimeNs: 4n, ctimeNs: 5n } });
+  ctx.includeAudio(true);
+  ctx.response(0);
+  const result = await ctx.invoke('export-meeting-package', 'synthetic');
+  assert.equal(result.error_code, 'unsupported_audio');
+  assert.match(result.error, /without audio/);
+  assert.doesNotMatch(result.error, /sender/);
 });

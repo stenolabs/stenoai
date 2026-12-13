@@ -180,8 +180,10 @@ a speaker. Limits: 10,000 speakers, 200,000 turns, 2,000,000 words.
   frames add up exactly.
 - Opus: 48 kHz, at most two channels, with a packet table.
 
-Readers inspect the audio itself and reject anything outside this subset rather
-than trying to decode it.
+Writers stay within this subset. The Node reader inspects the audio itself and
+rejects anything outside it rather than trying to decode it **(Node only)**:
+the Swift reader has no codec allowlist and accepts any CAF that Core Audio
+opens and reports a sample rate, channel count and length for.
 
 ### Package limits
 

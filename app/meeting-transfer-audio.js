@@ -37,16 +37,30 @@ async function findAudioSource(summaryFile, baseDirs, extensions) {
   return { sourcePath, identity: Object.fromEntries(IDENTITY_FIELDS.map(key => [key, status[key]])) };
 }
 
-function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120000, graceMs = 1000 } = {}) {
+// ffmpeg exits 0 even when its input ended early (a truncated WebM yields a
+// shorter track). With strict set it runs at -v error, where anything on
+// stderr is an error, and fails the conversion instead of shipping a silently
+// shortened track. The macOS path only feeds the native encoder and keeps its
+// previous tolerance (ffmpeg also prints for recoverable MP3 header damage).
+function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120000, graceMs = 1000, stderrLimit = 65536, strict = false } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawnProcess(binary, args, { stdio: 'ignore', windowsHide: true });
+    const proc = spawnProcess(binary, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     let failed = false;
+    let reported = false;
     let escalation;
+    let received = 0;
     const timeout = setTimeout(() => {
       failed = true;
       proc.kill('SIGTERM');
       escalation = setTimeout(() => proc.kill('SIGKILL'), graceMs);
     }, timeoutMs);
+    proc.stderr?.on('data', bytes => {
+      received += bytes.length;
+      if (bytes.toString('utf8').trim()) reported = true;
+      // A flood of messages is drained, not stored; it already means failure.
+      if (received > stderrLimit) reported = true;
+    });
+    proc.stderr?.on('error', () => { failed = true; });
     // Even spawn errors are followed by close. Never release the scratch
     // directory until the process and its stdio have actually closed.
     proc.once('error', () => { failed = true; });
@@ -54,7 +68,7 @@ function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120
       clearTimeout(timeout);
       clearTimeout(escalation);
       if (failed) reject({ code: 'transfer_failed' });
-      else if (code !== 0) reject({ code: 'unsupported_audio' });
+      else if (code !== 0 || (strict && reported)) reject({ code: 'unsupported_audio' });
       else resolve();
     });
   });
@@ -157,27 +171,54 @@ async function encodeNativeAudio(input, target, binary, { run = runNativeAudioCo
   }
 }
 
-async function waveChannelCount(input) {
-  const handle = await fs.open(input, constants.O_RDONLY | constants.O_NOFOLLOW);
+// The fmt and data chunks of a RIFF/WAVE file, or null when it is not one.
+async function waveLayout(input) {
+  const handle = await fs.open(input, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
   try {
     const size = Number((await handle.stat()).size);
     const header = Buffer.alloc(12);
     await handle.read(header, 0, 12, 0);
-    if (header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') return 0;
+    if (header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') return null;
     const chunk = Buffer.alloc(8);
+    let format = null;
     for (let offset = 12, count = 0; offset + 8 <= size && count < 1024; count++) {
-      if ((await handle.read(chunk, 0, 8, offset)).bytesRead !== 8) return 0;
+      if ((await handle.read(chunk, 0, 8, offset)).bytesRead !== 8) return null;
       const length = chunk.readUInt32LE(4);
-      if (length > size - offset - 8) return 0;
-      if (chunk.toString('ascii', 0, 4) === 'fmt ' && length >= 16) {
-        const fmt = Buffer.alloc(4);
-        if ((await handle.read(fmt, 0, 4, offset + 8)).bytesRead !== 4) return 0;
-        return fmt.readUInt16LE(2);
+      const id = chunk.toString('ascii', 0, 4);
+      if (id === 'data') {
+        // The data chunk may run to the end of the file, so its declared
+        // length is reported as is rather than checked here.
+        return format && { ...format, dataBytes: length, availableBytes: size - offset - 8 };
+      }
+      if (length > size - offset - 8) return null;
+      if (id === 'fmt ' && length >= 16) {
+        const fmt = Buffer.alloc(16);
+        if ((await handle.read(fmt, 0, 16, offset + 8)).bytesRead !== 16) return null;
+        format = { tag: fmt.readUInt16LE(0), channels: fmt.readUInt16LE(2), sampleRate: fmt.readUInt32LE(4), blockAlign: fmt.readUInt16LE(12) };
       }
       offset += 8 + length + (length & 1);
     }
-    return 0;
+    return null;
   } finally { await handle.close(); }
+}
+
+async function waveChannelCount(input) {
+  return (await waveLayout(input))?.channels ?? 0;
+}
+
+// A WAV header records how much audio it holds. Refuse a file cut short
+// (a partial copy) instead of exporting less than the header promises, and
+// return the declared duration to check the converted track against.
+// 0 and 0xFFFFFFFF are the placeholders of a recording that was never
+// finalised; ffmpeg then reads to the end of the file, which is all there is.
+async function declaredWaveSeconds(input) {
+  const layout = await waveLayout(input);
+  // Only PCM, float and extensible WAV store one frame per block; for
+  // compressed WAV (ADPCM, GSM) the length cannot be derived this way.
+  if (!layout || ![1, 3, 0xfffe].includes(layout.tag) || !layout.blockAlign || !layout.sampleRate) return null;
+  if (layout.dataBytes === 0 || layout.dataBytes === 0xffffffff) return null;
+  if (layout.dataBytes > layout.availableBytes) throw { code: 'unsupported_audio' };
+  return Math.floor(layout.dataBytes / layout.blockAlign) / layout.sampleRate;
 }
 
 // Input is already an exclusively created, identity-checked private copy.
@@ -205,8 +246,13 @@ async function convertTransferAudio(input, target, {
     // track itself: 16-bit PCM halves its size and loses nothing audible from
     // a recording that was already lossy (Opus/WebM) or 16-bit (WAV).
     const codec = native ? 'pcm_f32le' : 'pcm_s16le';
-    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', '-c:a', codec, '-f', 'caf', pcm]);
-    if (!native) return inspectCAF(target);
+    const declared = !native && extension === '.wav' ? await declaredWaveSeconds(input) : null;
+    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', '-c:a', codec, '-f', 'caf', pcm], { strict: !native });
+    if (!native) {
+      const converted = await inspectCAF(target);
+      if (declared !== null && Math.abs(converted.duration - declared) > 0.05) throw { code: 'unsupported_audio' };
+      return converted;
+    }
     const normalized = await inspectCAF(pcm);
     if (normalized.channelCount > 2) {
       await fs.copyFile(pcm, target, constants.COPYFILE_EXCL);

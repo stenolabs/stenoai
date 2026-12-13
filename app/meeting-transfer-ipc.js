@@ -24,9 +24,16 @@ const COPY = {
   transfer_failed: 'The Steno package could not be transferred. Check available disk space and try again.',
 };
 
-function safeFailure(error) {
-  const code = Object.hasOwn(COPY, error?.code) ? error.code : 'transfer_failed';
-  return { success: false, error: COPY[code], error_code: code };
+// On export the audio is the user's own recording, so the import advice to
+// ask the sender does not apply.
+const EXPORT_COPY = {
+  ...COPY,
+  unsupported_audio: 'The audio of this meeting could not be converted. Export it without audio.',
+};
+
+function safeFailure(error, copy = COPY) {
+  const code = Object.hasOwn(copy, error?.code) ? error.code : 'transfer_failed';
+  return { success: false, error: copy[code], error_code: code };
 }
 
 function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, exposeMainWindow,
@@ -142,7 +149,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         makeShareMenu({ filePaths: [destination] }).popup({ window: win });
       }
       return { success: true, cancelled: false };
-    } catch (error) { return safeFailure(error); }
+    } catch (error) { return safeFailure(error, EXPORT_COPY); }
     finally { if (prepared) await prepared.cleanup(); }
   }
 
@@ -200,20 +207,33 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
 // macOS delivers absolute paths through open-file. Windows and Linux pass the
 // file on the command line: a path relative to the launching directory, or a
 // file:// URI from a desktop entry's %U. Switches, other URL schemes (such as
-// stenoai:// shortcuts) and Windows network paths are never treated as packages.
+// stenoai:// shortcuts) and Windows network or device paths are never treated
+// as packages. Windows paths are parsed with Windows rules on every host.
 function packageFromArgument(arg, workingDirectory, platform = process.platform) {
   if (typeof arg !== 'string' || !arg || arg.startsWith('-')) return null;
+  const windows = platform === 'win32';
+  const paths = windows ? path.win32 : path.posix;
   let file = arg;
   if (/^file:/i.test(arg)) {
-    try { file = fileURLToPath(arg); } catch { return null; }
-  } else if (/^[a-z][a-z0-9+.-]+:/i.test(arg)) return null;
-  if (path.extname(file).toLowerCase() !== '.stenomeeting') return null;
-  if (!path.isAbsolute(file)) {
-    if (typeof workingDirectory !== 'string' || !path.isAbsolute(workingDirectory)) return null;
-    file = path.resolve(workingDirectory, file);
+    try { file = fileURLToPath(arg, { windows }); } catch { return null; }
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(arg) || /^stenoai:/i.test(arg)
+    || (windows && /^[a-z][a-z0-9+.-]+:/i.test(arg))) {
+    // On Linux a colon is an ordinary filename character (notes:2026.stenomeeting).
+    return null;
   }
-  if (platform === 'win32' && /^[\\/]{2}/.test(file)) return null;
-  return file;
+  if (paths.extname(file).toLowerCase() !== '.stenomeeting') return null;
+  // Reserved device names open a device on Windows, whatever the extension.
+  if (windows && /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(paths.basename(file))) return null;
+  // A Windows path is either fully qualified (C:\...) or relative to the
+  // launching directory. Root-relative (\dir\x) and drive-relative (C:x)
+  // forms depend on per-drive state that a second instance does not share.
+  const qualified = value => (windows ? /^[a-z]:[\\/]/i.test(value) : paths.isAbsolute(value));
+  if (windows && (/^[\\/]/.test(file) || /^[a-z]:(?![\\/])/i.test(file))) return null;
+  if (!qualified(file)) {
+    if (typeof workingDirectory !== 'string' || !qualified(workingDirectory)) return null;
+    file = paths.resolve(workingDirectory, file);
+  }
+  return paths.normalize(file);
 }
 
 // Capture a fixed local source before decoding/converting it. Never pass a

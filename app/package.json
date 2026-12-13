@@ -248,8 +248,7 @@
         {
           "ext": "stenomeeting",
           "name": "Steno Meeting",
-          "description": "Steno Meeting",
-          "role": "Viewer"
+          "description": "Steno Meeting"
         }
       ]
     },

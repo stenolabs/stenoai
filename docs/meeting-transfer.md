@@ -55,10 +55,17 @@ editor changes are not part of the export.
   Other recording formats retain the existing ffmpeg-to-PCM normalization
   before native AAC encoding; multichannel normalized PCM remains PCM. Native
   helper failures never trigger a fallback.
-  Windows and Linux have no native helper: the bundled ffmpeg converts every
-  recording to a 16-bit PCM CAF at its original rate and channel count. That
-  is larger than AAC (about 690 MB per hour of 48 kHz stereo), so audio stays
-  opt-in. Imported AAC and Opus tracks are still re-exported byte-identically.
+  Windows and Linux have no native helper: the bundled ffmpeg converts a WAV,
+  WebM or other recording to a 16-bit PCM CAF at its original rate and channel
+  count. That is larger than AAC (about 690 MB per hour of 48 kHz stereo), so
+  audio stays opt-in. A recording that is already a CAF, and imported AAC and
+  Opus tracks, are re-exported byte-identically, so a 24-bit or float PCM CAF
+  stays as it is.
+  A recording cut short fails the audio export instead of producing a shorter
+  track: ffmpeg runs with `-v error` and any message it prints fails the
+  conversion (it exits 0 for a truncated WebM), and a WAV whose data chunk is
+  shorter than its header declares is refused before conversion, with the
+  converted length checked against the declared one.
   Imported tracks are retained for package export; the maintenance command
   `full-reprocess` rejects imported meetings to protect their source media.
   Normal note generation from an imported transcript remains available.
