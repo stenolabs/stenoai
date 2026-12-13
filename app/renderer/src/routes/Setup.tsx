@@ -123,21 +123,19 @@ function cardFor(p: CloudProvider): SetupCard | null {
 }
 
 function CardIcon({ card }: { card: SetupCard }) {
-  if (card === 'keyed') {
-    return (
-      <span className="inline-flex items-center gap-1" aria-hidden="true">
-        <AnthropicIcon size={16} />
-        <OpenAiIcon size={16} />
-      </span>
-    );
-  }
+  // The shared card's logos sit on its Anthropic | OpenAI toggle instead.
+  if (card === 'keyed') return null;
   if (card === 'litellm') return <Network style={{ width: 16, height: 16 }} aria-hidden="true" />;
   return <Waypoints style={{ width: 16, height: 16 }} aria-hidden="true" />;
 }
 
-const CARD_TEXT: Record<SetupCard, { title: () => string; subtitle: () => string }> = {
-  openrouter: { title: () => 'OpenRouter', subtitle: () => t('setup.cloud.openrouter.subtitle') },
-  keyed: { title: () => t('setup.cloud.keyed.title'), subtitle: () => t('setup.cloud.keyed.subtitle') },
+// The middle card's line follows its toggle: the selected provider's tagline.
+const CARD_TEXT: Record<SetupCard, { title: () => string; subtitle: (side: KeyedProvider) => string }> = {
+  openrouter: { title: () => 'OpenRouter', subtitle: () => t('setup.cloud.openrouter.tagline') },
+  keyed: {
+    title: () => t('setup.cloud.keyed.title'),
+    subtitle: (side) => (side === 'anthropic' ? t('setup.cloud.anthropic.tagline') : t('setup.cloud.openai.tagline')),
+  },
   litellm: { title: () => 'LiteLLM', subtitle: () => t('setup.cloud.litellm.tagline') },
 };
 
@@ -1176,6 +1174,9 @@ export function Setup() {
                       {SETUP_CARDS.map((card) => {
                         const selected = cardFor(cloudProvider) === card && !otherProvidersOpen;
                         const text = CARD_TEXT[card];
+                        // The half the Anthropic | OpenAI toggle shows: the
+                        // chosen provider, or the one the card will open on.
+                        const keyedSide = isKeyedProvider(cloudProvider) ? cloudProvider : lastKeyed;
                         return (
                           <div
                             key={card}
@@ -1208,10 +1209,70 @@ export function Setup() {
                                 <CardIcon card={card} />
                                 <span className="min-w-0">{text.title()}</span>
                               </span>
+                              {card === 'openrouter' && (
+                                <span className="mt-1.5 inline-flex rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-foreground">
+                                  {t('setup.cloud.openrouter.badge')}
+                                </span>
+                              )}
                               <span className="mt-1.5 block text-[12.5px] leading-snug text-muted-foreground">
-                                {text.subtitle()}
+                                {text.subtitle(keyedSide)}
                               </span>
                             </button>
+                            {card === 'keyed' && (
+                              <div
+                                role="radiogroup"
+                                aria-label={t('setup.cloud.keyed.toggleLabel')}
+                                className="mt-auto grid grid-cols-1 gap-0.5 rounded-[10px] border border-[color:var(--border-subtle)] p-0.5"
+                                style={{ marginTop: 12 }}
+                                data-setup-keyed-toggle
+                                onKeyDown={(e) => {
+                                  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  const next: KeyedProvider = keyedSide === 'anthropic' ? 'openai' : 'anthropic';
+                                  setCloudProviderChoice(next);
+                                  setOtherProvidersOpen(false);
+                                  e.currentTarget
+                                    .querySelector<HTMLButtonElement>(`[data-keyed="${next}"]`)
+                                    ?.focus();
+                                }}
+                              >
+                                {KEYED_PROVIDERS.map((kp) => {
+                                  const on = keyedSide === kp;
+                                  return (
+                                    <button
+                                      key={kp}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={on}
+                                      tabIndex={on ? 0 : -1}
+                                      data-keyed={kp}
+                                      onClick={(e) => {
+                                        // One click selects the card and this
+                                        // provider; the card's own handler
+                                        // must not run as well.
+                                        e.stopPropagation();
+                                        setCloudProviderChoice(kp);
+                                        setOtherProvidersOpen(false);
+                                      }}
+                                      className={cn(
+                                        'inline-flex min-w-0 items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-left text-[12px] font-medium',
+                                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                        'border',
+                                        on && selected
+                                          ? 'border-foreground bg-foreground text-background'
+                                          : on
+                                            ? 'border-[color:var(--border-strong,var(--fg-muted))] text-foreground'
+                                            : 'border-transparent text-muted-foreground hover:text-foreground',
+                                      )}
+                                    >
+                                      {kp === 'anthropic' ? <AnthropicIcon size={12} /> : <OpenAiIcon size={12} />}
+                                      <span className="truncate">{PROVIDER_NAME[kp]}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -1328,32 +1389,6 @@ export function Setup() {
                       </Panel>
                     ) : (
                     <Panel className="mt-4 p-4">
-                      {isKeyedProvider(cloudProvider) && (
-                        <div
-                          role="group"
-                          aria-label={t('setup.cloud.keyed.toggleLabel')}
-                          className="mb-3 inline-flex rounded-[10px] border border-[color:var(--border-subtle)] p-0.5"
-                          data-setup-keyed-toggle
-                        >
-                          {KEYED_PROVIDERS.map((kp) => (
-                            <button
-                              key={kp}
-                              type="button"
-                              aria-pressed={cloudProvider === kp}
-                              onClick={() => setCloudProviderChoice(kp)}
-                              className={cn(
-                                'inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12.5px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                                cloudProvider === kp
-                                  ? 'bg-foreground text-background'
-                                  : 'text-muted-foreground hover:text-foreground',
-                              )}
-                            >
-                              {kp === 'anthropic' ? <AnthropicIcon size={13} /> : <OpenAiIcon size={13} />}
-                              {PROVIDER_NAME[kp]}
-                            </button>
-                          ))}
-                        </div>
-                      )}
                       {isGuidedProvider(cloudProvider) && (
                         <div className="mb-4" data-setup-key-guide={cloudProvider}>
                           <ol className="mb-3 list-decimal space-y-0.5 pl-4 text-[12.5px] leading-snug text-muted-foreground">

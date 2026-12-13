@@ -105,9 +105,10 @@ test('guided cloud keys: three cards, the Anthropic | OpenAI toggle, detection a
   await expect(cards.nth(0)).toHaveAttribute('data-setup-provider', 'openrouter');
   await expect(cards.nth(1)).toHaveAttribute('data-setup-provider', 'keyed');
   await expect(cards.nth(2)).toHaveAttribute('data-setup-provider', 'litellm');
-  await expect(cards.nth(0)).toContainText('Easiest start: one key, any model.');
+  await expect(cards.nth(0)).toContainText('Easiest start');
+  await expect(cards.nth(0)).toContainText('One key, many models');
   await expect(cards.nth(1)).toContainText('Anthropic or OpenAI');
-  await expect(cards.nth(1)).toContainText('Use a key from your account');
+  await expect(cards.nth(1)).toContainText('Claude models');
   await expect(cards.nth(2)).toContainText("Your organisation's AI gateway");
   const boxes = await cards.evaluateAll((els) =>
     els.map((el) => {
@@ -131,19 +132,29 @@ test('guided cloud keys: three cards, the Anthropic | OpenAI toggle, detection a
   await page.getByRole('button', { name: 'Get a key from OpenRouter' }).click();
   await expect.poll(() => openedUrls(app)).toContain('https://openrouter.ai/settings/keys');
 
-  // The shared card opens on Anthropic, with a toggle for OpenAI. Clicking
-  // anywhere on the card selects it, not just its header.
-  await page.locator('[data-setup-provider="keyed"]').click({ position: { x: 8, y: 8 } });
-  await expect(page.locator('[data-setup-provider="keyed"]')).toHaveAttribute('data-selected', '');
-  const toggle = page.locator('[data-setup-keyed-toggle]');
-  const anthropic = toggle.getByRole('button', { name: 'Anthropic' });
-  const openai = toggle.getByRole('button', { name: 'OpenAI' });
-  await expect(anthropic).toHaveAttribute('aria-pressed', 'true');
+  // The shared card opens on Anthropic; its toggle sits inside the card.
+  // Clicking anywhere on the card selects it, not just its header.
+  const keyedCard = page.locator('[data-setup-provider="keyed"]');
+  await keyedCard.click({ position: { x: 8, y: 8 } });
+  await expect(keyedCard).toHaveAttribute('data-selected', '');
+  const toggle = keyedCard.getByRole('radiogroup', { name: 'Key from' });
+  const anthropic = toggle.getByRole('radio', { name: 'Anthropic' });
+  const openai = toggle.getByRole('radio', { name: 'OpenAI' });
+  await expect(anthropic).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('[data-setup-key-guide="anthropic"]')).toContainText('Sign in to the Claude Console');
   await page.getByRole('button', { name: 'Open Anthropic Console' }).click();
   await expect.poll(() => openedUrls(app)).toContain('https://console.anthropic.com/settings/keys');
   await openai.click();
-  await expect(openai).toHaveAttribute('aria-pressed', 'true');
+  await expect(openai).toHaveAttribute('aria-checked', 'true');
+  await expect(keyedCard).toContainText('GPT models, from the makers of ChatGPT');
+  // Radio-group keyboard pattern: arrows move the choice and the focus.
+  await openai.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(anthropic).toHaveAttribute('aria-checked', 'true');
+  await expect(anthropic).toBeFocused();
+  await expect(keyedCard).toContainText('Claude models');
+  await page.keyboard.press('ArrowRight');
+  await expect(openai).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('[data-setup-key-guide="openai"]')).toContainText('Sign in to the OpenAI platform');
   await page.getByRole('button', { name: 'Open OpenAI dashboard' }).click();
   await expect.poll(() => openedUrls(app)).toContain('https://platform.openai.com/api-keys');
@@ -155,7 +166,7 @@ test('guided cloud keys: three cards, the Anthropic | OpenAI toggle, detection a
   // A pasted key flips the toggle to its provider.
   const key = page.getByLabel('Paste your API key');
   await key.fill('sk-ant-api03-bad');
-  await expect(anthropic).toHaveAttribute('aria-pressed', 'true');
+  await expect(anthropic).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('[data-setup-cloud-detected]')).toHaveText('Looks like an Anthropic key');
 
   // A rejected key says so, in plain words.
@@ -167,7 +178,7 @@ test('guided cloud keys: three cards, the Anthropic | OpenAI toggle, detection a
 
   // No credit and offline are told apart from a bad key.
   await key.fill('sk-proj-nocredit');
-  await expect(openai).toHaveAttribute('aria-pressed', 'true');
+  await expect(openai).toHaveAttribute('aria-checked', 'true');
   await key.press('Enter');
   await expect(page.locator('[data-setup-cloud-error]')).toContainText('the OpenAI account has no credit');
   await key.fill('sk-or-v1-offline');
@@ -224,8 +235,12 @@ for (const [toggleName, providerId, model] of [
     await openSetup(page);
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await page.getByRole('radio', { name: /Cloud/ }).click();
-    await page.getByRole('button', { name: /^Anthropic or OpenAI/ }).click();
-    await page.locator('[data-setup-keyed-toggle]').getByRole('button', { name: toggleName }).click();
+    // One click on a half of the toggle selects the card and that provider.
+    await expect(page.locator('[data-setup-provider="openrouter"]')).toHaveAttribute('data-selected', '');
+    await page.locator('[data-setup-keyed-toggle]').getByRole('radio', { name: toggleName }).click();
+    await expect(page.locator('[data-setup-provider="keyed"]')).toHaveAttribute('data-selected', '');
+    await expect(page.locator('[data-setup-provider="openrouter"]')).not.toHaveAttribute('data-selected', '');
+    await expect(page.locator(`[data-setup-key-guide="${providerId}"]`)).toBeVisible();
     await page.getByLabel('Paste your API key').fill('proxy-token-123');
     await page.getByRole('button', { name: 'Connect' }).click();
     await expect(page.locator('[data-setup-cloud-ok]')).toHaveText(`Connected · ${model} ready`);
