@@ -270,25 +270,25 @@ test('command-line arguments become packages only for local .stenomeeting files'
   // On Linux a colon is an ordinary filename character, not a URL scheme.
   assert.equal(packageFromArgument('notes:2026.stenomeeting', cwd, 'linux'), path.posix.join(cwd, 'notes:2026.stenomeeting'));
   // Windows rules apply on every host, so these run on Linux and macOS too.
-  const win = 'C:\\Users\\Ben\\Desktop';
-  assert.equal(packageFromArgument('C:\\Users\\Ben\\Desktop\\a.stenomeeting', undefined, 'win32'), 'C:\\Users\\Ben\\Desktop\\a.stenomeeting');
-  assert.equal(packageFromArgument('C:/Users/Ben/a.stenomeeting', undefined, 'win32'), 'C:\\Users\\Ben\\a.stenomeeting');
-  assert.equal(packageFromArgument('a.stenomeeting', win, 'win32'), 'C:\\Users\\Ben\\Desktop\\a.stenomeeting');
-  assert.equal(packageFromArgument('..\\b.stenomeeting', win, 'win32'), 'C:\\Users\\Ben\\b.stenomeeting');
-  assert.equal(packageFromArgument('file:///C:/Users/Ben/My%20Meeting.stenomeeting', undefined, 'win32'), 'C:\\Users\\Ben\\My Meeting.stenomeeting');
+  const win = 'C:\\Data\\Notes\\Desktop';
+  assert.equal(packageFromArgument('C:\\Data\\Notes\\Desktop\\a.stenomeeting', undefined, 'win32'), 'C:\\Data\\Notes\\Desktop\\a.stenomeeting');
+  assert.equal(packageFromArgument('C:/Data/Notes/a.stenomeeting', undefined, 'win32'), 'C:\\Data\\Notes\\a.stenomeeting');
+  assert.equal(packageFromArgument('a.stenomeeting', win, 'win32'), 'C:\\Data\\Notes\\Desktop\\a.stenomeeting');
+  assert.equal(packageFromArgument('..\\b.stenomeeting', win, 'win32'), 'C:\\Data\\Notes\\b.stenomeeting');
+  assert.equal(packageFromArgument('file:///C:/Data/Notes/My%20Meeting.stenomeeting', undefined, 'win32'), 'C:\\Data\\Notes\\My Meeting.stenomeeting');
   for (const ignored of [
     // Network and device paths would make Steno contact another host or device.
     '//server/share/a.stenomeeting', '\\\\server\\share\\a.stenomeeting', 'file://server/share/a.stenomeeting',
     '\\\\?\\C:\\a.stenomeeting', '\\\\.\\pipe\\a.stenomeeting',
     // Root- and drive-relative paths depend on per-drive state.
-    '\\Users\\a.stenomeeting', '/Users/a.stenomeeting', 'C:a.stenomeeting',
+    '\\Data\\a.stenomeeting', '/Data/a.stenomeeting', 'C:a.stenomeeting',
     'stenoai:record.stenomeeting', 'notes:2026.stenomeeting',
     // Reserved device names.
     'NUL.stenomeeting', 'con.stenomeeting', 'C:\\x\\com1.stenomeeting',
   ]) assert.equal(packageFromArgument(ignored, win, 'win32'), null, ignored);
   assert.equal(packageFromArgument('stenoai:x.stenomeeting', cwd, 'linux'), null);
   // The launching directory itself must be fully qualified and local.
-  for (const directory of ['\\\\server\\share', '\\Users', 'C:', 'relative']) {
+  for (const directory of ['\\\\server\\share', '\\Data', 'C:', 'relative']) {
     assert.equal(packageFromArgument('a.stenomeeting', directory, 'win32'), null, directory);
   }
 });
