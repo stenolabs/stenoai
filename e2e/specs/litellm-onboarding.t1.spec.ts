@@ -41,22 +41,9 @@ test('LiteLLM card: gateway URL, model list, test, finish', async ({ launchApp }
   await openCloudStep(page);
 
   const card = page.locator('[data-setup-provider="litellm"]');
-  await expect(card).toContainText("Use your organisation's LiteLLM gateway");
+  await expect(card).toContainText("Your organisation's AI gateway");
   // A gateway has no public key page, so the card has no "Get a key" button.
   await expect(card.getByRole('button', { name: /Get a key/ })).toHaveCount(0);
-
-  // The four cards sit in a 2x2 grid without overflowing the page.
-  const boxes = await page.locator('[data-setup-provider]').evaluateAll((els) =>
-    els.map((el) => {
-      const r = el.getBoundingClientRect();
-      return { left: r.left, right: r.right, top: r.top, width: r.width };
-    }),
-  );
-  expect(boxes).toHaveLength(4);
-  for (const b of boxes) expect(b.width).toBeGreaterThan(200);
-  expect(boxes[1].top).toBe(boxes[0].top);
-  expect(boxes[2].top).toBeGreaterThan(boxes[0].top);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
   await page.getByRole('button', { name: /^LiteLLM/ }).click();
   await expect(card).toHaveAttribute('data-selected', '');
@@ -157,11 +144,19 @@ test('Settings offers LiteLLM as its own service with the gateway fields', async
   await page.evaluate(() => {
     window.location.hash = '#/settings?tab=ai';
   });
+  // An OpenAI key is saved. Every cloud service shares that one key slot, so
+  // moving to the gateway removes it - and the option says so beforehand.
+  await page.evaluate(() =>
+    (window as unknown as { stenoai: { ai: { setCloudApiKey: (k: string) => Promise<unknown> } } }).stenoai.ai.setCloudApiKey('sk-proj-saved'),
+  );
   await page.getByTestId('ai-provider-select').click();
   await page.getByRole('option', { name: /Cloud/ }).click();
   await page.getByTestId('cloud-service-select').click();
-  await page.getByRole('option', { name: 'LiteLLM gateway' }).click();
+  await expect(page.getByRole('option', { name: /LiteLLM gateway/ })).toContainText('Your saved key will be removed');
+  await expect(page.getByRole('option', { name: /OpenRouter/ })).not.toContainText('Your saved key will be removed');
+  await page.getByRole('option', { name: /LiteLLM gateway/ }).click();
   await expect(page.getByTestId('cloud-service-select')).toContainText('LiteLLM gateway');
+  await expect.poll(async () => (await getProvider(page)).cloud_api_key_set).toBe(false);
 
   await page.getByLabel('Gateway URL').fill('http://localhost:4000/');
   await page.getByRole('button', { name: 'Load models' }).click();

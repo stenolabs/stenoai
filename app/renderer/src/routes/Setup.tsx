@@ -68,7 +68,6 @@ import { unwrap } from '@/lib/result';
 import {
   cloudErrorKind,
   detectCloudProvider,
-  GUIDED_PROVIDERS,
   isGuidedProvider,
   KEY_PAGE_URL,
   type CloudErrorKind,
@@ -107,34 +106,55 @@ const PROVIDER_NAME: Record<CloudProvider, string> = {
   custom: 'Custom endpoint',
 };
 
-/** The provider cards: the three key-based providers, then an organisation's
- *  LiteLLM gateway (a URL, an optional key and a model from its list). */
-type SetupCard = GuidedProvider | 'litellm';
-const SETUP_CARDS: readonly SetupCard[] = [...GUIDED_PROVIDERS, 'litellm'];
+/** The three provider cards, side by side: OpenRouter, a shared card for an
+ *  Anthropic or OpenAI key (a toggle picks which, and the saved provider id
+ *  is that provider's own), and an organisation's LiteLLM gateway. */
+type SetupCard = 'openrouter' | 'keyed' | 'litellm';
+const SETUP_CARDS: readonly SetupCard[] = ['openrouter', 'keyed', 'litellm'];
+type KeyedProvider = 'anthropic' | 'openai';
+const KEYED_PROVIDERS: readonly KeyedProvider[] = ['anthropic', 'openai'];
+const isKeyedProvider = (p: CloudProvider): p is KeyedProvider => p === 'anthropic' || p === 'openai';
 
-function ProviderIcon({ provider, size = 16 }: { provider: SetupCard; size?: number }) {
-  if (provider === 'openai') return <OpenAiIcon size={size} />;
-  if (provider === 'anthropic') return <AnthropicIcon size={size} />;
-  if (provider === 'litellm') return <Network style={{ width: size, height: size }} aria-hidden="true" />;
-  return <Waypoints style={{ width: size, height: size }} aria-hidden="true" />;
+function cardFor(p: CloudProvider): SetupCard | null {
+  if (p === 'openrouter') return 'openrouter';
+  if (isKeyedProvider(p)) return 'keyed';
+  if (p === 'litellm') return 'litellm';
+  return null;
 }
 
-const PROVIDER_GUIDE: Record<SetupCard, { tagline: string; steps: string[] }> = {
+function CardIcon({ card }: { card: SetupCard }) {
+  if (card === 'keyed') {
+    return (
+      <span className="inline-flex items-center gap-1" aria-hidden="true">
+        <AnthropicIcon size={16} />
+        <OpenAiIcon size={16} />
+      </span>
+    );
+  }
+  if (card === 'litellm') return <Network style={{ width: 16, height: 16 }} aria-hidden="true" />;
+  return <Waypoints style={{ width: 16, height: 16 }} aria-hidden="true" />;
+}
+
+const CARD_TEXT: Record<SetupCard, { title: () => string; subtitle: () => string }> = {
+  openrouter: { title: () => 'OpenRouter', subtitle: () => t('setup.cloud.openrouter.subtitle') },
+  keyed: { title: () => t('setup.cloud.keyed.title'), subtitle: () => t('setup.cloud.keyed.subtitle') },
+  litellm: { title: () => 'LiteLLM', subtitle: () => t('setup.cloud.litellm.tagline') },
+};
+
+/** How to get a key from each key-based provider, shown under the cards. */
+const KEY_GUIDE: Record<GuidedProvider, { steps: () => string[]; open: () => string; openAria?: () => string }> = {
   openrouter: {
-    tagline: t('setup.cloud.openrouter.tagline'),
-    steps: [t('setup.cloud.openrouter.step1'), t('setup.cloud.openrouter.step2'), t('setup.cloud.openrouter.step3')],
-  },
-  openai: {
-    tagline: t('setup.cloud.openai.tagline'),
-    steps: [t('setup.cloud.openai.step1'), t('setup.cloud.openai.step2'), t('setup.cloud.openai.step3')],
+    steps: () => [t('setup.cloud.openrouter.step1'), t('setup.cloud.openrouter.step2'), t('setup.cloud.openrouter.step3')],
+    open: () => t('setup.cloud.getKey'),
+    openAria: () => t('setup.cloud.getKeyAria', { provider: 'OpenRouter' }),
   },
   anthropic: {
-    tagline: t('setup.cloud.anthropic.tagline'),
-    steps: [t('setup.cloud.anthropic.step1'), t('setup.cloud.anthropic.step2'), t('setup.cloud.anthropic.step3')],
+    steps: () => [t('setup.cloud.anthropic.step1'), t('setup.cloud.anthropic.step2'), t('setup.cloud.anthropic.step3')],
+    open: () => t('setup.cloud.openAnthropic'),
   },
-  litellm: {
-    tagline: t('setup.cloud.litellm.tagline'),
-    steps: [t('setup.cloud.litellm.step1'), t('setup.cloud.litellm.step2'), t('setup.cloud.litellm.step3')],
+  openai: {
+    steps: () => [t('setup.cloud.openai.step1'), t('setup.cloud.openai.step2'), t('setup.cloud.openai.step3')],
+    open: () => t('setup.cloud.openOpenAi'),
   },
 };
 
@@ -592,7 +612,17 @@ export function Setup() {
   // and the third install step only saves the choice.
   type SummaryMode = 'local' | 'cloud';
   const [summaryMode, setSummaryMode] = React.useState<SummaryMode>('local');
-  const [cloudProvider, setCloudProviderChoice] = React.useState<CloudProvider>('openrouter');
+  const [cloudProvider, setCloudProviderState] = React.useState<CloudProvider>('openrouter');
+  // Which side of the "Anthropic or OpenAI" toggle the shared card opens on.
+  const [lastKeyed, setLastKeyed] = React.useState<KeyedProvider>('anthropic');
+  const setCloudProviderChoice = (p: CloudProvider) => {
+    if (isKeyedProvider(p)) setLastKeyed(p);
+    setCloudProviderState(p);
+  };
+  const chooseCard = (card: SetupCard) => {
+    setCloudProviderChoice(card === 'keyed' ? (isKeyedProvider(cloudProvider) ? cloudProvider : lastKeyed) : card);
+    setOtherProvidersOpen(false);
+  };
   const [cloudApiKey, setCloudApiKey] = React.useState('');
   const [otherProvidersOpen, setOtherProvidersOpen] = React.useState(false);
 
@@ -1142,23 +1172,20 @@ export function Setup() {
                     <div className="mb-3 text-sm font-medium text-foreground">
                       {t('setup.cloud.pickProvider')}
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      {SETUP_CARDS.map((p) => {
-                        const selected = cloudProvider === p;
-                        const guide = PROVIDER_GUIDE[p];
+                    <div className="grid grid-cols-3 gap-3" data-setup-provider-cards>
+                      {SETUP_CARDS.map((card) => {
+                        const selected = cardFor(cloudProvider) === card && !otherProvidersOpen;
+                        const text = CARD_TEXT[card];
                         return (
                           <div
-                            key={p}
-                            data-setup-provider={p}
+                            key={card}
+                            data-setup-provider={card}
                             data-selected={selected ? '' : undefined}
                             // The whole card selects the provider (the header
                             // button stays the keyboard/screen-reader control).
-                            onClick={() => {
-                              setCloudProviderChoice(p);
-                              setOtherProvidersOpen(false);
-                            }}
+                            onClick={() => chooseCard(card)}
                             className={cn(
-                              'flex cursor-pointer select-none flex-col rounded-[14px] border p-4',
+                              'flex min-w-0 cursor-pointer select-none flex-col rounded-[14px] border p-4',
                               !selected && 'hover:border-[color:var(--border-strong,var(--fg-muted))]',
                               'motion-safe:transition-[box-shadow,border-color] motion-safe:duration-200',
                               selected ? 'border-foreground' : 'border-[color:var(--border-subtle)]',
@@ -1171,45 +1198,20 @@ export function Setup() {
                             <button
                               type="button"
                               aria-pressed={selected}
-                              onClick={() => {
-                                setCloudProviderChoice(p);
-                                setOtherProvidersOpen(false);
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                chooseCard(card);
                               }}
-                              className="-m-1 mb-2 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="-m-1 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               <span className="flex items-center gap-2 text-[14px] font-medium text-foreground">
-                                <ProviderIcon provider={p} />
-                                {PROVIDER_NAME[p]}
+                                <CardIcon card={card} />
+                                <span className="min-w-0">{text.title()}</span>
                               </span>
-                              {p === 'openrouter' && (
-                                <span className="mt-1.5 inline-flex rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-foreground">
-                                  {t('setup.cloud.openrouter.badge')}
-                                </span>
-                              )}
                               <span className="mt-1.5 block text-[12.5px] leading-snug text-muted-foreground">
-                                {guide.tagline}
+                                {text.subtitle()}
                               </span>
                             </button>
-                            <ol className="mb-3 list-decimal space-y-0.5 pl-4 text-[12px] leading-snug text-muted-foreground">
-                              {guide.steps.map((stepText) => (
-                                <li key={stepText}>{stepText}</li>
-                              ))}
-                            </ol>
-                            {p !== 'litellm' && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="mt-auto"
-                                onClick={() => {
-                                  setCloudProviderChoice(p);
-                                  void ipc().shell.openExternal(KEY_PAGE_URL[p]);
-                                }}
-                                aria-label={t('setup.cloud.getKeyAria', { provider: PROVIDER_NAME[p] })}
-                              >
-                                {t('setup.cloud.getKey')}
-                                <ExternalLink aria-hidden="true" />
-                              </Button>
-                            )}
                           </div>
                         );
                       })}
@@ -1326,6 +1328,50 @@ export function Setup() {
                       </Panel>
                     ) : (
                     <Panel className="mt-4 p-4">
+                      {isKeyedProvider(cloudProvider) && (
+                        <div
+                          role="group"
+                          aria-label={t('setup.cloud.keyed.toggleLabel')}
+                          className="mb-3 inline-flex rounded-[10px] border border-[color:var(--border-subtle)] p-0.5"
+                          data-setup-keyed-toggle
+                        >
+                          {KEYED_PROVIDERS.map((kp) => (
+                            <button
+                              key={kp}
+                              type="button"
+                              aria-pressed={cloudProvider === kp}
+                              onClick={() => setCloudProviderChoice(kp)}
+                              className={cn(
+                                'inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12.5px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                cloudProvider === kp
+                                  ? 'bg-foreground text-background'
+                                  : 'text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              {kp === 'anthropic' ? <AnthropicIcon size={13} /> : <OpenAiIcon size={13} />}
+                              {PROVIDER_NAME[kp]}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {isGuidedProvider(cloudProvider) && (
+                        <div className="mb-4" data-setup-key-guide={cloudProvider}>
+                          <ol className="mb-3 list-decimal space-y-0.5 pl-4 text-[12.5px] leading-snug text-muted-foreground">
+                            {KEY_GUIDE[cloudProvider].steps().map((stepText) => (
+                              <li key={stepText}>{stepText}</li>
+                            ))}
+                          </ol>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void ipc().shell.openExternal(KEY_PAGE_URL[cloudProvider])}
+                            aria-label={KEY_GUIDE[cloudProvider].openAria?.()}
+                          >
+                            {KEY_GUIDE[cloudProvider].open()}
+                            <ExternalLink aria-hidden="true" />
+                          </Button>
+                        </div>
+                      )}
                       <label
                         className="mb-1.5 block text-[13px] font-medium text-foreground"
                         htmlFor="setup-cloud-key"

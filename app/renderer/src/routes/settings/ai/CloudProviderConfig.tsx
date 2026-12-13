@@ -39,6 +39,8 @@ const CLOUD_SERVICE_ICON: Record<CloudProvider, React.ReactNode> = {
   litellm: <Network size={12} aria-hidden="true" />,
 };
 
+const CLOUD_SERVICES = Object.keys(CLOUD_SERVICE_ICON) as CloudProvider[];
+
 const PROVIDER_NAME: Record<'openai' | 'anthropic' | 'openrouter', string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
@@ -122,6 +124,16 @@ export function CloudProviderConfig() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider.data?.cloud_provider]);
 
+  // The saved key is one slot for every cloud service; crossing to or from a
+  // LiteLLM gateway removes it rather than send it to the wrong place.
+  const keyWillBeRemoved = (next: CloudProvider) =>
+    Boolean(provider.data?.cloud_api_key_set) &&
+    next !== cloudProvider &&
+    (next === 'litellm') !== (cloudProvider === 'litellm');
+  const keyNotes = Object.fromEntries(
+    CLOUD_SERVICES.map((p) => [p, keyWillBeRemoved(p) ? t('settings.ai.cloud.keyWillBeRemoved') : undefined]),
+  ) as Record<CloudProvider, string | undefined>;
+
   const onTest = () => {
     setModelListFor(cloudProvider);
     testConnection.mutate();
@@ -169,14 +181,14 @@ export function CloudProviderConfig() {
           value={cloudProvider}
           onValueChange={(v) => {
             const next = v as CloudProvider;
-            // A stored key belongs to the provider it was saved for. Moving to
-            // or from a LiteLLM gateway clears it, so an organisation's
-            // virtual key never reaches a public provider and a provider key
-            // never reaches the gateway.
-            const crossesGateway = (next === 'litellm') !== (cloudProvider === 'litellm');
+            // All cloud services share one saved-key slot. Moving to or from a
+            // LiteLLM gateway clears it, so an organisation's virtual key never
+            // reaches a public provider and a provider key never reaches the
+            // gateway. The options that would do this say so (keyNote).
+            const removeKey = keyWillBeRemoved(next);
             setCloudProvider.mutate(next, {
               onSuccess: () => {
-                if (crossesGateway && provider.data?.cloud_api_key_set) setCloudKey.mutate('');
+                if (removeKey) setCloudKey.mutate('');
               },
             });
           }}
@@ -185,37 +197,37 @@ export function CloudProviderConfig() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="openai">
+            <SelectItem value="openai" description={keyNotes.openai}>
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.openai}
                 OpenAI
               </span>
             </SelectItem>
-            <SelectItem value="anthropic">
+            <SelectItem value="anthropic" description={keyNotes.anthropic}>
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.anthropic}
                 {t('settings.ai.cloud.serviceAnthropic')}
               </span>
             </SelectItem>
-            <SelectItem value="openrouter">
+            <SelectItem value="openrouter" description={keyNotes.openrouter}>
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.openrouter}
                 {t('settings.ai.cloud.serviceOpenRouter')}
               </span>
             </SelectItem>
-            <SelectItem value="litellm">
+            <SelectItem value="litellm" description={keyNotes.litellm}>
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.litellm}
                 {t('settings.ai.cloud.serviceLiteLlm')}
               </span>
             </SelectItem>
-            <SelectItem value="bedrock">
+            <SelectItem value="bedrock" description={keyNotes.bedrock}>
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.bedrock}
                 {t('settings.ai.cloud.serviceBedrock')}
               </span>
             </SelectItem>
-            <SelectItem value="custom">{t('settings.ai.cloud.customService')}</SelectItem>
+            <SelectItem value="custom" description={keyNotes.custom}>{t('settings.ai.cloud.customService')}</SelectItem>
           </SelectContent>
         </Select>
       </div>

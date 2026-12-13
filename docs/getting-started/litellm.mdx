@@ -51,7 +51,7 @@ Steno sends a plain bearer key in the `Authorization` header and calls the OpenA
 
 ## Already using the custom endpoint?
 
-Earlier versions reached LiteLLM through **Custom endpoint (LiteLLM, vLLM, …)**. That keeps working exactly as before; nothing is changed for you. To switch, choose **LiteLLM gateway** in **Settings → AI**, enter the same URL and key, and pick a model. Moving to or from LiteLLM clears the saved key, so a gateway key is never sent to another provider (or the other way round); paste it again after switching.
+Earlier versions reached LiteLLM through **Custom endpoint (LiteLLM, vLLM, …)**. That keeps working exactly as before; nothing is changed for you. To switch, choose **LiteLLM gateway** in **Settings → AI**, enter the same URL and key, and pick a model. Every cloud service shares one saved key, so moving to or from LiteLLM removes it: a gateway key is never sent to another provider, or the other way round. The service menu says "Your saved key will be removed" on those options; paste the right key after switching.
 
 The custom endpoint stays available for other OpenAI-compatible servers, such as vLLM.
 

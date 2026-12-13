@@ -6,8 +6,9 @@ import type { ElectronApplication, Page } from '@playwright/test';
  * thinks -> Getting ready) and its guided cloud-key step:
  *   - leaving the first screen starts the speech-model download in the
  *     background, before any engine is chosen;
- *   - Cloud shows OpenAI / Anthropic / OpenRouter cards whose "Get a key"
- *     opens each provider's key page;
+ *   - Cloud shows three cards in one row (OpenRouter, Anthropic or OpenAI,
+ *     LiteLLM); the shared card's Anthropic | OpenAI toggle picks the provider,
+ *     and each provider's guide opens its key page;
  *   - the pasted key picks its provider from its prefix, is tested live
  *     (mock test-cloud-api answers from the key), and the outcome is spelled
  *     out: connected with a model, invalid key, no credit, offline;
@@ -36,6 +37,11 @@ async function spyOnOpenExternal(app: ElectronApplication) {
 
 const openedUrls = (app: ElectronApplication) =>
   app.evaluate(() => (globalThis as unknown as { openedUrls: string[] }).openedUrls);
+
+const getProvider = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { stenoai: { ai: { getProvider: () => Promise<Record<string, unknown>> } } }).stenoai.ai.getProvider(),
+  );
 
 test('the speech model starts downloading as soon as the first screen is left', async ({ launchApp }) => {
   const { app, page } = await launchApp({
@@ -79,48 +85,77 @@ test('the speech model starts downloading as soon as the first screen is left', 
   await expect(page.getByRole('heading', { name: 'Welcome to Steno' })).toBeVisible();
 });
 
-test('guided cloud keys: provider cards, key pages, detection and a live test', async ({ launchApp }) => {
+test('guided cloud keys: three cards, the Anthropic | OpenAI toggle, detection and a live test', async ({ launchApp }) => {
   const { app, page } = await launchApp({
     mockIpc: true,
     env: { STENOAI_E2E_OPEN_EXTERNAL: '1', STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
   });
   await spyOnOpenExternal(app);
+  // The window's minimum width: the three cards must still sit in one row.
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.setContentSize(1000, 720);
+  });
   await openSetup(page);
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('radio', { name: /Cloud/ }).click();
 
-  // Three key-based providers, OpenRouter first and marked as the easy start,
-  // then an organisation's LiteLLM gateway (litellm-onboarding.t1).
+  // Three cards side by side: OpenRouter, Anthropic or OpenAI, LiteLLM.
   const cards = page.locator('[data-setup-provider]');
-  await expect(cards).toHaveCount(4);
+  await expect(cards).toHaveCount(3);
   await expect(cards.nth(0)).toHaveAttribute('data-setup-provider', 'openrouter');
-  await expect(cards.nth(3)).toHaveAttribute('data-setup-provider', 'litellm');
-  await expect(cards.nth(0)).toContainText('Easiest start');
-  await expect(cards.nth(0)).toContainText('One key, many models');
-
-  // Each "Get a key" opens that provider's own key page.
-  for (const [name, url] of [
-    ['OpenRouter', 'https://openrouter.ai/settings/keys'],
-    ['OpenAI', 'https://platform.openai.com/api-keys'],
-    ['Anthropic', 'https://console.anthropic.com/settings/keys'],
-  ] as const) {
-    await page.getByRole('button', { name: `Get a key from ${name}` }).click();
-    await expect.poll(() => openedUrls(app)).toContain(url);
+  await expect(cards.nth(1)).toHaveAttribute('data-setup-provider', 'keyed');
+  await expect(cards.nth(2)).toHaveAttribute('data-setup-provider', 'litellm');
+  await expect(cards.nth(0)).toContainText('Easiest start: one key, any model.');
+  await expect(cards.nth(1)).toContainText('Anthropic or OpenAI');
+  await expect(cards.nth(1)).toContainText('Use a key from your account');
+  await expect(cards.nth(2)).toContainText("Your organisation's AI gateway");
+  const boxes = await cards.evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, left: r.left, right: r.right, width: r.width, overflow: el.scrollWidth > el.clientWidth };
+    }),
+  );
+  for (const b of boxes) {
+    expect(b.top).toBe(boxes[0].top);
+    expect(b.width).toBeGreaterThan(150);
+    expect(b.overflow).toBe(false);
   }
+  expect(boxes[0].right).toBeLessThanOrEqual(boxes[1].left);
+  expect(boxes[1].right).toBeLessThanOrEqual(boxes[2].left);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+  ).toBe(true);
 
-  // Begin setup is shut until a key connects.
-  // Clicking anywhere on a provider card selects it, not just its header.
-  await page.locator('[data-setup-provider="openai"] ol').click();
-  await expect(page.locator('[data-setup-provider="openai"]')).toHaveAttribute('data-selected', '');
+  // OpenRouter is selected first; its key page opens from the guide below.
+  await expect(cards.nth(0)).toHaveAttribute('data-selected', '');
+  await page.getByRole('button', { name: 'Get a key from OpenRouter' }).click();
+  await expect.poll(() => openedUrls(app)).toContain('https://openrouter.ai/settings/keys');
+
+  // The shared card opens on Anthropic, with a toggle for OpenAI. Clicking
+  // anywhere on the card selects it, not just its header.
+  await page.locator('[data-setup-provider="keyed"]').click({ position: { x: 8, y: 8 } });
+  await expect(page.locator('[data-setup-provider="keyed"]')).toHaveAttribute('data-selected', '');
+  const toggle = page.locator('[data-setup-keyed-toggle]');
+  const anthropic = toggle.getByRole('button', { name: 'Anthropic' });
+  const openai = toggle.getByRole('button', { name: 'OpenAI' });
+  await expect(anthropic).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-setup-key-guide="anthropic"]')).toContainText('Sign in to the Claude Console');
+  await page.getByRole('button', { name: 'Open Anthropic Console' }).click();
+  await expect.poll(() => openedUrls(app)).toContain('https://console.anthropic.com/settings/keys');
+  await openai.click();
+  await expect(openai).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-setup-key-guide="openai"]')).toContainText('Sign in to the OpenAI platform');
+  await page.getByRole('button', { name: 'Open OpenAI dashboard' }).click();
+  await expect.poll(() => openedUrls(app)).toContain('https://platform.openai.com/api-keys');
 
   const begin = page.getByRole('button', { name: 'Begin setup' });
   await expect(begin).toBeDisabled();
   await expect(page.getByText('Connect your API key to continue.')).toBeVisible();
 
-  // The key's prefix picks its provider, whichever card was selected.
+  // A pasted key flips the toggle to its provider.
   const key = page.getByLabel('Paste your API key');
   await key.fill('sk-ant-api03-bad');
-  await expect(page.locator('[data-setup-provider="anthropic"]')).toHaveAttribute('data-selected', '');
+  await expect(anthropic).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('[data-setup-cloud-detected]')).toHaveText('Looks like an Anthropic key');
 
   // A rejected key says so, in plain words.
@@ -132,10 +167,11 @@ test('guided cloud keys: provider cards, key pages, detection and a live test', 
 
   // No credit and offline are told apart from a bad key.
   await key.fill('sk-proj-nocredit');
-  await expect(page.locator('[data-setup-provider="openai"]')).toHaveAttribute('data-selected', '');
+  await expect(openai).toHaveAttribute('aria-pressed', 'true');
   await key.press('Enter');
   await expect(page.locator('[data-setup-cloud-error]')).toContainText('the OpenAI account has no credit');
   await key.fill('sk-or-v1-offline');
+  await expect(page.locator('[data-setup-provider="openrouter"]')).toHaveAttribute('data-selected', '');
   await page.getByRole('button', { name: 'Connect' }).click();
   await expect(page.locator('[data-setup-cloud-error]')).toHaveText(
     "Couldn't reach OpenRouter. Check your internet connection and try again.",
@@ -143,7 +179,6 @@ test('guided cloud keys: provider cards, key pages, detection and a live test', 
 
   // A good OpenRouter key connects with its default model, by friendly name.
   await key.fill('sk-or-v1-good');
-  await expect(page.locator('[data-setup-provider="openrouter"]')).toHaveAttribute('data-selected', '');
   await page.getByRole('button', { name: 'Connect' }).click();
   await expect(page.locator('[data-setup-cloud-ok]')).toHaveText('Connected · Gemini 2.5 Flash ready');
   const tested = await app.evaluate(() => (global as { __cloudKeyTests?: { providers: string[] } }).__cloudKeyTests?.providers);
@@ -164,10 +199,7 @@ test('guided cloud keys: provider cards, key pages, detection and a live test', 
   await expect(page.getByRole('button', { name: 'Continue to app' })).toBeVisible();
 
   // The choice reached the (mock) backend: cloud + openrouter + key set.
-  const snapshot = await page.evaluate(() =>
-    (window as unknown as { stenoai: { ai: { getProvider: () => Promise<Record<string, unknown>> } } }).stenoai.ai.getProvider(),
-  );
-  expect(snapshot).toMatchObject({
+  expect(await getProvider(page)).toMatchObject({
     ai_provider: 'cloud',
     cloud_provider: 'openrouter',
     cloud_model: 'google/gemini-2.5-flash',
@@ -178,21 +210,36 @@ test('guided cloud keys: provider cards, key pages, detection and a live test', 
   expect(calls).not.toContain('setup-ollama-and-model');
 });
 
-test('a key with no recognisable prefix uses the selected card', async ({ launchApp }) => {
-  const { app, page } = await launchApp({
-    mockIpc: true,
-    env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+// The shared card saves exactly what the old Anthropic / OpenAI cards did: the
+// toggled provider's own id. A key with no recognisable prefix keeps the toggle.
+for (const [toggleName, providerId, model] of [
+  ['Anthropic', 'anthropic', 'Claude Haiku 4.5'],
+  ['OpenAI', 'openai', 'GPT-4o mini'],
+] as const) {
+  test(`the Anthropic or OpenAI card saves ${providerId} when ${toggleName} is toggled`, async ({ launchApp }) => {
+    const { app, page } = await launchApp({
+      mockIpc: true,
+      env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+    });
+    await openSetup(page);
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('radio', { name: /Cloud/ }).click();
+    await page.getByRole('button', { name: /^Anthropic or OpenAI/ }).click();
+    await page.locator('[data-setup-keyed-toggle]').getByRole('button', { name: toggleName }).click();
+    await page.getByLabel('Paste your API key').fill('proxy-token-123');
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(page.locator('[data-setup-cloud-ok]')).toHaveText(`Connected · ${model} ready`);
+    const tested = await app.evaluate(() => (global as { __cloudKeyTests?: { providers: string[] } }).__cloudKeyTests?.providers);
+    expect(tested).toEqual([providerId]);
+    await page.getByRole('button', { name: 'Begin setup' }).click();
+    await expect(page.getByRole('heading', { name: "You're ready" })).toBeVisible();
+    expect(await getProvider(page)).toMatchObject({
+      ai_provider: 'cloud',
+      cloud_provider: providerId,
+      cloud_api_key_set: true,
+    });
   });
-  await openSetup(page);
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await page.getByRole('radio', { name: /Cloud/ }).click();
-  await page.getByRole('button', { name: /^Anthropic/ }).click();
-  await page.getByLabel('Paste your API key').fill('proxy-token-123');
-  await page.getByRole('button', { name: 'Connect' }).click();
-  await expect(page.locator('[data-setup-cloud-ok]')).toHaveText('Connected · Claude Haiku 4.5 ready');
-  const tested = await app.evaluate(() => (global as { __cloudKeyTests?: { providers: string[] } }).__cloudKeyTests?.providers);
-  expect(tested).toEqual(['anthropic']);
-});
+}
 
 test('the ready state offers to start a first note', async ({ launchApp }) => {
   const { app, page } = await launchApp({
