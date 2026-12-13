@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ExternalLink, Waypoints } from 'lucide-react';
+import { ExternalLink, Network, Waypoints } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -28,6 +28,7 @@ import {
 } from '@/hooks/useAi';
 import { COMPACT_BTN, COMPACT_INPUT } from '../primitives';
 import { ConnectionStatus } from './ConnectionStatus';
+import { LiteLlmFields } from './LiteLlmFields';
 
 const CLOUD_SERVICE_ICON: Record<CloudProvider, React.ReactNode> = {
   openai: <OpenAiIcon size={12} />,
@@ -35,6 +36,7 @@ const CLOUD_SERVICE_ICON: Record<CloudProvider, React.ReactNode> = {
   bedrock: <AwsIcon size={12} />,
   custom: null,
   openrouter: <Waypoints size={12} aria-hidden="true" />,
+  litellm: <Network size={12} aria-hidden="true" />,
 };
 
 const PROVIDER_NAME: Record<'openai' | 'anthropic' | 'openrouter', string> = {
@@ -165,7 +167,19 @@ export function CloudProviderConfig() {
         </label>
         <Select
           value={cloudProvider}
-          onValueChange={(v) => setCloudProvider.mutate(v as CloudProvider)}
+          onValueChange={(v) => {
+            const next = v as CloudProvider;
+            // A stored key belongs to the provider it was saved for. Moving to
+            // or from a LiteLLM gateway clears it, so an organisation's
+            // virtual key never reaches a public provider and a provider key
+            // never reaches the gateway.
+            const crossesGateway = (next === 'litellm') !== (cloudProvider === 'litellm');
+            setCloudProvider.mutate(next, {
+              onSuccess: () => {
+                if (crossesGateway && provider.data?.cloud_api_key_set) setCloudKey.mutate('');
+              },
+            });
+          }}
         >
           <SelectTrigger className={COMPACT_INPUT} data-testid="cloud-service-select">
             <SelectValue />
@@ -189,6 +203,12 @@ export function CloudProviderConfig() {
                 {t('settings.ai.cloud.serviceOpenRouter')}
               </span>
             </SelectItem>
+            <SelectItem value="litellm">
+              <span className="inline-flex items-center gap-1.5">
+                {CLOUD_SERVICE_ICON.litellm}
+                {t('settings.ai.cloud.serviceLiteLlm')}
+              </span>
+            </SelectItem>
             <SelectItem value="bedrock">
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.bedrock}
@@ -199,6 +219,15 @@ export function CloudProviderConfig() {
           </SelectContent>
         </Select>
       </div>
+      {cloudProvider === 'litellm' ? (
+        <LiteLlmFields
+          variant="settings"
+          initialUrl={provider.data?.cloud_api_url ?? ''}
+          initialModel={provider.data?.cloud_model ?? ''}
+          keyStored={provider.data?.cloud_api_key_set ?? false}
+        />
+      ) : (
+      <>
       {cloudProvider === 'bedrock' && (
         <>
           <div>
@@ -376,6 +405,8 @@ export function CloudProviderConfig() {
           }
         />
       </div>
+      </>
+      )}
       <div className="text-[12px]" style={{ color: 'var(--fg-2)' }}>
         {t('settings.ai.cloud.thirdPartyNote')}
       </div>

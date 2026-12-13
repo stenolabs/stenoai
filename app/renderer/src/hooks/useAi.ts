@@ -107,3 +107,10 @@ export function useTestCloudApi() {
     mutationFn: async () => unwrap(await ipc().ai.testCloudApi()),
   });
 }
+
+/** LiteLLM: the models the configured gateway lists (GET /v1/models). */
+export function useListCloudModels() {
+  return useMutation({
+    mutationFn: async () => unwrap(await ipc().ai.listCloudModels()),
+  });
+}

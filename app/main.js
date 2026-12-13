@@ -10660,6 +10660,12 @@ function getCloudKeyPath() {
 
 function saveCloudApiKey(key) {
   try {
+    // An empty key clears it (a LiteLLM gateway may need none), so
+    // cloud_api_key_set reports "no key" rather than an encrypted empty string.
+    if (!key) {
+      fs.rmSync(getCloudKeyPath(), { force: true });
+      return true;
+    }
     const keyDir = path.dirname(getCloudKeyPath());
     if (!fs.existsSync(keyDir)) {
       fs.mkdirSync(keyDir, { recursive: true });
@@ -11330,6 +11336,21 @@ ipcMain.handle('test-cloud-api', async () => {
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Cloud API test failed: ${error.message}`);
+    return { success: false, error: error.message };
+  }
+});
+
+// LiteLLM model picker: GET <gateway>/v1/models, sent to the configured
+// gateway only, with the virtual key (when one is stored) as the bearer.
+ipcMain.handle('list-cloud-models', async () => {
+  try {
+    const apiKey = loadCloudApiKey();
+    const env = apiKey ? { STENOAI_CLOUD_API_KEY: apiKey } : {};
+    const result = await runPythonScript('simple_recorder.py', ['list-cloud-models'], false, env);
+    const jsonMatch = result.match(/\{.*\}/s);
+    if (jsonMatch) return JSON.parse(jsonMatch[0]);
+    return { success: false, error: 'No response' };
+  } catch (error) {
     return { success: false, error: error.message };
   }
 });

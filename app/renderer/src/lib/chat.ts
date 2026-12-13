@@ -14,13 +14,22 @@ export type ActiveModelFields = {
 /** Provider-readiness fields the chat composer gates on. */
 type ChatProviderFields = {
   ai_provider: AiProvider;
+  cloud_provider?: CloudProvider;
   cloud_api_key_set?: boolean;
+  cloud_api_url?: string;
   remote_ollama_url?: string;
+};
+
+/** Display names for cloud providers whose id is not already readable. */
+const CLOUD_PROVIDER_LABEL: Partial<Record<CloudProvider, string>> = {
+  openrouter: 'OpenRouter',
+  litellm: 'LiteLLM',
 };
 
 /**
  * Whether the cloud/local/remote provider is configured well enough to answer
- * chat: local always works, remote needs its Ollama URL, cloud needs its key.
+ * chat: local always works, remote needs its Ollama URL, cloud needs its key
+ * (a LiteLLM gateway needs its URL instead: its virtual key is optional).
  * Callers layer their own adapter / org-scope rules on top (those differ
  * between the Chat tab and a conversation), so this covers only the shared core.
  */
@@ -32,6 +41,7 @@ export function chatProviderReady(p: ChatProviderFields | undefined): boolean {
     case 'remote':
       return !!p.remote_ollama_url;
     case 'cloud':
+      if (p.cloud_provider === 'litellm') return !!p.cloud_api_url;
       return !!p.cloud_api_key_set;
     default:
       return false;
@@ -53,7 +63,7 @@ export function formatActiveModel(p: ActiveModelFields | undefined): string {
   switch (p.ai_provider) {
     case 'cloud':
       return (
-        [p.cloud_provider === 'openrouter' ? 'OpenRouter' : p.cloud_provider, p.cloud_model]
+        [CLOUD_PROVIDER_LABEL[p.cloud_provider] ?? p.cloud_provider, p.cloud_model]
           .filter(Boolean)
           .join(' · ') || 'Cloud'
       );
@@ -105,9 +115,10 @@ export function shortActiveModel(p: ActiveModelFields | undefined): string {
   if (!p) return 'Auto';
   switch (p.ai_provider) {
     case 'cloud':
-      // OpenRouter ids carry a vendor path (google/gemini-2.5-flash); show the
-      // short vendor-free id so the composer chip stays compact.
-      if (p.cloud_provider === 'openrouter' && p.cloud_model) {
+      // OpenRouter ids (and often LiteLLM ones) carry a vendor path
+      // (google/gemini-2.5-flash); show the short vendor-free id so the
+      // composer chip stays compact.
+      if ((p.cloud_provider === 'openrouter' || p.cloud_provider === 'litellm') && p.cloud_model) {
         return p.cloud_model.split('/').pop() || p.cloud_model;
       }
       return p.cloud_model || p.cloud_provider || 'Cloud';

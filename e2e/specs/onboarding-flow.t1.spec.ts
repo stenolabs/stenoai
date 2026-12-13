@@ -89,10 +89,12 @@ test('guided cloud keys: provider cards, key pages, detection and a live test', 
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('radio', { name: /Cloud/ }).click();
 
-  // Three guided providers, OpenRouter first and marked as the easy start.
+  // Three key-based providers, OpenRouter first and marked as the easy start,
+  // then an organisation's LiteLLM gateway (litellm-onboarding.t1).
   const cards = page.locator('[data-setup-provider]');
-  await expect(cards).toHaveCount(3);
+  await expect(cards).toHaveCount(4);
   await expect(cards.nth(0)).toHaveAttribute('data-setup-provider', 'openrouter');
+  await expect(cards.nth(3)).toHaveAttribute('data-setup-provider', 'litellm');
   await expect(cards.nth(0)).toContainText('Easiest start');
   await expect(cards.nth(0)).toContainText('One key, many models');
 

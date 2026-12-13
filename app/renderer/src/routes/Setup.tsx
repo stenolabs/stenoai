@@ -24,6 +24,7 @@ import {
   Loader2,
   Mic,
   MessageSquare,
+  Network,
   Waypoints,
   Zap,
   X,
@@ -74,6 +75,7 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
+import { LiteLlmFields } from '@/routes/settings/ai/LiteLlmFields';
 import { cn, isMac } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
@@ -100,17 +102,24 @@ const PROVIDER_NAME: Record<CloudProvider, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
+  litellm: 'LiteLLM',
   bedrock: 'AWS Bedrock',
   custom: 'Custom endpoint',
 };
 
-function ProviderIcon({ provider, size = 16 }: { provider: GuidedProvider; size?: number }) {
+/** The provider cards: the three key-based providers, then an organisation's
+ *  LiteLLM gateway (a URL, an optional key and a model from its list). */
+type SetupCard = GuidedProvider | 'litellm';
+const SETUP_CARDS: readonly SetupCard[] = [...GUIDED_PROVIDERS, 'litellm'];
+
+function ProviderIcon({ provider, size = 16 }: { provider: SetupCard; size?: number }) {
   if (provider === 'openai') return <OpenAiIcon size={size} />;
   if (provider === 'anthropic') return <AnthropicIcon size={size} />;
+  if (provider === 'litellm') return <Network style={{ width: size, height: size }} aria-hidden="true" />;
   return <Waypoints style={{ width: size, height: size }} aria-hidden="true" />;
 }
 
-const PROVIDER_GUIDE: Record<GuidedProvider, { tagline: string; steps: string[] }> = {
+const PROVIDER_GUIDE: Record<SetupCard, { tagline: string; steps: string[] }> = {
   openrouter: {
     tagline: t('setup.cloud.openrouter.tagline'),
     steps: [t('setup.cloud.openrouter.step1'), t('setup.cloud.openrouter.step2'), t('setup.cloud.openrouter.step3')],
@@ -123,7 +132,14 @@ const PROVIDER_GUIDE: Record<GuidedProvider, { tagline: string; steps: string[] 
     tagline: t('setup.cloud.anthropic.tagline'),
     steps: [t('setup.cloud.anthropic.step1'), t('setup.cloud.anthropic.step2'), t('setup.cloud.anthropic.step3')],
   },
+  litellm: {
+    tagline: t('setup.cloud.litellm.tagline'),
+    steps: [t('setup.cloud.litellm.step1'), t('setup.cloud.litellm.step2'), t('setup.cloud.litellm.step3')],
+  },
 };
+
+/** Bedrock and custom endpoints live under "Other providers". */
+const isOtherProvider = (p: CloudProvider) => p === 'bedrock' || p === 'custom';
 
 function cloudErrorMessage(kind: CloudErrorKind, provider: string, message: string): string {
   if (kind === 'invalid_key') return t('setup.cloud.error.invalidKey', { provider });
@@ -584,6 +600,9 @@ export function Setup() {
   const [bedrockProfile, setBedrockProfileState] = React.useState('');
   const [apiUrl, setApiUrl] = React.useState('');
   const [connection, setConnection] = React.useState<Connection>({ state: 'idle' });
+  // The LiteLLM card runs its own list + test (LiteLlmFields) and reports the
+  // model that answered, or null.
+  const [litellmModel, setLitellmModel] = React.useState<string | null>(null);
 
   const setAiProvider = useSetAiProvider();
   const setCloudProviderMut = useSetCloudProvider();
@@ -597,7 +616,12 @@ export function Setup() {
   const trimmedKey = cloudApiKey.trim();
   const connectionCurrent =
     connection.state !== 'idle' && connection.key === trimmedKey && connection.provider === cloudProvider;
-  const connected = connection.state === 'ok' && connectionCurrent;
+  const keyConnected = connection.state === 'ok' && connectionCurrent;
+  const connected = cloudProvider === 'litellm' ? litellmModel !== null : keyConnected;
+  const setCloudProviderAsync = setCloudProviderMut.mutateAsync;
+  const ensureLitellmProvider = React.useCallback(async () => {
+    await setCloudProviderAsync('litellm');
+  }, [setCloudProviderAsync]);
   const cloudFieldsReady = (() => {
     if (!trimmedKey) return false;
     if (cloudProvider === 'bedrock') return bedrockRegion.trim().length > 0;
@@ -1118,8 +1142,8 @@ export function Setup() {
                     <div className="mb-3 text-sm font-medium text-foreground">
                       {t('setup.cloud.pickProvider')}
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      {GUIDED_PROVIDERS.map((p) => {
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {SETUP_CARDS.map((p) => {
                         const selected = cloudProvider === p;
                         const guide = PROVIDER_GUIDE[p];
                         return (
@@ -1171,19 +1195,21 @@ export function Setup() {
                                 <li key={stepText}>{stepText}</li>
                               ))}
                             </ol>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="mt-auto"
-                              onClick={() => {
-                                setCloudProviderChoice(p);
-                                void ipc().shell.openExternal(KEY_PAGE_URL[p]);
-                              }}
-                              aria-label={t('setup.cloud.getKeyAria', { provider: PROVIDER_NAME[p] })}
-                            >
-                              {t('setup.cloud.getKey')}
-                              <ExternalLink aria-hidden="true" />
-                            </Button>
+                            {p !== 'litellm' && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="mt-auto"
+                                onClick={() => {
+                                  setCloudProviderChoice(p);
+                                  void ipc().shell.openExternal(KEY_PAGE_URL[p]);
+                                }}
+                                aria-label={t('setup.cloud.getKeyAria', { provider: PROVIDER_NAME[p] })}
+                              >
+                                {t('setup.cloud.getKey')}
+                                <ExternalLink aria-hidden="true" />
+                              </Button>
+                            )}
                           </div>
                         );
                       })}
@@ -1194,8 +1220,8 @@ export function Setup() {
                       onClick={() => {
                         const opening = !otherProvidersOpen;
                         setOtherProvidersOpen(opening);
-                        if (opening && isGuidedProvider(cloudProvider)) setCloudProviderChoice('bedrock');
-                        if (!opening && !isGuidedProvider(cloudProvider)) setCloudProviderChoice('openrouter');
+                        if (opening && !isOtherProvider(cloudProvider)) setCloudProviderChoice('bedrock');
+                        if (!opening && isOtherProvider(cloudProvider)) setCloudProviderChoice('openrouter');
                       }}
                       aria-expanded={otherProvidersOpen}
                       className="mt-3 inline-flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground"
@@ -1217,7 +1243,7 @@ export function Setup() {
                             {t('setup.cloud.providerLabel')}
                           </label>
                           <Select
-                            value={isGuidedProvider(cloudProvider) ? undefined : cloudProvider}
+                            value={isOtherProvider(cloudProvider) ? cloudProvider : undefined}
                             onValueChange={(v) => setCloudProviderChoice(v as CloudProvider)}
                           >
                             <SelectTrigger id="setup-cloud-provider" className="h-8 text-[13px]">
@@ -1290,6 +1316,15 @@ export function Setup() {
                       </Panel>
                     )}
 
+                    {cloudProvider === 'litellm' ? (
+                      <Panel className="mt-4 p-4" data-setup-litellm>
+                        <LiteLlmFields
+                          variant="setup"
+                          ensureProvider={ensureLitellmProvider}
+                          onConnectedChange={setLitellmModel}
+                        />
+                      </Panel>
+                    ) : (
                     <Panel className="mt-4 p-4">
                       <label
                         className="mb-1.5 block text-[13px] font-medium text-foreground"
@@ -1367,6 +1402,7 @@ export function Setup() {
                       )}
                       <Muted className="mt-2 text-[11.5px]">{t('setup.cloud.keyStorage')}</Muted>
                     </Panel>
+                    )}
                   </div>
                 )}
               </div>
@@ -1386,7 +1422,11 @@ export function Setup() {
                     {t('setup.begin')}
                   </Button>
                   {!canBegin && (
-                    <Muted className="text-[12px]">{t('setup.cloud.connectToContinue')}</Muted>
+                    <Muted className="text-[12px]">
+                      {cloudProvider === 'litellm'
+                        ? t('setup.cloud.litellm.testToContinue')
+                        : t('setup.cloud.connectToContinue')}
+                    </Muted>
                   )}
                 </div>
               </div>

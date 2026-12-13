@@ -494,6 +494,7 @@ function install({ ipcMain }) {
     model: 'gemma4:e2b-it-qat', // local/remote Ollama model (config.model)
     cloudProvider: 'openai',
     cloudModel: 'gpt-4o',
+    cloudUrl: '', // cloud_api_url (custom endpoint / LiteLLM gateway)
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
     callerIdEnabled: false, // caller recognition (opt-in, macOS)
@@ -1457,6 +1458,7 @@ function install({ ipcMain }) {
       cloud_model: state.cloudModel,
       model: state.model,
       remote_ollama_url: state.remoteUrl,
+      cloud_api_url: state.cloudUrl,
       cloud_api_key_set: Boolean(state.cloudKey),
     }),
 
@@ -1483,6 +1485,7 @@ function install({ ipcMain }) {
         bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
         custom: 'gpt-4o-mini',
         openrouter: 'google/gemini-2.5-flash',
+        litellm: 'gpt-4o-mini',
       };
       if (!Object.prototype.hasOwnProperty.call(defaults, provider)) {
         return { success: false, error: `Invalid cloud provider: ${provider}` };
@@ -1490,6 +1493,37 @@ function install({ ipcMain }) {
       state.cloudProvider = provider;
       state.cloudModel = defaults[provider];
       return { success: true, cloud_provider: provider };
+    },
+    // Mirrors set-cloud-api-url: http(s) only; a LiteLLM gateway is stored as
+    // its /v1 base.
+    'set-cloud-api-url': async (_event, url) => {
+      let value = String(url || '').trim();
+      if (value && !/^https?:\/\/[^/]/i.test(value)) {
+        return { success: false, error: 'The URL must start with http:// or https://.' };
+      }
+      if (value && state.cloudProvider === 'litellm') {
+        value = value.replace(/\/+$/, '').replace(/\/(chat\/completions|completions|models)$/, '');
+        if (!/\/v1$/.test(value)) value = `${value}/v1`;
+      }
+      state.cloudUrl = value;
+      return { success: true, cloud_api_url: value };
+    },
+    // LiteLLM model list. A gateway URL containing "nolist" has no /models
+    // route; a key containing "bad" is refused; anything else lists two models.
+    // global.__litellmCalls records { channel, url, key } per call.
+    'list-cloud-models': async () => {
+      const calls = global.__litellmCalls ||= [];
+      calls.push({ channel: 'list', url: state.cloudUrl, key: state.cloudKey || '' });
+      if (state.cloudProvider !== 'litellm') {
+        return { success: false, error: 'Model listing is only for a LiteLLM gateway', error_code: 'unknown' };
+      }
+      if ((state.cloudKey || '').includes('bad')) {
+        return { success: false, error: 'Gateway HTTP 401: Authentication Error', error_code: 'invalid_key' };
+      }
+      if (state.cloudUrl.includes('nolist')) {
+        return { success: false, error: 'Gateway HTTP 404: Not Found', error_code: 'unknown' };
+      }
+      return { success: true, models: ['team-gpt-4o', 'team-claude-sonnet'] };
     },
     'set-cloud-model': async (_event, model) => {
       state.cloudModel = model;
@@ -1503,6 +1537,23 @@ function install({ ipcMain }) {
       const tests = global.__cloudKeyTests ||= { calls: 0, providers: [] };
       tests.calls++;
       tests.providers.push(state.cloudProvider);
+      if (state.cloudProvider === 'litellm') {
+        // The tiny completion: no key needed; "bad" keys and a model named
+        // "missing" fail like a real gateway would.
+        (global.__litellmCalls ||= []).push({
+          channel: 'test',
+          url: state.cloudUrl,
+          key: state.cloudKey || '',
+          model: state.cloudModel,
+        });
+        if ((state.cloudKey || '').includes('bad')) {
+          return { success: false, error: 'Error code: 401 - Authentication Error', error_code: 'invalid_key' };
+        }
+        if (state.cloudModel.includes('missing')) {
+          return { success: false, error: 'Error code: 400 - Invalid model name passed in model=missing', error_code: 'unknown' };
+        }
+        return { success: true, model: state.cloudModel, models: [] };
+      }
       const key = state.cloudKey || '';
       if (!key) return { success: false, error: 'No API key configured' };
       if (key.includes('bad')) {

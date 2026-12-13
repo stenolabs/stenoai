@@ -323,7 +323,8 @@ class OllamaSummarizer:
             cloud_api_url = config.get_cloud_api_url()
             self.model_name = model_name or config.get_cloud_model()
 
-            if not cloud_api_key:
+            from .cloud_providers import key_required
+            if not cloud_api_key and key_required(self.cloud_provider):
                 raise ValueError("Cloud API key is not configured. Set it in Settings > AI.")
 
             if self.cloud_provider == "anthropic":
@@ -353,8 +354,9 @@ class OllamaSummarizer:
                     from openai import OpenAI
                 except ImportError:
                     raise ImportError("openai package is required for cloud mode. pip install openai")
-                # openai, custom (user base URL) and openrouter (OpenRouter's
-                # OpenAI-compatible gateway + its attribution headers).
+                # openai, custom (user base URL), openrouter (OpenRouter's
+                # OpenAI-compatible gateway + its attribution headers) and
+                # litellm (an organisation's gateway; the virtual key is optional).
                 from .cloud_providers import openai_client_kwargs
                 self.cloud_client = OpenAI(
                     **openai_client_kwargs(self.cloud_provider, cloud_api_key, cloud_api_url)

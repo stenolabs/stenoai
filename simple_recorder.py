@@ -10132,9 +10132,22 @@ def set_remote_ollama_url(url):
 @cli.command()
 @click.argument('url')
 def set_cloud_api_url(url):
-    """Set the cloud API URL"""
+    """Set the cloud API URL (http/https only; empty clears it). For a LiteLLM
+    gateway the URL is stored as its OpenAI-compatible /v1 base."""
     from src.config import get_config
+    from src.cloud_providers import is_http_url, normalize_gateway_url
     config = get_config()
+    url = (url or "").strip()
+    if url:
+        if not is_http_url(url):
+            print(json.dumps({"success": False, "error": "The URL must start with http:// or https://."}))
+            return
+        if config.get_cloud_provider() == "litellm":
+            try:
+                url = normalize_gateway_url(url)
+            except ValueError as e:
+                print(json.dumps({"success": False, "error": str(e)}))
+                return
     success = config.set_cloud_api_url(url)
     if success:
         print(json.dumps({"success": True, "cloud_api_url": url}))
@@ -10145,7 +10158,7 @@ def set_cloud_api_url(url):
 @cli.command()
 @click.argument('provider')
 def set_cloud_provider(provider):
-    """Set the cloud provider type (openai, anthropic, bedrock, custom or openrouter)"""
+    """Set the cloud provider type (openai, anthropic, bedrock, custom, openrouter or litellm)"""
     from src.config import get_config
     config = get_config()
 
@@ -10272,6 +10285,18 @@ def test_cloud_api():
     cloud_provider = config.get_cloud_provider()
     cloud_api_url = config.get_cloud_api_url()
 
+    if cloud_provider == "litellm":
+        # The virtual key is optional, so this branch runs before the key
+        # check. A real (tiny) completion proves URL + key + model together;
+        # the listed models ride along so Settings can fill its picker.
+        from src.cloud_providers import check_gateway_completion, list_gateway_models
+        result = check_gateway_completion(cloud_api_url, cloud_api_key, config.get_cloud_model())
+        if result.get("success"):
+            listed = list_gateway_models(cloud_api_url, cloud_api_key)
+            result["models"] = listed.get("models", []) if listed.get("success") else []
+        print(json.dumps(result))
+        return
+
     if not cloud_api_key:
         print(json.dumps({"success": False, "error": "No API key configured"}))
         return
@@ -10357,6 +10382,26 @@ def test_cloud_api():
             "error": str(e),
             "error_code": classify_cloud_error(str(e)),
         }))
+
+
+@cli.command()
+def list_cloud_models():
+    """List the models the configured LiteLLM gateway offers.
+
+    Calls GET <cloud_api_url>/models on the configured gateway only. A failure
+    comes back with an error_code so the UI can fall back to typing a name."""
+    from src.config import get_config
+    from src.cloud_providers import list_gateway_models
+    config = get_config()
+    provider = config.get_cloud_provider()
+    if provider != "litellm":
+        print(json.dumps({
+            "success": False,
+            "error": f"Model listing is only for a LiteLLM gateway, not {provider}.",
+            "error_code": "unknown",
+        }))
+        return
+    print(json.dumps(list_gateway_models(config.get_cloud_api_url(), config.get_cloud_api_key())))
 
 
 def _test_openrouter_key(api_key, urlopen=None):
