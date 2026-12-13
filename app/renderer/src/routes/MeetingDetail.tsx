@@ -864,7 +864,8 @@ function DetailContent({
   });
   const foldersQuery = useFolders();
   const noteFolderIds = meeting.folders ?? info.folders ?? [];
-  const spaceName = (foldersQuery.data ?? []).find((f) => noteFolderIds.includes(f.id))?.name;
+  // The space the view's picker shows: the first assigned folder.
+  const spaceName = (foldersQuery.data ?? []).find((f) => f.id === noteFolderIds[0])?.name;
 
   const reportParts = React.useMemo(
     () => splitFrontmatter(activeReport ? stripReasoning(activeReport.content) : ''),
@@ -906,9 +907,20 @@ function DetailContent({
       {
         locale: systemLocale.data || navigator.language,
         exportedAt: new Date(),
-        date: formatDetailDate(info) || undefined,
-        duration: formatDuration(info.duration_seconds) || undefined,
-        space: spaceName,
+        // The chips under the title in the view, as one line: the same
+        // formatters and labels, so the PDF says what the screen says.
+        metaLine: [
+          formatDetailDate(info),
+          formatDuration(info.duration_seconds),
+          spaceName,
+          noteSections.participants.length === 0
+            ? undefined
+            : noteSections.participants.length === 1
+              ? t('meeting.participantCount.one', { count: 1 })
+              : t('meeting.participantCount.other', { count: noteSections.participants.length }),
+        ]
+          .filter(Boolean)
+          .join(' · '),
       }
     );
 
@@ -1518,9 +1530,22 @@ function DetailContent({
                     });
                   }}
                   disabled={notesExportBlocked}
+                  aria-describedby="copy-notes-hint"
                 >
-                  <Copy className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
-                  {copied ? t('noteShare.copiedNotes') : t('meeting.copyNotes')}
+                  <Copy className="size-[13px] shrink-0 self-start mt-[3px]" style={{ color: 'var(--fg-2)' }} />
+                  <span className="flex min-w-0 flex-col">
+                    <span>{copied ? t('noteShare.copiedNotes') : t('meeting.copyNotes')}</span>
+                    {/* A description, not part of the name: the entry stays
+                        "Copy notes" to assistive tech and to the specs. */}
+                    <span
+                      id="copy-notes-hint"
+                      aria-hidden="true"
+                      className="text-[11.5px]"
+                      style={{ color: 'var(--fg-2)' }}
+                    >
+                      {t('noteShare.copyNotesHint')}
+                    </span>
+                  </span>
                 </button>
                 <button
                   type="button"

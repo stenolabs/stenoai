@@ -7,7 +7,8 @@
  *
  * The document keeps Steno's masthead (mark, wordmark, "Meeting Notes" and the
  * site) and its tagline footer, around a typeset body: the title in the Ovo
- * display serif, a small-caps metadata row, then the note with numbered serif
+ * display serif at the note view's size, the view's one-line meta, then the
+ * note with numbered serif
  * section heads. It commits to the light paper+ink palette whatever the app
  * theme, because a PDF is a printed artifact, not a themed surface. Fonts and
  * the mark are embedded as data URIs (brandAssets.ts, pdfFonts.ts), so the
@@ -55,10 +56,12 @@ export interface NotesPdfOptions {
   /** BCP 47 locale of the OS, for the paper size and the export date. */
   locale?: string;
   exportedAt?: Date;
-  date?: string;
-  duration?: string;
-  /** The space (folder) the note is filed in. */
-  space?: string;
+  /**
+   * The line under the title, exactly as the note view shows it (date ·
+   * duration · space · participant count), built by the caller with the
+   * view's own formatters. Falls back to the note's `meta`.
+   */
+  metaLine?: string;
 }
 
 // Escape the five characters that are unsafe in HTML text/attribute context, so
@@ -135,7 +138,6 @@ export function buildNotesHtml(
       input,
       options,
       kicker: name,
-      cookbook: name,
       body: `  <section class="report">
 ${reportHtml}
   </section>`,
@@ -199,6 +201,16 @@ ${rows}
   </section>`);
   }
 
+  // The full list closes the note, as in the note view (the header line only
+  // carries the count).
+  const people = input.participants.map((p) => p.trim()).filter(Boolean);
+  if (people.length) {
+    sections.push(`  <section>
+    ${heading(++n, t('meeting.participantsTitle'))}
+    <p>${escapeHtml(people.join(', '))}</p>
+  </section>`);
+  }
+
   return renderDocument({
     title,
     input,
@@ -213,33 +225,12 @@ interface DocumentParts {
   options: NotesPdfOptions;
   /** Above the title: the cookbook's name for a report (the masthead already says "Meeting Notes"). */
   kicker?: string;
-  cookbook?: string;
   body: string;
 }
 
-function metaRow(parts: DocumentParts): string {
-  const { input, options, cookbook } = parts;
-  const cells: [string, string][] = [];
-  const date = options.date?.trim();
-  const duration = options.duration?.trim();
-  if (date) cells.push([t('pdf.meta.date'), date]);
-  if (duration) cells.push([t('pdf.meta.duration'), duration]);
-  // Without the separate fields, the pre-formatted line still says when.
-  if (!date && !duration && input.meta?.trim()) cells.push([t('pdf.meta.date'), input.meta.trim()]);
-  if (options.space?.trim()) cells.push([t('pdf.meta.space'), options.space.trim()]);
-  if (cookbook) cells.push([t('pdf.meta.cookbook'), cookbook]);
-  const people = input.participants.map((p) => p.trim()).filter(Boolean);
-
-  if (!cells.length && !people.length) return '';
-  const cellHtml = cells
-    .map(([label, value]) => `      <div class="cell"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
-    .join('\n');
-  const peopleHtml = people.length
-    ? `\n      <div class="cell wide"><dt>${escapeHtml(t('meeting.participantsTitle'))}</dt><dd>${escapeHtml(people.join(', '))}</dd></div>`
-    : '';
-  return `    <dl class="meta">
-${cellHtml}${peopleHtml}
-    </dl>`;
+function metaLine(parts: DocumentParts): string {
+  const line = (parts.options.metaLine ?? parts.input.meta ?? '').trim();
+  return line ? `    <p class="meta">${escapeHtml(line)}</p>` : '';
 }
 
 /**
@@ -350,23 +341,19 @@ function renderDocument(parts: DocumentParts): string {
     font-size: 7pt; font-weight: 600; letter-spacing: 0.18em; text-transform: uppercase;
     color: var(--ink-500);
   }
+  /* The note view's title is 40px Ovo over 15px body text, read at
+     fit-width; 24pt on the page reads at that size and keeps the view's
+     title-to-text proportion against the 9.75pt body. */
   h1 {
     font-family: 'Ovo', Georgia, serif; font-weight: 400;
-    font-size: 27pt; line-height: 1.12; letter-spacing: -0.02em;
-    margin: 0 0 7mm; max-width: 34ch; overflow-wrap: anywhere;
+    font-size: 24pt; line-height: 1.12; letter-spacing: -0.02em;
+    margin: 0 0 2.5mm; max-width: 34ch; overflow-wrap: anywhere;
   }
+  /* The view's meta line under the title. */
   .meta {
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3.5mm 6mm;
-    margin: 0 0 9mm; padding: 4mm 0; border-top: 0.5pt solid var(--rule);
-    border-bottom: 0.5pt solid var(--rule);
+    margin: 0 0 9mm; padding-bottom: 5mm; border-bottom: 0.5pt solid var(--rule);
+    font-size: 9pt; color: var(--ink-500); overflow-wrap: anywhere;
   }
-  .meta .cell { min-width: 0; }
-  .meta .wide { grid-column: 1 / -1; }
-  .meta dt {
-    font-size: 6.5pt; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
-    color: var(--ink-500); margin: 0 0 1mm;
-  }
-  .meta dd { margin: 0; font-size: 9pt; line-height: 1.45; overflow-wrap: anywhere; }
 
   /* Sections: numbered serif heads over a hairline. */
   section { margin: 0 0 8mm; }
@@ -515,7 +502,7 @@ function renderDocument(parts: DocumentParts): string {
 ${kicker ? `  <div class="kicker">${escapeHtml(kicker)}</div>
 ` : ''}  <h1>${escapeHtml(title)}</h1>
   </div>
-${metaRow(parts)}
+${metaLine(parts)}
 ${body}
 </body>
 </html>`;

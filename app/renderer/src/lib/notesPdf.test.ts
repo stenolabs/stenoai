@@ -50,8 +50,14 @@ describe('buildNotesHtml', () => {
     expect(html).toContain(
       '<li><span class="box"></span><span><strong class="owner">Casey Example</strong> — draft the announcement</span></li>',
     );
-    // Participants live in the metadata row now, not a section of their own.
-    expect(html).toContain('<dt>Participants</dt><dd>Casey Example, Morgan Example</dd>');
+    // The view's one-line meta under the title; the full participant list
+    // closes the note, as in the view.
+    expect(html).toContain('<p class="meta">Mon, Jun 23, 2026 · 45m</p>');
+    expect(html).toContain('<span class="idx">05</span>Participants</h2>');
+    expect(html).toContain('<p>Casey Example, Morgan Example</p>');
+    expect(html).not.toContain('<dl class="meta"');
+    // The title at the note view's size, not a display size.
+    expect(html).toMatch(/h1 \{[^}]*font-size: 24pt/);
     // Embedded type, the brand masthead and the running footer.
     expect(html).toContain("font-family: 'Ovo'");
     expect(html).toContain("font-family: 'Inter'");
@@ -69,7 +75,7 @@ describe('buildNotesHtml', () => {
   });
 
   test('loads nothing remote and carries no script', () => {
-    const html = buildNotesHtml(full, null, { space: 'Product' });
+    const html = buildNotesHtml(full, null, { metaLine: 'Tue · 52m · Product' });
     expect(html).toContain("default-src 'none'");
     expect(html).not.toMatch(/<script/i);
     // The masthead names the site as text; nothing is fetched or linked.
@@ -90,9 +96,7 @@ describe('buildNotesHtml', () => {
       },
       null,
       {
-        space: '</dd><script>s()</script>',
-        date: '<b>today</b>',
-        duration: '"><img src=x>',
+        metaLine: '</p><script>s()</script> · <b>today</b> · "><img src=x>',
         locale: 'en-US"><script>l()</script>',
       },
     );
@@ -105,7 +109,7 @@ describe('buildNotesHtml', () => {
     expect(html).toContain('<strong class="owner">O&#39;Brien</strong> — &lt;b&gt;bold&lt;/b&gt;');
     expect(html).toContain('<strong class="owner">Eve Example</strong> — &lt;/style&gt;&lt;script&gt;x()&lt;/script&gt;');
     expect(html).toContain('A &amp; B');
-    expect(html).toContain('&lt;/dd&gt;&lt;script&gt;s()&lt;/script&gt;');
+    expect(html).toContain('&lt;/p&gt;&lt;script&gt;s()&lt;/script&gt;');
     expect(html).toContain('<html lang="en">');
     // The <h1>/<title> carry the escaped name, never raw markup.
     expect(html).toContain('<h1>&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;quotes&quot;</h1>');
@@ -113,17 +117,9 @@ describe('buildNotesHtml', () => {
     expect(html.match(/<\/style>/g)).toHaveLength(1);
   });
 
-  test('lays out the metadata row from the separate fields', () => {
-    const html = buildNotesHtml(full, null, {
-      date: 'Tue, 9 Dec 2026',
-      duration: '52m',
-      space: 'Product',
-    });
-    expect(html).toContain('<dt>Date</dt><dd>Tue, 9 Dec 2026</dd>');
-    expect(html).toContain('<dt>Duration</dt><dd>52m</dd>');
-    expect(html).toContain('<dt>Space</dt><dd>Product</dd>');
-    expect(html).not.toContain('<dt>Cookbook</dt>');
-    // The pre-formatted line is not repeated once the fields are there.
+  test('the meta line is the one the caller built from the view, else the note meta', () => {
+    const html = buildNotesHtml(full, null, { metaLine: 'Tue, 9 Dec 2026, 10:00 · 52m · Product · 2 participants' });
+    expect(html).toContain('<p class="meta">Tue, 9 Dec 2026, 10:00 · 52m · Product · 2 participants</p>');
     expect(html).not.toContain('Mon, Jun 23, 2026 · 45m');
   });
 
@@ -161,7 +157,7 @@ describe('buildNotesHtml', () => {
     expect(html).not.toContain('>Key topics</h2>');
     expect(html).not.toContain('>Key points</h2>');
     expect(html).not.toContain('>Action items</h2>');
-    expect(html).not.toContain('<dt>Participants</dt>');
+    expect(html).not.toContain('>Participants</h2>');
     expect(html).not.toContain('class="meta"');
   });
 
@@ -224,9 +220,8 @@ describe('buildNotesHtml with an open template report', () => {
     const html = buildNotesHtml(full, report);
     // The report's content is present…
     expect(html).toContain('<p>We ship on <strong>Friday</strong>.</p>');
-    // …labelled with the cookbook it came from, as the kicker and in the metadata row…
+    // …labelled with the cookbook it came from, as the kicker over the title…
     expect(html).toContain('<div class="kicker">Shareable summary</div>');
-    expect(html).toContain('<dt>Cookbook</dt><dd>Shareable summary</dd>');
     // …and the Standard note's sections are NOT along for the ride.
     expect(html).not.toContain('>Key topics</h2>');
     expect(html).not.toContain('Ship v2 in July');

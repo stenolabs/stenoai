@@ -156,8 +156,8 @@ test('Save notes as PDF exports the open template report, not the Standard note'
     // The Standard note's sections did NOT ride along.
     expect(html).not.toContain('>Key topics</h2>');
     expect(html).not.toContain('The team agreed to ship on Friday');
-    // Participants are the meeting's metadata, so they head the report too.
-    expect(html).toContain('<dt>Participants</dt><dd>Alice, Bob</dd>');
+    // The view's meta line heads the report too, participant count included.
+    expect(html).toMatch(/<p class="meta">[^<]* · 25m · 2 people<\/p>/);
     // Reasoning is stripped, exactly as in the rendered view and the clipboard.
     expect(html).not.toContain('secret chain of thought');
     // Brand chrome is unchanged.
