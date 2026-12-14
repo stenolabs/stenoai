@@ -8393,7 +8393,7 @@ async function handleMicEvent(line) {
           session.autoStopDeferred = false;
           // Only the recording it was deferred for: a manual stop and a new
           // recording during the lookup must not be stopped by it.
-          if (session.deferredForRecording === recordingStartCount
+          if (session.recordingAtPause === recordingStartCount
             && (currentRecordingProcess || systemAudioRecordingActive)) {
             sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
             autoStopEndedMeeting();
@@ -8521,9 +8521,13 @@ function handleMicStop(evt) {
   if (!matches) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
-  // A new pause starts its own grace: an auto-stop deferred for an earlier
-  // one no longer applies.
+  // A new pause starts its own grace: an auto-stop pending or deferred for an
+  // earlier one no longer applies.
+  if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
+  autoStartedSession.autoStopTimer = null;
   autoStartedSession.autoStopDeferred = false;
+  // The recording this pause belongs to; an auto-stop stops only that one.
+  autoStartedSession.recordingAtPause = recordingStartCount;
   autoStartedSession.pauseTimer = setTimeout(() => {
     autoStartedSession.pauseTimer = null;
     autoStartedSession.paused = true;
@@ -8547,8 +8551,12 @@ function handleMicStop(evt) {
       // that lookup decides between resuming and this auto-stop.
       if (autoStartedSession.resumeLookups > 0) {
         autoStartedSession.autoStopDeferred = true;
-        autoStartedSession.deferredForRecording = recordingStartCount;
         sendDebugLog(`[auto-detect] auto-stop waits for a resume check: ${autoStartedSession.appName}`);
+        return;
+      }
+      // The recording was stopped by hand and another one started since.
+      if (autoStartedSession.recordingAtPause !== recordingStartCount) {
+        clearAutoStartedSession();
         return;
       }
       sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${autoStartedSession.appName}`);
