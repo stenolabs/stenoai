@@ -124,7 +124,11 @@ test('a fresh lookup refetches an older list and never falls back on it', async 
   c.advance(61_000);
   await assert.rejects(source.getEvents({ fresh: true }), /down/);
   assert.deepStrictEqual(await source.getEvents(), ['list 2']); // the plain lookup may fall back
-  await assert.rejects(source.getEvents({ fresh: true }), /down/); // in the cooldown too
+  await assert.rejects(source.getEvents({ fresh: true }), /down/); // in the short cooldown
+  assert.strictEqual(calls, 3);
+  c.advance(11_000); // a fresh caller retries after the short cooldown, not the TTL
+  await assert.rejects(source.getEvents({ fresh: true }), /down/);
+  assert.strictEqual(calls, 4);
 });
 
 test('clear() drops the list and a lookup that was already running', async () => {

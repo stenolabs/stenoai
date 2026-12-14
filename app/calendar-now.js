@@ -69,7 +69,8 @@ function createCalendarEventsSource({
       // After a failure (a 429, an outage) wait out the TTL before asking the
       // provider again, so a burst of mic starts is not a burst of requests.
       if (failure) {
-        const usable = cached && now() - cached.fetchedAt < staleMs;
+        // Only a caller that may use the older list waits out the full TTL.
+        const usable = !fresh && cached && now() - cached.fetchedAt < staleMs;
         const cooldown = usable ? ttlMs : Math.min(ttlMs, noCacheRetryMs);
         if (now() - failure.at < cooldown) {
           if (fresh) throw failure.error;
