@@ -87,6 +87,8 @@ const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-ga
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { createCalendarEventsSource, isCalendarEventInProgress } = require('./calendar-now');
+const { createMicEventSequence } = require('./mic-event-sequence');
+const micEvents = createMicEventSequence();
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -8282,6 +8284,7 @@ function stopMicMonitor() {
     micMonitorProc = null;
     try { proc.kill(); } catch (_) {}
   }
+  micEvents.reset();
   lastNotifiedAt.clear();
   micActiveApps.clear();
   clearAutoStartedSession();
@@ -8299,6 +8302,9 @@ async function handleMicEvent(line) {
   callerId?.micEvent(evt);
 
   const micKey = evt.app_id || `pid:${evt.pid || 'unknown'}`;
+  // Newest event per source: a stop while a start awaits the calendar
+  // cancels that start (#262).
+  const micToken = micEvents.mark(micKey);
   if (evt.event === 'start' && isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK })) {
     micActiveApps.add(micKey);
   } else if (evt.event === 'stop') {
@@ -8319,11 +8325,20 @@ async function handleMicEvent(line) {
   if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
     // The same browser opening the mic after its meeting ended (dictation in
     // the grace window) must not resume the recording (#262).
-    if (isBrowserApp(evt) && !isCalendarEventInProgress(await getCalendarEventForNow())) {
-      sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
-      return;
+    if (isBrowserApp(evt)) {
+      const session = autoStartedSession;
+      const inEvent = isCalendarEventInProgress(await getCalendarEventForNow());
+      // The mic stopped again, the monitor stopped or the session changed
+      // while the calendar was asked: this start no longer applies.
+      if (!micEvents.isCurrent(micToken) || autoStartedSession !== session) {
+        sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
+        return;
+      }
+      if (!inEvent) {
+        sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
+        return;
+      }
     }
-    if (!autoStartedSession || evt.app_id !== autoStartedSession.app_id) return;
     if (autoStartedSession.pauseTimer) {
       clearTimeout(autoStartedSession.pauseTimer);
       autoStartedSession.pauseTimer = null;
@@ -8365,13 +8380,27 @@ async function handleMicEvent(line) {
 
   const appName = humanizeAppName(evt);
   const calEvent = await getCalendarEventForNow();
+  const releaseDebounce = () => {
+    if (lastNotifiedAt.get(debounceKey) === notifiedAt) lastNotifiedAt.set(debounceKey, lastAt);
+  };
+  // A stop (or the monitor stopping) during the lookup cancels this start;
+  // the claim is released so the source's next start is judged afresh.
+  if (!micEvents.isCurrent(micToken)) {
+    releaseDebounce();
+    sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
+    return;
+  }
+  if (currentRecordingProcess || systemAudioRecordingActive) {
+    sendDebugLog(`[auto-detect] ignoring start (${appName}): a recording began during the calendar lookup`);
+    return;
+  }
   // A browser opens the mic for dictation, voice search, Loom and any WebRTC
   // site too, so it counts as a meeting only while a calendar event is
   // actually running, without the early grace used to name recordings (#262).
   // The debounce claim is released, so a call that starts in the browser
   // once its calendar event begins still notifies.
   if (isBrowserApp(evt) && !isCalendarEventInProgress(calEvent)) {
-    if (lastNotifiedAt.get(debounceKey) === notifiedAt) lastNotifiedAt.set(debounceKey, lastAt);
+    releaseDebounce();
     sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
     return;
   }
@@ -12773,8 +12802,12 @@ async function fetchGoogleCalendarList(accessToken, signal) {
   });
 }
 
-function fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal) {
-  return new Promise((resolve) => {
+// strict (meeting detection): a failed request rejects instead of reading as
+// an empty calendar, so it cannot overwrite a good cached list. An abort
+// always rejects.
+function fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal, { strict = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const fail = (error) => (strict || signal?.aborted ? reject(error) : resolve([]));
     const options = {
       hostname: 'www.googleapis.com',
       path: `/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
@@ -12789,22 +12822,22 @@ function fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal) {
         try {
           const parsed = JSON.parse(data);
           if (parsed.error) {
-            resolve([]);
+            fail(new Error(`Calendar API error: ${parsed.error.message || parsed.error}`));
             return;
           }
           resolve(parsed.items || []);
         } catch (err) {
           console.warn(`Failed to parse Google events for calendar ${calendarId}:`, err);
-          resolve([]);
+          fail(err);
         }
       });
     });
-    req.on('error', () => resolve([]));
+    req.on('error', fail);
     req.end();
   });
 }
 
-async function fetchCalendarEvents(accessToken, maxResults = 50, signal) {
+async function fetchCalendarEvents(accessToken, maxResults = 50, signal, { strict = false } = {}) {
   const now = new Date();
   const weekAhead = new Date(now);
   weekAhead.setDate(weekAhead.getDate() + 7);
@@ -12826,7 +12859,7 @@ async function fetchCalendarEvents(accessToken, maxResults = 50, signal) {
   for (let i = 0; i < selectedCalendars.length; i += concurrency) {
     const chunk = selectedCalendars.slice(i, i + concurrency);
     const chunkPromises = chunk.map(async (cal) => {
-      const items = await fetchGoogleEventsForCalendar(accessToken, cal.id, params, signal);
+      const items = await fetchGoogleEventsForCalendar(accessToken, cal.id, params, signal, { strict });
       items.forEach(item => {
         item.calendarBackgroundColor = cal.backgroundColor;
         item._sourceCalendarId = cal.id;
@@ -13177,8 +13210,12 @@ async function fetchOutlookCalendarList(accessToken, signal) {
   });
 }
 
-function fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal) {
-  return new Promise((resolve) => {
+// strict (meeting detection): a failed request rejects instead of reading as
+// an empty calendar, so it cannot overwrite a good cached list. An abort
+// always rejects.
+function fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal, { strict = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const fail = (error) => (strict || signal?.aborted ? reject(error) : resolve([]));
     const options = {
       hostname: 'graph.microsoft.com',
       path: `/v1.0/me/calendars/${encodeURIComponent(calendarId)}/calendarView?${params.toString()}`,
@@ -13196,23 +13233,23 @@ function fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal) 
         try {
           const parsed = JSON.parse(data);
           if (parsed.error) {
-            resolve([]);
+            fail(new Error(`Calendar API error: ${parsed.error.message || parsed.error}`));
             return;
           }
           const events = (parsed.value || []).map(normalizeOutlookEvent);
           resolve(events);
         } catch (err) {
           console.warn(`Failed to parse Outlook events for calendar ${calendarId}:`, err);
-          resolve([]);
+          fail(err);
         }
       });
     });
-    req.on('error', () => resolve([]));
+    req.on('error', fail);
     req.end();
   });
 }
 
-async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal) {
+async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal, { strict = false } = {}) {
   const now = new Date();
   const weekAhead = new Date(now);
   weekAhead.setDate(weekAhead.getDate() + 7);
@@ -13234,7 +13271,7 @@ async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal) 
   for (let i = 0; i < calendars.length; i += concurrency) {
     const chunk = calendars.slice(i, i + concurrency);
     const chunkPromises = chunk.map(async (cal) => {
-      const items = await fetchOutlookEventsForCalendar(accessToken, cal.id, params, signal);
+      const items = await fetchOutlookEventsForCalendar(accessToken, cal.id, params, signal, { strict });
 
       let hexColor;
       switch (cal.color) {
@@ -13635,21 +13672,36 @@ async function fetchCalendarEventsForDetection(timeoutMs) {
   const controller = new AbortController();
   const signal = controller.signal;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  // The token refresh takes no signal; the whole lookup still ends at the
+  // timeout (a refresh that finishes later is simply saved for next time).
+  const bounded = (promise) => new Promise((resolve, reject) => {
+    const onAbort = () => reject(new Error(`timed out after ${timeoutMs}ms`));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
   try {
-    const googleToken = await getValidAccessToken();
-    if (googleToken) {
-      const raw = await fetchCalendarEvents(googleToken, 50, signal);
+    if (loadGoogleTokens()) {
+      const token = await bounded(getValidAccessToken());
+      // Still connected but no token: a failed refresh, not "no calendar"
+      // (a revoked grant deletes the tokens, which is).
+      if (!token) {
+        if (loadGoogleTokens()) throw new Error('Google token refresh failed');
+        return null;
+      }
+      const raw = await bounded(fetchCalendarEvents(token, 50, signal, { strict: true }));
       return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
-    const outlookToken = await getValidOutlookAccessToken();
-    if (outlookToken) {
-      const raw = await fetchOutlookCalendarEvents(outlookToken, 50, signal);
+    if (loadOutlookTokens()) {
+      const token = await bounded(getValidOutlookAccessToken());
+      if (!token) {
+        if (loadOutlookTokens()) throw new Error('Outlook token refresh failed');
+        return null;
+      }
+      const raw = await bounded(fetchOutlookCalendarEvents(token, 50, signal, { strict: true }));
       return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
     return null;
-  } catch (err) {
-    if (signal.aborted) throw new Error(`timed out after ${timeoutMs}ms`);
-    throw err;
   } finally {
     clearTimeout(timeoutId);
   }
@@ -13726,6 +13778,8 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
 
 function invalidatePreMeetingCalendar() {
   calendarConnectionGeneration += 1;
+  // Meeting detection must not keep matching the previous account's events.
+  detectionCalendar.clear();
   clearPreMeetingTimers();
   knownEventTimes.clear();
 }

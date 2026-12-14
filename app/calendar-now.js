@@ -18,33 +18,58 @@ function createCalendarEventsSource({
   log = () => {},
 }) {
   let cached = null; // { events, fetchedAt }
+  let failure = null; // { error, at }: no live retry within ttlMs of a failure
   let inflight = null;
+  // Bumped by clear() (calendar connected, switched or disconnected): a
+  // lookup started before it must neither fill the cache nor be answered.
+  let generation = 0;
 
-  async function load() {
-    const fetchedAt = now();
-    try {
-      const events = await fetchEvents();
-      // null means no calendar is connected: nothing to cache or fall back on.
-      cached = events ? { events, fetchedAt } : null;
-      return events;
-    } catch (err) {
-      if (cached && fetchedAt - cached.fetchedAt < staleMs) {
-        log(`calendar lookup failed (${err && err.message}); using the list from ${Math.round((fetchedAt - cached.fetchedAt) / 1000)}s ago`);
-        return cached.events;
-      }
-      throw err;
+  function fallback(error) {
+    const age = cached ? now() - cached.fetchedAt : Infinity;
+    if (age < staleMs) {
+      log(`calendar lookup failed (${error && error.message}); using the list from ${Math.round(age / 1000)}s ago`);
+      return cached.events;
     }
+    throw error;
+  }
+
+  async function load(started) {
+    let events;
+    try {
+      events = await fetchEvents();
+    } catch (error) {
+      if (started !== generation) return null;
+      failure = { error, at: now() };
+      return fallback(error);
+    }
+    if (started !== generation) return null;
+    failure = null;
+    // null means no calendar is connected: nothing to cache or fall back on.
+    cached = events ? { events, fetchedAt: now() } : null;
+    return events;
   }
 
   return {
     async getEvents() {
       if (cached && now() - cached.fetchedAt < ttlMs) return cached.events;
+      // After a failure (a 429, an outage) wait out the TTL before asking the
+      // provider again, so a burst of mic starts is not a burst of requests.
+      if (failure && now() - failure.at < ttlMs) return fallback(failure.error);
       // Concurrent callers share one request.
-      if (!inflight) inflight = load().finally(() => { inflight = null; });
+      if (!inflight) {
+        const started = generation;
+        const request = load(started).finally(() => {
+          if (inflight === request) inflight = null;
+        });
+        inflight = request;
+      }
       return inflight;
     },
     clear() {
+      generation += 1;
       cached = null;
+      failure = null;
+      inflight = null;
     },
   };
 }

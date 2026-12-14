@@ -47,6 +47,54 @@ test('a failed lookup falls back to a recent list, but not to an old one', async
   await assert.rejects(source.getEvents(), /timeout/);
 });
 
+test('the stale limit is measured when the lookup fails, not when it started', async () => {
+  const c = clock();
+  let mode = 'ok';
+  let release;
+  const source = createCalendarEventsSource({
+    fetchEvents: () => (mode === 'ok'
+      ? Promise.resolve(['cached'])
+      : new Promise((_resolve, reject) => { release = () => reject(new Error('slow failure')); })),
+    now: c.now,
+  });
+  await source.getEvents();
+  mode = 'slow';
+  c.advance(14 * 60_000);
+  const pending = source.getEvents();
+  c.advance(2 * 60_000); // the request fails after the 15-minute limit
+  release();
+  await assert.rejects(pending, /slow failure/);
+});
+
+test('after a failure the provider is not asked again until the TTL passes', async () => {
+  const c = clock();
+  let calls = 0;
+  const source = createCalendarEventsSource({
+    fetchEvents: async () => { calls += 1; throw new Error('429'); },
+    now: c.now,
+  });
+  await assert.rejects(source.getEvents(), /429/);
+  c.advance(10_000);
+  await assert.rejects(source.getEvents(), /429/);
+  assert.strictEqual(calls, 1);
+  c.advance(55_000);
+  await assert.rejects(source.getEvents(), /429/);
+  assert.strictEqual(calls, 2);
+});
+
+test('clear() drops the list and a lookup that was already running', async () => {
+  let release;
+  let calls = 0;
+  const source = createCalendarEventsSource({
+    fetchEvents: () => { calls += 1; return calls === 1 ? new Promise((r) => { release = r; }) : Promise.resolve(['new account']); },
+  });
+  const pending = source.getEvents();
+  source.clear(); // the user switched calendars
+  release(['old account']);
+  assert.strictEqual(await pending, null);
+  assert.deepStrictEqual(await source.getEvents(), ['new account']);
+});
+
 test('no connected calendar is not cached as an empty list', async () => {
   let connected = false;
   const source = createCalendarEventsSource({ fetchEvents: async () => (connected ? ['e'] : null) });
