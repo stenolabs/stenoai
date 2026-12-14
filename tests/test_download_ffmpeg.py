@@ -1,4 +1,4 @@
-"""Exercise the Linux ffmpeg build dispatch without network or a toolchain."""
+"""Exercise the ffmpeg build dispatch without network or a toolchain."""
 import os
 from pathlib import Path
 import shutil
@@ -68,3 +68,102 @@ chmod +x "$1"
         self.assertEqual(len(calls), 1)
         self.assertTrue(built)
         self.assertIn('not 7.1.1', result.stderr)
+
+
+WINDOWS_FFMPEG_STUB = '''#!/bin/bash
+echo "$1" >> "$FIXTURE_ROOT/build-calls"
+mkdir -p "$(dirname "$1")"
+cat > "$1" <<'STUB'
+#!/bin/bash
+for arg in "$@"; do
+    if [ "$arg" = -L ]; then
+        echo "${FIXTURE_LICENSE:-GNU Lesser General Public License}"
+        exit 0
+    fi
+done
+echo "ffmpeg version 7.1.1 Copyright (c) 2000-2025 the FFmpeg developers"
+echo "configuration: --disable-everything ${FIXTURE_CONFIG:-}"
+STUB
+yes '#' | head -c 1000000 >> "$1"
+chmod +x "$1"
+'''
+
+
+@unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'needs bash')
+class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
+    """The Git Bash branch builds ffmpeg.exe through MSYS2 and checks its licence."""
+
+    def run_stage(self, extra_env=None, with_msys2=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            stubs = root / 'stubs'
+            stubs.mkdir()
+            source = (Path(__file__).resolve().parents[1] / 'scripts/download-ollama.sh').read_text()
+            script = scripts / 'download-ollama.sh'
+            script.write_text(source.split('# --- Download Ollama ---')[0])
+            builder = scripts / 'build-ffmpeg-minimal.sh'
+            builder.write_text(WINDOWS_FFMPEG_STUB)
+            builder.chmod(0o755)
+            msys2_root = root / 'msys64'
+            if with_msys2:
+                (msys2_root / 'usr/bin').mkdir(parents=True)
+                # Stands in for MSYS2's bash: records the MINGW64 environment
+                # and runs the command with the host bash.
+                msys2_bash = msys2_root / 'usr/bin/bash.exe'
+                msys2_bash.write_text(
+                    '#!/bin/bash\n'
+                    'echo "$MSYSTEM" >> "$FIXTURE_ROOT/msystem"\n'
+                    'shift\n'
+                    'exec bash -c "$@"\n'
+                )
+                msys2_bash.chmod(0o755)
+            for name, body in {
+                'uname': '#!/bin/sh\necho MINGW64_NT-10.0-20348\n',
+                'cygpath': '#!/bin/sh\necho "$2"\n',
+                'curl': '#!/bin/sh\necho unexpected curl >&2; exit 99\n',
+                'gcc': '#!/bin/sh\nexit 0\n',
+                'make': '#!/bin/sh\nexit 0\n',
+            }.items():
+                stub = stubs / name
+                stub.write_text(body)
+                stub.chmod(0o755)
+            result = subprocess.run(
+                ['bash', str(script)], capture_output=True, text=True,
+                env={**os.environ, 'PATH': str(stubs) + os.pathsep + os.environ['PATH'],
+                     'FIXTURE_ROOT': str(root), 'MSYS2_ROOT': str(msys2_root),
+                     **(extra_env or {})},
+                timeout=30,
+            )
+            calls_file = root / 'build-calls'
+            calls = calls_file.read_text().splitlines() if calls_file.exists() else []
+            msystem_file = root / 'msystem'
+            msystems = msystem_file.read_text().split() if msystem_file.exists() else []
+            return result, calls, msystems
+
+    def test_builds_ffmpeg_exe_in_a_mingw64_shell(self):
+        result, calls, msystems = self.run_stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(Path(calls[0]).name, 'ffmpeg.exe')
+        self.assertTrue(msystems)
+        self.assertEqual(set(msystems), {'MINGW64'})
+
+    def test_missing_msys2_stops_with_a_hint(self):
+        result, calls, _ = self.run_stage(with_msys2=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertIn('MSYS2 not found', result.stderr)
+
+    def test_gpl_nonfree_or_v3_build_is_rejected(self):
+        for flag in ('--enable-gpl', '--enable-nonfree', '--enable-version3'):
+            with self.subTest(flag=flag):
+                result, _, _ = self.run_stage({'FIXTURE_CONFIG': flag})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('not an LGPL-2.1 build', result.stderr)
+
+    def test_binary_that_does_not_report_the_lgpl_is_rejected(self):
+        result, _, _ = self.run_stage({'FIXTURE_LICENSE': 'GNU General Public License'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('does not report the LGPL', result.stderr)

@@ -30,10 +30,7 @@ assert_binary() {
     fi
 }
 
-# Conservative floors: the real binaries are tens of MB, while an HTML error page
-# or a truncated transfer is orders of magnitude below these.
-MIN_FFMPEG_BYTES=5000000
-# The audio-only source build (macOS and Linux) is a few MB; a failed link or
+# The audio-only source build (every platform) is a few MB; a failed link or
 # empty file is far below this.
 MIN_BUILT_FFMPEG_BYTES=1000000
 MIN_OLLAMA_BYTES=1000000
@@ -87,27 +84,49 @@ case "$(uname -s)" in
         cd - > /dev/null
         ;;
     MINGW*|MSYS*|CYGWIN*)
-        # Windows (running under Git Bash on windows-latest CI or MSYS). Use
-        # BtbN's static GPL build — one self-contained ffmpeg.exe, no DLLs.
-        FFMPEG_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
-        mkdir -p "$BIN_DIR"
-        curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_URL" -o "$BIN_DIR/ffmpeg.zip"
-        cd "$BIN_DIR"
-        # Zip nests under a versioned dir; pull just ffmpeg.exe into bin/.
-        unzip -o ffmpeg.zip -d ffmpeg-extract > /dev/null
-        find ffmpeg-extract -name 'ffmpeg.exe' -exec mv {} . \;
-        # BtbN's GPL build carries its licence beside the binary (#604).
-        rm -rf licenses/ffmpeg
-        mkdir -p licenses/ffmpeg
-        ffmpeg_license="$(find ffmpeg-extract -maxdepth 2 -name 'LICENSE.txt' -print -quit)"
-        if [ -z "$ffmpeg_license" ]; then
-            echo "ffmpeg archive has no LICENSE.txt; refusing to bundle it without its licence" >&2
+        # Windows: the same checksum-pinned, audio-only ffmpeg.org source as
+        # macOS and Linux, built as a static ffmpeg.exe with mingw-w64 (LGPL,
+        # no external libraries; see build-ffmpeg-minimal.sh). This script runs
+        # in Git Bash, which has no compiler, so the build runs in an MSYS2
+        # MINGW64 shell: MSYS2_ROOT if set (CI sets it from msys2/setup-msys2,
+        # which also installs the toolchain), else the default C:\msys64, where
+        # the toolchain is installed on first use.
+        MSYS2_ROOT="${MSYS2_ROOT:-C:/msys64}"
+        msys2_bash="$(cygpath -u "$MSYS2_ROOT")/usr/bin/bash.exe"
+        if [ ! -x "$msys2_bash" ]; then
+            echo "MSYS2 not found at $MSYS2_ROOT; install it from https://www.msys2.org or set MSYS2_ROOT" >&2
             exit 1
         fi
-        cp "$ffmpeg_license" licenses/ffmpeg/LICENSE.txt
-        rm -rf ffmpeg-extract ffmpeg.zip
-        assert_binary ffmpeg.exe "$MIN_FFMPEG_BYTES"
-        echo "ffmpeg.exe downloaded"
+        msys2() {
+            MSYSTEM=MINGW64 CHERE_INVOKING=1 MSYS2_PATH_TYPE=minimal "$msys2_bash" -lc "$@"
+        }
+        if ! msys2 'command -v gcc >/dev/null && command -v make >/dev/null'; then
+            msys2 'pacman -S --noconfirm --needed mingw-w64-x86_64-gcc make diffutils'
+        fi
+        mkdir -p "$BIN_DIR"
+        msys2 '"$0" "$1"' "$(cygpath -m "$SCRIPT_DIR/build-ffmpeg-minimal.sh")" "$(cygpath -m "$BIN_DIR/ffmpeg.exe")"
+        cd "$BIN_DIR"
+        assert_binary ffmpeg.exe "$MIN_BUILT_FFMPEG_BYTES"
+        # Run it here (this is Windows): a broken build fails -version, and the
+        # licence is confirmed from the binary itself, not assumed.
+        ffmpeg_version="$(./ffmpeg.exe -hide_banner -version)"
+        if ! printf '%s\n' "$ffmpeg_version" | grep -q "^ffmpeg version 7.1.1"; then
+            echo "Built ffmpeg.exe is not 7.1.1" >&2
+            exit 1
+        fi
+        if ! printf '%s\n' "$ffmpeg_version" | grep -q "^configuration:"; then
+            echo "Built ffmpeg.exe reports no configuration line" >&2
+            exit 1
+        fi
+        if printf '%s\n' "$ffmpeg_version" | grep -qE -- '--enable-(gpl|nonfree|version3)'; then
+            echo "Built ffmpeg.exe is not an LGPL-2.1 build" >&2
+            exit 1
+        fi
+        if ! ./ffmpeg.exe -hide_banner -L | grep -q "GNU Lesser General Public"; then
+            echo "Built ffmpeg.exe does not report the LGPL" >&2
+            exit 1
+        fi
+        echo "ffmpeg 7.1.1 (x86_64, static, audio-only) built"
         cd - > /dev/null
         ;;
     *)
