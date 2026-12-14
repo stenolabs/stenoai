@@ -33,6 +33,8 @@ function assertNoMeeting(rows) {
   assert.deepEqual(events, []);
 }
 test('Windows PowerShell SoundPlayer has actual render attribution and is rejected as a meeting', { skip: !supported && 'Requires compiled Windows helper', timeout: 25000 }, async t => {
+  const testObserver = path.resolve(__dirname, '../../build/mic-monitor-windows/x64/mic-monitor-test.exe');
+  if (!fs.existsSync(testObserver)) { t.skip('Requires compiled Windows test helper'); return; }
   if (!audioAvailable(t)) return;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'steno-audio-attribution-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -41,7 +43,7 @@ test('Windows PowerShell SoundPlayer has actual render attribution and is reject
   bytes.write('RIFF', 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8); bytes.writeUInt32LE(16, 16);
   bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22); bytes.writeUInt32LE(8000, 24); bytes.writeUInt32LE(16000, 28);
   bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34); bytes.write('data', 36); bytes.writeUInt32LE(16000, 40); fs.writeFileSync(wav, bytes);
-  const snapshots = observe(t, path.resolve(__dirname, '../../build/mic-monitor-windows/x64/mic-monitor-test.exe'));
+  const snapshots = observe(t, testObserver);
   const productionSnapshots = observe(t);
   const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
   const command = "$ErrorActionPreference='Stop'; $player=New-Object System.Media.SoundPlayer($env:STENOAI_TEST_WAV); $player.Load(); $player.PlayLooping(); Start-Sleep -Seconds 10; $player.Stop()";

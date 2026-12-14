@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
 const { WindowsMeetingSession } = require('./windows-meeting-session');
 const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 'utf8');
 function section(start, end) { return source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))); }
@@ -32,7 +33,8 @@ function harness() {
   vm.runInContext(section('function windowsMeetingStillActive(', '\n\n\nfunction humanizeAppName') +
     section('function clearAutoStartedSession()', '// Opt-in dev tool:') +
     section('async function handleMicEvent(', '// E2E: a spec plays') +
-    section('function handleMicStop(', 'function showMeetingDetectedNotification('), context);
+    section('function handleMicStop(', 'function showMeetingDetectedNotification(') +
+    section('function showMeetingDetectedNotification(', '// Starts a recording for a detected meeting'), context);
   // Execute the real start handler through its last awaited validation and
   // ownership gate, stopping before recording side effects.
   const prefix = section("ipcMain.handle('start-recording-ui'", '    const actualSessionName = sessionName');
@@ -74,15 +76,36 @@ test('external master-setting changes update cached consent and watching is disp
   h.windowsMeetings.close(); assert.equal(removed, true);
 });
 
-test('persisted consent is rechecked at queued start and notification decision boundaries', async () => {
-  const h = harness(); h.loadAutoDetectMeetingsEnabled = () => false;
+test('persisted consent is rechecked at queued start and resume decision boundaries', async () => {
+  const h = harness(); let reads = 0;
+  h.loadAutoDetectMeetingsEnabled = () => { reads++; return false; };
   assert.equal(h.windowsMeetingStillActive({ app_id: 'a' }), false);
   assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
   h.STENO_BUNDLE_ID = 'steno'; h.callerId = null; h.lastNotifiedAt = new Map();
   h.autoStartedSession.paused = true;
   await h.handleMicEvent(JSON.stringify({ event: 'start', app_id: 'b', meetingKey: 'native:42', windowsMeeting: true }), true);
+  assert.equal(h.micActiveApps.has('b'), true);
+  assert.equal(reads, 3);
   assert.equal(h.autoStartedSession.paused, true);
   assert.equal(h.autoStartedSession.app_id, 'a');
+});
+
+test('notification action and body click recheck persisted consent for an active meeting', () => {
+  const h = harness(), notifications = [], requests = [];
+  let enabled = true, reads = 0;
+  h.Notification = class extends EventEmitter { constructor() { super(); notifications.push(this); } show() {} };
+  h.trackNotificationLifecycle = () => {};
+  h.requestAutoRecord = (...args) => requests.push(args);
+  h.loadAutoDetectMeetingsEnabled = () => { reads++; return enabled; };
+  const evt = { app_id: 'a', windowsMeeting: true, confidence: 'high' };
+  h.showMeetingDetectedNotification('Synthetic meeting app', evt, null);
+  assert.equal(h.windowsMeetings.enabled, true); assert.equal(h.micActiveApps.has('a'), true);
+  enabled = false; // External consent change while the displayed toast is stale.
+  notifications[0].emit('action'); notifications[0].emit('click');
+  assert.equal(reads, 2); assert.equal(requests.length, 0);
+  enabled = true;
+  notifications[0].emit('action'); notifications[0].emit('click');
+  assert.equal(reads, 4); assert.equal(requests.length, 2);
 });
 test('manual start clears the old Windows association; its end cannot pause the new recording', async () => {
   const h = harness();

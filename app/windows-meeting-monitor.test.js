@@ -30,6 +30,7 @@ function supervisor() {
     },
   };
   context.windowsMeetings = new WindowsMeetingSession({
+    platform: () => context.process.platform,
     detector: context.windowsDetector, now: () => clock,
     timers: context,
   });
