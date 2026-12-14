@@ -86,6 +86,7 @@ const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = requ
 const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { createCalendarEventsSource, isCalendarEventInProgress } = require('./calendar-now');
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -176,6 +177,9 @@ const { autoUpdater } = require('electron-updater');
 //                           feeds one mic-monitor line to handleMicEvent, so a
 //                           spec can play a detected meeting (unpackaged only;
 //                           see ALLOW_E2E_PATH_SEAMS for why)
+//   STENOAI_E2E_CALENDAR_EVENTS=<path> - read the calendar for meeting detection
+//                           from a JSON file of normalised events (or null for
+//                           no calendar) instead of Google/Outlook (unpackaged only)
 //   STENOAI_E2E_TRAY=1     - give the menu bar recording indicator a stand-in
 //                           tray and expose globalThis.__stenoE2ETray() to read
 //                           its title, tooltip and whether the timer ticks
@@ -8313,6 +8317,13 @@ async function handleMicEvent(line) {
   // point of the grace window: a brief mic drop (device switch) must not
   // finalize a still-live meeting.
   if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
+    // The same browser opening the mic after its meeting ended (dictation in
+    // the grace window) must not resume the recording (#262).
+    if (isBrowserApp(evt) && !isCalendarEventInProgress(await getCalendarEventForNow())) {
+      sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
+      return;
+    }
+    if (!autoStartedSession || evt.app_id !== autoStartedSession.app_id) return;
     if (autoStartedSession.pauseTimer) {
       clearTimeout(autoStartedSession.pauseTimer);
       autoStartedSession.pauseTimer = null;
@@ -8355,10 +8366,11 @@ async function handleMicEvent(line) {
   const appName = humanizeAppName(evt);
   const calEvent = await getCalendarEventForNow();
   // A browser opens the mic for dictation, voice search, Loom and any WebRTC
-  // site too, so it counts as a meeting only during a calendar event (#262).
+  // site too, so it counts as a meeting only while a calendar event is
+  // actually running, without the early grace used to name recordings (#262).
   // The debounce claim is released, so a call that starts in the browser
   // once its calendar event begins still notifies.
-  if (isBrowserApp(evt) && !calEvent) {
+  if (isBrowserApp(evt) && !isCalendarEventInProgress(calEvent)) {
     if (lastNotifiedAt.get(debounceKey) === notifiedAt) lastNotifiedAt.set(debounceKey, lastAt);
     sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
     return;
@@ -13612,35 +13624,50 @@ function pickCurrentCalendarEvent(events, now = new Date()) {
 // Fetches from whichever provider is connected, applies a hard timeout so a
 // slow API never blocks the "Meeting detected" notification. The timeout
 // aborts the in-flight request (via AbortController) so we don't leak the
-// HTTPS request after fallback. Returns the matched event or null.
-async function getCalendarEventForNow(timeoutMs = 1500) {
+// HTTPS request after fallback. The list is cached briefly and a recent one
+// covers a failed lookup (calendar-now.js). Returns the matched event or null.
+async function fetchCalendarEventsForDetection(timeoutMs) {
+  // E2E: a spec supplies the calendar as a JSON file of normalised events
+  // (auto-record.t2). Unpackaged only, like the other seams.
+  if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_CALENDAR_EVENTS) {
+    return JSON.parse(fs.readFileSync(process.env.STENOAI_E2E_CALENDAR_EVENTS, 'utf8'));
+  }
   const controller = new AbortController();
   const signal = controller.signal;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    let events = null;
     const googleToken = await getValidAccessToken();
     if (googleToken) {
       const raw = await fetchCalendarEvents(googleToken, 50, signal);
-      events = raw.map(normalizeCalendarEvent).filter(Boolean);
-    } else {
-      const outlookToken = await getValidOutlookAccessToken();
-      if (outlookToken) {
-        const raw = await fetchOutlookCalendarEvents(outlookToken, 50, signal);
-        events = raw.map(normalizeCalendarEvent).filter(Boolean);
-      }
+      return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
+    const outlookToken = await getValidOutlookAccessToken();
+    if (outlookToken) {
+      const raw = await fetchOutlookCalendarEvents(outlookToken, 50, signal);
+      return raw.map(normalizeCalendarEvent).filter(Boolean);
+    }
+    return null;
+  } catch (err) {
+    if (signal.aborted) throw new Error(`timed out after ${timeoutMs}ms`);
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+const detectionCalendar = createCalendarEventsSource({
+  fetchEvents: () => fetchCalendarEventsForDetection(1500),
+  log: (message) => sendDebugLog(`[auto-detect] ${message}`),
+});
+
+async function getCalendarEventForNow() {
+  try {
+    const events = await detectionCalendar.getEvents();
     if (!events) return null;
     return pickCurrentCalendarEvent(events);
   } catch (err) {
-    if (signal.aborted) {
-      sendDebugLog(`[auto-detect] calendar lookup timed out after ${timeoutMs}ms`);
-    } else {
-      sendDebugLog(`[auto-detect] calendar lookup failed: ${err.message}`);
-    }
+    sendDebugLog(`[auto-detect] calendar lookup failed: ${err.message}`);
     return null;
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 
