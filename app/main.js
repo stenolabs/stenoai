@@ -85,7 +85,7 @@ const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
 const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
-const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -8165,8 +8165,9 @@ const APP_NAME_OVERRIDES = [
 // open the mic would all trigger "Meeting detected".
 // Browsers are included as a class because most web meetings (Meet, Teams
 // web, Whereby, Around, etc.) route mic capture through the browser bundle
-// id or a helper sub-process (see APP_NAME_OVERRIDES). Tradeoff: in-browser
-// dictation extensions also match, but browser meetings are far more common.
+// id or a helper sub-process (see APP_NAME_OVERRIDES). Dictation, voice search
+// and other WebRTC sites use the same path, so a browser only notifies while
+// a calendar event is running (handleMicEvent, #262).
 // The allowlist + isMeetingApp live in ./meeting-detect (unit-tested). Whether
 // an app_id-less device-level event is treated as a meeting is decided once at
 // startup from the OS version: macOS 12/13 emit such events legitimately;
@@ -8346,11 +8347,23 @@ async function handleMicEvent(line) {
   const debounceKey = evt.app_id || `pid:${evt.pid || 'unknown'}`;
   const lastAt = lastNotifiedAt.get(debounceKey) || 0;
   if (Date.now() - lastAt < MIC_NOTIFICATION_DEBOUNCE_MS) return;
-  lastNotifiedAt.set(debounceKey, Date.now());
+  // Claimed before the calendar lookup so a second start event arriving
+  // during the await is debounced, as before.
+  const notifiedAt = Date.now();
+  lastNotifiedAt.set(debounceKey, notifiedAt);
 
   const appName = humanizeAppName(evt);
-  sendDebugLog(`[auto-detect] meeting detected: ${appName} (${evt.app_id || 'no-bundle-id'})`);
   const calEvent = await getCalendarEventForNow();
+  // A browser opens the mic for dictation, voice search, Loom and any WebRTC
+  // site too, so it counts as a meeting only during a calendar event (#262).
+  // The debounce claim is released, so a call that starts in the browser
+  // once its calendar event begins still notifies.
+  if (isBrowserApp(evt) && !calEvent) {
+    if (lastNotifiedAt.get(debounceKey) === notifiedAt) lastNotifiedAt.set(debounceKey, lastAt);
+    sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
+    return;
+  }
+  sendDebugLog(`[auto-detect] meeting detected: ${appName} (${evt.app_id || 'no-bundle-id'})`);
   if (calEvent) {
     sendDebugLog(`[auto-detect] matched a calendar event`);
   }

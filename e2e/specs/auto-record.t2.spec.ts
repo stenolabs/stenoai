@@ -19,6 +19,7 @@ test.skip(process.platform !== 'darwin', 'meeting detection is macOS-only');
 
 const CALL = { event: 'start', app_id: 'com.apple.avconferenced', app_name: 'avconferenced', pid: 4242 };
 const FACETIME = { event: 'start', app_id: 'com.apple.FaceTime', app_name: 'FaceTime', pid: 5151 };
+const CHROME = { event: 'start', app_id: 'com.google.Chrome.helper', app_name: 'Google Chrome Helper', pid: 6262 };
 
 function configure(userDataDir: string) {
   writeUserConfig(userDataDir, {
@@ -117,4 +118,23 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   await page.waitForTimeout(1500);
   expect(await startedToasts(app)).toHaveLength(0);
   await page.evaluate(() => window.stenoai.recording.stop());
+});
+
+test('a browser using the mic with no calendar event is not a meeting', async ({ launchApp, userDataDir }) => {
+  // #262: dictation, voice search or any WebRTC site opens the mic through the
+  // browser too. With no calendar connected there is no running event, so
+  // nothing starts; a native meeting app right after still does.
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+
+  await detect(app, CHROME);
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+  expect(await startedToasts(app)).toHaveLength(0);
+
+  await detect(app, FACETIME);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
 });

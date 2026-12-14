@@ -207,8 +207,9 @@ overrides an agent's own test-level defaults.
     auto/ask/none decision with `shell.openExternal` spied), `auto-record.t2` (Auto-record
     detected meetings: a detection played through `STENOAI_E2E_MIC_EVENTS`
     starts a recording without asking or navigating, its toast belongs to that
-    recording, a second detection is refused, Stop ends it, and a later manual
-    recording gets no toast; macOS only),
+    recording, a second detection is refused, Stop ends it, a later manual
+    recording gets no toast, and a browser detection with no calendar event
+    starts nothing; macOS only),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while
