@@ -9,12 +9,16 @@
 
 const CALENDAR_EVENTS_TTL_MS = 60 * 1000;
 const CALENDAR_EVENTS_STALE_MS = 15 * 60 * 1000;
+// Without a usable older list every lookup in the cooldown answers "no
+// meeting", so a failure with nothing to fall back on is retried sooner.
+const CALENDAR_FAILURE_RETRY_NO_CACHE_MS = 10 * 1000;
 
 function createCalendarEventsSource({
   fetchEvents,
   now = () => Date.now(),
   ttlMs = CALENDAR_EVENTS_TTL_MS,
   staleMs = CALENDAR_EVENTS_STALE_MS,
+  noCacheRetryMs = CALENDAR_FAILURE_RETRY_NO_CACHE_MS,
   log = () => {},
 }) {
   let cached = null; // { events, fetchedAt }
@@ -54,7 +58,11 @@ function createCalendarEventsSource({
       if (cached && now() - cached.fetchedAt < ttlMs) return cached.events;
       // After a failure (a 429, an outage) wait out the TTL before asking the
       // provider again, so a burst of mic starts is not a burst of requests.
-      if (failure && now() - failure.at < ttlMs) return fallback(failure.error);
+      if (failure) {
+        const usable = cached && now() - cached.fetchedAt < staleMs;
+        const cooldown = usable ? ttlMs : Math.min(ttlMs, noCacheRetryMs);
+        if (now() - failure.at < cooldown) return fallback(failure.error);
+      }
       // Concurrent callers share one request.
       if (!inflight) {
         const started = generation;
@@ -85,9 +93,26 @@ function isCalendarEventInProgress(event, nowMs = Date.now()) {
   return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= nowMs && nowMs < endMs;
 }
 
+// Start (ms) of the earliest event that begins after nowMs and within
+// windowMs, or null. Used to judge a browser mic again when its meeting starts.
+function nextCalendarEventStart(events, nowMs = Date.now(), windowMs = 30 * 60 * 1000) {
+  let next = null;
+  for (const event of Array.isArray(events) ? events : []) {
+    // Same events pickCurrentCalendarEvent would consider.
+    if (!event || typeof event.start !== 'string' || !event.start.includes('T')) continue;
+    if (event.is_all_day === true || event.response_status === 'declined') continue;
+    const startMs = new Date(event.start).getTime();
+    if (!Number.isFinite(startMs) || startMs <= nowMs || startMs - nowMs > windowMs) continue;
+    if (next === null || startMs < next) next = startMs;
+  }
+  return next;
+}
+
 module.exports = {
+  CALENDAR_FAILURE_RETRY_NO_CACHE_MS,
   CALENDAR_EVENTS_STALE_MS,
   CALENDAR_EVENTS_TTL_MS,
   createCalendarEventsSource,
   isCalendarEventInProgress,
+  nextCalendarEventStart,
 };

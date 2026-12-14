@@ -86,8 +86,8 @@ const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = requ
 const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
-const { createCalendarEventsSource, isCalendarEventInProgress } = require('./calendar-now');
-const { createMicEventSequence } = require('./mic-event-sequence');
+const { createCalendarEventsSource, isCalendarEventInProgress, nextCalendarEventStart } = require('./calendar-now');
+const { createMicEventSequence, micSourceKey } = require('./mic-event-sequence');
 const micEvents = createMicEventSequence();
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
@@ -8259,6 +8259,9 @@ function startMicMonitor() {
     clearTimeout(healthyTimer);
     sendDebugLog(`[auto-detect] mic-monitor exited (code=${code}, signal=${signal})`);
     micActiveApps.clear();
+    // Its open mics are unknown now: void every waiting start and recheck.
+    for (const voided of micEvents.reset()) releaseMicStartClaim(voided);
+    cancelAllBrowserMicRechecks();
     if (micMonitorProc === proc) {
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
@@ -8285,9 +8288,58 @@ function stopMicMonitor() {
     try { proc.kill(); } catch (_) {}
   }
   micEvents.reset();
+  cancelAllBrowserMicRechecks();
   lastNotifiedAt.clear();
   micActiveApps.clear();
   clearAutoStartedSession();
+}
+
+// Undo a voided start's debounce claim, unless a later start re-claimed it.
+function releaseMicStartClaim(token) {
+  if (!token || !token.debounceKey) return;
+  if (lastNotifiedAt.get(token.debounceKey) === token.notifiedAt) {
+    lastNotifiedAt.set(token.debounceKey, token.lastAt);
+  }
+}
+
+// A browser whose mic opened before its calendar event began sends no new
+// start once the event runs. If an event starts within the next half hour,
+// the same start is judged again then, as long as no stop came in between
+// (#262).
+const BROWSER_RECHECK_WINDOW_MS = 30 * 60 * 1000;
+const browserMicRechecks = new Map(); // source key -> timer
+
+async function scheduleBrowserMicRecheck(evt) {
+  const key = micSourceKey(evt);
+  if (browserMicRechecks.has(key)) return;
+  let startsAt = null;
+  try {
+    startsAt = nextCalendarEventStart(await detectionCalendar.getEvents(), Date.now(), BROWSER_RECHECK_WINDOW_MS);
+  } catch (_) {
+    return;
+  }
+  if (startsAt === null || browserMicRechecks.has(key)) return;
+  const watch = micEvents.begin(`recheck:${key}`);
+  const timer = setTimeout(() => {
+    browserMicRechecks.delete(key);
+    const stillOpen = micEvents.isCurrent(watch);
+    micEvents.done(watch);
+    if (!stillOpen) return;
+    sendDebugLog(`[auto-detect] calendar event started; judging the open browser mic again: ${humanizeAppName(evt)}`);
+    handleMicEvent(JSON.stringify(evt)).catch((err) => sendDebugLog(`[auto-detect] recheck failed: ${err.message}`));
+  }, Math.max(0, startsAt - Date.now()) + 1000);
+  browserMicRechecks.set(key, timer);
+}
+
+function cancelBrowserMicRecheck(key) {
+  const timer = browserMicRechecks.get(key);
+  if (timer) clearTimeout(timer);
+  browserMicRechecks.delete(key);
+  micEvents.stop(`recheck:${key}`);
+}
+
+function cancelAllBrowserMicRechecks() {
+  for (const key of [...browserMicRechecks.keys()]) cancelBrowserMicRecheck(key);
 }
 
 async function handleMicEvent(line) {
@@ -8302,9 +8354,7 @@ async function handleMicEvent(line) {
   callerId?.micEvent(evt);
 
   const micKey = evt.app_id || `pid:${evt.pid || 'unknown'}`;
-  // Newest event per source: a stop while a start awaits the calendar
-  // cancels that start (#262).
-  const micToken = micEvents.mark(micKey);
+  const sourceKey = micSourceKey(evt);
   if (evt.event === 'start' && isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK })) {
     micActiveApps.add(micKey);
   } else if (evt.event === 'stop') {
@@ -8312,6 +8362,11 @@ async function handleMicEvent(line) {
   }
 
   if (evt.event === 'stop') {
+    // A start of this process still waiting for the calendar is void (#262);
+    // its debounce claim is released at once, so a start right after this
+    // stop is judged on its own.
+    releaseMicStartClaim(micEvents.stop(sourceKey));
+    cancelBrowserMicRecheck(sourceKey);
     handleMicStop(evt);
     return;
   }
@@ -8327,10 +8382,13 @@ async function handleMicEvent(line) {
     // the grace window) must not resume the recording (#262).
     if (isBrowserApp(evt)) {
       const session = autoStartedSession;
+      const resumeToken = micEvents.begin(sourceKey);
       const inEvent = isCalendarEventInProgress(await getCalendarEventForNow());
+      const current = micEvents.isCurrent(resumeToken);
+      micEvents.done(resumeToken);
       // The mic stopped again, the monitor stopped or the session changed
       // while the calendar was asked: this start no longer applies.
-      if (!micEvents.isCurrent(micToken) || autoStartedSession !== session) {
+      if (!current || autoStartedSession !== session) {
         sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
         return;
       }
@@ -8374,22 +8432,22 @@ async function handleMicEvent(line) {
   const lastAt = lastNotifiedAt.get(debounceKey) || 0;
   if (Date.now() - lastAt < MIC_NOTIFICATION_DEBOUNCE_MS) return;
   // Claimed before the calendar lookup so a second start event arriving
-  // during the await is debounced, as before.
+  // during the await is debounced, as before. The token carries the claim, so
+  // a stop of this process during the lookup can void the start and release
+  // the claim together.
   const notifiedAt = Date.now();
   lastNotifiedAt.set(debounceKey, notifiedAt);
+  const startToken = micEvents.begin(sourceKey, { debounceKey, notifiedAt, lastAt });
+  const releaseDebounce = () => releaseMicStartClaim(startToken);
 
   const appName = humanizeAppName(evt);
   const calEvent = await getCalendarEventForNow();
-  const releaseDebounce = () => {
-    if (lastNotifiedAt.get(debounceKey) === notifiedAt) lastNotifiedAt.set(debounceKey, lastAt);
-  };
-  // A stop (or the monitor stopping) during the lookup cancels this start;
-  // the claim is released so the source's next start is judged afresh.
-  if (!micEvents.isCurrent(micToken)) {
-    releaseDebounce();
+  if (!micEvents.isCurrent(startToken)) {
+    // Its stop (or the monitor stopping) already released the claim.
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
     return;
   }
+  micEvents.done(startToken);
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${appName}): a recording began during the calendar lookup`);
     return;
@@ -8401,6 +8459,7 @@ async function handleMicEvent(line) {
   // once its calendar event begins still notifies.
   if (isBrowserApp(evt) && !isCalendarEventInProgress(calEvent)) {
     releaseDebounce();
+    scheduleBrowserMicRecheck(evt);
     sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
     return;
   }
@@ -12414,7 +12473,12 @@ function getOutlookTokenFilePath() {
   return path.join(getUserDataDir(), '.outlook-tokens');
 }
 
-function saveOutlookTokens(tokens) {
+// Bumped on connect and disconnect, like googleTokenGeneration: a refresh
+// that started before must not write the old account's tokens back.
+let outlookTokenGeneration = 0;
+
+function saveOutlookTokens(tokens, { refresh = false } = {}) {
+  if (!refresh) outlookTokenGeneration += 1;
   try {
     const tokenDir = path.dirname(getOutlookTokenFilePath());
     if (!fs.existsSync(tokenDir)) {
@@ -12443,6 +12507,7 @@ function loadOutlookTokens() {
 }
 
 function deleteOutlookTokens() {
+  outlookTokenGeneration += 1;
   try {
     const tokenPath = getOutlookTokenFilePath();
     if (fs.existsSync(tokenPath)) {
@@ -13091,6 +13156,7 @@ function exchangeOutlookCodeForTokens(code, codeVerifier, port) {
 async function getValidOutlookAccessToken() {
   const tokens = loadOutlookTokens();
   if (!tokens) return null;
+  const tokenGeneration = outlookTokenGeneration;
 
   const bufferMs = 5 * 60 * 1000;
   if (tokens.expires_at && Date.now() < tokens.expires_at - bufferMs) {
@@ -13107,14 +13173,17 @@ async function getValidOutlookAccessToken() {
 
   try {
     const newTokens = await refreshOutlookAccessToken(tokens.refresh_token);
+    // Disconnected or reconnected while refreshing: drop the old account's tokens.
+    if (outlookTokenGeneration !== tokenGeneration) return null;
     newTokens.refresh_token = newTokens.refresh_token || tokens.refresh_token;
     newTokens.expires_at = Date.now() + (newTokens.expires_in * 1000);
     // See the Google counterpart — preserve the email captured at connect
     // time rather than relying on the refresh response to carry it again.
     newTokens.email = newTokens.email || tokens.email;
-    saveOutlookTokens(newTokens);
+    saveOutlookTokens(newTokens, { refresh: true });
     return newTokens.access_token;
   } catch (error) {
+    if (outlookTokenGeneration !== tokenGeneration) return null;
     console.error('Outlook token refresh failed:', error.message);
     // Only delete tokens for irrecoverable errors (revoked/expired grant)
     // Transient network errors should not force re-authentication
