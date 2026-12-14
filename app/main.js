@@ -6272,6 +6272,9 @@ function applyRecordingBackgroundThrottling() {
 }
 let currentRecordingProcess = null;
 let currentRecordingSessionName = null;  // Surfaced in get-queue-status so renderer knows which meeting is live
+// Counts recordings started, so a deferred auto-stop can tell that the
+// recording it was meant for has been replaced (#262).
+let recordingStartCount = 0;
 let processingQueue = [];
 
 // ── End orphan-recording cleanup ────────────────────────────────────────
@@ -7347,6 +7350,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     // retired, so there is no longer a mic-XOR-system fork here.
     sendDebugLog(`Starting renderer-driven recording (name ${String(actualSessionName || '').length} chars)`);
     currentRecordingSessionName = actualSessionName;
+    recordingStartCount += 1;
     autoStarts.recordingStarted(trigger);
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
@@ -8200,6 +8204,8 @@ const MEETING_END_DEBOUNCE_MS = 3_000;
 // mute), we finalize automatically after this rather than prompting the user.
 const MEETING_END_AUTOSTOP_GRACE_MS = 10_000;
 
+// After the monitor exits, how long its stdout may take to close.
+const MIC_MONITOR_CLOSE_WAIT_MS = 3000;
 let micMonitorProc = null;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
@@ -8271,7 +8277,14 @@ function startMicMonitor() {
   // 'close', not 'exit': it comes after stdout has been read to the end, so
   // a stop line the monitor wrote before an unexpected exit is still handled
   // before its state is reset.
-  proc.on('close', (code, signal) => {
+  // If a grandchild keeps stdout open, 'close' may never come: after the exit
+  // it is waited for a few seconds at most.
+  let finished = false;
+  let closeWait = null;
+  const finish = (code, signal) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(closeWait);
     clearTimeout(healthyTimer);
     sendDebugLog(`[auto-detect] mic-monitor exited (code=${code}, signal=${signal})`);
     // An old monitor exiting must not touch its successor's state;
@@ -8287,6 +8300,10 @@ function startMicMonitor() {
       }, micMonitorRespawnDelay);
       micMonitorRespawnDelay = Math.min(micMonitorRespawnDelay * 2, MIC_MONITOR_BACKOFF_MAX_MS);
     }
+  };
+  proc.on('close', finish);
+  proc.on('exit', (code, signal) => {
+    closeWait = setTimeout(() => finish(code, signal), MIC_MONITOR_CLOSE_WAIT_MS);
   });
   proc.on('error', (err) => {
     sendDebugLog(`[auto-detect] spawn error: ${err.message}`);
@@ -8374,8 +8391,15 @@ async function handleMicEvent(line) {
         // An auto-stop that came due during the lookup goes ahead now.
         if (autoStartedSession === session && session.autoStopDeferred && session.resumeLookups === 0) {
           session.autoStopDeferred = false;
-          sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
-          autoStopEndedMeeting();
+          // Only the recording it was deferred for: a manual stop and a new
+          // recording during the lookup must not be stopped by it.
+          if (session.deferredForRecording === recordingStartCount
+            && (currentRecordingProcess || systemAudioRecordingActive)) {
+            sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
+            autoStopEndedMeeting();
+          } else {
+            clearAutoStartedSession();
+          }
         }
         return;
       }
@@ -8497,6 +8521,9 @@ function handleMicStop(evt) {
   if (!matches) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
+  // A new pause starts its own grace: an auto-stop deferred for an earlier
+  // one no longer applies.
+  autoStartedSession.autoStopDeferred = false;
   autoStartedSession.pauseTimer = setTimeout(() => {
     autoStartedSession.pauseTimer = null;
     autoStartedSession.paused = true;
@@ -8520,6 +8547,7 @@ function handleMicStop(evt) {
       // that lookup decides between resuming and this auto-stop.
       if (autoStartedSession.resumeLookups > 0) {
         autoStartedSession.autoStopDeferred = true;
+        autoStartedSession.deferredForRecording = recordingStartCount;
         sendDebugLog(`[auto-detect] auto-stop waits for a resume check: ${autoStartedSession.appName}`);
         return;
       }
