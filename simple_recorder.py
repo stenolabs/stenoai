@@ -1944,6 +1944,7 @@ def pull_whisper_model_cmd(model_name):
         LANGUAGE_WHISPER_MODELS,
         SUPPORTED_WHISPER_MODELS,
         download_with_progress,
+        get_last_download_error as get_whisper_download_error,
         is_installed,
         verify_language_model,
     )
@@ -1967,7 +1968,7 @@ def pull_whisper_model_cmd(model_name):
     if ok:
         print(json.dumps({"success": True, "model": model_name}))
     else:
-        print(json.dumps({"success": False, "error": "Download failed"}))
+        print(json.dumps({"success": False, "error": get_whisper_download_error() or "Download failed"}))
 
 
 @cli.command(name='set-whisper-model')
