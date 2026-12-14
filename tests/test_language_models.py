@@ -369,6 +369,31 @@ class MainModelLoadTests(unittest.TestCase):
         self.assertIsNotNone(error)
         model_cls.assert_not_called()
 
+    def _fallback(self, verified):
+        import src.transcriber as transcriber_mod
+        transcriber = _build_transcriber(None)
+        transcriber.backend = "parakeet-tdt-v3"
+        with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
+             patch.object(whisper_models, "verify_model", return_value=verified) as verify, \
+             patch.object(whisper_models, "ensure_model") as ensure, \
+             patch("src.transcriber.WhisperCppModel") as model_cls:
+            ok = transcriber._build_whisper_fallback()
+        return ok, verify, ensure, model_cls
+
+    def test_fallback_never_downloads_or_loads_a_missing_or_damaged_model(self):
+        ok, verify, ensure, model_cls = self._fallback(False)
+        self.assertFalse(ok)
+        verify.assert_called_once_with("large-v3-turbo")
+        ensure.assert_not_called()
+        model_cls.assert_not_called()
+
+    def test_fallback_loads_a_verified_model_without_hashing_it_again(self):
+        ok, verify, ensure, model_cls = self._fallback(True)
+        self.assertTrue(ok)
+        verify.assert_called_once()
+        ensure.assert_not_called()
+        model_cls.assert_called_once()
+
     def test_download_command_uses_the_pinned_download(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             config = Config(config_path=Path(tmp_dir) / "config.json")
