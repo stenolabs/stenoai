@@ -64,6 +64,7 @@ class WindowsMeetingDetector {
         this.groups.set(key, { ...signal, sequence: ++this.sequence, since: at, missing: null, detected: false });
       }
     }
+    const changes = [];
     for (const [key, g] of this.groups) {
       const signal = evidence.get(key);
       g.capture = signal?.capture === true; g.render = signal?.render === true;
@@ -73,17 +74,37 @@ class WindowsMeetingDetector {
         if (g.since === null) g.since = at;
         if (!g.detected && at - g.since >= this.timing.start) {
           g.detected = true;
-          this.emit(key, g, 'start');
+          changes.push([key, g, 'start']);
         }
       } else if (!g.detected) this.groups.delete(key);
       else {
         if (g.missing === null) g.missing = at;
         if (at - g.missing >= this.timing.end) {
-          this.emit(key, g, 'stop'); this.groups.delete(key);
+          changes.push([key, g, 'stop']); this.groups.delete(key);
         }
       }
     }
+    // Callbacks must observe the entire current snapshot, including peers whose
+    // state changes later in insertion order.
+    for (const [key, g, event] of changes) this.emit(key, g, event);
     return true;
+  }
+  replacementFor(meetingKey, appId) {
+    const process = meetingKey?.split(':')[0];
+    if (!Object.hasOwn(APPS, process) || !['native', 'vdi'].includes(APPS[process][1])) return null;
+    const sequence = Number(appId?.split(':').at(-1));
+    if (!Number.isSafeInteger(sequence) || sequence <= 0) return null;
+    // A replacement must already have established its own duplex evidence.
+    // Never combine capture/render across native PIDs to authorize a start.
+    let replacement = null;
+    for (const [key, g] of this.groups) {
+      if (key !== meetingKey && key.startsWith(`${process}:`) && g.detected &&
+          g.sequence > sequence && g.missing === null && (g.capture || g.render)) {
+        if (replacement) return null; // Multiple eligible processes are ambiguous.
+        replacement = { app_id: `windows:${key}:${g.sequence}`, meetingKey: key, pid: g.pid };
+      }
+    }
+    return replacement;
   }
   emit(key, g, event) {
     const confidence = ['native', 'vdi'].includes(g.kind) ? 'high' : 'medium';

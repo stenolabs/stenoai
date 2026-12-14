@@ -88,3 +88,21 @@ test('committed HDX and SlimCore captures retain their recorded decision contrac
   }
 });
 module.exports = { fixture };
+
+test('checked-in fixtures reproduce exactly without obsolete settings metadata', () => {
+  const path = require('node:path');
+  const child = require('node:child_process').spawnSync(process.execPath,
+    [path.resolve(__dirname, '../../scripts/generate-windows-meeting-fixtures.js'), '--check'], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+});
+
+test('zero endpoints reject candidates before and after a meeting is established', () => {
+  const trace = new MeetingTrace(), rows = duplex('ms-teams.exe');
+  trace.accept(snapshot(rows, true, 0), 0);
+  trace.accept(snapshot(rows), 2000); trace.accept(snapshot(rows), 6000);
+  trace.accept(snapshot(rows, true, 0), 8000);
+  for (const frame of [trace.frames[0], trace.frames.at(-1)]) {
+    assert.ok(frame.candidates.every(c => c.disposition === 'rejected' && c.reason === 'monitor-unavailable'));
+  }
+  assert.equal(replayTrace(trace.export()).matchesRecordedDecisions, true);
+});

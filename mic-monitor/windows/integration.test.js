@@ -41,6 +41,18 @@ test('helper exits when its parent process exits', { skip: !supported && 'Requir
   const helper = spawn(executable, ['--parent', String(parent.pid)], { windowsHide: true });
   t.after(() => { parent.kill(); helper.kill(); });
   const closed = new Promise((resolve, reject) => { helper.on('error', reject); helper.on('close', resolve); });
+  await new Promise((resolve, reject) => {
+    let buffer = '';
+    helper.once('error', reject);
+    helper.once('close', () => reject(new Error('Helper exited before its first snapshot')));
+    helper.stdout.on('data', chunk => {
+      buffer += chunk;
+      const end = buffer.indexOf('\n');
+      if (end < 0) return;
+      try { assert.equal(validateSnapshot(JSON.parse(buffer.slice(0, end))), true); resolve(); }
+      catch (error) { reject(error); }
+    });
+  });
   parent.kill();
   assert.equal(await closed, 0);
 });

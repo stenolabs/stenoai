@@ -9,7 +9,7 @@ function harness() {
   const engine = new WindowsMeetingDetector({ now: () => at, onEvent: e => events.push(e) });
   return { engine, events, send(t, sessions, healthy = true, endpoints = 2) { at = t; engine.accept(snapshot(sessions, healthy, endpoints)); } };
 }
-for (const process of ['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'ciscocollabhost.exe', 'slack.exe', 'hdxrtcengine.exe', 'hdxrtcmediaengine.exe', 'hdxteams.exe', 'msteamsvdi.exe']) {
+for (const process of ['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'webexmta.exe', 'ciscocollabhost.exe', 'slack.exe', 'hdxrtcengine.exe', 'hdxrtcmediaengine.exe', 'hdxteams.exe', 'msteamsvdi.exe']) {
   test(`${process}: sustained duplex detects once; mute/render keeps meeting; both absent ends`, () => {
     const h = harness(), rows = duplex(process);
     h.send(0, rows); h.send(2000, rows); assert.equal(h.events.length, 0);
@@ -84,6 +84,41 @@ test('ambiguous browser playback keeps established presence until correlated aud
   assert.equal(h.events[0].confidence, 'medium');
   for (let at = 92000; at <= 152000; at += 2000) h.send(at, []);
   assert.deepEqual(h.events.map(e => e.event), ['start', 'stop']);
+});
+
+test('native replacement requires an independently established same-application meeting', () => {
+  const h = harness();
+  h.send(0, [...duplex('ms-teams.exe', 100), ...duplex('ms-teams.exe', 200).slice(1)]);
+  h.send(4000, [...duplex('ms-teams.exe', 100), ...duplex('ms-teams.exe', 200).slice(1)]);
+  assert.equal(h.engine.replacementFor('ms-teams.exe:100'), null);
+  h.send(6000, [...duplex('ms-teams.exe', 200), ...duplex('zoom.exe', 300)]);
+  assert.equal(h.engine.replacementFor('ms-teams.exe:100'), null);
+  h.send(10000, [...duplex('ms-teams.exe', 200), ...duplex('zoom.exe', 300)]);
+  assert.equal(h.engine.replacementFor('ms-teams.exe:100', h.events[0].app_id).pid, 200);
+  assert.equal(h.engine.replacementFor('ms-teams.exe:200', h.events[1].app_id), null);
+  assert.equal(h.engine.replacementFor('chrome.exe:family'), null);
+  assert.equal(h.engine.replacementFor('wfica32.exe:100'), null);
+});
+
+test('replacement selection uses the complete current snapshot when a peer resumes or disappears', () => {
+  for (const restored of [true, false]) {
+    let at = 0, replacement;
+    const engine = new WindowsMeetingDetector({ now: () => at, onEvent: evt => {
+      if (evt.event === 'stop' && evt.pid === 100) replacement = engine.replacementFor(evt.meetingKey, evt.app_id);
+    } });
+    const send = (time, rows) => { at = time; engine.accept(snapshot(rows)); };
+    const a = duplex('ms-teams.exe', 100), b = duplex('ms-teams.exe', 200);
+    send(0, a); send(4000, a); send(6000, b); send(10000, b);
+    for (let time = 12000; time <= 62000; time += 2000) send(time, b);
+    send(64000, restored ? [] : b); send(66000, restored ? b : []);
+    assert.equal(replacement?.pid ?? null, restored ? 200 : null);
+  }
+});
+
+test('native handoff does not select among multiple established replacements', () => {
+  const h = harness(), rows = [100, 200, 300].flatMap(pid => duplex('ms-teams.exe', pid));
+  h.send(0, rows); h.send(4000, rows);
+  assert.equal(h.engine.replacementFor('ms-teams.exe:100', h.events[0].app_id), null);
 });
 test('native output allowlist covers every process recognized by the classifier', () => {
   const { APPS } = require('./windows-meeting-detect');

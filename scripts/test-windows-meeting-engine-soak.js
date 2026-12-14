@@ -23,7 +23,7 @@ for (let i = 0; i < 30; i++) {
 global.gc(); const growth = process.memoryUsage().heapUsed - baseline;
 const first = costs.slice(0, 5).reduce((a, b) => a + b, 0) / 5;
 const last = costs.slice(-5).reduce((a, b) => a + b, 0) / 5;
-const passed = starts === stops && growth < 8 * 1024 * 1024 && last < Math.max(100, first * 5);
+const passed = starts > 0 && starts === stops && growth < 8 * 1024 * 1024 && last < Math.max(100, first * 5);
 const result = { virtualDays: 30, warmupDays: 1, actualElapsedSeconds: (performance.now() - started) / 1000,
   retainedHeapGrowthBytes: growth, firstFiveDaysMeanMs: first, lastFiveDaysMeanMs: last,
   starts, stops, groupsRetained: engine.groups.size, passed };

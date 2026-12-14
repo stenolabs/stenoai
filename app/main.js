@@ -8375,9 +8375,12 @@ async function handleMicEvent(line, classifiedWindows = false) {
   // the user doesn't have to do anything. Cancelling the auto-stop is the whole
   // point of the grace window: a brief mic drop (device switch) must not
   // finalize a still-live meeting.
-  if (autoStartedSession && (evt.app_id === autoStartedSession.app_id ||
+  const windowsHandoffDuringGrace = classifiedWindows && autoStartedSession?.windowsMeeting &&
+    (autoStartedSession.paused || autoStartedSession.pauseTimer) &&
+    windowsDetector.replacementFor(autoStartedSession.meetingKey, autoStartedSession.app_id)?.app_id === evt.app_id;
+  if (autoStartedSession && (evt.app_id === autoStartedSession.app_id || windowsHandoffDuringGrace ||
       (classifiedWindows && autoStartedSession.windowsMeeting && evt.meetingKey === autoStartedSession.meetingKey))) {
-    if (classifiedWindows) { autoStartedSession.app_id = evt.app_id; autoStartedSession.pid = evt.pid; }
+    if (classifiedWindows) { autoStartedSession.app_id = evt.app_id; autoStartedSession.pid = evt.pid; autoStartedSession.meetingKey = evt.meetingKey; }
     if (autoStartedSession.pauseTimer) {
       clearTimeout(autoStartedSession.pauseTimer);
       autoStartedSession.pauseTimer = null;
@@ -8464,6 +8467,15 @@ function handleMicStop(evt) {
   }
   const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
   if (!matches) return;
+
+  if (process.platform === 'win32' && evt.windowsMeeting) {
+    const replacement = windowsDetector.replacementFor(evt.meetingKey, evt.app_id);
+    if (replacement) {
+      Object.assign(autoStartedSession, replacement);
+      sendDebugLog('[auto-detect] continuing meeting after audio process change');
+      return;
+    }
+  }
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
   autoStartedSession.pauseTimer = setTimeout(() => {

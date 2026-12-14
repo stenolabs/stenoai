@@ -12,6 +12,7 @@ function harness() {
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     currentRecordingAppendTarget: null, micActiveApps: new Set(['a']), loadAutoDetectMeetingsEnabled: () => true,
     autoStarts: { startFailed() {} }, clearTimeout() {}, setTimeout() { throw new Error('An unrelated recording must not be paused'); },
+    windowsDetector: { replacementFor: () => null },
   };
   vm.createContext(context);
   vm.runInContext(section('function windowsMeetingStillActive(', '\n\n\nfunction humanizeAppName') +
@@ -42,6 +43,8 @@ test('manual start clears the old Windows association; its end cannot pause the 
   assert.equal(h.autoStartedSession, null);
   h.systemAudioRecordingActive = true; h.recordingRuntimeState.startedAtMs = 2;
   h.handleMicStop({ app_id: 'a', pid: 42 });
+  assert.equal(h.systemAudioRecordingActive, true);
+  assert.equal(h.autoStartedSession, null);
 });
 test('an old call end cannot cancel a newer pending Windows request', () => {
   const h = harness(); h.autoStartedSession = { windowsMeeting: true, meetingToken: 'call-b', app_id: 'b' };
@@ -52,6 +55,7 @@ test('a call end cannot stop a recording with a different runtime identity', () 
   const h = harness(); h.systemAudioRecordingActive = true; h.recordingRuntimeState.startedAtMs = 2;
   h.handleMicStop({ app_id: 'a', pid: 42 });
   assert.equal(h.autoStartedSession, null);
+  assert.equal(h.systemAudioRecordingActive, true);
 });
 test('macOS and ordinary recording requests preserve the existing start path', async () => {
   const h = harness(); h.process.platform = 'darwin';
@@ -59,16 +63,41 @@ test('macOS and ordinary recording requests preserve the existing start path', a
   assert.equal(h.autoStartedSession.meetingToken, 'call-a');
 });
 
-test('the same Windows process resumes during the grace window with a new occurrence ID', async () => {
+for (const pid of [42, 43]) test(`Windows resumes during grace with a new occurrence and PID ${pid}`, async () => {
   const h = harness(), sent = [], cancelled = [];
   h.STENO_BUNDLE_ID = 'steno'; h.callerId = null; h.sendDebugLog = () => {};
   h.lastNotifiedAt = new Map(); h.clearTimeout = timer => cancelled.push(timer);
   h.mainWindow = { isDestroyed: () => false, webContents: { send: channel => sent.push(channel) } };
-  h.autoStartedSession = { windowsMeeting: true, app_id: 'old', meetingKey: 'teams:42', recordingId: '1',
+  h.autoStartedSession = { windowsMeeting: true, app_id: 'old', meetingKey: 'ms-teams.exe:42', recordingId: '1',
     paused: true, pauseTimer: 'pause', autoStopTimer: 'stop' };
-  await h.handleMicEvent(JSON.stringify({ event: 'start', windowsMeeting: true, app_id: 'new', meetingKey: 'teams:42', pid: 42 }), true);
+  if (pid !== 42) h.windowsDetector.replacementFor = () => ({ app_id: 'new' });
+  await h.handleMicEvent(JSON.stringify({ event: 'start', windowsMeeting: true, detectionKind: 'native', app_id: 'new', meetingKey: `ms-teams.exe:${pid}`, pid }), true);
   assert.equal(h.autoStartedSession.app_id, 'new');
   assert.equal(h.autoStartedSession.paused, false);
+  assert.equal(h.autoStartedSession.meetingKey, `ms-teams.exe:${pid}`);
   assert.deepEqual(cancelled, ['pause', 'stop']);
   assert.deepEqual(sent, ['auto-resume-requested']);
+});
+
+test('native PID handoff preserves the owned recording until the replacement also ends', async () => {
+  const { WindowsMeetingDetector } = require('./windows-meeting-detect');
+  const { snapshot, duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  const h = harness(), requests = [], timers = [], pending = []; let at = 0;
+  h.STENO_BUNDLE_ID = 'steno'; h.callerId = null; h.lastNotifiedAt = new Map(); h.sendDebugLog = () => {};
+  h.systemAudioRecordingActive = true;
+  h.MEETING_END_AUTOSTOP_GRACE_MS = 10000;
+  h.autoStartedSession = { windowsMeeting: true, app_id: 'windows:ms-teams.exe:100:1', meetingKey: 'ms-teams.exe:100', pid: 100, recordingId: '1' };
+  h.mainWindow = { isDestroyed: () => false, webContents: { send: channel => requests.push(channel) } };
+  h.setTimeout = (fn, ms) => { const timer = { fn, ms }; timers.push(timer); return timer; };
+  h.windowsDetector = new WindowsMeetingDetector({ now: () => at, onEvent: evt => pending.push(h.handleMicEvent(JSON.stringify(evt), true)) });
+  async function send(time, rows) { at = time; h.windowsDetector.accept(snapshot(rows)); await Promise.all(pending.splice(0)); }
+  await send(0, duplex('ms-teams.exe', 100)); await send(4000, duplex('ms-teams.exe', 100));
+  for (let time = 6000; time <= 70000; time += 2000) await send(time, duplex('ms-teams.exe', 200));
+  assert.equal(h.autoStartedSession.pid, 200); assert.equal(h.autoStartedSession.recordingId, '1');
+  assert.equal(h.systemAudioRecordingActive, true); assert.equal(timers.length, 0); assert.deepEqual(requests, []);
+  for (let time = 72000; time <= 132000; time += 2000) await send(time, []);
+  assert.equal(timers.length, 1); assert.equal(timers[0].ms, 0);
+  timers[0].fn();
+  assert.deepEqual(requests, ['auto-pause-requested']);
+  assert.equal(timers[1].ms, 10000);
 });

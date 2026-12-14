@@ -36,8 +36,9 @@ function candidates(snapshot, engine) {
     const app = Object.hasOwn(APPS, g.process) ? APPS[g.process] : null;
     const enabled = Boolean(app);
     const established = engine?.groups.get(key)?.detected && (g.capture || g.render);
-    return { ...g, disposition: !snapshot.healthy ? 'rejected' : established ? 'continuing' : enabled && g.capture && g.render ? 'monitoring' : 'rejected',
-      reason: !snapshot.healthy ? 'monitor-unavailable' : g.process === 'unknown' ? 'unattributed-audio-not-classified' : !app ? 'not-a-meeting-application'
+    const unavailable = !snapshot.healthy || snapshot.endpoints === 0;
+    return { ...g, disposition: unavailable ? 'rejected' : established ? 'continuing' : enabled && g.capture && g.render ? 'monitoring' : 'rejected',
+      reason: unavailable ? 'monitor-unavailable' : g.process === 'unknown' ? 'unattributed-audio-not-classified' : !app ? 'not-a-meeting-application'
         : !enabled ? 'detection-disabled' : established ? 'established-meeting-session-active' : !g.capture && !g.render ? 'idle-process-no-audio'
           : !g.capture ? 'render-without-capture' : !g.render ? 'capture-without-render' : 'duplex-confirmation' };
   });

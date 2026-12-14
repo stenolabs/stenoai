@@ -111,21 +111,30 @@ async function main(args = process.argv.slice(2)) {
     options[rest[i]] = rest[i + 1];
   }
   if (command === 'capture' && options['--out'] && !options['--input']) {
+    const seconds = options['--seconds'] === undefined ? 180 : Number(options['--seconds']);
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 7200) throw new Error('invalid-duration');
     const helper = options['--helper'] || helperPath();
     if (process.platform !== 'win32' || !fs.statSync(helper).isFile()) throw new Error('windows-helper-required');
     // Check destination permissions/collisions BEFORE a user starts a call.
-    const destination = fs.openSync(path.resolve(options['--out']), 'wx', 0o600);
+    const outputPath = path.resolve(options['--out']);
+    const destination = fs.openSync(outputPath, 'wx', 0o600);
+    let written = false;
     const controller = new AbortController(), stop = () => controller.abort();
     process.once('SIGINT', stop); process.once('SIGTERM', stop);
     try {
       let announced = false;
-      const result = await captureTrace({ seconds: options['--seconds'] === undefined ? 180 : Number(options['--seconds']), helper, signal: controller.signal,
+      const result = await captureTrace({ seconds, helper, signal: controller.signal,
         onSnapshot: () => { if (!announced) { announced = true; process.stdout.write('{"capturing":true,"recordingPossible":false}\n'); } } });
       fs.writeFileSync(destination, encoded(result.trace)); fs.fsyncSync(destination);
+      written = true;
       process.stdout.write(JSON.stringify({ saved: true, frames: result.trace.frames.length, truncated: result.trace.truncated,
         recordingPossible: false, monitor: result.monitor }) + '\n');
       return result.trace.truncated || !result.trace.frames.some(f => f.type === 'snapshot' && f.snapshot.healthy) ? 2 : 0;
-    } finally { fs.closeSync(destination); process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); }
+    } finally {
+      fs.closeSync(destination);
+      if (!written) fs.unlinkSync(outputPath);
+      process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
+    }
   }
   if (command === 'replay' && options['--input'] && !options['--helper'] && !options['--seconds']) {
     const result = replayTrace(readTrace(options['--input']));

@@ -56,8 +56,10 @@ test('Windows PowerShell SoundPlayer has actual render attribution and is reject
 });
 test('installed Edge/Chrome local playback reaches WASAPI with genuine browser process attribution and no meeting', { skip: !supported && 'Requires Windows', timeout: 30000 }, async t => {
   if (!audioAvailable(t)) return;
-  const browsers = [process.env.STENOAI_TEST_BROWSER_PATH,
-    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean);
+  const roots = [process.env.LOCALAPPDATA, process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432].filter(Boolean);
+  const browsers = [process.env.STENOAI_TEST_BROWSER_PATH, ...roots.flatMap(root => [
+    path.join(root, 'Microsoft/Edge/Application/msedge.exe'), path.join(root, 'Google/Chrome/Application/chrome.exe'),
+  ])].filter(Boolean);
   const browserPath = browsers.find(p => fs.existsSync(p));
   if (!browserPath) { t.skip('No installed supported Windows browser'); return; }
   const { chromium } = require('../../app/node_modules/playwright');

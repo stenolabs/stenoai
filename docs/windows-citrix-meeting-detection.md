@@ -16,6 +16,9 @@ microphone mute. Both must be absent for an uninterrupted minute of healthy
 observations before the existing recording lifecycle finalizes it. Helper
 outages, endpoint loss and observation gaps suspend this timer. The helper is
 restarted with bounded backoff and exits when its parent exits.
+If the audio process changes, one newer, independently established session from
+the same native/VDI executable can continue the recording. This is a metadata
+heuristic; older or multiple eligible processes do not qualify for handoff.
 
 Citrix compatibility depends on conferencing audio being exposed locally through
 Windows audio sessions. HDX and SlimCore process names are heuristics, not proof
@@ -63,7 +66,8 @@ This tests existing preferences, confirmation, opt-in recording, mute tolerance
 and end handling through the real backend, with isolated profiles. The existing
 E2E injection seam is disabled in packaged applications. Unit tests use fake time;
 native tests use real Core Audio and synthetic silence, PowerShell playback and
-an installed Edge browser. Tests report missing audio endpoints explicitly.
+an installed Edge or Chrome browser when available. Browser tests skip if neither
+is installed; tests report missing audio endpoints explicitly.
 
 ## Developer metadata replay
 

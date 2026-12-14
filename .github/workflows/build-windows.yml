@@ -139,6 +139,12 @@ jobs:
         working-directory: app
         run: npm ci
 
+      - name: Verify Windows audio process attribution
+        shell: pwsh
+        run: |
+          node --test mic-monitor/windows/attribution.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build Electron installer (unsigned)
         working-directory: app
         shell: pwsh

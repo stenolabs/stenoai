@@ -2,8 +2,10 @@ param([ValidateSet('x64', 'arm64')][string]$Architecture = 'x64', [switch]$TestT
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (!$install) { throw 'Visual Studio C++ build tools and Windows SDK are required.' }
+$components = @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64')
+if ($Architecture -eq 'arm64') { $components += 'Microsoft.VisualStudio.Component.VC.Tools.ARM64' }
+$install = & $vswhere -latest -products '*' -requires $components -property installationPath
+if (!$install) { throw "Visual Studio C++ build tools for $Architecture and Windows SDK are required." }
 $vcvars = Join-Path $install 'VC\Auxiliary\Build\vcvarsall.bat'
 $target = if ($Architecture -eq 'arm64') { 'amd64_arm64' } else { 'amd64' }
 $out = Join-Path $repo 'bin'

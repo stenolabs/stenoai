@@ -5,7 +5,7 @@ import path from 'path';
 import type { ElectronApplication, Page } from '@playwright/test';
 
 test.skip(process.platform !== 'win32', 'Windows Core Audio detection integration');
-const rows = (process: string) => ['capture', 'render'].map(direction => ({ pid: 4242, process, direction, active: true }));
+const rows = (process: string, pid = 4242) => ['capture', 'render'].map(direction => ({ pid, process, direction, active: true }));
 const send = (app: ElectronApplication, sessions: object[]) => app.evaluate((_electron, sessions) =>
   (globalThis as any).__stenoE2EMicEvent({ schemaVersion: 1, type: 'snapshot', healthy: true, endpoints: 2, sessions }), sessions);
 async function detect(app: ElectronApplication, sessions: object[]) {
@@ -56,10 +56,16 @@ test('native protocol requires consent by default; browser playback never offers
   await page.evaluate(() => window.stenoai.recording.stop());
 });
 
-test('opted-in auto-record starts once; render-only mute continues; sustained end finalizes', async ({ launchApp, userDataDir }) => {
-  test.setTimeout(150000);
+test('opted-in auto-record survives mute and a native PID handoff; sustained end finalizes', async ({ launchApp, userDataDir }) => {
+  test.setTimeout(240000);
   configure(userDataDir, true);
   const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  await page.evaluate(() => {
+    (window as any).__windowsLifecycleLogs = [];
+    window.stenoai.on.debugLog(message => {
+      if (message.startsWith('[auto-detect]')) (window as any).__windowsLifecycleLogs.push(message);
+    });
+  });
   await detect(app, rows('hdxrtcengine.exe'));
   await expect.poll(() => recording(page)).toBe(true);
   for (let i = 0; i < 3; ++i) {
@@ -67,6 +73,12 @@ test('opted-in auto-record starts once; render-only mute continues; sustained en
     await page.waitForTimeout(2000);
   }
   expect(await recording(page)).toBe(true);
+  await detect(app, rows('hdxrtcengine.exe', 4343));
+  // The old PID must finish its healthy end window without stopping the
+  // recording while the replacement independently holds duplex sessions.
+  for (let i = 0; i <= 31; ++i) { await send(app, rows('hdxrtcengine.exe', 4343)); await page.waitForTimeout(2000); }
+  await expect.poll(() => page.evaluate(() => (window as any).__windowsLifecycleLogs.includes('[auto-detect] continuing meeting after audio process change'))).toBe(true);
+  expect(await recording(page), JSON.stringify(await page.evaluate(() => (window as any).__windowsLifecycleLogs))).toBe(true);
   // A real uninterrupted minute of healthy empty snapshots is required.
   for (let i = 0; i <= 31; ++i) { await send(app, []); await page.waitForTimeout(2000); }
   await expect.poll(() => recording(page), { timeout: 20000 }).toBe(false);
