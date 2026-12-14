@@ -4,7 +4,21 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import re
 import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+FFMPEG_VERSION = re.search(
+    r'^FFMPEG_VERSION="([^"]+)"', (REPO / 'scripts/ffmpeg-source.sh').read_text(), re.M,
+).group(1)
+
+
+def _copy_dispatch_scripts(scripts):
+    """download-ollama.sh up to its Ollama part, plus the version file it sources."""
+    source = (REPO / 'scripts/download-ollama.sh').read_text()
+    (scripts / 'download-ollama.sh').write_text(source.split('# --- Download Ollama ---')[0])
+    shutil.copy(REPO / 'scripts/ffmpeg-source.sh', scripts / 'ffmpeg-source.sh')
+    return scripts / 'download-ollama.sh'
 
 
 @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'needs bash')
@@ -16,9 +30,7 @@ class LinuxFfmpegBuildDispatchTests(unittest.TestCase):
             scripts.mkdir()
             stubs = root / 'stubs'
             stubs.mkdir()
-            source = (Path(__file__).resolve().parents[1] / 'scripts/download-ollama.sh').read_text()
-            script = scripts / 'download-ollama.sh'
-            script.write_text(source.split('# --- Download Ollama ---')[0])
+            script = _copy_dispatch_scripts(scripts)
             builder = scripts / 'build-ffmpeg-minimal.sh'
             builder.write_text('''#!/bin/bash
 echo "$1" >> "$FIXTURE_ROOT/build-calls"
@@ -28,7 +40,7 @@ printf '#!/bin/sh\\n' > "$1"
 if [ "$FIXTURE_MODE" = bad-version ]; then
     printf 'echo "ffmpeg version 6.0"\\n' >> "$1"
 else
-    printf 'echo "ffmpeg version 7.1.1"\\n' >> "$1"
+    printf 'echo "ffmpeg version %s Copyright"\\n' "$FIXTURE_VERSION" >> "$1"
 fi
 yes '#' | head -c 1000000 >> "$1"
 chmod +x "$1"
@@ -44,7 +56,8 @@ chmod +x "$1"
             result = subprocess.run(
                 ['bash', str(script)], capture_output=True, text=True,
                 env={**os.environ, 'PATH': str(stubs) + os.pathsep + os.environ['PATH'],
-                     'FIXTURE_ROOT': str(root), 'FIXTURE_MODE': mode}, timeout=30,
+                     'FIXTURE_ROOT': str(root), 'FIXTURE_MODE': mode,
+                     'FIXTURE_VERSION': FFMPEG_VERSION}, timeout=30,
             )
             calls = (root / 'build-calls').read_text().splitlines()
             return result, calls, (root / 'bin/ffmpeg').exists()
@@ -67,7 +80,7 @@ chmod +x "$1"
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(calls), 1)
         self.assertTrue(built)
-        self.assertIn('not 7.1.1', result.stderr)
+        self.assertIn(f'not {FFMPEG_VERSION}', result.stderr)
 
 
 WINDOWS_FFMPEG_STUB = '''#!/bin/bash
@@ -78,10 +91,10 @@ cat > "$1" <<'STUB'
 for arg in "$@"; do
     if [ "$arg" = -L ]; then
         echo "${FIXTURE_LICENSE:-GNU Lesser General Public License}"
-        exit 0
+        exit "${FIXTURE_LICENSE_EXIT:-0}"
     fi
 done
-echo "ffmpeg version 7.1.1 Copyright (c) 2000-2025 the FFmpeg developers"
+echo "ffmpeg version ${FIXTURE_VERSION} Copyright (c) 2000-2025 the FFmpeg developers"
 echo "configuration: --disable-everything ${FIXTURE_CONFIG:-}"
 STUB
 yes '#' | head -c 1000000 >> "$1"
@@ -100,9 +113,7 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
             scripts.mkdir()
             stubs = root / 'stubs'
             stubs.mkdir()
-            source = (Path(__file__).resolve().parents[1] / 'scripts/download-ollama.sh').read_text()
-            script = scripts / 'download-ollama.sh'
-            script.write_text(source.split('# --- Download Ollama ---')[0])
+            script = _copy_dispatch_scripts(scripts)
             builder = scripts / 'build-ffmpeg-minimal.sh'
             builder.write_text(WINDOWS_FFMPEG_STUB)
             builder.chmod(0o755)
@@ -125,6 +136,7 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
                 'curl': '#!/bin/sh\necho unexpected curl >&2; exit 99\n',
                 'gcc': '#!/bin/sh\nexit 0\n',
                 'make': '#!/bin/sh\nexit 0\n',
+                'cmp': '#!/bin/sh\nexit 0\n',
             }.items():
                 stub = stubs / name
                 stub.write_text(body)
@@ -133,6 +145,7 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
                 ['bash', str(script)], capture_output=True, text=True,
                 env={**os.environ, 'PATH': str(stubs) + os.pathsep + os.environ['PATH'],
                      'FIXTURE_ROOT': str(root), 'MSYS2_ROOT': str(msys2_root),
+                     'FIXTURE_VERSION': FFMPEG_VERSION,
                      **(extra_env or {})},
                 timeout=30,
             )
@@ -142,13 +155,13 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
             msystems = msystem_file.read_text().split() if msystem_file.exists() else []
             return result, calls, msystems
 
-    def test_builds_ffmpeg_exe_in_a_mingw64_shell(self):
+    def test_builds_ffmpeg_exe_in_a_ucrt64_shell(self):
         result, calls, msystems = self.run_stage()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 1)
         self.assertEqual(Path(calls[0]).name, 'ffmpeg.exe')
         self.assertTrue(msystems)
-        self.assertEqual(set(msystems), {'MINGW64'})
+        self.assertEqual(set(msystems), {'UCRT64'})
 
     def test_missing_msys2_stops_with_a_hint(self):
         result, calls, _ = self.run_stage(with_msys2=False)
@@ -167,3 +180,7 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
         result, _, _ = self.run_stage({'FIXTURE_LICENSE': 'GNU General Public License'})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('does not report the LGPL', result.stderr)
+
+    def test_license_output_from_a_failing_binary_is_not_trusted(self):
+        result, _, _ = self.run_stage({'FIXTURE_LICENSE_EXIT': '9'})
+        self.assertNotEqual(result.returncode, 0)

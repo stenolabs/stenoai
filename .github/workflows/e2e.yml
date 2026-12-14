@@ -711,9 +711,11 @@ jobs:
         id: msys2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
-          update: false
-          install: mingw-w64-x86_64-gcc make diffutils
+          msystem: UCRT64
+          # A fresh, updated MSYS2: installing from a stale package database
+          # is a partial upgrade, which MSYS2 does not support.
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc make diffutils
 
       # download-ollama.sh is a bash script; git bash is present on the runner.
       - name: Download bundled binaries (Ollama + ffmpeg)

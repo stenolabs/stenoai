@@ -21,15 +21,16 @@
 #
 # Usage: scripts/build-ffmpeg-minimal.sh [output-path]   (default: bin/ffmpeg)
 #   FFMPEG_TARGET=windows-x86_64  cross-compile ffmpeg.exe on Linux x86_64
+#                                 (Debian/Ubuntu mingw-w64, msvcrt runtime)
 #   FFMPEG_TARBALL=<path>         use an already downloaded source tarball
 #                                 (still checked against FFMPEG_SHA256)
 
 set -euo pipefail
 
-FFMPEG_VERSION="7.1.1"
-FFMPEG_SHA256="733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1"
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# FFMPEG_VERSION, FFMPEG_SHA256, FFMPEG_SOURCE_URL
+# shellcheck source=ffmpeg-source.sh
+. "$SCRIPT_DIR/ffmpeg-source.sh"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUTPUT="${1:-$ROOT_DIR/bin/ffmpeg}"
 # Absolute before the cd below, or a relative path would land in the temp
@@ -41,7 +42,14 @@ HOST_OS="$(uname -s)"
 HOST_ARCH="$(uname -m)"
 # TARGET is what the binary runs on: darwin, linux or windows.
 case "$HOST_OS" in
-    MINGW64*) TARGET="windows"; CROSS_PREFIX="" ;;
+    # An MSYS2 UCRT64 (preferred, what CI uses) or MINGW64 shell; the plain
+    # MSYS environment and Git Bash have no native Windows compiler.
+    MINGW64*|UCRT64*)
+        case "${MSYSTEM:-}" in
+            UCRT64|MINGW64) TARGET="windows"; CROSS_PREFIX="" ;;
+            *) TARGET="unsupported" ;;
+        esac
+        ;;
     Linux)
         if [ "${FFMPEG_TARGET:-}" = "windows-x86_64" ]; then
             TARGET="windows"; CROSS_PREFIX="x86_64-w64-mingw32-"
@@ -71,9 +79,9 @@ if [ "$TARGET" = "linux" ]; then
     done
 fi
 if [ "$TARGET" = "windows" ]; then
-    for tool in "${CROSS_PREFIX}gcc" "${CROSS_PREFIX}strip" "${CROSS_PREFIX}objdump" "${CROSS_PREFIX}nm" nproc sha256sum make; do
+    for tool in "${CROSS_PREFIX}gcc" "${CROSS_PREFIX}strip" "${CROSS_PREFIX}objdump" "${CROSS_PREFIX}nm" nproc sha256sum make cmp; do
         if ! command -v "$tool" >/dev/null; then
-            echo "Windows ffmpeg build requires $tool (MSYS2: pacman -S mingw-w64-x86_64-gcc make; Linux: gcc-mingw-w64-x86-64)" >&2
+            echo "Windows ffmpeg build requires $tool (MSYS2 UCRT64: pacman -S mingw-w64-ucrt-x86_64-gcc make diffutils; Linux: gcc-mingw-w64-x86-64)" >&2
             exit 1
         fi
     done
@@ -87,7 +95,7 @@ if [ -n "${FFMPEG_TARBALL:-}" ]; then
     cp "$FFMPEG_TARBALL" "$WORK/ffmpeg.tar.xz"
 else
     curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L \
-        "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$WORK/ffmpeg.tar.xz"
+        "$FFMPEG_SOURCE_URL" -o "$WORK/ffmpeg.tar.xz"
 fi
 if [ "$HOST_OS" != "Darwin" ]; then
     echo "$FFMPEG_SHA256  $WORK/ffmpeg.tar.xz" | sha256sum -c -
@@ -127,7 +135,7 @@ else
 fi
 
 ./configure \
-    --prefix="$WORK/out" \
+    --prefix=/opt/stenoai-ffmpeg \
     --disable-everything \
     --disable-autodetect \
     "${PLATFORM_FLAGS[@]}" \
@@ -162,14 +170,17 @@ make -j"$JOBS" "$FFMPEG_BIN" >/dev/null
 # in the unstripped ffmpeg_g.exe the build leaves beside it.
 LINKS_WINPTHREADS=""
 if [ "$TARGET" = "windows" ]; then
-    ffmpeg_symbols="$("${CROSS_PREFIX}nm" ffmpeg_g.exe)"
+    # Native MinGW tools print CRLF; strip it before anchoring on line ends.
+    ffmpeg_symbols="$("${CROSS_PREFIX}nm" ffmpeg_g.exe | tr -d '\r')"
     if [ -z "$ffmpeg_symbols" ]; then
         echo "ffmpeg_g.exe has no symbols; cannot tell whether winpthreads is linked" >&2
         exit 1
     fi
     # FFmpeg's own compat/w32pthreads.h defines pthread_* names too, so look
     # for symbols only libwinpthread has.
-    if printf '%s\n' "$ffmpeg_symbols" | grep -qE ' _*(pthread_create_wrapper|_pthread_key_dest|__xl_f)$'; then
+    # A here-string, not a pipe: with pipefail, grep -q closing the pipe early
+    # could fail the writer and hide a match.
+    if grep -qE ' _*(pthread_create_wrapper|_pthread_key_dest|__xl_f)$' <<<"$ffmpeg_symbols"; then
         LINKS_WINPTHREADS=1
     fi
 fi
@@ -177,8 +188,14 @@ fi
 
 if [ "$TARGET" = "windows" ]; then
     # Only DLLs that ship with Windows itself may be imported.
-    unexpected_dlls="$("${CROSS_PREFIX}objdump" -p "$FFMPEG_BIN" | sed -n 's/^[[:space:]]*DLL Name: //p' |
-        grep -viE '^(kernel32|user32|advapi32|bcrypt|ole32|shell32|ws2_32|msvcrt|ucrtbase|api-ms-win-[a-z0-9-]+)\.dll$' || true)"
+    # objdump failing fails the assignment (set -e, pipefail); CRLF stripped.
+    pe_headers="$("${CROSS_PREFIX}objdump" -p "$FFMPEG_BIN" | tr -d '\r')"
+    imported_dlls="$(sed -n 's/^[[:space:]]*DLL Name: //p' <<<"$pe_headers")"
+    if [ -z "$imported_dlls" ]; then
+        echo "Could not read the DLL imports of ffmpeg.exe" >&2
+        exit 1
+    fi
+    unexpected_dlls="$(grep -viE '^(kernel32|user32|advapi32|bcrypt|ole32|shell32|ws2_32|msvcrt|ucrtbase|api-ms-win-[a-z0-9-]+)\.dll$' <<<"$imported_dlls" || true)"
     if [ -n "$unexpected_dlls" ]; then
         echo "Windows ffmpeg.exe imports non-system DLLs:" >&2
         echo "$unexpected_dlls" >&2
@@ -207,32 +224,35 @@ rm -rf "$LICENSE_DIR/ffmpeg" "$LICENSE_DIR/musl" "$LICENSE_DIR/mingw-w64"
 mkdir -p "$LICENSE_DIR/ffmpeg"
 cp COPYING.LGPLv2.1 LICENSE.md "$LICENSE_DIR/ffmpeg/"
 if [ "$TARGET" = "windows" ]; then
-    # MSYS2 installs package licences under /mingw64/share/licenses/<package>/;
-    # Debian/Ubuntu keep them in /usr/share/doc.
+    # MSYS2 installs package licences under $MSYSTEM_PREFIX/share/licenses/
+    # (/ucrt64 or /mingw64); Debian/Ubuntu keep one copyright file for all of
+    # mingw-w64, winpthreads included, in /usr/share/doc.
+    MSYS2_LICENSES="${MSYSTEM_PREFIX:-/nonexistent}/share/licenses"
+    DEBIAN_MINGW_COPYRIGHT=/usr/share/doc/mingw-w64-x86-64-dev/copyright
     MINGW_NOTICE=""
-    if [ -d /mingw64/share/licenses ]; then
-        MINGW_NOTICE="$(find /mingw64/share/licenses -name 'COPYING.MinGW-w64-runtime.txt' -print -quit)"
-    fi
-    if [ -z "$MINGW_NOTICE" ]; then
-        for candidate in /usr/share/doc/mingw-w64-x86-64-dev/copyright /usr/share/doc/mingw-w64-common/copyright; do
-            if [ -f "$candidate" ]; then MINGW_NOTICE="$candidate"; break; fi
-        done
+    WINPTHREADS_NOTICE=""
+    if [ -d "$MSYS2_LICENSES" ]; then
+        MINGW_NOTICE="$(find "$MSYS2_LICENSES" -name 'COPYING.MinGW-w64-runtime.txt' -print -quit)"
+        WINPTHREADS_NOTICE="$(find "$MSYS2_LICENSES" -path '*winpthread*' -name 'COPYING*' -print -quit)"
+    elif [ -f "$DEBIAN_MINGW_COPYRIGHT" ]; then
+        MINGW_NOTICE="$DEBIAN_MINGW_COPYRIGHT"
+        if grep -q 'winpthreads' "$DEBIAN_MINGW_COPYRIGHT"; then
+            WINPTHREADS_NOTICE="$DEBIAN_MINGW_COPYRIGHT"
+        fi
     fi
     if [ -z "$MINGW_NOTICE" ]; then
         echo "mingw-w64 runtime licence notice not found; the static Windows ffmpeg cannot ship without it" >&2
         exit 1
     fi
+    if [ -n "$LINKS_WINPTHREADS" ] && [ -z "$WINPTHREADS_NOTICE" ]; then
+        echo "ffmpeg.exe links winpthreads but its licence notice was not found" >&2
+        exit 1
+    fi
     mkdir -p "$LICENSE_DIR/mingw-w64"
     cp "$MINGW_NOTICE" "$LICENSE_DIR/mingw-w64/COPYING"
-    if [ -n "$LINKS_WINPTHREADS" ]; then
-        WINPTHREADS_NOTICE=""
-        if [ -d /mingw64/share/licenses ]; then
-            WINPTHREADS_NOTICE="$(find /mingw64/share/licenses -path '*winpthread*' -name 'COPYING*' -print -quit)"
-        fi
-        if [ -z "$WINPTHREADS_NOTICE" ]; then
-            echo "ffmpeg.exe links winpthreads but its licence notice was not found" >&2
-            exit 1
-        fi
+    # Shipped whenever available: the symbol check above is a heuristic, and
+    # a missing notice is worse than a spare one.
+    if [ -n "$WINPTHREADS_NOTICE" ] && [ "$WINPTHREADS_NOTICE" != "$MINGW_NOTICE" ]; then
         cp "$WINPTHREADS_NOTICE" "$LICENSE_DIR/mingw-w64/COPYING.winpthreads"
     fi
 fi
