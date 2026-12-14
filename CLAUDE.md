@@ -14,6 +14,8 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 - **State across CLI invocations** is persisted to `recorder_state.json` and similar small JSON files — there is no daemon. Long-running recordings are a `record` subprocess kept alive by the Electron main process.
 - **User data lives in `~/Library/Application Support/stenoai/`** (`recordings/`, `transcripts/`, `output/`), resolved via `src.config.get_data_dirs()`. Repo-root `recordings/`/`transcripts/`/`output/` dirs are dev-only scratch.
 - **Bundled binaries (`bin/`)**: Ollama + ffmpeg, downloaded by `scripts/download-ollama.sh`. PyInstaller copies them into `dist/stenoai/ollama/` and `dist/stenoai/ffmpeg`. Electron then re-bundles `dist/stenoai/` as an `extraResource`. `bin/steno-diarize` (macOS only) is a separate Swift/CoreML sidecar built by `scripts/build-diarize-sidecar.sh` — see "Speaker diarization" below.
+- **Steno MCP server (`app/steno-mcp/`)**: a read-only stdio MCP server over the notes on disk (`store.mjs` owns path safety + the `mcp_folder_allowlist` / `mcp_exclude_transcripts` scope from `config.json`). `scripts/build-steno-mcp.mjs` (also the electron-builder `beforePack` hook) bundles it to `steno-mcp/dist` (+ `Steno.mcpb` for Claude Desktop), shipped as `resources/steno-mcp`. Other assistants run it with Steno's own binary + `ELECTRON_RUN_AS_NODE=1` (`steno-mcp-install.js`). UI: the Connect page.
+- **Suggested actions (MCP client, `app/mcp-*.js`)**: see "Suggested actions" below.
 - **Deep links**: app registers the `stenoai://` URL scheme. Handler logic is in `app/main.js` near `SHORTCUT_PROTOCOL`. Used by macOS Shortcuts: `stenoai://record/start?name=...` and `stenoai://record/stop`.
 
 ## Development Commands
@@ -90,6 +92,58 @@ back to channel labels when the cache is unavailable. The cache lives below
 the Steno user-data directory and therefore honors `STENOAI_USER_DATA_DIR` in
 tests; `STENOAI_DIARIZE_MODEL_DIR` is the lower-level sidecar override.
 
+### Suggested actions (remote MCP client)
+Connect page -> "Turn meetings into actions", plus the action cards under a note.
+The main process is an MCP client over Streamable HTTP (`mcp-remote-client.js`, the
+remote sibling of `imcp-client.js`); `mcp-actions.js` is the Electron-free service and
+`mcp-actions-ipc.js` its IPC. Connections (name, URL, kind, auth type, header name,
+toggle, last tools/list) live in `<userData>/mcp-connections.json`, owned by main only.
+Tokens, OAuth token sets and DCR registrations live in `mcp-secret-store.js`:
+safeStorage-encrypted, one file per secret under `mcp-credentials/`, bound to the
+endpoint origin like the cloud ASR key; never in config, argv, env or logs
+(`diagnostics-filter.redactCredentials` masks Bearer/OAuth shapes in the debug log).
+Auth: none / bearer / custom header, or OAuth 2.1 (`mcp-oauth.js`): WWW-Authenticate ->
+RFC 9728 -> RFC 8414/OIDC discovery; CIMD (`https://stenoai.co/oauth/client.json`,
+served from `website/public/oauth/client.json`) only when advertised, else DCR cached
+per issuer (not for Atlassian), else the static registry in `mcp-connectors.js`
+(HubSpot/Asana stubbed as needing registration); PKCE S256 + RFC 8707 `resource`
+everywhere; a 127.0.0.1 loopback listener (`mcp-oauth-loopback.js`); serialized
+proactive refresh that persists rotated refresh tokens before use. Suggestions come
+from the configured summariser provider via the Python `suggest-actions` command
+(`src/action_suggest.py`): it sees only the note's title, summary and action items,
+fenced as untrusted data; proposals are filtered to catalogue tools and re-validated
+against the tool's JSON schema (`mcp-schema.js`) at proposal and at Approve. Nothing runs
+without Approve. Cards persist in `<userData>/mcp-actions/<hash>.json`; every approved
+call is appended to `<userData>/mcp-actions-audit.jsonl` (argument SHA-256, not content).
+**Org hook:** a signed-in org's adapter `GET /policy` may return
+`mcp_actions_enabled: false` (feature off) and `mcp_endpoint_allowlist: [origin or URL
+prefix, ...]`; both are re-checked before every network call. If the policy cannot be
+fetched, the last good one (24 h) applies, else actions are off. Under e2e,
+`STENOAI_E2E_MCP_OAUTH_AUTOFOLLOW=1` replaces the browser step of the OAuth sign-in.
+
+### Caller recognition (macOS only, opt-in)
+Settings -> General -> "Identify call participants" (`caller_id_enabled`, off
+by default, turned on only after a dialog that says caller names reach the AI
+model, cloud ones included) puts the other party of a phone or FaceTime call
+into a note's Participants, by Contacts name. Steno does not access the
+call-history database directly: iMCP (https://imcp.app), a separate menu bar
+app the user installs and grants access, serves it over MCP.
+`app/imcp-client.js` connects through iMCP's bundled `imcp-server` bridge
+(`@modelcontextprotocol/client`) and reports a status for Settings;
+`app/caller-id.js` follows the mic monitor's call audio
+(`com.apple.avconferenced`) and the recordings, and once a recording that
+overlapped a call has stopped and the call has ended, picks the call with
+`app/call-matching.js`, looks the number up, and runs `apply-call-info`. That
+stores `<stem>_call.json` beside the note (`src/call_info.py`) and adds the
+caller to Participants; `_update_summary_participants` keeps callers through
+every speaker-side rewrite, and `OllamaSummarizer.meeting_context` tells the
+prompts who the call was with. Only names reach the note and the prompts, since
+both reach the models (chat over notes included); a caller without a name adds
+nothing there. The number stays in the sidecar on this Mac: no prompt, chat or
+export reads it, the Obsidian copy included. It needs Auto-detected meetings
+on, since the mic monitor is what notices a call, so under E2E only the setting
+and status are exercised (`STENOAI_IMCP_SERVER` points at the mock bridge).
+
 ### End-to-end tests (Playwright)
 The e2e suite drives the **real Electron app** (real window, real clicks) to catch
 full-app regressions like the org-provider reset before they reach users. It lives
@@ -129,7 +183,11 @@ overrides an agent's own test-level defaults.
     `cd app && npm run test:e2e -- --project=t1 --grep @perf`. Pace matters - fired
     back-to-back the ticks get batched into one React render and the measurement silently
     collapses; the harness paces one per animation frame and counts DOM writes to prove it.
-  - **Current specs:** `org-lock.t1`, `shared-notes-policy.t1`, `live-transcript-lanes.t1`
+  - **Current specs:** `org-lock.t1`, `shared-notes-policy.t1`, `mcp-actions.t1` / `mcp-actions.t2` (Suggested actions: Connect
+    section + action cards; custom bearer endpoint and the OAuth DCR flow against
+    `e2e/fixtures/mock-mcp-server.js`, suggestions via mock Ollama, approve/dismiss/audit), `cookbooks.t1`
+    (the Cookbooks gallery over note templates: sidebar Cook entry, Featured row + category
+    sections, search/filter, cards opening the existing template editor), `live-transcript-lanes.t1`
     (the live panel's rendering contract: a partial is replaced in place per speaker, a
     final retires it, a late final sorts into place, and the Resumed divider - driven
     through the real `live-transcript-chunk` channel via `e2e/fixtures/live-transcript.ts`),
@@ -144,12 +202,28 @@ overrides an agent's own test-level defaults.
     ASR, no real model), and the calendar/notifications pair `calendar-auth.t2`
     (auth-status from a local token file + auto-detect-meetings toggle) /
     `notifications.t2` (the notifications_enabled toggle gating the note-ready /
-    silence notifications via the `shown` signal), `diarization-engine.t2` (the
-    Speaker detection setting: Sortformer default, a non-default engine refused
+    silence notifications via the `shown` signal), `auto-open-meetings.t2`
+    (the four `auto_open_*` keys round-trip, and the premeeting seam's
+    auto/ask/none decision with `shell.openExternal` spied), `auto-record.t2` (Auto-record
+    detected meetings: a detection played through `STENOAI_E2E_MIC_EVENTS`
+    starts a recording without asking or navigating, its toast belongs to that
+    recording, a second detection is refused, Stop ends it, and a later manual
+    recording gets no toast; macOS only),
+    `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
+    `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
+    title too - red dot + timer while recording, pause mark and frozen time while
+    paused, idle and timer torn down on stop; skipped for packaged runs),
+    `diarization-engine.t2` (the Speaker detection setting: Sortformer default, a non-default engine refused
     while its models are missing, IPC allowlist, and a pre-0.17 Sortformer
     cache reading as missing on macOS; its UI half, the download-then-save
-    picker and the upgrade Download action, is `diarization-engine.t1`), and the onboarding spec
-    `setup-check.t2` (the setup-wizard allGood + checks contract) (all model-free,
+    picker and the upgrade Download action, is `diarization-engine.t1`),
+    `caller-id.t2` (the Identify call participants setting and the iMCP status it
+    reports, against `e2e/fixtures/mock-imcp-server.js`; macOS only), and the onboarding spec
+    `setup-check.t2` (the setup-wizard allGood + checks contract), and the Steno MCP pair
+    `connect.t1` (Connect page: assistant cards, install sheets, scope controls via
+    the `connect` bridge) / `steno-mcp.t2` (spawns the server the app advertises over
+    stdio and calls `search_meetings`/`get_note` on seeded notes; its settings
+    round-trip test needs the backend) (all model-free,
     run in `t2-macos` /
     `t2-windows`); `transcription-pipeline.t2` and `honest-failure.t2` (tagged
     `@pipeline`, run in `t2-pipeline-macos` / `t2-pipeline-windows`), and
@@ -181,20 +255,41 @@ overrides an agent's own test-level defaults.
     **parakeet** windowing path (`PARAKEET_CHUNK_DURATION_S` = 60 s, a hard constant) and
     asserts the pipeline completes. parakeet-only — whisper.cpp doesn't use that path; it
     `skip`s on whisper. Exercises the long-file chunking **plumbing**, NOT the MLX/Metal OOM
-    (that needs a GPU runner — tracked follow-up). Too slow for per-PR, so it lives in the
-    nightly workflow, not `e2e.yml`.
+    (that needs a GPU runner — tracked follow-up). Too slow for per-PR: the job is defined
+    in `e2e.yml` (`long-meeting-windows`) but gated on the `run_long_meeting` input, which
+    only the nightly and the release gate pass, so a PR run skips it.
 - **Isolation keystone:** every test sets `STENOAI_USER_DATA_DIR` to a temp dir, which
   both `getUserDataDir()` (main.js) and `get_user_data_dir()` (`src/config.py`) honor,
   so a test can never read/write the real `~/Library/Application Support/stenoai`. The
   launch fixture (`e2e/fixtures/electron.ts`) waits on `[data-app-ready]` (no fixed timeouts)
   and force-kills the app process tree if a graceful close hangs on teardown (Windows).
 - **CI:** `.github/workflows/e2e.yml` runs per PR. T1 on Ubuntu/xvfb plus the macOS T2 and
-  pipeline jobs are required checks for `main`; Windows T2 remains advisory.
-  The protected T1 job runs the privacy scan, Electron main-process ESLint and the pinned
-  Ruff ratchet as unconditional steps, so any of those failures makes the required T1 check fail.
-  `.github/workflows/e2e-nightly.yml` (scheduled) reuses that suite via
-  `workflow_call` for flake/drift detection and adds the T3 long-meeting job. A CI-only
-  Playwright `globalSetup` kills a stray Ollama + waits for a clean 11434 before the run.
+  pipeline jobs are required checks for `main`; Windows and Linux T2 remain advisory.
+  The Playwright runs are **sharded** (`--shard=i/N`, one runner per shard, still
+  `workers: 1` because every spec launches a real Electron app): T1 into 4 shards, each
+  model-free T2 lane (macOS/Windows/Linux) into 3. The required-check **names are stable**
+  and belong to small aggregate jobs that `needs:` their shards and fail if any did not
+  succeed: `T1 (renderer + mock IPC)` (needs the 4 T1 shards + `T1 gates`, which runs the
+  privacy scan, Electron main-process ESLint and the pinned Ruff ratchet once, so any of
+  those failures still fails the required T1 check), `T2 (real backend + mock adapter)`
+  (the 3 macOS shards) and `T2 pipeline (transcribe + summarize)` (unsharded, short).
+  Branch protection should keep requiring exactly those three; never require a shard job.
+  Each shard uploads its own failure report (`e2e-<lane>-report-shard-<i>`).
+  The PyInstaller backend bundles are **cached per OS** (`actions/cache`, key =
+  `backend-bundle-<version>-<os>-<arch>-py311[-gpupruned]-img<runner image>-<hash of
+  simple_recorder.py, src/**, stenoai.spec, requirements.txt, scripts/**, and on macOS
+  diarize-sidecar/** + native-audio-helper/**>`); a hit skips the build and every T2 job
+  restores from the cache, falling back to the uploaded artifact only on a miss. Bump
+  `BACKEND_CACHE_VERSION` in `e2e.yml` to invalidate. The CI-only Linux bundle is built
+  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which drops Ollama's cuda/vulkan runners (~3.3 GB
+  that a GPU-less runner can never use) and is verified with
+  `scripts/verify_ollama_gpu_bundle.py --expect-pruned`; release builds
+  (`build-linux.yml`) never set it.
+  `.github/workflows/e2e-nightly.yml` (scheduled) and `e2e-release-gate.yml` reuse that
+  suite via `workflow_call` with `run_long_meeting: true` (adds the T3 job alongside the
+  T2 shards); the nightly also passes `rebuild_backend: true` so bundle drift is still
+  caught daily. A CI-only Playwright `globalSetup` kills a stray Ollama + waits for a
+  clean 11434 before the run.
 
 ## Interface copy and i18n
 
