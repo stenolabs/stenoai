@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { WindowsMeetingSession } = require('./windows-meeting-session');
 const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 'utf8');
 function section(start, end) { return source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))); }
 function harness() {
@@ -12,8 +13,21 @@ function harness() {
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     currentRecordingAppendTarget: null, micActiveApps: new Set(['a']), loadAutoDetectMeetingsEnabled: () => true,
     autoStarts: { startFailed() {} }, clearTimeout() {}, setTimeout() { throw new Error('An unrelated recording must not be paused'); },
-    windowsDetector: { replacementFor: () => null },
+    windowsDetector: { replacementFor: () => null, reset() {} },
   };
+  context.windowsMeetings = new WindowsMeetingSession({
+    platform: () => context.process.platform,
+    getSession: () => context.autoStartedSession,
+    getRecordingId: () => context.recordingRuntimeState.startedAtMs,
+    activeApps: context.micActiveApps,
+    clearRecording: () => { context.clearAutoStartedSession(); context.autoStarts.startFailed(); },
+    log: message => context.sendDebugLog?.(message),
+    detector: context.windowsDetector,
+  });
+  Object.defineProperty(context, 'windowsDetector', {
+    get: () => context.windowsMeetings.detector,
+    set: detector => { context.windowsMeetings.detector = detector; },
+  });
   vm.createContext(context);
   vm.runInContext(section('function windowsMeetingStillActive(', '\n\n\nfunction humanizeAppName') +
     section('function clearAutoStartedSession()', '// Opt-in dev tool:') +
@@ -36,6 +50,39 @@ test('a Windows queued request expires while waiting for previous capture to clo
 test('a stale token cannot record a later occurrence of the same process', async () => {
   const h = harness(); h.autoStartedSession.meetingToken = 'call-b';
   assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
+});
+
+test('snapshot handling uses cached detection consent and disabling it expires queued requests', async () => {
+  const { WindowsMeetingDetector } = require('./windows-meeting-detect');
+  const { snapshot } = require('../dev/windows-meeting/windows-meeting-simulator');
+  const h = harness();
+  h.loadAutoDetectMeetingsEnabled = () => { throw new Error('Snapshots must not read configuration'); };
+  h.windowsDetector = new WindowsMeetingDetector();
+  for (let i = 0; i < 100; i++) await h.handleMicEvent(JSON.stringify(snapshot()));
+  h.windowsMeetings.setEnabled(false);
+  assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
+});
+
+test('external master-setting changes update cached consent and watching is disposed', () => {
+  const h = harness(), changes = []; let listener, reads = 0, removed = false, enabled = true;
+  const fs = { watchFile(_file, _options, fn) { listener = fn; }, unwatchFile(_file, fn) { removed = fn === listener; } };
+  h.windowsMeetings.watchConfig(fs, 'synthetic-config', () => { reads++; return enabled; }, value => changes.push(value));
+  enabled = false; listener();
+  assert.equal(h.windowsMeetings.enabled, false);
+  enabled = true; listener();
+  assert.deepEqual(changes, [false, true]); assert.equal(reads, 2);
+  h.windowsMeetings.close(); assert.equal(removed, true);
+});
+
+test('persisted consent is rechecked at queued start and notification decision boundaries', async () => {
+  const h = harness(); h.loadAutoDetectMeetingsEnabled = () => false;
+  assert.equal(h.windowsMeetingStillActive({ app_id: 'a' }), false);
+  assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
+  h.STENO_BUNDLE_ID = 'steno'; h.callerId = null; h.lastNotifiedAt = new Map();
+  h.autoStartedSession.paused = true;
+  await h.handleMicEvent(JSON.stringify({ event: 'start', app_id: 'b', meetingKey: 'native:42', windowsMeeting: true }), true);
+  assert.equal(h.autoStartedSession.paused, true);
+  assert.equal(h.autoStartedSession.app_id, 'a');
 });
 test('manual start clears the old Windows association; its end cannot pause the new recording', async () => {
   const h = harness();

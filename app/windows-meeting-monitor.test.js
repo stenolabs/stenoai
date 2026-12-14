@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { validateSnapshot } = require('./windows-meeting-detect');
+const { WindowsMeetingSession } = require('./windows-meeting-session');
 function supervisor() {
   const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 'utf8');
   const code = source.slice(source.indexOf('function startMicMonitor() {'), source.indexOf('async function handleMicEvent('));
@@ -17,7 +17,7 @@ function supervisor() {
     MIC_MONITOR_BACKOFF_BASE_MS: 1000, MIC_MONITOR_BACKOFF_MAX_MS: 30000, MIC_MONITOR_HEALTHY_RESET_MS: 30000,
     process: { platform: 'win32', pid: 999 }, performance: { now: () => clock },
     windowsDetector: { suspend() { this.suspended = true; }, reset() {} },
-    validateWindowsSnapshot: validateSnapshot, lastNotifiedAt: new Map(), micActiveApps: new Set(['established']),
+    lastNotifiedAt: new Map(), micActiveApps: new Set(['established']),
     clearAutoStartedSession() {}, getMicMonitorPath: () => 'monitor.exe', fs: { existsSync: () => true }, sendDebugLog() {},
     handleMicEvent: line => lines.push(line),
     setTimeout: (fn, ms) => timer(fn, ms, false), clearTimeout: id => timers.delete(id),
@@ -29,6 +29,10 @@ function supervisor() {
       child.args = args; child.options = options; children.push(child); return child;
     },
   };
+  context.windowsMeetings = new WindowsMeetingSession({
+    detector: context.windowsDetector, now: () => clock,
+    timers: context,
+  });
   vm.createContext(context); vm.runInContext(code, context);
   return { context, children, lines, timers, advance(ms) {
     const until = clock + ms;

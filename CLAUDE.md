@@ -191,6 +191,9 @@ overrides an agent's own test-level defaults.
     (the live panel's rendering contract: a partial is replaced in place per speaker, a
     final retires it, a late final sorts into place, and the Resumed divider - driven
     through the real `live-transcript-chunk` channel via `e2e/fixtures/live-transcript.ts`),
+    `windows-meeting-detection.t2` (Windows-only existing preference persistence,
+    consent, native PID handoff, mute/end lifecycle and recording ownership using
+    synthetic Core Audio snapshots and isolated real-backend profiles),
     `org-lock-lifecycle.t2`,
     `config-corruption.t2`, the core-loop trio `recording-lifecycle.t2` /
     `meetings-crud.t2` / `folders-crud.t2`, the config trio `settings-roundtrip.t2` /

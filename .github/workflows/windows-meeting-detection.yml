@@ -1,7 +1,7 @@
 name: Windows meeting detection
 on:
   pull_request:
-    paths: ['mic-monitor/windows/**', 'dev/windows-meeting/**', 'scripts/build-mic-monitor-windows.ps1', 'tests/fixtures/windows-meeting/**', 'app/*meeting*', 'app/main.js', 'app/package*.json', 'app/scripts/before-pack.js', 'e2e/specs/windows-meeting-detection.t2.spec.ts', '.github/workflows/windows-meeting-detection.yml']
+    paths: ['mic-monitor/windows/**', 'dev/windows-meeting/**', 'scripts/build-mic-monitor-windows.ps1', 'tests/fixtures/windows-meeting/**', 'app/windows-meeting-*', '.github/workflows/windows-meeting-detection.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -15,8 +15,8 @@ function audioAvailable(t) {
   if (!snapshot.endpoints || !snapshot.healthy) { t.skip('Duplex audio endpoints unavailable or enumeration unhealthy'); return false; }
   return true;
 }
-function observe(t) {
-  const child = spawn(executable, [], { windowsHide: true });
+function observe(t, observerPath = executable) {
+  const child = spawn(observerPath, [], { windowsHide: true });
   const snapshots = []; let buffer = '';
   child.stdout.on('data', chunk => {
     buffer += chunk;
@@ -41,7 +41,8 @@ test('Windows PowerShell SoundPlayer has actual render attribution and is reject
   bytes.write('RIFF', 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8); bytes.writeUInt32LE(16, 16);
   bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22); bytes.writeUInt32LE(8000, 24); bytes.writeUInt32LE(16000, 28);
   bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34); bytes.write('data', 36); bytes.writeUInt32LE(16000, 40); fs.writeFileSync(wav, bytes);
-  const snapshots = observe(t);
+  const snapshots = observe(t, path.resolve(__dirname, '../../build/mic-monitor-windows/x64/mic-monitor-test.exe'));
+  const productionSnapshots = observe(t);
   const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
   const command = "$ErrorActionPreference='Stop'; $player=New-Object System.Media.SoundPlayer($env:STENOAI_TEST_WAV); $player.Load(); $player.PlayLooping(); Start-Sleep -Seconds 10; $player.Stop()";
   const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
@@ -52,6 +53,9 @@ test('Windows PowerShell SoundPlayer has actual render attribution and is reject
   assert.equal(result, 0, error);
   const rows = snapshots.flatMap(s => s.sessions).filter(s => s.pid === child.pid);
   assert.ok(rows.some(s => s.direction === 'render' && s.process === 'powershell.exe'), 'SoundPlayer stream must be attributed to its actual Windows PowerShell PID');
+  const productionRows = productionSnapshots.flatMap(s => s.sessions).filter(s => s.pid === child.pid);
+  assert.ok(productionRows.some(s => s.direction === 'render'), 'Production observer must see the session');
+  assert.ok(productionRows.every(s => s.process === 'unknown'), 'Test-only process names must not leave the production helper');
   assertNoMeeting(rows);
 });
 test('installed Edge/Chrome local playback reaches WASAPI with genuine browser process attribution and no meeting', { skip: !supported && 'Requires Windows', timeout: 30000 }, async t => {
