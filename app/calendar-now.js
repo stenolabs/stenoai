@@ -12,6 +12,9 @@ const CALENDAR_EVENTS_STALE_MS = 15 * 60 * 1000;
 // Without a usable older list every lookup in the cooldown answers "no
 // meeting", so a failure with nothing to fall back on is retried sooner.
 const CALENDAR_FAILURE_RETRY_NO_CACHE_MS = 10 * 1000;
+// A "fresh" answer may still come from a list this young: the helper
+// processes of one browser start within a second or two of each other.
+const CALENDAR_EVENTS_FRESH_MS = 5 * 1000;
 
 function createCalendarEventsSource({
   fetchEvents,
@@ -19,6 +22,7 @@ function createCalendarEventsSource({
   ttlMs = CALENDAR_EVENTS_TTL_MS,
   staleMs = CALENDAR_EVENTS_STALE_MS,
   noCacheRetryMs = CALENDAR_FAILURE_RETRY_NO_CACHE_MS,
+  freshMs = CALENDAR_EVENTS_FRESH_MS,
   log = () => {},
 }) {
   let cached = null; // { events, fetchedAt }
@@ -37,31 +41,40 @@ function createCalendarEventsSource({
     throw error;
   }
 
+  // Settles with { events } or { error }; never rejects, so each caller
+  // decides whether a failure may fall back on the older list.
   async function load(started) {
     let events;
     try {
       events = await fetchEvents();
     } catch (error) {
-      if (started !== generation) return null;
+      if (started !== generation) return { events: null };
       failure = { error, at: now() };
-      return fallback(error);
+      return { error };
     }
-    if (started !== generation) return null;
+    if (started !== generation) return { events: null };
     failure = null;
     // null means no calendar is connected: nothing to cache or fall back on.
     cached = events ? { events, fetchedAt: now() } : null;
-    return events;
+    return { events };
   }
 
   return {
-    async getEvents() {
-      if (cached && now() - cached.fetchedAt < ttlMs) return cached.events;
+    // fresh: answer only from a list at most freshMs old or a request made
+    // now (or already running), never from the stale fallback. A failure then
+    // rejects. Used where a wrong "meeting" would start a recording unasked.
+    async getEvents({ fresh = false } = {}) {
+      const maxAge = fresh ? Math.min(ttlMs, freshMs) : ttlMs;
+      if (cached && now() - cached.fetchedAt < maxAge) return cached.events;
       // After a failure (a 429, an outage) wait out the TTL before asking the
       // provider again, so a burst of mic starts is not a burst of requests.
       if (failure) {
         const usable = cached && now() - cached.fetchedAt < staleMs;
         const cooldown = usable ? ttlMs : Math.min(ttlMs, noCacheRetryMs);
-        if (now() - failure.at < cooldown) return fallback(failure.error);
+        if (now() - failure.at < cooldown) {
+          if (fresh) throw failure.error;
+          return fallback(failure.error);
+        }
       }
       // Concurrent callers share one request.
       if (!inflight) {
@@ -71,7 +84,10 @@ function createCalendarEventsSource({
         });
         inflight = request;
       }
-      return inflight;
+      const outcome = await inflight;
+      if (!outcome.error) return outcome.events;
+      if (fresh) throw outcome.error;
+      return fallback(outcome.error);
     },
     clear() {
       generation += 1;
@@ -93,26 +109,10 @@ function isCalendarEventInProgress(event, nowMs = Date.now()) {
   return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= nowMs && nowMs < endMs;
 }
 
-// Start (ms) of the earliest event that begins after nowMs and within
-// windowMs, or null. Used to judge a browser mic again when its meeting starts.
-function nextCalendarEventStart(events, nowMs = Date.now(), windowMs = 30 * 60 * 1000) {
-  let next = null;
-  for (const event of Array.isArray(events) ? events : []) {
-    // Same events pickCurrentCalendarEvent would consider.
-    if (!event || typeof event.start !== 'string' || !event.start.includes('T')) continue;
-    if (event.is_all_day === true || event.response_status === 'declined') continue;
-    const startMs = new Date(event.start).getTime();
-    if (!Number.isFinite(startMs) || startMs <= nowMs || startMs - nowMs > windowMs) continue;
-    if (next === null || startMs < next) next = startMs;
-  }
-  return next;
-}
-
 module.exports = {
   CALENDAR_FAILURE_RETRY_NO_CACHE_MS,
   CALENDAR_EVENTS_STALE_MS,
   CALENDAR_EVENTS_TTL_MS,
   createCalendarEventsSource,
   isCalendarEventInProgress,
-  nextCalendarEventStart,
 };

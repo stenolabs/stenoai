@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { createCalendarEventsSource, isCalendarEventInProgress, nextCalendarEventStart } = require('./calendar-now');
+const { createCalendarEventsSource, isCalendarEventInProgress } = require('./calendar-now');
 
 function clock(start = 1_000_000) {
   let t = start;
@@ -102,20 +102,29 @@ test('without an older list a failure is retried after a short cooldown', async 
   assert.strictEqual(calls, 2);
 });
 
-test('nextCalendarEventStart finds the earliest start within the window', () => {
-  const now = new Date('2026-12-14T10:00:00Z').getTime();
-  const events = [
-    { start: '2026-12-14T09:30:00Z' },
-    { start: '2026-12-14T10:40:00Z' },
-    { start: '2026-12-14T10:20:00Z' },
-    { start: 'bad' },
-    { start: '2026-12-14T10:05:00Z', is_all_day: true },
-    { start: '2026-12-14T10:06:00Z', response_status: 'declined' },
-    null,
-  ];
-  assert.strictEqual(nextCalendarEventStart(events, now), new Date('2026-12-14T10:20:00Z').getTime());
-  assert.strictEqual(nextCalendarEventStart(events, now, 10 * 60_000), null);
-  assert.strictEqual(nextCalendarEventStart(null, now), null);
+test('a fresh lookup refetches an older list and never falls back on it', async () => {
+  const c = clock();
+  let calls = 0;
+  let mode = 'ok';
+  const source = createCalendarEventsSource({
+    fetchEvents: async () => {
+      calls += 1;
+      if (mode === 'fail') throw new Error('down');
+      return [`list ${calls}`];
+    },
+    now: c.now,
+  });
+  assert.deepStrictEqual(await source.getEvents(), ['list 1']);
+  c.advance(2_000);
+  assert.deepStrictEqual(await source.getEvents({ fresh: true }), ['list 1']); // young enough
+  c.advance(20_000);
+  assert.deepStrictEqual(await source.getEvents({ fresh: true }), ['list 2']);
+  assert.deepStrictEqual(await source.getEvents(), ['list 2']);
+  mode = 'fail';
+  c.advance(61_000);
+  await assert.rejects(source.getEvents({ fresh: true }), /down/);
+  assert.deepStrictEqual(await source.getEvents(), ['list 2']); // the plain lookup may fall back
+  await assert.rejects(source.getEvents({ fresh: true }), /down/); // in the cooldown too
 });
 
 test('clear() drops the list and a lookup that was already running', async () => {

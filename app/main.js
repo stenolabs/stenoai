@@ -86,7 +86,7 @@ const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = requ
 const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
-const { createCalendarEventsSource, isCalendarEventInProgress, nextCalendarEventStart } = require('./calendar-now');
+const { createCalendarEventsSource, isCalendarEventInProgress } = require('./calendar-now');
 const { createMicEventSequence, micSourceKey } = require('./mic-event-sequence');
 const micEvents = createMicEventSequence();
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
@@ -8205,7 +8205,19 @@ let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
 // Meeting apps currently holding the mic; auto-open downgrades to Ask while non-empty.
-const micActiveApps = new Set();
+// app key -> pids holding it.
+const micActiveApps = new Map();
+
+function isProcessAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
@@ -8249,7 +8261,8 @@ function startMicMonitor() {
     while ((nl = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
-      if (line) handleMicEvent(line);
+      // A monitor that was stopped or replaced no longer speaks for the mic.
+      if (line && micMonitorProc === proc) handleMicEvent(line);
     }
   });
   proc.stderr.on('data', (chunk) => {
@@ -8258,11 +8271,12 @@ function startMicMonitor() {
   proc.on('exit', (code, signal) => {
     clearTimeout(healthyTimer);
     sendDebugLog(`[auto-detect] mic-monitor exited (code=${code}, signal=${signal})`);
-    micActiveApps.clear();
-    // Its open mics are unknown now: void every waiting start and recheck.
-    for (const voided of micEvents.reset()) releaseMicStartClaim(voided);
-    cancelAllBrowserMicRechecks();
+    // An old monitor exiting must not touch its successor's state;
+    // stopMicMonitor already reset it when it let this one go.
     if (micMonitorProc === proc) {
+      // Its open mics are unknown now: every waiting start is void.
+      micActiveApps.clear();
+      micEvents.reset();
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -8288,58 +8302,9 @@ function stopMicMonitor() {
     try { proc.kill(); } catch (_) {}
   }
   micEvents.reset();
-  cancelAllBrowserMicRechecks();
   lastNotifiedAt.clear();
   micActiveApps.clear();
   clearAutoStartedSession();
-}
-
-// Undo a voided start's debounce claim, unless a later start re-claimed it.
-function releaseMicStartClaim(token) {
-  if (!token || !token.debounceKey) return;
-  if (lastNotifiedAt.get(token.debounceKey) === token.notifiedAt) {
-    lastNotifiedAt.set(token.debounceKey, token.lastAt);
-  }
-}
-
-// A browser whose mic opened before its calendar event began sends no new
-// start once the event runs. If an event starts within the next half hour,
-// the same start is judged again then, as long as no stop came in between
-// (#262).
-const BROWSER_RECHECK_WINDOW_MS = 30 * 60 * 1000;
-const browserMicRechecks = new Map(); // source key -> timer
-
-async function scheduleBrowserMicRecheck(evt) {
-  const key = micSourceKey(evt);
-  if (browserMicRechecks.has(key)) return;
-  let startsAt = null;
-  try {
-    startsAt = nextCalendarEventStart(await detectionCalendar.getEvents(), Date.now(), BROWSER_RECHECK_WINDOW_MS);
-  } catch (_) {
-    return;
-  }
-  if (startsAt === null || browserMicRechecks.has(key)) return;
-  const watch = micEvents.begin(`recheck:${key}`);
-  const timer = setTimeout(() => {
-    browserMicRechecks.delete(key);
-    const stillOpen = micEvents.isCurrent(watch);
-    micEvents.done(watch);
-    if (!stillOpen) return;
-    sendDebugLog(`[auto-detect] calendar event started; judging the open browser mic again: ${humanizeAppName(evt)}`);
-    handleMicEvent(JSON.stringify(evt)).catch((err) => sendDebugLog(`[auto-detect] recheck failed: ${err.message}`));
-  }, Math.max(0, startsAt - Date.now()) + 1000);
-  browserMicRechecks.set(key, timer);
-}
-
-function cancelBrowserMicRecheck(key) {
-  const timer = browserMicRechecks.get(key);
-  if (timer) clearTimeout(timer);
-  browserMicRechecks.delete(key);
-  micEvents.stop(`recheck:${key}`);
-}
-
-function cancelAllBrowserMicRechecks() {
-  for (const key of [...browserMicRechecks.keys()]) cancelBrowserMicRecheck(key);
 }
 
 async function handleMicEvent(line) {
@@ -8355,18 +8320,30 @@ async function handleMicEvent(line) {
 
   const micKey = evt.app_id || `pid:${evt.pid || 'unknown'}`;
   const sourceKey = micSourceKey(evt);
+  // Open mics per app, by process: a browser runs several helper processes
+  // under one app id, and one of them closing its mic does not end the call
+  // another still holds (#262).
+  const micPid = String(evt.pid || '');
   if (evt.event === 'start' && isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK })) {
-    micActiveApps.add(micKey);
+    if (!micActiveApps.has(micKey)) micActiveApps.set(micKey, new Set());
+    micActiveApps.get(micKey).add(micPid);
   } else if (evt.event === 'stop') {
-    micActiveApps.delete(micKey);
+    const pids = micActiveApps.get(micKey);
+    if (pids) {
+      pids.delete(micPid);
+      // A process that went away without its stop must not hold the app open.
+      for (const pid of pids) if (!isProcessAlive(pid)) pids.delete(pid);
+      if (pids.size === 0) micActiveApps.delete(micKey);
+    }
   }
 
   if (evt.event === 'stop') {
-    // A start of this process still waiting for the calendar is void (#262);
-    // its debounce claim is released at once, so a start right after this
-    // stop is judged on its own.
-    releaseMicStartClaim(micEvents.stop(sourceKey));
-    cancelBrowserMicRecheck(sourceKey);
+    // A start of this process still waiting for the calendar is void (#262).
+    micEvents.stop(sourceKey);
+    if (micActiveApps.has(micKey)) {
+      sendDebugLog(`[auto-detect] mic stop of one process; another of ${humanizeAppName(evt)} still has the mic`);
+      return;
+    }
     handleMicStop(evt);
     return;
   }
@@ -8383,7 +8360,7 @@ async function handleMicEvent(line) {
     if (isBrowserApp(evt)) {
       const session = autoStartedSession;
       const resumeToken = micEvents.begin(sourceKey);
-      const inEvent = isCalendarEventInProgress(await getCalendarEventForNow());
+      const inEvent = isCalendarEventInProgress(await getCalendarEventForNow({ fresh: true }));
       const current = micEvents.isCurrent(resumeToken);
       micEvents.done(resumeToken);
       // The mic stopped again, the monitor stopped or the session changed
@@ -8429,25 +8406,26 @@ async function handleMicEvent(line) {
   }
 
   const debounceKey = evt.app_id || `pid:${evt.pid || 'unknown'}`;
-  const lastAt = lastNotifiedAt.get(debounceKey) || 0;
-  if (Date.now() - lastAt < MIC_NOTIFICATION_DEBOUNCE_MS) return;
-  // Claimed before the calendar lookup so a second start event arriving
-  // during the await is debounced, as before. The token carries the claim, so
-  // a stop of this process during the lookup can void the start and release
-  // the claim together.
-  const notifiedAt = Date.now();
-  lastNotifiedAt.set(debounceKey, notifiedAt);
-  const startToken = micEvents.begin(sourceKey, { debounceKey, notifiedAt, lastAt });
-  const releaseDebounce = () => releaseMicStartClaim(startToken);
+  if (Date.now() - (lastNotifiedAt.get(debounceKey) || 0) < MIC_NOTIFICATION_DEBOUNCE_MS) return;
 
+  // The calendar lookup is awaited, so the start takes a token per process
+  // (app id + pid): a stop of that process, or the monitor going away, voids
+  // it. The debounce is claimed only once a meeting is really reported, so a
+  // start that is voided or turns out not to be a meeting blocks nothing, and
+  // another helper process of the same browser is judged on its own (#262).
+  const startToken = micEvents.begin(sourceKey);
+  const browser = isBrowserApp(evt);
   const appName = humanizeAppName(evt);
-  const calEvent = await getCalendarEventForNow();
-  if (!micEvents.isCurrent(startToken)) {
-    // Its stop (or the monitor stopping) already released the claim.
+  // An unattended start from a browser rests on the calendar alone, so it
+  // needs a list fetched for this start, not one kept from a failed lookup.
+  const unattended = loadAutoRecordMeetingsEnabled(configJsonPath());
+  const calEvent = await getCalendarEventForNow({ fresh: browser && unattended });
+  const current = micEvents.isCurrent(startToken);
+  micEvents.done(startToken);
+  if (!current) {
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
     return;
   }
-  micEvents.done(startToken);
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${appName}): a recording began during the calendar lookup`);
     return;
@@ -8455,14 +8433,21 @@ async function handleMicEvent(line) {
   // A browser opens the mic for dictation, voice search, Loom and any WebRTC
   // site too, so it counts as a meeting only while a calendar event is
   // actually running, without the early grace used to name recordings (#262).
-  // The debounce claim is released, so a call that starts in the browser
-  // once its calendar event begins still notifies.
-  if (isBrowserApp(evt) && !isCalendarEventInProgress(calEvent)) {
-    releaseDebounce();
-    scheduleBrowserMicRecheck(evt);
+  if (browser && !isCalendarEventInProgress(calEvent)) {
     sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
     return;
   }
+  // Checked again after the await: another process of the same app may have
+  // reported this meeting meanwhile. Browsers (Chrome and its helpers carry
+  // different app ids) are also counted once per calendar event.
+  const claimKeys = [debounceKey];
+  if (browser) claimKeys.push(`browser-event:${calEvent.id || calEvent.start}`);
+  const now = Date.now();
+  if (claimKeys.some((key) => now - (lastNotifiedAt.get(key) || 0) < MIC_NOTIFICATION_DEBOUNCE_MS)) {
+    sendDebugLog(`[auto-detect] meeting already reported: ${appName}`);
+    return;
+  }
+  for (const key of claimKeys) lastNotifiedAt.set(key, now);
   sendDebugLog(`[auto-detect] meeting detected: ${appName} (${evt.app_id || 'no-bundle-id'})`);
   if (calEvent) {
     sendDebugLog(`[auto-detect] matched a calendar event`);
@@ -8470,7 +8455,7 @@ async function handleMicEvent(line) {
   // Auto-record (#463, opt-in): start at once instead of asking. Focus stays
   // where it is, so an unattended start doesn't pull the user out of the call
   // they are joining; the toast after capture starts says what happened.
-  if (loadAutoRecordMeetingsEnabled(configJsonPath())) {
+  if (unattended) {
     // One unattended start at a time: a second detection before the first
     // recording has started would otherwise re-point auto-stop and the toast.
     if (autoStarts.begin({ appName, calendarTitle: calEvent?.title }) === null) {
@@ -13781,9 +13766,12 @@ const detectionCalendar = createCalendarEventsSource({
   log: (message) => sendDebugLog(`[auto-detect] ${message}`),
 });
 
-async function getCalendarEventForNow() {
+// fresh: a list fetched now (or by a lookup already running), never the
+// cached or stale one. For decisions that start or resume a recording without
+// asking (#262).
+async function getCalendarEventForNow({ fresh = false } = {}) {
   try {
-    const events = await detectionCalendar.getEvents();
+    const events = await detectionCalendar.getEvents({ fresh });
     if (!events) return null;
     return pickCurrentCalendarEvent(events);
   } catch (err) {
