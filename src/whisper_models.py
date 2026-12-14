@@ -39,6 +39,14 @@ SUPPORTED_WHISPER_MODELS: dict[str, dict] = {
         ),
         "speed": "medium",
         "quality": "excellent",
+        # Pinned to a commit of ggerganov/whisper.cpp and checked against the
+        # file's SHA-256 (the Hub's LFS hash), like the language models
+        # below, so an upstream re-upload can't change the weights unnoticed.
+        "url": (
+            "https://huggingface.co/ggerganov/whisper.cpp/"
+            "resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin"
+        ),
+        "sha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
     },
 }
 
@@ -94,16 +102,22 @@ def language_model_for(language: str | None) -> str | None:
     return None
 
 
-def verify_language_model(model_name: str) -> bool:
-    """Check an installed language model against its registered SHA-256.
+def _registry_entry(model_name: str) -> dict | None:
+    if model_name in SUPPORTED_WHISPER_MODELS:
+        return SUPPORTED_WHISPER_MODELS[model_name]
+    return LANGUAGE_WHISPER_MODELS.get(model_name)
+
+
+def verify_model(model_name: str) -> bool:
+    """Check an installed Whisper model against its registered SHA-256.
 
     whisper.cpp doesn't reject a damaged ggml file: pywhispercpp returns a
     model with no weights, and the first transcribe call crashes the process.
-    The file is therefore hashed before it is loaded (under a second for
-    1.6 GB). A file that fails is deleted, so Settings offers the Download
-    again and a re-pull replaces it.
+    The file is therefore hashed (under a second for 1.6 GB). A file that
+    fails is deleted, so Settings offers the Download again and a re-pull
+    replaces it. A model with no registered hash fails closed.
     """
-    expected = LANGUAGE_WHISPER_MODELS.get(model_name, {}).get("sha256")
+    expected = (_registry_entry(model_name) or {}).get("sha256")
     path = model_file_path(model_name)
     if not expected or not path.exists():
         return False
@@ -125,15 +139,16 @@ def verify_language_model(model_name: str) -> bool:
     return False
 
 
+def verify_language_model(model_name: str) -> bool:
+    """Language-model check used before loading a fine-tune; see verify_model."""
+    if model_name not in LANGUAGE_WHISPER_MODELS:
+        return False
+    return verify_model(model_name)
+
+
 def _download_url(model_name: str) -> str | None:
-    if model_name in SUPPORTED_WHISPER_MODELS:
-        return (
-            "https://huggingface.co/ggerganov/whisper.cpp/"
-            f"resolve/main/ggml-{model_name}.bin"
-        )
-    if model_name in LANGUAGE_WHISPER_MODELS:
-        return LANGUAGE_WHISPER_MODELS[model_name]["url"]
-    return None
+    entry = _registry_entry(model_name)
+    return entry.get("url") if entry else None
 
 
 def download_with_progress(
@@ -159,11 +174,9 @@ def download_with_progress(
     models_dir = get_models_dir()
     models_dir.mkdir(parents=True, exist_ok=True)
     dest = model_file_path(model_name)
-    # A language model already on disk must still match its hash; a damaged
-    # one is removed by verify_language_model and downloaded again below.
-    if dest.exists() and (
-        model_name not in LANGUAGE_WHISPER_MODELS or verify_language_model(model_name)
-    ):
+    # A model already on disk must still match its hash; a damaged one is
+    # removed by verify_model and downloaded again below.
+    if dest.exists() and verify_model(model_name):
         size = dest.stat().st_size
         progress_callback(100, size, size)
         return True
@@ -176,15 +189,12 @@ def download_with_progress(
     # (os.replace, not Path.rename, which raises on Windows when dest exists).
     tmp = dest.with_suffix(dest.suffix + f".part-{os.getpid()}-{secrets.token_hex(4)}")
 
-    # Language models are third-party fine-tunes, so their downloads must be
-    # verified: an entry without a hash fails closed rather than installing
-    # unchecked weights.
-    expected_sha256 = None
-    if model_name in LANGUAGE_WHISPER_MODELS:
-        expected_sha256 = LANGUAGE_WHISPER_MODELS[model_name].get("sha256")
-        if not expected_sha256:
-            logger.error("No SHA-256 registered for language model: %s", model_name)
-            return False
+    # Every download is verified: an entry without a hash fails closed rather
+    # than installing unchecked weights.
+    expected_sha256 = (_registry_entry(model_name) or {}).get("sha256")
+    if not expected_sha256:
+        logger.error("No SHA-256 registered for whisper model: %s", model_name)
+        return False
     digest = hashlib.sha256()
 
     try:
@@ -205,7 +215,7 @@ def download_with_progress(
                         if pct != last_pct:
                             progress_callback(pct, downloaded, total)
                             last_pct = pct
-        if expected_sha256 and digest.hexdigest() != expected_sha256:
+        if digest.hexdigest() != expected_sha256:
             raise ValueError(f"checksum mismatch for {model_name}")
         os.replace(tmp, dest)
         return True

@@ -1,9 +1,19 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from src import whisper_models
+
+MAIN = "large-v3-turbo"
+
+
+def _pin_main_hash(content: bytes):
+    """Patch the main model's registered SHA-256 to match ``content``."""
+    entry = {**whisper_models.SUPPORTED_WHISPER_MODELS[MAIN],
+             "sha256": hashlib.sha256(content).hexdigest()}
+    return patch.dict(whisper_models.SUPPORTED_WHISPER_MODELS, {MAIN: entry})
 
 
 class IsInstalledTests(unittest.TestCase):
@@ -33,7 +43,8 @@ class DownloadWithProgressTests(unittest.TestCase):
             existing = Path(tmp_dir) / "ggml-large-v3-turbo.bin"
             existing.write_bytes(b"abc")
             callback = MagicMock()
-            with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)):
+            with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 _pin_main_hash(b"abc"):
                 ok = whisper_models.download_with_progress("large-v3-turbo", callback)
             self.assertTrue(ok)
             # Emits a single 100% so the renderer's progress map flushes to
@@ -54,6 +65,7 @@ class DownloadWithProgressTests(unittest.TestCase):
 
             callback = MagicMock()
             with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 _pin_main_hash(b"".join(chunks)), \
                  patch("requests.get", return_value=fake_response):
                 ok = whisper_models.download_with_progress("large-v3-turbo", callback)
 
@@ -98,6 +110,56 @@ class DownloadWithProgressTests(unittest.TestCase):
             # No partial file lingers — would otherwise grow the models dir
             # over repeated aborted attempts.
             self.assertEqual(list(Path(tmp_dir).iterdir()), [])
+
+class MainModelPinTests(unittest.TestCase):
+    def test_main_model_url_is_pinned_to_a_commit(self):
+        url = whisper_models._download_url(MAIN)
+        self.assertTrue(url.startswith("https://huggingface.co/ggerganov/whisper.cpp/resolve/"))
+        self.assertNotIn("/resolve/main/", url)
+        self.assertTrue(url.endswith("/ggml-large-v3-turbo.bin"))
+
+    def test_every_model_has_a_pinned_url_and_hash(self):
+        registries = (whisper_models.SUPPORTED_WHISPER_MODELS,
+                      whisper_models.LANGUAGE_WHISPER_MODELS)
+        for registry in registries:
+            for key, meta in registry.items():
+                with self.subTest(model=key):
+                    self.assertNotIn("/resolve/main/", meta["url"])
+                    self.assertRegex(meta["sha256"], r"^[0-9a-f]{64}$")
+
+    def test_checksum_mismatch_discards_the_download(self):
+        fake_response = MagicMock()
+        fake_response.__enter__ = MagicMock(return_value=fake_response)
+        fake_response.__exit__ = MagicMock(return_value=False)
+        fake_response.headers = {"content-length": "3"}
+        fake_response.iter_content = MagicMock(return_value=iter([b"xyz"]))
+        fake_response.raise_for_status = MagicMock()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 _pin_main_hash(b"abc"), \
+                 patch("requests.get", return_value=fake_response):
+                ok = whisper_models.download_with_progress(MAIN, lambda *a: None)
+            self.assertFalse(ok)
+            self.assertEqual(list(Path(tmp_dir).iterdir()), [])
+
+    def test_damaged_installed_main_model_is_downloaded_again(self):
+        fake_response = MagicMock()
+        fake_response.__enter__ = MagicMock(return_value=fake_response)
+        fake_response.__exit__ = MagicMock(return_value=False)
+        fake_response.headers = {"content-length": "3"}
+        fake_response.iter_content = MagicMock(return_value=iter([b"abc"]))
+        fake_response.raise_for_status = MagicMock()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dest = Path(tmp_dir) / "ggml-large-v3-turbo.bin"
+            dest.write_bytes(b"ab")  # truncated by an earlier, unverified download
+            with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 _pin_main_hash(b"abc"), \
+                 patch("requests.get", return_value=fake_response) as mock_get:
+                ok = whisper_models.download_with_progress(MAIN, lambda *a: None)
+            self.assertTrue(ok)
+            mock_get.assert_called_once()
+            self.assertEqual(dest.read_bytes(), b"abc")
+
 
 if __name__ == "__main__":
     unittest.main()

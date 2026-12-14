@@ -74,12 +74,6 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(url.startswith("https://huggingface.co/ivrit-ai/"))
         self.assertNotIn("/resolve/main/", url)
 
-    def test_main_model_url_unchanged(self):
-        self.assertEqual(
-            whisper_models._download_url("large-v3-turbo"),
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
-        )
-
     def test_language_model_for_requires_install(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)):
@@ -150,7 +144,9 @@ class RegistryTests(unittest.TestCase):
                 dest.write_bytes(b"abc")  # the other process lands mid-download
 
             fake_response.iter_content = MagicMock(return_value=chunks())
+            main = {**whisper_models.SUPPORTED_WHISPER_MODELS["large-v3-turbo"], "sha256": ABC_SHA256}
             with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 patch.dict(whisper_models.SUPPORTED_WHISPER_MODELS, {"large-v3-turbo": main}), \
                  patch("requests.get", return_value=fake_response), \
                  patch.object(whisper_models.os, "replace", wraps=whisper_models.os.replace) as replace:
                 ok = whisper_models.download_with_progress("large-v3-turbo", lambda *a: None)
