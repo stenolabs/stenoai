@@ -41,6 +41,8 @@ test('helper exits when its parent process exits', { skip: !supported && 'Requir
   const helper = spawn(executable, ['--parent', String(parent.pid)], { windowsHide: true });
   t.after(() => { parent.kill(); helper.kill(); });
   const closed = new Promise((resolve, reject) => { helper.on('error', reject); helper.on('close', resolve); });
+  // Readiness can reject before the shutdown promise is awaited below.
+  void closed.catch(() => {});
   await new Promise((resolve, reject) => {
     let buffer = '';
     helper.once('error', reject);

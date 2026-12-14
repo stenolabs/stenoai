@@ -90,14 +90,21 @@ test('native replacement requires an independently established same-application 
   const h = harness();
   h.send(0, [...duplex('ms-teams.exe', 100), ...duplex('ms-teams.exe', 200).slice(1)]);
   h.send(4000, [...duplex('ms-teams.exe', 100), ...duplex('ms-teams.exe', 200).slice(1)]);
-  assert.equal(h.engine.replacementFor('ms-teams.exe:100'), null);
+  assert.equal(h.engine.replacementFor('ms-teams.exe:100', h.events[0].app_id), null);
   h.send(6000, [...duplex('ms-teams.exe', 200), ...duplex('zoom.exe', 300)]);
-  assert.equal(h.engine.replacementFor('ms-teams.exe:100'), null);
+  assert.equal(h.engine.replacementFor('ms-teams.exe:100', h.events[0].app_id), null);
   h.send(10000, [...duplex('ms-teams.exe', 200), ...duplex('zoom.exe', 300)]);
   assert.equal(h.engine.replacementFor('ms-teams.exe:100', h.events[0].app_id).pid, 200);
   assert.equal(h.engine.replacementFor('ms-teams.exe:200', h.events[1].app_id), null);
-  assert.equal(h.engine.replacementFor('chrome.exe:family'), null);
-  assert.equal(h.engine.replacementFor('wfica32.exe:100'), null);
+  for (const process of ['chrome.exe', 'wfica32.exe']) {
+    const ambiguous = harness(), original = duplex(process, 100);
+    ambiguous.send(0, original); ambiguous.send(4000, original);
+    const both = [...original, ...duplex(process, 200)];
+    ambiguous.send(6000, both); ambiguous.send(10000, both);
+    const event = ambiguous.events[0];
+    assert.equal(event.confidence, 'medium');
+    assert.equal(ambiguous.engine.replacementFor(event.meetingKey, event.app_id), null);
+  }
 });
 
 test('replacement selection uses the complete current snapshot when a peer resumes or disappears', () => {
