@@ -7,6 +7,7 @@ Handles storing and loading user preferences like model selection.
 import copy
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -94,6 +95,48 @@ def _redact_url_credentials(value: object) -> str:
     return "[redacted-url]"
 
 
+# Plain HTTP is accepted only for endpoints on this machine or a private
+# network (LAN, VPN, Tailscale's 100.64.0.0/10), where a self-hosted
+# Whisper server often has no certificate (#584). Public hosts keep the HTTPS
+# requirement: the request carries the recording and an API key. Link-local
+# (169.254.0.0/16, fe80::/10) stays excluded, it is where cloud metadata
+# services live. app/openai-asr-key-store.js mirrors this list.
+_PRIVATE_HTTP_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+_PRIVATE_HTTP_SUFFIXES = (".local", ".home.arpa", ".internal", ".lan")
+_SINGLE_LABEL_HOST = re.compile(r"^[a-z0-9-]*[a-z][a-z0-9-]*$")
+
+
+def _is_private_http_host(hostname: str) -> bool:
+    """True for a host that plain HTTP may reach: loopback or a private network.
+
+    ``hostname`` is urlsplit's lowercase hostname (IPv6 without brackets).
+    A name is trusted by its form only: a single label (``gpu-box``) or a
+    private-use suffix. Those cannot be registered in public DNS.
+    """
+    if hostname == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None:
+        return any(address in net for net in _PRIVATE_HTTP_NETWORKS)
+    if "." not in hostname:
+        return bool(_SINGLE_LABEL_HOST.match(hostname))
+    return hostname.endswith(_PRIVATE_HTTP_SUFFIXES)
+
+
 def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     """Return a safe endpoint or None; legacy config must fail closed."""
     if not isinstance(value, str) or not value.strip():
@@ -123,7 +166,7 @@ def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
         port = parsed.port
     except ValueError:
         return None
-    if scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}:
+    if scheme == "http" and _is_private_http_host(hostname):
         pass
     elif scheme != "https":
         return None

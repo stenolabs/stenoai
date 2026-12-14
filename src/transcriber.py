@@ -2673,13 +2673,12 @@ class WhisperTranscriber:
                 )
         endpoint_parts = urllib.parse.urlsplit(endpoint)
         opener_handlers = [NoRedirectHandler]
-        if (
-            endpoint_parts.scheme == "http"
-            and endpoint_parts.hostname in {"localhost", "127.0.0.1", "::1"}
-        ):
-            # urllib otherwise inherits HTTP_PROXY/ALL_PROXY from the parent
-            # environment. Plain HTTP has no TLS layer, so sending a loopback
-            # API key and recording through such a proxy would disclose both.
+        if endpoint_parts.scheme == "http":
+            # Plain HTTP is only accepted for loopback and private-network
+            # endpoints (see config._is_private_http_host). urllib otherwise
+            # inherits HTTP_PROXY/ALL_PROXY from the parent environment, and
+            # with no TLS layer, sending the API key and recording through
+            # such a proxy would disclose both.
             # An explicit empty ProxyHandler also avoids platform-dependent
             # proxy-bypass rules on macOS and Windows.
             opener_handlers.insert(0, urllib.request.ProxyHandler({}))

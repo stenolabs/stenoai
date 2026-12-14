@@ -12,6 +12,35 @@ function isValidOpenAiAsrApiKey(key) {
     && /^[\x21-\x7e]+$/.test(key);
 }
 
+// Mirrors src/config.py's _is_private_http_host: plain HTTP is accepted only
+// for loopback and private networks (LAN, VPN, Tailscale's 100.64.0.0/10).
+// Link-local stays excluded. Python is the gate that writes config.json; this
+// copy must accept exactly the canonical URLs Python accepts.
+const PRIVATE_HTTP_SUFFIXES = ['.local', '.home.arpa', '.internal', '.lan'];
+
+function isPrivateHttpHost(hostname) {
+  if (hostname === 'localhost') return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 127
+      || a === 10
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    const v6 = hostname.slice(1, -1);
+    if (v6 === '::1') return true;
+    // WHATWG serialises IPv6 canonically, so a ULA (fc00::/7) always starts
+    // with a full first hextet.
+    const first = /^([0-9a-f]{1,4}):/.exec(v6);
+    return Boolean(first) && (parseInt(first[1], 16) & 0xfe00) === 0xfc00;
+  }
+  if (!hostname.includes('.')) return /^[a-z0-9-]*[a-z][a-z0-9-]*$/.test(hostname);
+  return PRIVATE_HTTP_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
+}
+
 function normalizeOpenAiAsrApiUrl(apiUrl) {
   try {
     if (typeof apiUrl !== 'string' || !apiUrl.trim()) return null;
@@ -33,8 +62,7 @@ function normalizeOpenAiAsrApiUrl(apiUrl) {
       || endpoint.href.includes('?')
       || endpoint.href.includes('#')
     ) return null;
-    const loopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
-    if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && loopback)) return null;
+    if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && isPrivateHttpHost(hostname))) return null;
     if (endpoint.origin === 'null') return null;
     // Match Python's config normaliser: retain a meaningful base path such as
     // /v1, but remove trailing slashes and canonicalise scheme/host/port.
@@ -334,6 +362,7 @@ module.exports = {
   legacyKeyMigrationAction,
   loadEncryptedKeyForOrigin,
   markEncryptedKeyClearedAtomically,
+  isPrivateHttpHost,
   normalizeOpenAiAsrApiUrl,
   readOpenAiAsrConfigSnapshot,
   readOpenAiAsrEndpointSnapshot,

@@ -1,0 +1,35 @@
+{
+  "_comment": "Shared by tests/test_config.py and app/openai-asr-safety.test.js so the Python and Electron URL gates stay in step. accepted maps input to the canonical URL both must return; rejected must return null/None.",
+  "accepted": {
+    "http://localhost:9000/v1": "http://localhost:9000/v1",
+    "http://127.0.0.1:9000/v1": "http://127.0.0.1:9000/v1",
+    "http://127.20.0.5/v1": "http://127.20.0.5/v1",
+    "http://[::1]:9000/v1": "http://[::1]:9000/v1",
+    "http://10.0.0.12:8000/v1": "http://10.0.0.12:8000/v1",
+    "http://172.16.4.2/v1": "http://172.16.4.2/v1",
+    "http://172.31.255.254/v1": "http://172.31.255.254/v1",
+    "http://192.168.1.20:9000/v1/": "http://192.168.1.20:9000/v1",
+    "http://100.101.102.103:9000/v1": "http://100.101.102.103:9000/v1",
+    "http://[fd12:3456:789a::5]:9000/v1": "http://[fd12:3456:789a::5]:9000/v1",
+    "http://gpu-box:9000/v1": "http://gpu-box:9000/v1",
+    "http://whisper.local/v1": "http://whisper.local/v1",
+    "http://asr.home.arpa/v1": "http://asr.home.arpa/v1",
+    "http://asr.corp.internal/v1": "http://asr.corp.internal/v1",
+    "http://nas.lan:8080/v1": "http://nas.lan:8080/v1",
+    "https://api.example.com/v1": "https://api.example.com/v1"
+  },
+  "rejected": [
+    "http://api.example.com/v1",
+    "http://8.8.8.8/v1",
+    "http://172.32.0.1/v1",
+    "http://100.128.0.1/v1",
+    "http://169.254.169.254/v1",
+    "http://[fe80::1]/v1",
+    "http://[2001:db8::1]/v1",
+    "http://[::ffff:10.0.0.1]/v1",
+    "http://local/v1x?x=1",
+    "http://whisper.local.example.com/v1",
+    "http://evil.lan.example/v1",
+    "http://12345/v1"
+  ]
+}
