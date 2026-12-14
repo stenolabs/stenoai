@@ -194,27 +194,3 @@ test('a browser does not count in the minutes before its event starts', async ({
   expect(await hasRecording(page)).toBe(false);
   expect(await startedToasts(app)).toHaveLength(0);
 });
-
-test('a browser meeting is recorded once per calendar event, whichever browser process reports it', async ({
-  launchApp,
-  userDataDir,
-}) => {
-  // #262: Chrome and its helper processes carry different app ids. Once the
-  // running event has been recorded, another of them opening the mic for the
-  // same event is not a new meeting, also after that recording stopped.
-  configure(userDataDir);
-  const calendar = writeCalendar(userDataDir, [calendarEvent(-60_000, 30 * 60_000)]);
-  const { app, page } = await launchApp({
-    fakeAudio: true,
-    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
-  });
-
-  await detect(app, CHROME);
-  await expect.poll(() => hasRecording(page)).toBe(true);
-  await page.evaluate(() => window.stenoai.recording.stop());
-  await expect.poll(() => hasRecording(page)).toBe(false);
-
-  await detect(app, { ...CHROME, app_id: 'com.google.Chrome', app_name: 'Google Chrome', pid: 6363 });
-  await page.waitForTimeout(1500);
-  expect(await hasRecording(page)).toBe(false);
-});

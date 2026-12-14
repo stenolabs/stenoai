@@ -87,7 +87,7 @@ const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-ga
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { createCalendarEventsSource, isCalendarEventInProgress } = require('./calendar-now');
-const { createMicActivity, micSourceKey } = require('./mic-activity');
+const { createMicActivity } = require('./mic-activity');
 
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
@@ -8204,28 +8204,14 @@ let micMonitorProc = null;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
-// Which processes hold the mic, and the starts still waiting on a lookup.
+// Meeting apps currently holding the mic; auto-open downgrades to Ask while non-empty.
+const micActiveApps = new Set();
+// Mic starts still waiting on the calendar lookup, per process (#262).
 // E2E plays mic events with made-up pids (STENOAI_E2E_MIC_EVENTS), which
 // would read as dead processes; pruning itself is covered by its unit test.
-const micActivity = createMicActivity(
+const pendingMicStarts = createMicActivity(
   ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1' ? { isAlive: () => true } : {}
 );
-// Browser meetings already reported, by calendar event, until the event ends
-// (#262): Chrome and its helper processes carry different app ids.
-// Each entry also collects the browser processes that opened the mic for that
-// event, so the recording that follows counts all of them as its own.
-const reportedBrowserEvents = new Map(); // event key -> { endMs, sources }
-
-function browserEventKey(calEvent) {
-  return calEvent ? `${calEvent.id || ''}|${calEvent.start}` : null;
-}
-
-// Prune the mic sources and drop the gone ones from the recording's sources.
-function pruneMicActivity() {
-  const gone = micActivity.prune();
-  if (autoStartedSession) for (const key of gone) autoStartedSession.sources.delete(key);
-  for (const entry of reportedBrowserEvents.values()) for (const key of gone) entry.sources.delete(key);
-}
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
@@ -8283,7 +8269,8 @@ function startMicMonitor() {
     // stopMicMonitor already reset it when it let this one go.
     if (micMonitorProc === proc) {
       // Its open mics are unknown now: every waiting start is void.
-      micActivity.reset();
+      micActiveApps.clear();
+      pendingMicStarts.reset();
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -8308,9 +8295,9 @@ function stopMicMonitor() {
     micMonitorProc = null;
     try { proc.kill(); } catch (_) {}
   }
-  micActivity.reset();
-  reportedBrowserEvents.clear();
+  pendingMicStarts.reset();
   lastNotifiedAt.clear();
+  micActiveApps.clear();
   clearAutoStartedSession();
 }
 
@@ -8325,29 +8312,23 @@ async function handleMicEvent(line) {
   if (evt.app_id === STENO_BUNDLE_ID) return; // never react to our own recording
   callerId?.micEvent(evt);
 
-  const sourceKey = micSourceKey(evt);
-  // A process that went away without its stop holds nothing, and a start of
-  // it still waiting is void.
-  pruneMicActivity();
+  const micKey = evt.app_id || `pid:${evt.pid || 'unknown'}`;
+  if (evt.event === 'start' && isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK })) {
+    micActiveApps.add(micKey);
+  } else if (evt.event === 'stop') {
+    micActiveApps.delete(micKey);
+  }
+  // A start still waiting for the calendar is void once its process is gone.
+  pendingMicStarts.prune();
 
   if (evt.event === 'stop') {
     // A start of this process still waiting for the calendar is void (#262).
-    micActivity.stop(evt);
-    for (const entry of reportedBrowserEvents.values()) entry.sources.delete(sourceKey);
-    // A closed process stops being one of the recording's: if it opens the
-    // mic again (dictation after the call), it must not hold the recording.
-    const wasSource = Boolean(autoStartedSession && autoStartedSession.sources.delete(sourceKey));
-    // Another process the recording started or resumed from (a second
-    // browser helper) still has the mic: the meeting goes on.
-    if (autoStartedSession && micActivity.holdsAny(autoStartedSession.sources)) {
-      sendDebugLog(`[auto-detect] mic stop of one process; the meeting still has the mic in ${humanizeAppName(evt)}`);
-      return;
-    }
-    handleMicStop(evt, { wasSource });
+    pendingMicStarts.stop(evt);
+    handleMicStop(evt);
     return;
   }
   if (evt.event !== 'start') return;
-  micActivity.start(evt, { meeting: isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK }) });
+  pendingMicStarts.start(evt);
 
   // Meeting briefly went silent then came back — same app resuming. Cancel any
   // pending pause AND any pending auto-stop, and auto-resume the recording so
@@ -8356,14 +8337,15 @@ async function handleMicEvent(line) {
   // finalize a still-live meeting.
   if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
     // The same browser opening the mic after its meeting ended (dictation in
-    // the grace window) must not resume the recording (#262).
+    // the grace window) must not resume the recording (#262). Resuming starts
+    // capture again without asking, so it needs a calendar list fetched now.
     if (isBrowserApp(evt)) {
       const session = autoStartedSession;
-      const resumeToken = micActivity.begin(evt);
+      const resumeToken = pendingMicStarts.begin(evt);
       const inEvent = isCalendarEventInProgress(await getCalendarEventForNow({ fresh: true }));
-      pruneMicActivity();
-      const current = micActivity.isCurrent(resumeToken);
-      micActivity.done(resumeToken);
+      pendingMicStarts.prune();
+      const current = pendingMicStarts.isCurrent(resumeToken);
+      pendingMicStarts.done(resumeToken);
       // The mic stopped again, the monitor stopped or the session changed
       // while the calendar was asked: this start no longer applies.
       if (!current || autoStartedSession !== session) {
@@ -8375,8 +8357,6 @@ async function handleMicEvent(line) {
         return;
       }
     }
-    // This process now carries the meeting too, so its stop counts.
-    autoStartedSession.sources.add(sourceKey);
     if (autoStartedSession.pauseTimer) {
       clearTimeout(autoStartedSession.pauseTimer);
       autoStartedSession.pauseTimer = null;
@@ -8412,20 +8392,20 @@ async function handleMicEvent(line) {
   if (Date.now() - (lastNotifiedAt.get(debounceKey) || 0) < MIC_NOTIFICATION_DEBOUNCE_MS) return;
 
   // The calendar lookup is awaited, so the start takes a token per process
-  // (app id + pid): a stop of that process, or the monitor going away, voids
-  // it. The debounce is claimed only once a meeting is really reported, so a
-  // start that is voided or turns out not to be a meeting blocks nothing, and
-  // another helper process of the same browser is judged on its own (#262).
-  const startToken = micActivity.begin(evt);
+  // (app id + pid): a stop of that process, its process going away or the
+  // monitor stopping voids it. The debounce is claimed only once a meeting is
+  // reported, so a voided start or a browser mic outside an event blocks
+  // nothing (#262).
+  const startToken = pendingMicStarts.begin(evt);
   const browser = isBrowserApp(evt);
   const appName = humanizeAppName(evt);
   // An unattended start from a browser rests on the calendar alone, so it
   // needs a list fetched for this start, not one kept from a failed lookup.
   const freshLookup = browser && loadAutoRecordMeetingsEnabled(configJsonPath());
   const calEvent = await getCalendarEventForNow({ fresh: freshLookup });
-  pruneMicActivity();
-  const current = micActivity.isCurrent(startToken);
-  micActivity.done(startToken);
+  pendingMicStarts.prune();
+  const current = pendingMicStarts.isCurrent(startToken);
+  pendingMicStarts.done(startToken);
   if (!current) {
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
     return;
@@ -8441,33 +8421,13 @@ async function handleMicEvent(line) {
     sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
     return;
   }
-  // Checked again after the await: another process of the same app may have
-  // reported this meeting meanwhile. Browsers (Chrome and its helpers carry
-  // different app ids) are also counted once per calendar event.
-  const now = Date.now();
-  for (const [key, entry] of reportedBrowserEvents) if (entry.endMs <= now) reportedBrowserEvents.delete(key);
-  const eventKey = browser ? browserEventKey(calEvent) : null;
-  const reported = eventKey ? reportedBrowserEvents.get(eventKey) : null;
-  if (reported) {
-    // Another process of the same browser meeting: it belongs to that
-    // meeting's recording, so its stop and its mic count there too.
-    reported.sources.add(sourceKey);
-    if (autoStartedSession && autoStartedSession.eventKey === eventKey) autoStartedSession.sources.add(sourceKey);
+  // Checked again: another process of the same app may have been reported
+  // during the lookup.
+  if (Date.now() - (lastNotifiedAt.get(debounceKey) || 0) < MIC_NOTIFICATION_DEBOUNCE_MS) {
     sendDebugLog(`[auto-detect] meeting already reported: ${appName}`);
     return;
   }
-  if (now - (lastNotifiedAt.get(debounceKey) || 0) < MIC_NOTIFICATION_DEBOUNCE_MS) {
-    sendDebugLog(`[auto-detect] meeting already reported: ${appName}`);
-    return;
-  }
-  lastNotifiedAt.set(debounceKey, now);
-  // Marked only once the meeting has really been reported (below).
-  const markReported = () => {
-    if (eventKey) reportedBrowserEvents.set(eventKey, { endMs: new Date(calEvent.end).getTime(), sources: new Set([sourceKey]) });
-  };
-  // Read again: the setting may have changed during the lookup. A browser
-  // whose lookup was not fresh is then only reported, never recorded unasked.
-  const unattended = loadAutoRecordMeetingsEnabled(configJsonPath()) && (!browser || freshLookup);
+  lastNotifiedAt.set(debounceKey, Date.now());
   sendDebugLog(`[auto-detect] meeting detected: ${appName} (${evt.app_id || 'no-bundle-id'})`);
   if (calEvent) {
     sendDebugLog(`[auto-detect] matched a calendar event`);
@@ -8475,7 +8435,9 @@ async function handleMicEvent(line) {
   // Auto-record (#463, opt-in): start at once instead of asking. Focus stays
   // where it is, so an unattended start doesn't pull the user out of the call
   // they are joining; the toast after capture starts says what happened.
-  if (unattended) {
+  // Read again: the setting may have changed during the lookup, and a browser
+  // whose lookup was not fresh is then only reported, never recorded unasked.
+  if (loadAutoRecordMeetingsEnabled(configJsonPath()) && (!browser || freshLookup)) {
     // One unattended start at a time: a second detection before the first
     // recording has started would otherwise re-point auto-stop and the toast.
     if (autoStarts.begin({ appName, calendarTitle: calEvent?.title }) === null) {
@@ -8483,14 +8445,9 @@ async function handleMicEvent(line) {
       return;
     }
     sendDebugLog('[auto-detect] auto-record on; starting without asking');
-    markReported();
-    if (!requestAutoRecord(appName, evt, calEvent, { focus: false })) {
-      autoStarts.startFailed();
-      if (eventKey) reportedBrowserEvents.delete(eventKey);
-    }
+    if (!requestAutoRecord(appName, evt, calEvent, { focus: false })) autoStarts.startFailed();
     return;
   }
-  markReported();
   showMeetingDetectedNotification(appName, evt, calEvent);
 }
 
@@ -8501,7 +8458,7 @@ if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
   globalThis.__stenoE2EMicEvent = (evt) => handleMicEvent(JSON.stringify(evt));
 }
 
-function handleMicStop(evt, { wasSource = false } = {}) {
+function handleMicStop(evt) {
   if (!autoStartedSession) return;
   // Recording may have been stopped manually (Stop button, hotkey, shortcut)
   // since we accepted the auto-start. The autoStartedSession isn't notified
@@ -8512,12 +8469,7 @@ function handleMicStop(evt, { wasSource = false } = {}) {
     clearAutoStartedSession();
     return;
   }
-  // A browser's recording ends only with a process it counts as its own:
-  // other helpers of the same browser open the mic for dictation and the
-  // like (#262). Other meeting apps keep matching by pid or app id.
-  const matches = autoStartedSession.browser
-    ? wasSource
-    : evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
+  const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
   if (!matches) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
@@ -8572,13 +8524,6 @@ function showMeetingDetectedNotification(appName, originatingEvt, calEvent) {
 // for auto-stop. `focus` is false for auto-record's unattended start, which must
 // not bring Steno to the front; a Take Notes tap is an explicit request and
 // does. Returns whether a recording was requested.
-function sessionSources(originatingEvt, calEvent) {
-  const sources = new Set(originatingEvt ? [micSourceKey(originatingEvt)] : []);
-  const entry = isBrowserApp(originatingEvt) ? reportedBrowserEvents.get(browserEventKey(calEvent)) : null;
-  if (entry) for (const key of entry.sources) if (micActivity.isOpen(key)) sources.add(key);
-  return sources;
-}
-
 function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } = {}) {
   // Prefer the calendar event title when we matched one — it's user-authored
   // and recognisable weeks later. Otherwise fall back to the neutral
@@ -8607,12 +8552,6 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   autoStartedSession = {
     pid: originatingEvt?.pid ?? null,
     app_id: originatingEvt?.app_id ?? null,
-    // The processes whose mic carries this meeting (#262): the one that
-    // reported it, and for a browser every process seen for the same
-    // calendar event that still has the mic.
-    browser: isBrowserApp(originatingEvt),
-    eventKey: isBrowserApp(originatingEvt) ? browserEventKey(calEvent) : null,
-    sources: sessionSources(originatingEvt, calEvent),
     appName,
     paused: false,
     pauseTimer: null,
@@ -13880,7 +13819,6 @@ function invalidatePreMeetingCalendar() {
   calendarConnectionGeneration += 1;
   // Meeting detection must not keep matching the previous account's events.
   detectionCalendar.clear();
-  reportedBrowserEvents.clear();
   clearPreMeetingTimers();
   knownEventTimes.clear();
 }
@@ -13958,7 +13896,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
     if (currentRecordingSessionName && currentRecordingSessionName === ev.title) return null;
     return decideMeetingOpen(ev, loadAutoOpenSettings(), {
       alreadyOpened: openedMeetingIds.has(ev.id),
-      micActive: (pruneMicActivity(), micActivity.openMeetingAppCount() > 0) || !(
+      micActive: micActiveApps.size > 0 || !(
         testMicGuardAvailable !== undefined && ALLOW_E2E_PATH_SEAMS
           ? testMicGuardAvailable === true
           : isMicGuardAvailable({

@@ -8,10 +8,8 @@
 // lookup, so a start takes a token that a stop of the same source, the
 // source's process going away, or the monitor stopping voids.
 //
-// Being open and belonging to a recording are kept apart: any open meeting
-// app counts for auto-open, but only the sources a recording was started or
-// resumed from may keep that recording from pausing, so a browser helper
-// dictating after the call does not hold it open.
+// Which processes count as a recording's own (several browser helpers) is
+// not decided here; pause and auto-stop match by pid or app id as before.
 
 function micSourceKey(evt) {
   return `${(evt && evt.app_id) || ''}|${(evt && evt.pid) || ''}`;
@@ -28,14 +26,10 @@ function defaultIsAlive(pid) {
 
 function createMicActivity({ isAlive = defaultIsAlive } = {}) {
   let counter = 0;
-  // source key -> { appKey, pid, meeting, token }
+  // source key -> { pid }
   const open = new Map();
   // source key -> token, for starts still waiting on their lookup
   const pending = new Map();
-
-  function appKeyOf(evt) {
-    return (evt && evt.app_id) || `pid:${(evt && evt.pid) || 'unknown'}`;
-  }
 
   function drop(key) {
     open.delete(key);
@@ -44,8 +38,8 @@ function createMicActivity({ isAlive = defaultIsAlive } = {}) {
 
   return {
     // A source opened the mic.
-    start(evt, { meeting = false } = {}) {
-      open.set(micSourceKey(evt), { appKey: appKeyOf(evt), pid: evt && evt.pid, meeting });
+    start(evt) {
+      open.set(micSourceKey(evt), { pid: evt && evt.pid });
     },
     // A start of this source is about to wait on a lookup: returns the token
     // that says, afterwards, whether it still applies. A later begin() for the
@@ -88,17 +82,6 @@ function createMicActivity({ isAlive = defaultIsAlive } = {}) {
     },
     isOpen(key) {
       return open.has(key);
-    },
-    // Any of these sources still holds the mic.
-    holdsAny(keys) {
-      for (const key of keys || []) if (open.has(key)) return true;
-      return false;
-    },
-    // Meeting apps (not processes) with the mic open.
-    openMeetingAppCount() {
-      const apps = new Set();
-      for (const entry of open.values()) if (entry.meeting) apps.add(entry.appKey);
-      return apps.size;
     },
     get pendingCount() {
       return pending.size;

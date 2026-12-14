@@ -210,8 +210,7 @@ overrides an agent's own test-level defaults.
     recording, a second detection is refused, Stop ends it, a later manual
     recording gets no toast, and a browser counts only while a calendar event
     is running, via `STENOAI_E2E_CALENDAR_EVENTS`: nothing without one or in the
-    minutes before it starts, a recording once it runs, and one recording per
-    calendar event across the browser's processes; macOS only),
+    minutes before it starts, a recording once it runs; macOS only),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while
