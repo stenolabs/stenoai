@@ -96,6 +96,15 @@ case "$(uname -s)" in
         # Zip nests under a versioned dir; pull just ffmpeg.exe into bin/.
         unzip -o ffmpeg.zip -d ffmpeg-extract > /dev/null
         find ffmpeg-extract -name 'ffmpeg.exe' -exec mv {} . \;
+        # BtbN's GPL build carries its licence beside the binary (#604).
+        rm -rf licenses/ffmpeg
+        mkdir -p licenses/ffmpeg
+        ffmpeg_license="$(find ffmpeg-extract -maxdepth 2 -name 'LICENSE.txt' -print -quit)"
+        if [ -z "$ffmpeg_license" ]; then
+            echo "ffmpeg archive has no LICENSE.txt; refusing to bundle it without its licence" >&2
+            exit 1
+        fi
+        cp "$ffmpeg_license" licenses/ffmpeg/LICENSE.txt
         rm -rf ffmpeg-extract ffmpeg.zip
         assert_binary ffmpeg.exe "$MIN_FFMPEG_BYTES"
         echo "ffmpeg.exe downloaded"
@@ -185,6 +194,16 @@ assert_binary "$OLLAMA_BIN" "$MIN_OLLAMA_BYTES"
 find . -maxdepth 3 -name '*.bak' -delete
 
 echo "Ollama downloaded to $BIN_DIR"
+
+# Ollama's release archives do not include its licence; take it from the same
+# tagged release (#604).
+mkdir -p licenses/ollama
+curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L \
+    "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" -o licenses/ollama/LICENSE
+if ! grep -q "MIT License" licenses/ollama/LICENSE; then
+    echo "Downloaded Ollama LICENSE does not look like the MIT licence" >&2
+    exit 1
+fi
 
 # Ollama's darwin tarball is universal (x86_64 + arm64) and additionally carries
 # the x86_64-only llama.cpp CPU runners for Intel Macs. The mac build is arm64-only
