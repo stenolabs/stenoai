@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { createCalendarEventsSource, isCalendarEventInProgress } = require('./calendar-now');
+const { createCalendarEventsSource, isCalendarEventInProgress, strictCalendarFailure } = require('./calendar-now');
 
 function clock(start = 1_000_000) {
   let t = start;
@@ -162,4 +162,19 @@ test('only a started, unfinished event is in progress', () => {
   assert.strictEqual(isCalendarEventInProgress(event, at('2026-12-14T11:00:00Z')), false);
   assert.strictEqual(isCalendarEventInProgress(null), false);
   assert.strictEqual(isCalendarEventInProgress({ start: 'x', end: 'y' }), false);
+});
+
+test('a strict lookup survives a failing shared calendar, not a failing primary or all', () => {
+  const forbidden = new Error('403');
+  const down = new Error('down');
+  assert.strictEqual(strictCalendarFailure([], 3), null);
+  assert.strictEqual(strictCalendarFailure([{ error: forbidden, primary: false }], 3), null);
+  assert.strictEqual(strictCalendarFailure([{ error: down, primary: true }], 3), down);
+  assert.strictEqual(
+    strictCalendarFailure([{ error: forbidden, primary: false }, { error: down, primary: false }], 2),
+    forbidden
+  );
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.match(strictCalendarFailure([], 3, aborted.signal).message, /aborted/);
 });

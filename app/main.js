@@ -86,7 +86,7 @@ const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = requ
 const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
-const { createCalendarEventsSource, isCalendarEventInProgress } = require('./calendar-now');
+const { createCalendarEventsSource, isCalendarEventInProgress, strictCalendarFailure } = require('./calendar-now');
 const { createMicActivity } = require('./mic-activity');
 
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
@@ -8259,10 +8259,19 @@ function startMicMonitor() {
       if (line && micMonitorProc === proc) handleMicEvent(line);
     }
   });
+  // A last line without its newline, e.g. a stop written just before exiting.
+  proc.stdout.on('end', () => {
+    const line = buf.trim();
+    buf = '';
+    if (line && micMonitorProc === proc) handleMicEvent(line);
+  });
   proc.stderr.on('data', (chunk) => {
     sendDebugLog(`[auto-detect] stderr: ${String(chunk).trim()}`);
   });
-  proc.on('exit', (code, signal) => {
+  // 'close', not 'exit': it comes after stdout has been read to the end, so
+  // a stop line the monitor wrote before an unexpected exit is still handled
+  // before its state is reset.
+  proc.on('close', (code, signal) => {
     clearTimeout(healthyTimer);
     sendDebugLog(`[auto-detect] mic-monitor exited (code=${code}, signal=${signal})`);
     // An old monitor exiting must not touch its successor's state;
@@ -8339,23 +8348,38 @@ async function handleMicEvent(line) {
     // The same browser opening the mic after its meeting ended (dictation in
     // the grace window) must not resume the recording (#262). Resuming starts
     // capture again without asking, so it needs a calendar list fetched now.
+    // Nothing to resume or cancel while the recording runs on.
+    if (!autoStartedSession.pauseTimer && !autoStartedSession.paused) return;
     if (isBrowserApp(evt)) {
       const session = autoStartedSession;
       const resumeToken = pendingMicStarts.begin(evt);
-      const inEvent = isCalendarEventInProgress(await getCalendarEventForNow({ fresh: true }));
+      // The auto-stop waits for this lookup instead of finalizing under it.
+      session.resumeLookups = (session.resumeLookups || 0) + 1;
+      let inEvent = false;
+      try {
+        inEvent = isCalendarEventInProgress(await getCalendarEventForNow({ fresh: true }));
+      } finally {
+        session.resumeLookups -= 1;
+      }
       pendingMicStarts.prune();
       const current = pendingMicStarts.isCurrent(resumeToken);
       pendingMicStarts.done(resumeToken);
-      // The mic stopped again, the monitor stopped or the session changed
-      // while the calendar was asked: this start no longer applies.
-      if (!current || autoStartedSession !== session) {
-        sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
+      const resumes = current && autoStartedSession === session && inEvent;
+      if (!resumes) {
+        if (!current || autoStartedSession !== session) {
+          sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
+        } else {
+          sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
+        }
+        // An auto-stop that came due during the lookup goes ahead now.
+        if (autoStartedSession === session && session.autoStopDeferred && session.resumeLookups === 0) {
+          session.autoStopDeferred = false;
+          sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
+          autoStopEndedMeeting();
+        }
         return;
       }
-      if (!inEvent) {
-        sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
-        return;
-      }
+      session.autoStopDeferred = false;
     }
     if (autoStartedSession.pauseTimer) {
       clearTimeout(autoStartedSession.pauseTimer);
@@ -8492,6 +8516,13 @@ function handleMicStop(evt) {
     if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
     autoStartedSession.autoStopTimer = setTimeout(() => {
       autoStartedSession.autoStopTimer = null;
+      // A browser start is being checked against the calendar right now:
+      // that lookup decides between resuming and this auto-stop.
+      if (autoStartedSession.resumeLookups > 0) {
+        autoStartedSession.autoStopDeferred = true;
+        sendDebugLog(`[auto-detect] auto-stop waits for a resume check: ${autoStartedSession.appName}`);
+        return;
+      }
       sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${autoStartedSession.appName}`);
       autoStopEndedMeeting();
     }, MEETING_END_AUTOSTOP_GRACE_MS);
@@ -12887,11 +12918,21 @@ async function fetchCalendarEvents(accessToken, maxResults = 50, signal, { stric
   if (selectedCalendars.length === 0) return [];
 
   const results = [];
+  const failures = [];
+  const calendarCount = selectedCalendars.length;
   const concurrency = 3;
   for (let i = 0; i < selectedCalendars.length; i += concurrency) {
+    if (strict && signal?.aborted) break;
     const chunk = selectedCalendars.slice(i, i + concurrency);
     const chunkPromises = chunk.map(async (cal) => {
-      const items = await fetchGoogleEventsForCalendar(accessToken, cal.id, params, signal, { strict });
+      let items;
+      try {
+        items = await fetchGoogleEventsForCalendar(accessToken, cal.id, params, signal, { strict });
+      } catch (error) {
+        if (!strict) throw error; // an abort, as before
+        failures.push({ error, primary: cal.primary === true });
+        return [];
+      }
       items.forEach(item => {
         item.calendarBackgroundColor = cal.backgroundColor;
         item._sourceCalendarId = cal.id;
@@ -12903,6 +12944,10 @@ async function fetchCalendarEvents(accessToken, maxResults = 50, signal, { stric
     });
     const chunkResults = await Promise.all(chunkPromises);
     results.push(...chunkResults);
+  }
+  if (strict) {
+    const error = strictCalendarFailure(failures, calendarCount, signal);
+    if (error) throw error;
   }
   const allEvents = results.flat();
 
@@ -13303,11 +13348,21 @@ async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal, 
   const accountEmail = String(loadOutlookTokens()?.email || '').toLowerCase();
 
   const results = [];
+  const failures = [];
+  const calendarCount = calendars.length;
   const concurrency = 3;
   for (let i = 0; i < calendars.length; i += concurrency) {
+    if (strict && signal?.aborted) break;
     const chunk = calendars.slice(i, i + concurrency);
     const chunkPromises = chunk.map(async (cal) => {
-      const items = await fetchOutlookEventsForCalendar(accessToken, cal.id, params, signal, { strict });
+      let items;
+      try {
+        items = await fetchOutlookEventsForCalendar(accessToken, cal.id, params, signal, { strict });
+      } catch (error) {
+        if (!strict) throw error; // an abort, as before
+        failures.push({ error, primary: cal.isDefaultCalendar === true });
+        return [];
+      }
 
       let hexColor;
       switch (cal.color) {
@@ -13333,6 +13388,10 @@ async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal, 
     });
     const chunkResults = await Promise.all(chunkPromises);
     results.push(...chunkResults);
+  }
+  if (strict) {
+    const error = strictCalendarFailure(failures, calendarCount, signal);
+    if (error) throw error;
   }
   const allEvents = results.flat();
 

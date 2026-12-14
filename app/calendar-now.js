@@ -110,10 +110,24 @@ function isCalendarEventInProgress(event, nowMs = Date.now()) {
   return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= nowMs && nowMs < endMs;
 }
 
+// Strict lookups (meeting detection) of several calendars: one shared or
+// subscribed calendar answering 403/404 must not sink the lookup, but an
+// abort, a failed primary calendar or every calendar failing must, rather
+// than reading as "no meeting". failures: [{ error, primary }].
+function strictCalendarFailure(failures, total, signal) {
+  if (signal && signal.aborted) return failures.length ? failures[0].error : new Error('calendar lookup aborted');
+  if (failures.length === 0) return null;
+  const primary = failures.find((f) => f.primary);
+  if (primary) return primary.error;
+  if (failures.length >= total) return failures[0].error;
+  return null;
+}
+
 module.exports = {
   CALENDAR_FAILURE_RETRY_NO_CACHE_MS,
   CALENDAR_EVENTS_STALE_MS,
   CALENDAR_EVENTS_TTL_MS,
   createCalendarEventsSource,
   isCalendarEventInProgress,
+  strictCalendarFailure,
 };
