@@ -176,6 +176,26 @@ def _is_private_http_host(hostname: str) -> bool:
     return hostname.endswith(_PRIVATE_HTTP_SUFFIXES)
 
 
+def _is_plausible_a_label(label: str) -> bool:
+    """False for an xn-- label that is not real Punycode (xn--a, xn--).
+
+    Python's idna codec encodes such labels unchecked, while WHATWG URL in
+    Electron rejects them. The full IDNA2008 rules stay with Electron; this
+    only refuses labels that cannot decode to non-ASCII text.
+    """
+    if not label.startswith("xn--"):
+        return True
+    try:
+        decoded = label[4:].encode("ascii").decode("punycode")
+    except UnicodeError:
+        return False
+    return (
+        bool(decoded)
+        and any(ord(char) > 0x7F for char in decoded)
+        and all(ord(char) >= 0xA0 or char.isalnum() or char == "-" for char in decoded)
+    )
+
+
 def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     """Return a safe endpoint or None; legacy config must fail closed."""
     if not isinstance(value, str) or not value.strip():
@@ -200,6 +220,31 @@ def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     scheme = parsed.scheme.lower()
     hostname = (parsed.hostname or "").lower()
     if not hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    # Brackets are only for IPv6 literals; urlsplit would also unwrap an
+    # IPvFuture form such as [v1.local], which Electron rejects.
+    if "[" in parsed.netloc:
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return None
+    # Electron and _openai_asr_api_origin both need a valid IDNA host.
+    try:
+        hostname.encode("idna")
+    except UnicodeError:
+        return None
+    if not all(_is_plausible_a_label(label) for label in hostname.split(".")):
+        return None
+    # Characters WHATWG percent-encodes in a path would make Electron's copy
+    # of the URL differ from this one.
+    if any(char in '"<>`{}' for char in parsed.path):
+        return None
+    # WHATWG URL resolves dot segments (/a/../v1, %2e) and urllib does not, so
+    # reject them rather than let the stored and the requested path differ.
+    if any(
+        segment.lower().replace("%2e", ".") in (".", "..")
+        for segment in parsed.path.split("/")
+    ):
         return None
     try:
         port = parsed.port

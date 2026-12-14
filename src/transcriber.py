@@ -281,6 +281,10 @@ class _PrivateNetworkHTTPConnection(http.client.HTTPConnection):
     here, every address it returns must be private, and the socket connects
     to one of exactly those checked addresses. Each connection, including a
     retry or a same-origin redirect, resolves and checks again.
+
+    Mixed answers fail closed: a ``.local`` name that mDNS also resolves to a
+    link-local (fe80::) or global IPv6 address is refused as a whole. Use the
+    server's private IP, or make it answer with private addresses only.
     """
 
     def connect(self):
@@ -296,13 +300,20 @@ class _PrivateNetworkHTTPConnection(http.client.HTTPConnection):
                 )
         last_error: Optional[OSError] = None
         for family, socktype, proto, _canonname, sockaddr in infos:
-            sock = socket.socket(family, socktype, proto)
+            sock = None
             try:
+                # Inside the try: an IPv6 socket can fail to open on an
+                # IPv4-only host, and the next checked address should still
+                # be tried.
+                sock = socket.socket(family, socktype, proto)
                 if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
                     sock.settimeout(self.timeout)
+                if self.source_address:
+                    sock.bind(self.source_address)
                 sock.connect(sockaddr)
             except OSError as e:
-                sock.close()
+                if sock is not None:
+                    sock.close()
                 last_error = e
                 continue
             self.sock = sock

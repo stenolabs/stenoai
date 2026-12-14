@@ -19,7 +19,10 @@
     "https://api.example.com/v1": "https://api.example.com/v1",
     "http://GPU-Box:9000/v1": "http://gpu-box:9000/v1",
     "http://[FD00::1]/v1": "http://[fd00::1]/v1",
-    "http://a.home.arpa/v1": "http://a.home.arpa/v1"
+    "http://a.home.arpa/v1": "http://a.home.arpa/v1",
+    "http://localhost:9000": "http://localhost:9000",
+    "https://api.example.com/v1/audio": "https://api.example.com/v1/audio",
+    "http://xn--mnchen-3ya.lan/v1": "http://xn--mnchen-3ya.lan/v1"
   },
   "rejected": [
     "http://api.example.com/v1",
@@ -54,6 +57,19 @@
     "http://home.arpa/v1",
     "http://[64:ff9b::808:808]/v1",
     "http://nip.io/v1",
-    "http://10.0.0.1.nip.io/v1"
+    "http://10.0.0.1.nip.io/v1",
+    "http://@nas.lan/v1",
+    "http://:@localhost/v1",
+    "https://@api.example.com/v1",
+    "http://[v1.local]/v1",
+    "http://localhost/a/../v1",
+    "http://localhost/./v1",
+    "http://localhost/a/%2e%2e/v1",
+    "https://api.example.com/v1/..",
+    "http://xn--a/v1",
+    "http://localhost/v1/{x}",
+    "http://xn--/v1",
+    "http://xn---/v1",
+    "http://xn--a.lan/v1"
   ]
 }

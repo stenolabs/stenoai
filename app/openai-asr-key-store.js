@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const net = require('net');
 
 const OPENAI_ASR_DEFAULT_URL = 'https://api.openai.com/v1';
 const OPENAI_ASR_MAX_KEY_LENGTH = 4096;
@@ -42,7 +43,7 @@ function isPrivateHttpHost(hostname) {
   if (v4 !== null) return v4;
   if (hostname.startsWith('[') && hostname.endsWith(']')) {
     const v6 = hostname.slice(1, -1);
-    if (v6.includes('%') || !/^[0-9a-f:]+$/.test(v6)) return false;
+    if (v6.includes('%') || !/^[0-9a-f:]+$/.test(v6) || !net.isIPv6(v6)) return false;
     if (v6 === '::1') return true;
     // Callers pass WHATWG's canonical serialisation, so a ULA (fc00::/7)
     // always starts with a full first hextet.
@@ -63,7 +64,7 @@ function isPrivateHttpHost(hostname) {
 function rawAuthorityHost(rawUrl) {
   const match = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(rawUrl);
   if (!match) return null;
-  const authority = match[1].slice(match[1].lastIndexOf('@') + 1);
+  const authority = match[1];
   if (authority.startsWith('[')) {
     const close = authority.indexOf(']');
     return close === -1 ? null : authority.slice(0, close + 1).toLowerCase();
@@ -79,7 +80,14 @@ function normalizeOpenAiAsrApiUrl(apiUrl) {
     // otherwise repair backslashes, percent-encode spaces, and IDNA-map raw
     // Unicode while urllib preserves or interprets those inputs differently.
     if (!/^[\x21-\x7e]+$/.test(rawUrl) || rawUrl.includes('\\')) return null;
+    // Python reads any userinfo, even an empty one (http://@host), as
+    // credentials and rejects it; WHATWG reports empty strings instead.
+    const rawAuthority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)([^?#]*)/i.exec(rawUrl);
+    if (!rawAuthority || rawAuthority[1].includes('@')) return null;
     const endpoint = new URL(rawUrl);
+    // WHATWG resolves dot segments and percent-encodes some characters,
+    // urllib keeps the path as typed: accept only a path both read alike.
+    if ((rawAuthority[2] || '/') !== endpoint.pathname) return null;
     const hostname = endpoint.hostname.toLowerCase();
     // `URL.search` / `.hash` are empty for a bare '?' / '#', but those are
     // still query/fragment delimiters and must not reach the child argv.

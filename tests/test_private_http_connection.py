@@ -3,6 +3,7 @@ import http.server
 import socket
 import threading
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from unittest.mock import patch
@@ -60,6 +61,27 @@ class PrivateNetworkConnectionTests(unittest.TestCase):
         socket_cls, error = self._connect([_info("192.168.1.5", 9000)])
         self.assertIsNone(error)
         socket_cls.return_value.connect.assert_called_once_with(("192.168.1.5", 9000))
+
+    def test_an_address_family_that_cannot_open_falls_through_to_the_next(self):
+        good = unittest.mock.MagicMock()
+
+        def make_socket(family, *_args):
+            if family == socket.AF_INET6:
+                raise OSError(97, "Address family not supported by protocol")
+            return good
+
+        conn = _PrivateNetworkHTTPConnection("whisper.local", 9000, timeout=5)
+        with patch("socket.getaddrinfo", return_value=[_info("fd00::5", 9000), _info("10.0.0.5", 9000)]), \
+             patch("socket.socket", side_effect=make_socket):
+            conn.connect()
+        good.connect.assert_called_once_with(("10.0.0.5", 9000))
+
+    def test_source_address_is_bound_before_connecting(self):
+        conn = _PrivateNetworkHTTPConnection("whisper.local", 9000, source_address=("10.0.0.9", 0))
+        with patch("socket.getaddrinfo", return_value=[_info("10.0.0.5", 9000)]), \
+             patch("socket.socket") as socket_cls:
+            conn.connect()
+        socket_cls.return_value.bind.assert_called_once_with(("10.0.0.9", 0))
 
     def test_name_is_resolved_again_for_every_connection(self):
         # DNS rebinding: the second lookup returns a public address.
