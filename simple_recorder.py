@@ -1911,8 +1911,16 @@ def list_whisper_models_cmd():
     )
     config = get_config()
     current = config.get_whisper_model()
+    # An explicit field list: the download URL and hash stay in the backend.
     supported = {
-        key: {**meta, "installed": is_installed(key)}
+        key: {
+            "name": meta["name"],
+            "size": meta["size"],
+            "description": meta["description"],
+            "speed": meta["speed"],
+            "quality": meta["quality"],
+            "installed": is_installed(key),
+        }
         for key, meta in SUPPORTED_WHISPER_MODELS.items()
     }
     # Kept out of supported_models: those are the selectable main models,
@@ -1943,17 +1951,10 @@ def pull_whisper_model_cmd(model_name):
     from src.whisper_models import (
         LANGUAGE_WHISPER_MODELS,
         SUPPORTED_WHISPER_MODELS,
-        download_with_progress,
-        is_installed,
-        verify_model,
+        ensure_model,
     )
     if model_name not in SUPPORTED_WHISPER_MODELS and model_name not in LANGUAGE_WHISPER_MODELS:
         print(json.dumps({"success": False, "error": f"Unknown model: {model_name}"}))
-        return
-    # A damaged model fails verification (which removes it) and is
-    # downloaded again instead of being reported as installed.
-    if is_installed(model_name) and verify_model(model_name):
-        print(json.dumps({"success": True, "model": model_name, "already_installed": True}))
         return
 
     def emit(pct, done, total):
@@ -1961,8 +1962,12 @@ def pull_whisper_model_cmd(model_name):
         # progress parser can reuse the same regex.
         print(f"Downloading {pct}%", flush=True)
 
-    ok = download_with_progress(model_name, emit)
-    if ok:
+    # A damaged model fails verification (which removes it) and is
+    # downloaded again instead of being reported as installed.
+    ok, already_installed = ensure_model(model_name, emit)
+    if ok and already_installed:
+        print(json.dumps({"success": True, "model": model_name, "already_installed": True}))
+    elif ok:
         print(json.dumps({"success": True, "model": model_name}))
     else:
         print(json.dumps({"success": False, "error": "Download failed"}))
@@ -10418,11 +10423,17 @@ def download_whisper_model():
     try:
         from pywhispercpp.model import Model as WhisperCppModel
 
-        # This will trigger the model download if not present
-        print("Initializing Whisper model (will download if needed)...")
         from src.config import get_config
+        from src.whisper_models import ensure_model, model_file_path
         model_size = get_config().get_whisper_model()
-        model = WhisperCppModel(model_size)
+        # Downloaded from the pinned URL and checked against its SHA-256;
+        # passing the name to pywhispercpp would fetch an unverified copy.
+        ok, _ = ensure_model(
+            model_size, lambda pct, *_: print(f"Downloading {pct}%", flush=True),
+        )
+        if not ok:
+            raise RuntimeError(f"{model_size} is missing or failed verification")
+        WhisperCppModel(str(model_file_path(model_size)))
         print("SUCCESS: Whisper model ready")
 
     except Exception as e:

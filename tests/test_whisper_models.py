@@ -114,9 +114,10 @@ class DownloadWithProgressTests(unittest.TestCase):
 class MainModelPinTests(unittest.TestCase):
     def test_main_model_url_is_pinned_to_a_commit(self):
         url = whisper_models._download_url(MAIN)
-        self.assertTrue(url.startswith("https://huggingface.co/ggerganov/whisper.cpp/resolve/"))
-        self.assertNotIn("/resolve/main/", url)
-        self.assertTrue(url.endswith("/ggml-large-v3-turbo.bin"))
+        self.assertRegex(
+            url,
+            r"^https://huggingface\.co/ggerganov/whisper\.cpp/resolve/[0-9a-f]{40}/ggml-large-v3-turbo\.bin$",
+        )
 
     def test_every_model_has_a_pinned_url_and_hash(self):
         registries = (whisper_models.SUPPORTED_WHISPER_MODELS,
@@ -124,7 +125,8 @@ class MainModelPinTests(unittest.TestCase):
         for registry in registries:
             for key, meta in registry.items():
                 with self.subTest(model=key):
-                    self.assertNotIn("/resolve/main/", meta["url"])
+                    # A full commit id, never a moving branch or tag.
+                    self.assertRegex(meta["url"], r"/resolve/[0-9a-f]{40}/")
                     self.assertRegex(meta["sha256"], r"^[0-9a-f]{64}$")
 
     def test_checksum_mismatch_discards_the_download(self):
@@ -159,6 +161,34 @@ class MainModelPinTests(unittest.TestCase):
             self.assertTrue(ok)
             mock_get.assert_called_once()
             self.assertEqual(dest.read_bytes(), b"abc")
+
+
+class EnsureModelTests(unittest.TestCase):
+    def test_verified_model_is_not_downloaded(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            (Path(tmp_dir) / "ggml-large-v3-turbo.bin").write_bytes(b"abc")
+            with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 _pin_main_hash(b"abc"), \
+                 patch.object(whisper_models, "download_with_progress") as download:
+                self.assertEqual(whisper_models.ensure_model(MAIN), (True, True))
+            download.assert_not_called()
+
+    def test_missing_model_is_downloaded(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 patch.object(whisper_models, "download_with_progress", return_value=True) as download:
+                self.assertEqual(whisper_models.ensure_model(MAIN), (True, False))
+            download.assert_called_once()
+
+    def test_damaged_model_that_cannot_be_removed_is_not_hashed_twice(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            (Path(tmp_dir) / "ggml-large-v3-turbo.bin").write_bytes(b"damaged")
+            with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 _pin_main_hash(b"abc"), \
+                 patch.object(Path, "unlink", side_effect=PermissionError("locked")), \
+                 patch.object(whisper_models, "download_with_progress") as download:
+                self.assertEqual(whisper_models.ensure_model(MAIN), (False, False))
+            download.assert_not_called()
 
 
 if __name__ == "__main__":

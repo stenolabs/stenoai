@@ -7,7 +7,9 @@ main model whenever it can't be used.
 """
 
 import json
+import sys
 import tempfile
+import types
 import unittest
 import wave
 from pathlib import Path
@@ -302,6 +304,10 @@ class CliTests(unittest.TestCase):
         # The pinned URL is backend-only; the renderer has no use for it.
         self.assertNotIn("url", entry)
         self.assertTrue(out["language_models_enabled"])
+        main = out["supported_models"]["large-v3-turbo"]
+        self.assertNotIn("url", main)
+        self.assertNotIn("sha256", main)
+        self.assertFalse(main["installed"])
 
     def test_set_language_models_enabled_persists(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -332,6 +338,54 @@ class CliTests(unittest.TestCase):
         out, download = self._pull_with_installed_file(b"damaged")
         self.assertEqual(out, {"success": True, "model": HEBREW_MODEL})
         download.assert_called_once()
+
+
+
+class MainModelLoadTests(unittest.TestCase):
+    """The main model is only ever loaded by path after verification."""
+
+    def _load(self, ensure_result):
+        transcriber = _build_transcriber(None)
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+             patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+             patch.object(whisper_models, "ensure_model", return_value=ensure_result) as ensure, \
+             patch("src.transcriber.WhisperCppModel") as model_cls:
+            try:
+                transcriber._load_whisper_cpp()
+                error = None
+            except RuntimeError as e:
+                error = e
+            expected_path = str(Path(tmp_dir) / "ggml-large-v3-turbo.bin")
+        return ensure, model_cls, error, expected_path
+
+    def test_loads_the_verified_file_by_path(self):
+        ensure, model_cls, error, expected_path = self._load((True, True))
+        self.assertIsNone(error)
+        ensure.assert_called_once()
+        self.assertEqual(model_cls.call_args.args[0], expected_path)
+
+    def test_unverified_model_is_never_handed_to_pywhispercpp(self):
+        _ensure, model_cls, error, _path = self._load((False, False))
+        self.assertIsNotNone(error)
+        model_cls.assert_not_called()
+
+    def test_download_command_uses_the_pinned_download(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config = Config(config_path=Path(tmp_dir) / "config.json")
+            with patch("src.config.get_config", return_value=config), \
+                 patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 patch.object(whisper_models, "ensure_model", return_value=(True, False)) as ensure, \
+                 patch.dict(sys.modules, {
+                     "pywhispercpp": types.ModuleType("pywhispercpp"),
+                     "pywhispercpp.model": types.SimpleNamespace(Model=MagicMock()),
+                 }):
+                model_cls = sys.modules["pywhispercpp.model"].Model
+                result = CliRunner().invoke(simple_recorder.download_whisper_model, [])
+            self.assertEqual(result.exit_code, 0, result.output)
+            ensure.assert_called_once()
+            self.assertEqual(
+                model_cls.call_args.args[0], str(Path(tmp_dir) / "ggml-large-v3-turbo.bin"),
+            )
 
 
 if __name__ == "__main__":

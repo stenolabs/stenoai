@@ -146,6 +146,25 @@ def verify_language_model(model_name: str) -> bool:
     return verify_model(model_name)
 
 
+def ensure_model(
+    model_name: str,
+    progress_callback: Callable[[int, int, int], None] | None = None,
+) -> tuple[bool, bool]:
+    """Make sure a verified copy of ``model_name`` is on disk.
+
+    Returns ``(ok, already_installed)``. An installed file is hashed once;
+    a damaged one is removed and downloaded again from the pinned URL. If
+    the damaged file can't be removed (for example a Windows file lock),
+    this stops instead of hashing it a second time.
+    """
+    if verify_model(model_name):
+        return True, True
+    if model_file_path(model_name).exists():
+        logger.error("%s failed verification and could not be replaced", model_name)
+        return False, False
+    return download_with_progress(model_name, progress_callback or (lambda *a: None)), False
+
+
 def _download_url(model_name: str) -> str | None:
     entry = _registry_entry(model_name)
     return entry.get("url") if entry else None
