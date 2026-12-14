@@ -127,6 +127,7 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
                     '#!/bin/bash\n'
                     'echo "$MSYSTEM" >> "$FIXTURE_ROOT/msystem"\n'
                     'shift\n'
+                    'case "$1" in *"command -v gcc"*) [ -n "$FIXTURE_NO_GCC" ] && exit 1 ;; esac\n'
                     'exec bash -c "$@"\n'
                 )
                 msys2_bash.chmod(0o755)
@@ -135,6 +136,7 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
                 'cygpath': '#!/bin/sh\necho "$2"\n',
                 'curl': '#!/bin/sh\necho unexpected curl >&2; exit 99\n',
                 'gcc': '#!/bin/sh\nexit 0\n',
+                'pacman': '#!/bin/sh\necho unexpected pacman >&2; exit 98\n',
                 'make': '#!/bin/sh\nexit 0\n',
                 'cmp': '#!/bin/sh\nexit 0\n',
             }.items():
@@ -184,3 +186,11 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
     def test_license_output_from_a_failing_binary_is_not_trusted(self):
         result, _, _ = self.run_stage({'FIXTURE_LICENSE_EXIT': '9'})
         self.assertNotEqual(result.returncode, 0)
+
+    def test_missing_toolchain_is_reported_not_installed(self):
+        # Without gcc in the MSYS2 shell the script stops with the pacman
+        # command to run, instead of updating the user's MSYS2 itself.
+        result, calls, _ = self.run_stage({'FIXTURE_NO_GCC': '1'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertIn('pacman -Syu', result.stderr)

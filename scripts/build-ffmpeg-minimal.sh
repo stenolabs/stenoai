@@ -44,7 +44,7 @@ HOST_ARCH="$(uname -m)"
 case "$HOST_OS" in
     # An MSYS2 UCRT64 (preferred, what CI uses) or MINGW64 shell; the plain
     # MSYS environment and Git Bash have no native Windows compiler.
-    MINGW64*|UCRT64*)
+    MINGW64_NT*|UCRT64_NT*)
         case "${MSYSTEM:-}" in
             UCRT64|MINGW64) TARGET="windows"; CROSS_PREFIX="" ;;
             *) TARGET="unsupported" ;;

@@ -94,8 +94,8 @@ case "$(uname -s)" in
         # no external libraries; see build-ffmpeg-minimal.sh). This script runs
         # in Git Bash, which has no compiler, so the build runs in an MSYS2
         # UCRT64 shell: MSYS2_ROOT if set (CI sets it from msys2/setup-msys2,
-        # which also installs the toolchain), else the default C:\msys64, where
-        # the toolchain is installed on first use.
+        # which also installs the toolchain), else the default C:\msys64, which
+        # must already have the toolchain (this script never updates MSYS2).
         MSYS2_ROOT="${MSYS2_ROOT:-C:/msys64}"
         msys2_bash="$(cygpath -u "$MSYS2_ROOT")/usr/bin/bash.exe"
         if [ ! -x "$msys2_bash" ]; then
@@ -106,9 +106,11 @@ case "$(uname -s)" in
             MSYSTEM=UCRT64 CHERE_INVOKING=1 MSYS2_PATH_TYPE=minimal "$msys2_bash" -lc "$@"
         }
         if ! msys2 'command -v gcc >/dev/null && command -v make >/dev/null && command -v cmp >/dev/null'; then
-            # -Syu first: installing from a stale package database is a
-            # partial upgrade, which MSYS2 does not support.
-            msys2 'pacman -Syu --noconfirm && pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gcc make diffutils'
+            # Installing into a stale MSYS2 is a partial upgrade, and updating
+            # someone's MSYS2 is not this script's call: say what is missing.
+            echo "The MSYS2 UCRT64 toolchain is missing. In an MSYS2 shell run:" >&2
+            echo "  pacman -Syu && pacman -S --needed mingw-w64-ucrt-x86_64-gcc make diffutils" >&2
+            exit 1
         fi
         mkdir -p "$BIN_DIR"
         msys2 '"$0" "$1"' "$(cygpath -m "$SCRIPT_DIR/build-ffmpeg-minimal.sh")" "$(cygpath -m "$BIN_DIR/ffmpeg.exe")"

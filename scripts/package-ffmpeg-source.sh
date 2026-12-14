@@ -29,7 +29,11 @@ if [ -n "${FFMPEG_TARBALL:-}" ]; then
 else
     curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_SOURCE_URL" -o "$TARBALL"
 fi
-(cd "$WORK/$NAME" && echo "$FFMPEG_SHA256  ffmpeg-$FFMPEG_VERSION.tar.xz" | sha256sum -c -)
+if command -v sha256sum >/dev/null; then
+    (cd "$WORK/$NAME" && echo "$FFMPEG_SHA256  ffmpeg-$FFMPEG_VERSION.tar.xz" | sha256sum -c -)
+else
+    (cd "$WORK/$NAME" && echo "$FFMPEG_SHA256  ffmpeg-$FFMPEG_VERSION.tar.xz" | shasum -a 256 -c -)
+fi
 echo "$FFMPEG_SHA256  ffmpeg-$FFMPEG_VERSION.tar.xz" > "$WORK/$NAME/SHA256SUMS"
 cp "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$SCRIPT_DIR/ffmpeg-source.sh" "$WORK/$NAME/"
 cat > "$WORK/$NAME/README.txt" <<README
