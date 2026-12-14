@@ -70,6 +70,9 @@
     "http://localhost/v1/{x}",
     "http://xn--/v1",
     "http://xn---/v1",
-    "http://xn--a.lan/v1"
+    "http://xn--a.lan/v1",
+    "http://nas.lan/a^b",
+    "https://api.example.com/v1^",
+    "https://xn--a.example.com/v1"
   ]
 }

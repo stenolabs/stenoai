@@ -93,6 +93,21 @@ class PrivateNetworkConnectionTests(unittest.TestCase):
                 _PrivateNetworkHTTPConnection("whisper.local", 9000).connect()
 
 
+class _Redirect(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/start":
+            self.send_response(302)
+            self.send_header("Location", "/next")
+            self.end_headers()
+        else:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
 class PrivateNetworkHandlerTests(unittest.TestCase):
     def setUp(self):
         self.server = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
@@ -118,6 +133,21 @@ class PrivateNetworkHandlerTests(unittest.TestCase):
         with patch("socket.getaddrinfo", return_value=[_info("93.184.216.34", self.server.server_port)]):
             with self.assertRaises(urllib.error.URLError):
                 self.opener.open(self.url, timeout=5)
+
+
+    def test_a_same_origin_redirect_is_resolved_and_checked_again(self):
+        # DNS rebinding between the first request and the redirected one:
+        # the second connection resolves publicly and is refused.
+        server = http.server.HTTPServer(("127.0.0.1", 0), _Redirect)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        answers = iter([[_info("127.0.0.1", port)], [_info("203.0.113.7", port)]])
+        with patch("socket.getaddrinfo", side_effect=lambda *a, **k: next(answers)):
+            with self.assertRaises(urllib.error.URLError) as caught:
+                self.opener.open(f"http://whisper.local:{port}/start", timeout=5)
+        self.assertIn("203.0.113.7", str(caught.exception))
 
 
 if __name__ == "__main__":

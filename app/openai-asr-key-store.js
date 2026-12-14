@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const net = require('net');
+const { domainToUnicode } = require('url');
 
 const OPENAI_ASR_DEFAULT_URL = 'https://api.openai.com/v1';
 const OPENAI_ASR_MAX_KEY_LENGTH = 4096;
@@ -36,6 +37,16 @@ function isPrivateIpv4(hostname) {
     || (a === 100 && b >= 64 && b <= 127);
 }
 
+// Mirrors src/config.py's _is_plausible_a_label. Whether WHATWG URL accepts
+// a malformed xn-- label (xn--a) differs between Node versions; Python never
+// does, so refuse any that does not decode to non-ASCII text.
+function isPlausibleALabel(label) {
+  if (!label.startsWith('xn--')) return true;
+  const decoded = domainToUnicode(label);
+  if (!decoded || decoded === label || !/[^\x00-\x7f]/.test(decoded)) return false;
+  return [...decoded].every((ch) => ch.codePointAt(0) >= 0xa0 || /[a-z0-9-]/i.test(ch));
+}
+
 function isPrivateHttpHost(hostname) {
   if (typeof hostname !== 'string' || !hostname) return false;
   if (hostname === 'localhost') return true;
@@ -51,6 +62,7 @@ function isPrivateHttpHost(hostname) {
     return Boolean(first) && (parseInt(first[1], 16) & 0xfe00) === 0xfc00;
   }
   const labels = hostname.split('.');
+  if (!labels.every(isPlausibleALabel)) return false;
   // Anything an inet_aton-style resolver could read as a number is ambiguous.
   if (labels.some((label) => /^\d+$/.test(label) || /^0x[0-9a-f]*$/.test(label))) return false;
   if (!labels.every((label) => DNS_LABEL.test(label))) return false;
@@ -88,6 +100,9 @@ function normalizeOpenAiAsrApiUrl(apiUrl) {
     // WHATWG resolves dot segments and percent-encodes some characters,
     // urllib keeps the path as typed: accept only a path both read alike.
     if ((rawAuthority[2] || '/') !== endpoint.pathname) return null;
+    // Newer WHATWG parsers also percent-encode '^'; refuse it on every version.
+    if (endpoint.pathname.includes('^')) return null;
+    if (!endpoint.hostname.split('.').every(isPlausibleALabel)) return null;
     const hostname = endpoint.hostname.toLowerCase();
     // `URL.search` / `.hash` are empty for a bare '?' / '#', but those are
     // still query/fragment delimiters and must not reach the child argv.

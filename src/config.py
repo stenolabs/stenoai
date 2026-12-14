@@ -235,9 +235,9 @@ def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
         return None
     if not all(_is_plausible_a_label(label) for label in hostname.split(".")):
         return None
-    # Characters WHATWG percent-encodes in a path would make Electron's copy
-    # of the URL differ from this one.
-    if any(char in '"<>`{}' for char in parsed.path):
+    # Characters WHATWG percent-encodes in a path (newer parsers include '^')
+    # would make Electron's copy of the URL differ from this one.
+    if any(char in '"<>`{}^' for char in parsed.path):
         return None
     # WHATWG URL resolves dot segments (/a/../v1, %2e) and urllib does not, so
     # reject them rather than let the stored and the requested path differ.
