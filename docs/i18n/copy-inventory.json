@@ -4587,7 +4587,7 @@
         "Could not save this cloud transcription setting. The previous value is still active.",
         "Could not securely save the API key. The existing key was not changed.",
         "Model",
-        "Plain HTTP works only for this computer and private networks (LAN, VPN). The recording is sent unencrypted, so use it only on a network you trust.",
+        "Plain HTTP works only for this computer and private networks (LAN, VPN). The recording and the API key are sent unencrypted, so use it only on a network you trust, with a key used nowhere else.",
         "Stored encrypted on your device - never written to config or sent anywhere except your chosen endpoint.",
         "https://api.openai.com/v1",
         "sk-…",

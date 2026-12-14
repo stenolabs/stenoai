@@ -15,30 +15,60 @@ function isValidOpenAiAsrApiKey(key) {
 // Mirrors src/config.py's _is_private_http_host: plain HTTP is accepted only
 // for loopback and private networks (LAN, VPN, Tailscale's 100.64.0.0/10).
 // Link-local stays excluded. Python is the gate that writes config.json; this
-// copy must accept exactly the canonical URLs Python accepts.
+// copy must accept exactly the canonical URLs Python accepts. The host form is
+// only the first gate: the Python transcriber resolves a name on every
+// connection and connects only to a checked private address.
 const PRIVATE_HTTP_SUFFIXES = ['.local', '.home.arpa', '.internal', '.lan'];
+const DNS_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isPrivateIpv4(hostname) {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (!v4) return null;
+  const octets = v4.slice(1).map(Number);
+  // Canonical dotted-quad only: no leading zeros, every octet <= 255.
+  if (octets.some((n, i) => n > 255 || String(n) !== v4[i + 1])) return false;
+  const [a, b] = octets;
+  return a === 127
+    || a === 10
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127);
+}
 
 function isPrivateHttpHost(hostname) {
+  if (typeof hostname !== 'string' || !hostname) return false;
   if (hostname === 'localhost') return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 127
-      || a === 10
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || (a === 100 && b >= 64 && b <= 127);
-  }
+  const v4 = isPrivateIpv4(hostname);
+  if (v4 !== null) return v4;
   if (hostname.startsWith('[') && hostname.endsWith(']')) {
     const v6 = hostname.slice(1, -1);
+    if (v6.includes('%') || !/^[0-9a-f:]+$/.test(v6)) return false;
     if (v6 === '::1') return true;
-    // WHATWG serialises IPv6 canonically, so a ULA (fc00::/7) always starts
-    // with a full first hextet.
+    // Callers pass WHATWG's canonical serialisation, so a ULA (fc00::/7)
+    // always starts with a full first hextet.
     const first = /^([0-9a-f]{1,4}):/.exec(v6);
     return Boolean(first) && (parseInt(first[1], 16) & 0xfe00) === 0xfc00;
   }
-  if (!hostname.includes('.')) return /^[a-z0-9-]*[a-z][a-z0-9-]*$/.test(hostname);
+  const labels = hostname.split('.');
+  // Anything an inet_aton-style resolver could read as a number is ambiguous.
+  if (labels.some((label) => /^\d+$/.test(label) || /^0x[0-9a-f]*$/.test(label))) return false;
+  if (!labels.every((label) => DNS_LABEL.test(label))) return false;
+  if (labels.length === 1) return true;
   return PRIVATE_HTTP_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
+}
+
+// The host exactly as typed, lowercased: WHATWG URL rewrites numeric IPv4
+// spellings (0x7f000001, 127.1) and compresses IPv6, which Python does not.
+// Plain HTTP requires the typed host to already be canonical so both agree.
+function rawAuthorityHost(rawUrl) {
+  const match = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(rawUrl);
+  if (!match) return null;
+  const authority = match[1].slice(match[1].lastIndexOf('@') + 1);
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    return close === -1 ? null : authority.slice(0, close + 1).toLowerCase();
+  }
+  return authority.replace(/:\d*$/, '').toLowerCase();
 }
 
 function normalizeOpenAiAsrApiUrl(apiUrl) {
@@ -62,7 +92,11 @@ function normalizeOpenAiAsrApiUrl(apiUrl) {
       || endpoint.href.includes('?')
       || endpoint.href.includes('#')
     ) return null;
-    if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && isPrivateHttpHost(hostname))) return null;
+    if (endpoint.protocol === 'http:') {
+      if (rawAuthorityHost(rawUrl) !== hostname || !isPrivateHttpHost(hostname)) return null;
+    } else if (endpoint.protocol !== 'https:') {
+      return null;
+    }
     if (endpoint.origin === 'null') return null;
     // Match Python's config normaliser: retain a meaningful base path such as
     // /v1, but remove trailing slashes and canonicalise scheme/host/port.

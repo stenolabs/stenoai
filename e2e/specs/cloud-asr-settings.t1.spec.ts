@@ -84,6 +84,7 @@ test('an http:// endpoint shows the private-network hint', async ({ launchApp })
   await expect(config).not.toContainText('private networks');
   await endpoint.fill('http://192.168.1.20:9000/v1');
   await expect(config).toContainText('Plain HTTP works only for this computer and private networks');
+  await expect(config).toContainText('the API key are sent unencrypted');
   await expect(endpoint).toHaveAttribute('aria-describedby', 'openai-asr-api-url-http');
 });
 

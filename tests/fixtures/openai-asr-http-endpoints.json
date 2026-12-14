@@ -16,7 +16,10 @@
     "http://asr.home.arpa/v1": "http://asr.home.arpa/v1",
     "http://asr.corp.internal/v1": "http://asr.corp.internal/v1",
     "http://nas.lan:8080/v1": "http://nas.lan:8080/v1",
-    "https://api.example.com/v1": "https://api.example.com/v1"
+    "https://api.example.com/v1": "https://api.example.com/v1",
+    "http://GPU-Box:9000/v1": "http://gpu-box:9000/v1",
+    "http://[FD00::1]/v1": "http://[fd00::1]/v1",
+    "http://a.home.arpa/v1": "http://a.home.arpa/v1"
   },
   "rejected": [
     "http://api.example.com/v1",
@@ -30,6 +33,27 @@
     "http://local/v1x?x=1",
     "http://whisper.local.example.com/v1",
     "http://evil.lan.example/v1",
-    "http://12345/v1"
+    "http://12345/v1",
+    "http://0x08080808/v1",
+    "http://0xa9fea9fe/v1",
+    "http://0x7f000001/v1",
+    "http://127.1/v1",
+    "http://0177.0.0.1/v1",
+    "http://2130706433/v1",
+    "http://127.000.000.001/v1",
+    "http://[fd00:0000::1]/v1",
+    "http://[fd00::1%25en0]/v1",
+    "http://.local/v1",
+    "http://foo..local/v1",
+    "http://-a/v1",
+    "http://a-/v1",
+    "http://whisper.local./v1",
+    "http://localhost./v1",
+    "http://1.lan/v1",
+    "http://0x1.lan/v1",
+    "http://home.arpa/v1",
+    "http://[64:ff9b::808:808]/v1",
+    "http://nip.io/v1",
+    "http://10.0.0.1.nip.io/v1"
   ]
 }

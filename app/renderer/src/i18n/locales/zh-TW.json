@@ -8,7 +8,7 @@
   "settings.ai.cloudAsr.saveSettingError": "無法儲存此雲端轉錄設定，先前的值仍有效。",
   "settings.ai.cloudAsr.saveKeyError": "無法安全儲存 API 金鑰，既有金鑰未變更。",
   "settings.ai.cloudAsr.apiBaseUrlLabel": "API 基礎網址",
-  "settings.ai.cloudAsr.plainHttpHint": "純 HTTP 只適用於本機與私人網路（區域網路、VPN）。錄音會以未加密方式傳送，請只在您信任的網路上使用。",
+  "settings.ai.cloudAsr.plainHttpHint": "純 HTTP 只適用於本機與私人網路（區域網路、VPN）。錄音與 API 金鑰都會以未加密方式傳送，請只在您信任的網路上使用，並使用不在其他地方使用的金鑰。",
   "settings.ai.cloudAsr.modelLabel": "模型",
   "settings.ai.cloudAsr.apiKeyLabel": "API 金鑰",
   "settings.ai.cloudAsr.clearAction": "清除",

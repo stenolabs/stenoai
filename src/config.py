@@ -114,15 +114,48 @@ _PRIVATE_HTTP_NETWORKS = tuple(
     )
 )
 _PRIVATE_HTTP_SUFFIXES = (".local", ".home.arpa", ".internal", ".lan")
-_SINGLE_LABEL_HOST = re.compile(r"^[a-z0-9-]*[a-z][a-z0-9-]*$")
+_DNS_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def is_private_http_address(value: str) -> bool:
+    """True for an IP address plain HTTP may reach: loopback or a private network.
+
+    Used both for the configured host and, at connect time, for every address
+    a host name resolves to (src/transcriber.py), so a name can only ever
+    reach these networks. Link-local, IPv4-mapped and scoped addresses fail.
+    """
+    if "%" in value:
+        return False
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in net for net in _PRIVATE_HTTP_NETWORKS)
+
+
+def _is_numeric_host_form(hostname: str) -> bool:
+    """True for anything a resolver reads as an IPv4 number.
+
+    inet_aton-style parsers accept 0x08080808, 127.1, 0177.0.0.1 and
+    2130706433 as addresses. Only canonical dotted-quad is allowed, so treat
+    every other numeric spelling as ambiguous: a label that is all digits or
+    starts with 0x makes the whole host numeric to such a parser.
+    """
+    return any(
+        label.isdigit() or re.fullmatch(r"0x[0-9a-f]*", label)
+        for label in hostname.split(".")
+    )
 
 
 def _is_private_http_host(hostname: str) -> bool:
-    """True for a host that plain HTTP may reach: loopback or a private network.
+    """True for a host that plain HTTP may be configured for.
 
     ``hostname`` is urlsplit's lowercase hostname (IPv6 without brackets).
-    A name is trusted by its form only: a single label (``gpu-box``) or a
-    private-use suffix. Those cannot be registered in public DNS.
+    An IP literal must be canonical (as ``ipaddress`` prints it) and private.
+    A name must be ``localhost``, a single label (``gpu-box``) or end in a
+    private-use suffix, with valid DNS labels. The form is only the first
+    gate: every connection re-checks each address the name resolves to and
+    connects to that checked address (see is_private_http_address).
     """
     if hostname == "localhost":
         return True
@@ -131,9 +164,15 @@ def _is_private_http_host(hostname: str) -> bool:
     except ValueError:
         address = None
     if address is not None:
-        return any(address in net for net in _PRIVATE_HTTP_NETWORKS)
-    if "." not in hostname:
-        return bool(_SINGLE_LABEL_HOST.match(hostname))
+        return str(address) == hostname and is_private_http_address(hostname)
+    if _is_numeric_host_form(hostname):
+        return False
+    labels = hostname.split(".")
+    if not all(_DNS_LABEL.match(label) for label in labels):
+        return False
+    if len(labels) == 1:
+        return True
+    # Every label is non-empty, so a match always has a name before the suffix.
     return hostname.endswith(_PRIVATE_HTTP_SUFFIXES)
 
 
@@ -2613,7 +2652,7 @@ class Config:
         clean_url = _normalise_openai_asr_api_url(url)
         if clean_url is None:
             logger.error(
-                "openai_asr_api_url URL must be HTTPS (or loopback HTTP) without "
+                "openai_asr_api_url URL must be HTTPS (or HTTP to a private network) without "
                 "credentials, queries, or fragments: %s",
                 _redact_url_credentials(url),
             )
