@@ -8411,6 +8411,11 @@ async function handleMicEvent(line) {
       sendDebugLog(`[auto-detect] meeting resumed before pause fired: ${autoStartedSession.appName}`);
     }
     if (autoStartedSession.paused) {
+      // Only the recording this session paused, not one started by hand since.
+      if (autoStartedSession.recordingAtPause !== recordingStartCount) {
+        clearAutoStartedSession();
+        return;
+      }
       autoStartedSession.paused = false;
       if (autoStartedSession.autoStopTimer) {
         clearTimeout(autoStartedSession.autoStopTimer);
@@ -8530,6 +8535,11 @@ function handleMicStop(evt) {
   autoStartedSession.recordingAtPause = recordingStartCount;
   autoStartedSession.pauseTimer = setTimeout(() => {
     autoStartedSession.pauseTimer = null;
+    // The recording was stopped by hand and another one started since.
+    if (autoStartedSession.recordingAtPause !== recordingStartCount) {
+      clearAutoStartedSession();
+      return;
+    }
     autoStartedSession.paused = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('auto-pause-requested');
