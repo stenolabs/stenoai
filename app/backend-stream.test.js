@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { makeLineReader } = require('./backend-stream');
+const { makeLineReader, lastJsonResultLine } = require('./backend-stream');
 
 test('feed() returns complete lines and holds an incomplete trailing piece', () => {
   const reader = makeLineReader();
@@ -44,4 +44,21 @@ test('feed() returns an empty array for a chunk with no newline yet', () => {
 test('feed() accepts a Buffer, not just a string', () => {
   const reader = makeLineReader();
   assert.deepStrictEqual(reader.feed(Buffer.from('STREAM_COMPLETE\n')), ['STREAM_COMPLETE']);
+});
+
+test('lastJsonResultLine() finds the result line behind progress in the same chunk', () => {
+  const out = 'Downloading 98%\nDownloading 100%\n{"success": false, "error": "Download failed"}\n';
+  assert.deepStrictEqual(lastJsonResultLine(out), { success: false, error: 'Download failed' });
+});
+
+test('lastJsonResultLine() reads a result line that arrived in two chunks', () => {
+  let out = '';
+  for (const chunk of ['Downloading 100%\r\n{"success": tr', 'ue, "model": "base"}\r\n']) out += chunk;
+  assert.deepStrictEqual(lastJsonResultLine(out), { success: true, model: 'base' });
+});
+
+test('lastJsonResultLine() returns null without a complete JSON object line', () => {
+  assert.strictEqual(lastJsonResultLine('Downloading 40%\n{"success": tr'), null);
+  assert.strictEqual(lastJsonResultLine(''), null);
+  assert.strictEqual(lastJsonResultLine('[1,2]\n'), null);
 });

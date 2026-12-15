@@ -27,4 +27,21 @@ function makeLineReader() {
   };
 }
 
-module.exports = { makeLineReader };
+// The last line of a finished CLI's stdout that parses as a JSON object, or
+// null. CLI commands end with one JSON result line, but the pipe can deliver
+// it in the same chunk as progress lines, or split it across two, so callers
+// keep (a tail of) the whole stdout and read the result from it on close.
+function lastJsonResultLine(stdout) {
+  const lines = String(stdout || '').split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (_) { /* a progress line or a cut-off piece */ }
+  }
+  return null;
+}
+
+module.exports = { makeLineReader, lastJsonResultLine };
