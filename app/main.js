@@ -86,6 +86,7 @@ const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = requ
 const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
 const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { recordingStartFromStem } = require('./meeting-start');
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -116,7 +117,7 @@ const {
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
 } = require('./notification-copy');
-const { makeLineReader } = require('./backend-stream');
+const { makeLineReader, lastJsonResultLine } = require('./backend-stream');
 const { classifyReprocessError } = require('./reprocess-error');
 // Pure deep-link (stenoai://) parsing/sanitizing lives in ./shortcut-url
 // (unit-tested). The stateful side — window creation, IPC dispatch,
@@ -7067,7 +7068,7 @@ function writeInstantPlaceholderNote({ summaryFile, name, transcriptText, isDiar
   const lines = [
     '---',
     `title: ${yamlQuote(name)}`,
-    `date: ${yamlQuote(new Date().toISOString())}`,
+    `date: ${yamlQuote((recordingStartFromStem(summaryFile) || new Date()).toISOString())}`,
     `is_diarised: ${isDiarised ? 'true' : 'false'}`,
     'is_live_transcript: true',
     'processing: true',
@@ -9770,7 +9771,10 @@ async function runWhisperPull(modelName, onProgress) {
       const proc = spawn(getBackendPath(), ['pull-whisper-model', modelName], {
         cwd: getBackendCwd(),
       });
-      let lastStdoutLine = '';
+      // The CLI ends with one JSON result line, but a pipe chunk can carry
+      // it together with progress lines, or split it in two. Keep the tail of
+      // stdout and read the last complete JSON line from it on close.
+      let stdoutTail = '';
       let timedOut = false;
       // Single settle-gate so SIGKILL-escalation / 'close' / 'error' /
       // force-settle can all race without double-resolving or double-sending
@@ -9828,9 +9832,10 @@ async function runWhisperPull(modelName, onProgress) {
         }
       };
       proc.stdout.on('data', (data) => {
-        const output = data.toString().trim();
+        const text = data.toString();
+        stdoutTail = (stdoutTail + text).slice(-65536);
+        const output = text.trim();
         sendDebugLog(output);
-        if (output) lastStdoutLine = output;
         relayProgress(output);
       });
       proc.stderr.on('data', (data) => {
@@ -9839,9 +9844,10 @@ async function runWhisperPull(modelName, onProgress) {
         relayProgress(output);
       });
       proc.on('close', (code) => {
-        let pullResult = null;
-        try { pullResult = JSON.parse(lastStdoutLine); } catch (_) { /* not JSON */ }
-        const succeeded = !timedOut && code === 0 && (!pullResult || pullResult.success !== false);
+        const pullResult = lastJsonResultLine(stdoutTail);
+        // Success needs the CLI to say so: it exits 0 after a failed download
+        // too, and only its result line tells the two apart.
+        const succeeded = !timedOut && code === 0 && !!pullResult && pullResult.success === true;
         if (succeeded) {
           finishOnce(
             { success: true, model: modelName },
@@ -9850,7 +9856,8 @@ async function runWhisperPull(modelName, onProgress) {
         } else {
           const errorMsg = timedOut
             ? 'Download timed out after 30 minutes'
-            : (pullResult && pullResult.error) || `Process exited with code ${code}`;
+            : (pullResult && pullResult.error)
+              || (code === 0 ? 'The download ended without a result' : `Process exited with code ${code}`);
           finishOnce(
             { success: false, error: errorMsg },
             { model: modelName, success: false, error: errorMsg },
