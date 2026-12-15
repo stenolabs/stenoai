@@ -414,6 +414,8 @@ const stenoai = {
     suggest: (summaryFile, options) => invoke('actions-suggest', summaryFile, options),
     approve: (summaryFile, cardId, args, options) => invoke('actions-approve', summaryFile, cardId, args, options),
     dismiss: (summaryFile, cardId) => invoke('actions-dismiss', summaryFile, cardId),
+    // "Send to" in the Share menu: a Notion page or an email draft from the note.
+    proposeShare: (summaryFile, input) => invoke('actions-propose-share', summaryFile, input),
     recent: (limit) => invoke('actions-recent', limit),
   },
 
@@ -488,8 +490,10 @@ const stenoai = {
   // be flipped at runtime nor exercised in both directions by a test.
   share: {
     canShare: () => invoke('share-capability'),
-    shareFile: (kind, defaultFilename, payload, anchor) =>
-      invoke('share-note-file', kind, defaultFilename, payload, anchor),
+    shareFile: (kind, defaultFilename, payload, anchor, fallbackText) =>
+      invoke('share-note-file', kind, defaultFilename, payload, anchor, fallbackText),
+    // The OS locale with its region, for the PDF's paper size (Letter vs A4).
+    systemLocale: () => invoke('share-system-locale'),
   },
 
   dialog: {

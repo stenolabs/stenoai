@@ -60,7 +60,9 @@ test('Save notes as PDF passes the renderer-built branded HTML to export-note-pd
     expect(html).toContain('<h1>Epsilon Planning</h1>');
     expect(html).toContain('@font-face');
     expect(html).toContain('data:image/svg+xml;base64,');
+    // The brand masthead and the tagline footer with page numbers.
     expect(html).toContain('www.stenoai.co');
+    expect(html).toContain('counter(pages)');
     // The seeded meeting's structured note carried through.
     expect(html).toContain('>Summary</h2>');
   } finally {
@@ -150,10 +152,12 @@ test('Save notes as PDF exports the open template report, not the Standard note'
     expect(html).toContain(`<td><code>${'M'.repeat(128)}</code></td>`);
     expect(html).toContain('<td>Passed</td>');
     // Labelled with the template it came from.
-    expect(html).toContain('>Status Report</h2>');
+    expect(html).toContain('<div class="kicker">Status Report</div>');
     // The Standard note's sections did NOT ride along.
-    expect(html).not.toContain('>Key Topics</h2>');
-    expect(html).not.toContain('Alice, Bob');
+    expect(html).not.toContain('>Key topics</h2>');
+    expect(html).not.toContain('The team agreed to ship on Friday');
+    // The view's meta line heads the report too, participant count included.
+    expect(html).toMatch(/<p class="meta">[^<]* · 25m · 2 people<\/p>/);
     // Reasoning is stripped, exactly as in the rendered view and the clipboard.
     expect(html).not.toContain('secret chain of thought');
     // Brand chrome is unchanged.

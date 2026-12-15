@@ -1,6 +1,13 @@
 import { describe, test, expect } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { buildNotesHtml, hasNotesContent, escapeHtml, type NotesPdfInput } from '@/lib/notesPdf';
+import {
+  buildNotesHtml,
+  cssString,
+  hasNotesContent,
+  escapeHtml,
+  paperSizeForLocale,
+  type NotesPdfInput,
+} from '@/lib/notesPdf';
 import { ReportProperties } from '@/lib/markdown';
 
 /**
@@ -24,49 +31,117 @@ const full: NotesPdfInput = {
 };
 
 describe('buildNotesHtml', () => {
-  test('renders every populated section with brand chrome', () => {
+  test('renders every populated section in the designed document', () => {
     const html = buildNotesHtml(full);
     expect(html.startsWith('<!doctype html>')).toBe(true);
     expect(html).toContain('<title>Weekly sync</title>');
     expect(html).toContain('<h1>Weekly sync</h1>');
     expect(html).toContain('Mon, Jun 23, 2026 · 45m');
-    // Section headings + content.
-    expect(html).toContain('>Summary</h2>');
-    expect(html).toContain('We discussed the roadmap.');
-    expect(html).toContain('>Key Topics</h2>');
-    expect(html).toContain('<span class="lead">Roadmap:</span> Q3 priorities agreed.');
-    expect(html).toContain('<span class="lead">Hiring</span>');
-    expect(html).toContain('>Key Points</h2>');
+    // Numbered serif section heads.
+    expect(html).toContain('<span class="idx">01</span>Summary</h2>');
+    expect(html).toContain('<p class="lead">We discussed the roadmap.</p>');
+    expect(html).toContain('<span class="idx">02</span>Key topics</h2>');
+    expect(html).toContain('<span class="topic">Roadmap</span><span class="analysis">Q3 priorities agreed.</span>');
+    expect(html).toContain('<span class="topic">Hiring</span>');
+    expect(html).toContain('>Key points</h2>');
     expect(html).toContain('<li>Ship v2 in July</li>');
-    expect(html).toContain('>Action Items</h2>');
-    expect(html).toContain('<li>Casey Example: draft the announcement</li>');
-    expect(html).toContain('>Participants</h2>');
-    expect(html).toContain('Casey Example, Morgan Example');
-    // Brand chrome: embedded font + logo, footer tagline + site.
-    expect(html).toContain('@font-face');
-    expect(html).toContain('data:image/svg+xml;base64,');
+    expect(html).toContain('>Action items</h2>');
+    // Action items are checkbox rows with the owner bolded.
+    expect(html).toContain(
+      '<li><span class="box"></span><span><strong class="owner">Casey Example</strong> — draft the announcement</span></li>',
+    );
+    // The view's one-line meta under the title; the full participant list
+    // closes the note, as in the view.
+    expect(html).toContain('<p class="meta">Mon, Jun 23, 2026 · 45m</p>');
+    expect(html).toContain('<span class="idx">05</span>Participants</h2>');
+    expect(html).toContain('<p>Casey Example, Morgan Example</p>');
+    expect(html).not.toContain('<dl class="meta"');
+    // The title at the note view's size, not a display size.
+    expect(html).toMatch(/h1 \{[^}]*font-size: 24pt/);
+    // Embedded type, the brand masthead and the running footer.
+    expect(html).toContain("font-family: 'Ovo'");
+    expect(html).toContain("font-family: 'Inter'");
+    expect(html).toContain("font-family: 'JetBrains Mono'");
+    expect(html).toContain('<span class="wordmark">steno</span>');
+    expect(html).toContain('<div class="label">Meeting notes</div>');
     expect(html).toContain('www.stenoai.co');
+    expect(html).toContain('data:image/svg+xml;base64,');
+    expect(html).toContain('counter(page)');
+    expect(html).toContain('counter(pages)');
+    // The tagline, as a CSS string in the footer margin box.
+    expect(html).toContain(cssString('Steno is the privacy-first AI notepad for highly sensitive conversations.'));
+    // No generative cover strip.
+    expect(html).not.toContain('class="cover"');
+  });
+
+  test('loads nothing remote and carries no script', () => {
+    const html = buildNotesHtml(full, null, { metaLine: 'Tue · 52m · Product' });
+    expect(html).toContain("default-src 'none'");
+    expect(html).not.toMatch(/<script/i);
+    // The masthead names the site as text; nothing is fetched or linked.
+    expect(html).not.toMatch(/https?:\/\//);
+    expect(html).not.toMatch(/<a\s/);
   });
 
   test('escapes HTML in every dynamic field (no markup injection)', () => {
-    const html = buildNotesHtml({
-      ...full,
-      name: '<script>alert(1)</script> & "quotes"',
-      summary: 'a < b && c > d',
-      keyPoints: ['<img src=x onerror=1>'],
-      actionItems: ["O'Brien: <b>bold</b>"],
-      participants: ['A & B'],
-      discussionAreas: [{ title: '<i>t</i>', analysis: '<u>a</u>' }],
-    });
-    expect(html).not.toContain('<script>alert(1)</script>');
+    const html = buildNotesHtml(
+      {
+        ...full,
+        name: '<script>alert(1)</script> & "quotes"',
+        summary: 'a < b && c > d',
+        keyPoints: ['<img src=x onerror=1>'],
+        actionItems: ["O'Brien: <b>bold</b>", 'Eve Example: </style><script>x()</script>'],
+        participants: ['A & B'],
+        discussionAreas: [{ title: '<i>t</i>', analysis: '<u>a</u>' }],
+      },
+      null,
+      {
+        metaLine: '</p><script>s()</script> · <b>today</b> · "><img src=x>',
+        locale: 'en-US"><script>l()</script>',
+      },
+    );
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img src=x');
+    expect(html).not.toContain('<b>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).toContain('a &lt; b &amp;&amp; c &gt; d');
-    expect(html).not.toContain('<img src=x');
     expect(html).toContain('&lt;img src=x onerror=1&gt;');
-    expect(html).toContain('O&#39;Brien: &lt;b&gt;bold&lt;/b&gt;');
+    expect(html).toContain('<strong class="owner">O&#39;Brien</strong> — &lt;b&gt;bold&lt;/b&gt;');
+    expect(html).toContain('<strong class="owner">Eve Example</strong> — &lt;/style&gt;&lt;script&gt;x()&lt;/script&gt;');
     expect(html).toContain('A &amp; B');
+    expect(html).toContain('&lt;/p&gt;&lt;script&gt;s()&lt;/script&gt;');
+    expect(html).toContain('<html lang="en">');
     // The <h1>/<title> carry the escaped name, never raw markup.
     expect(html).toContain('<h1>&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;quotes&quot;</h1>');
+    // Exactly one style element: nothing closed it early.
+    expect(html.match(/<\/style>/g)).toHaveLength(1);
+  });
+
+  test('the meta line is the one the caller built from the view, else the note meta', () => {
+    const html = buildNotesHtml(full, null, { metaLine: 'Tue, 9 Dec 2026, 10:00 · 52m · Product · 2 participants' });
+    expect(html).toContain('<p class="meta">Tue, 9 Dec 2026, 10:00 · 52m · Product · 2 participants</p>');
+    expect(html).not.toContain('Mon, Jun 23, 2026 · 45m');
+  });
+
+  test('picks Letter for US-region locales and A4 elsewhere', () => {
+    expect(paperSizeForLocale('en-US')).toBe('Letter');
+    expect(paperSizeForLocale('en_CA')).toBe('Letter');
+    expect(paperSizeForLocale('es-MX')).toBe('Letter');
+    expect(paperSizeForLocale('en-GB')).toBe('A4');
+    expect(paperSizeForLocale('de-DE')).toBe('A4');
+    expect(paperSizeForLocale('zh-Hant-TW')).toBe('A4');
+    expect(paperSizeForLocale('en')).toBe('A4');
+    expect(paperSizeForLocale(undefined)).toBe('A4');
+    expect(buildNotesHtml(full, null, { locale: 'en-US' })).toContain('size: Letter;');
+    expect(buildNotesHtml(full, null, { locale: 'fr-FR' })).toContain('size: A4;');
+  });
+
+  test('footer: page X of Y and the export date, as CSS strings that cannot break out', () => {
+    const html = buildNotesHtml(full, null, { locale: 'en-GB', exportedAt: new Date('2026-12-10T12:00:00Z') });
+    expect(html).toContain(
+      'content: "Exported 10 December 2026" "   \\00b7   " "Page " counter(page) " of " counter(pages) "";',
+    );
+    expect(cssString('a"b\\c</style>')).toBe('"a\\22 b\\5c c\\3c \\2f style\\3e "');
   });
 
   test('omits empty sections and the meta line', () => {
@@ -79,9 +154,9 @@ describe('buildNotesHtml', () => {
       participants: [],
     });
     expect(html).toContain('>Summary</h2>');
-    expect(html).not.toContain('>Key Topics</h2>');
-    expect(html).not.toContain('>Key Points</h2>');
-    expect(html).not.toContain('>Action Items</h2>');
+    expect(html).not.toContain('>Key topics</h2>');
+    expect(html).not.toContain('>Key points</h2>');
+    expect(html).not.toContain('>Action items</h2>');
     expect(html).not.toContain('>Participants</h2>');
     expect(html).not.toContain('class="meta"');
   });
@@ -145,10 +220,10 @@ describe('buildNotesHtml with an open template report', () => {
     const html = buildNotesHtml(full, report);
     // The report's content is present…
     expect(html).toContain('<p>We ship on <strong>Friday</strong>.</p>');
-    // …labelled with the template it came from…
-    expect(html).toContain('>Shareable summary</h2>');
+    // …labelled with the cookbook it came from, as the kicker over the title…
+    expect(html).toContain('<div class="kicker">Shareable summary</div>');
     // …and the Standard note's sections are NOT along for the ride.
-    expect(html).not.toContain('>Key Topics</h2>');
+    expect(html).not.toContain('>Key topics</h2>');
     expect(html).not.toContain('Ship v2 in July');
     expect(html).not.toContain('Casey Example: draft the announcement');
   });
