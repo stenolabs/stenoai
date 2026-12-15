@@ -24,6 +24,8 @@ test('Windows: toolbar controls stay clear of the caption buttons', async ({ lau
   await expect(toolbar).toBeVisible();
   const paddingRight = await toolbar.evaluate((el) => parseFloat(getComputedStyle(el).paddingRight));
   expect(paddingRight).toBeGreaterThanOrEqual(138);
+  const minHeight = await toolbar.evaluate((el) => parseFloat(getComputedStyle(el).minHeight));
+  expect(minHeight).toBeGreaterThanOrEqual(40);
 
   // The record button's right edge ends before the caption-button area.
   const button = toolbar.getByRole('button', { name: 'New note' });
@@ -33,25 +35,34 @@ test('Windows: toolbar controls stay clear of the caption buttons', async ({ lau
   expect(box!.x + box!.width).toBeLessThanOrEqual(width - 138);
 });
 
-test('Windows: a page without the toolbar gets a draggable strip', async ({ launchApp }) => {
+test('Windows: setup gets a drag strip above its own scroll area', async ({ launchApp }) => {
+  // No model installed, so the first-run gate opens setup, a page without the
+  // toolbar. The strip must not float over scrolling content: a drag region
+  // swallows clicks on whatever slides beneath it.
   const { page } = await launchApp({
     mockIpc: true,
-    env: { STENOAI_E2E_RENDERER_PLATFORM: 'win32', STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+    env: { STENOAI_E2E_RENDERER_PLATFORM: 'win32' },
   });
-  await page.evaluate(() => {
-    window.location.hash = '#/recording';
-  });
+  await expect(page.locator('html')).toHaveAttribute('data-setup-gate', 'setup');
+
   const strip = page.locator('.title-bar-spacer');
   await expect(strip).toBeVisible();
   const style = await strip.evaluate((el) => {
     const cs = getComputedStyle(el);
     return {
       height: parseFloat(cs.height),
+      position: cs.position,
       region: cs.getPropertyValue('-webkit-app-region') || cs.getPropertyValue('app-region'),
     };
   });
-  expect(style.height).toBe(40);
-  expect(style.region).toBe('drag');
+  expect(style).toEqual({ height: 40, position: 'static', region: 'drag' });
+
+  // The page itself does not scroll; its content area below the strip does.
+  const scroller = strip.locator('xpath=following-sibling::div[1]');
+  await expect(scroller).toHaveCSS('overflow-y', 'auto');
+  const stripBox = await strip.boundingBox();
+  const scrollerBox = await scroller.boundingBox();
+  expect(scrollerBox!.y).toBeGreaterThanOrEqual(stripBox!.y + stripBox!.height);
 });
 
 test('macOS and Linux keep their layout', async ({ launchApp }) => {

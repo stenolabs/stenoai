@@ -75,7 +75,7 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
-import { cn, isMac } from '@/lib/utils';
+import { cn, isMac, isWindows } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
@@ -957,8 +957,17 @@ export function Setup() {
   const connectedModel = connection.state === 'ok' ? describeModel(connection.model).name : '';
 
   return (
-    <div className="min-h-screen bg-background text-foreground" data-setup-stage={stage}>
-      <TitleBarSpacer floating />
+    <div
+      className={cn(
+        'bg-background text-foreground',
+        // Windows: the drag strip sits above a scroll area of its own, so
+        // scrolled content never slides under it (or the caption buttons).
+        isWindows ? 'flex h-screen flex-col overflow-hidden' : 'min-h-screen',
+      )}
+      data-setup-stage={stage}
+    >
+      <TitleBarSpacer />
+      <div className={isWindows ? 'scrollbar-clean min-h-0 flex-1 overflow-y-auto' : undefined}>
       <div className="mx-auto w-full max-w-[640px] px-4 pb-32 pt-16 sm:px-8 sm:pt-20">
         <header className="mb-6 text-center">
           {stage === 'you' ? (
@@ -1474,6 +1483,7 @@ export function Setup() {
             {t('setup.reportIssue')}
           </a>
         </div>
+      </div>
       </div>
     </div>
   );

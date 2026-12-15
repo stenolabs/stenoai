@@ -1,17 +1,10 @@
-import { cn } from '@/lib/utils';
-
 /**
  * A draggable strip the height of the Windows caption buttons, for pages that
  * have no MainToolbar to drag the window by. Renders nothing visible and takes
- * no space off Windows (globals.css .title-bar-spacer). `floating` lays it over
- * the top of a page whose content already starts below that height, instead
- * of pushing the content down.
+ * no space off Windows (globals.css .title-bar-spacer). Place it above the
+ * page's scroll area, never over scrolling content: a drag region swallows
+ * clicks on whatever slides beneath it.
  */
-export function TitleBarSpacer({ floating = false }: { floating?: boolean }) {
-  return (
-    <div
-      className={cn('title-bar-spacer', floating && 'fixed inset-x-0 top-0 z-10')}
-      aria-hidden="true"
-    />
-  );
+export function TitleBarSpacer() {
+  return <div className="title-bar-spacer" aria-hidden="true" />;
 }
