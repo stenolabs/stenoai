@@ -39,6 +39,21 @@ MIN_OLLAMA_BYTES=1000000
 
 # --- Download ffmpeg ---
 echo "=== Downloading ffmpeg ==="
+# Extract a zip archive into a directory. Current windows-latest images no
+# longer ship unzip in Git Bash, so fall back to PowerShell's Expand-Archive,
+# which every Windows runner has.
+extract_zip() {
+    if command -v unzip > /dev/null 2>&1; then
+        unzip -o "$1" -d "$2" > /dev/null
+    elif command -v powershell.exe > /dev/null 2>&1; then
+        powershell.exe -NoProfile -NonInteractive -Command \
+            "\$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '$1' -DestinationPath '$2' -Force"
+    else
+        echo "Error: neither unzip nor PowerShell is available to extract $1" >&2
+        exit 1
+    fi
+}
+
 case "$(uname -s)" in
     Darwin)
         # Built from ffmpeg.org source as an audio-only binary (~2 MB vs the ~48 MB
@@ -119,7 +134,7 @@ case "$(uname -s)" in
         curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_URL" -o "$BIN_DIR/ffmpeg.zip"
         cd "$BIN_DIR"
         # Zip nests under a versioned dir; pull just ffmpeg.exe into bin/.
-        unzip -o ffmpeg.zip -d ffmpeg-extract > /dev/null
+        extract_zip ffmpeg.zip ffmpeg-extract
         find ffmpeg-extract -name 'ffmpeg.exe' -exec mv {} . \;
         rm -rf ffmpeg-extract ffmpeg.zip
         assert_binary ffmpeg.exe "$MIN_FFMPEG_BYTES"
@@ -175,7 +190,7 @@ find . -maxdepth 3 -type f \( -name ollama -o -name ollama.exe \) -exec mv {} {}
 
 # Extract based on file type
 if [[ "$OLLAMA_FILE" == *.zip ]]; then
-    unzip -o "$OLLAMA_FILE"
+    extract_zip "$OLLAMA_FILE" .
 elif [[ "$OLLAMA_FILE" == *.zst ]]; then
     tar --zstd -xf "$OLLAMA_FILE"
 else
