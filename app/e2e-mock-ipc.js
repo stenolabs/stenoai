@@ -499,6 +499,11 @@ function install({ ipcMain }) {
     callerIdEnabled: false, // caller recognition (opt-in, macOS)
     transcriptionEngine: process.env.STENOAI_E2E_MOCK_ENGINE || 'parakeet',
     hebrewModelInstalled: false, // ivrit-large-v3-turbo; flipped by pull-whisper-model
+    // STENOAI_E2E_MOCK_WHISPER_CURRENT names the selected main Whisper model
+    // (the catalog default leaves it empty); it starts uninstalled and a pull
+    // installs it, or with STENOAI_E2E_SETUP_PROGRESS=1 reports 37% and holds.
+    whisperCurrentModel: process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT || '',
+    whisperCurrentInstalled: false,
     languageModelsEnabled: true, // config.language_models_enabled default
     diarizationEngine: 'sortformer',
     // STENOAI_E2E_SPEAKER_MODELS_MISSING=1 simulates an upgraded install whose
@@ -1367,16 +1372,36 @@ function install({ ipcMain }) {
     'list-whisper-models': async () => {
       const base = DEFAULTS['list-whisper-models'];
       const hebrew = base.language_models['ivrit-large-v3-turbo'];
+      const current = state.whisperCurrentModel;
       return {
         ...base,
+        ...(current
+          ? {
+              current_model: current,
+              supported_models: {
+                ...base.supported_models,
+                [current]: {
+                  ...(base.supported_models[current] || { name: current }),
+                  installed: state.whisperCurrentInstalled,
+                },
+              },
+            }
+          : {}),
         language_models: {
           'ivrit-large-v3-turbo': { ...hebrew, installed: state.hebrewModelInstalled },
         },
         language_models_enabled: state.languageModelsEnabled,
       };
     },
-    'pull-whisper-model': async (_event, name) => {
+    'pull-whisper-model': async (event, name) => {
       if (name === 'ivrit-large-v3-turbo') state.hebrewModelInstalled = true;
+      if (name && name === state.whisperCurrentModel) {
+        if (process.env.STENOAI_E2E_SETUP_PROGRESS === '1') {
+          event.sender.send('whisper-pull-progress', { model: name, progress: 'Downloading: 37%' });
+          return new Promise(() => {});
+        }
+        state.whisperCurrentInstalled = true;
+      }
       return { success: true, model: name };
     },
     'set-language-models-enabled': async (_event, enabled) => {

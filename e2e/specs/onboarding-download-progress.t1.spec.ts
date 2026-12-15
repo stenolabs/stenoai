@@ -291,3 +291,53 @@ for (const [platform, size] of [['darwin', '~2.5 GB'], ['win32', '~670 MB']] as 
     await expect(page.locator('[data-setup-step="transcription"]')).toContainText(`Downloading Parakeet TDT v3 (${size})...`);
   });
 }
+
+test('Whisper selected without its model: setup downloads that Whisper model, not Parakeet', async ({
+  launchApp,
+}) => {
+  // #600: an installed Parakeet model used to count as ready even with Whisper
+  // selected, and setup could only download Parakeet. Start on the notes list
+  // so the first-run gate itself has to send the app to setup.
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_SETUP_PROGRESS: '1',
+      STENOAI_E2E_MOCK_ENGINE: 'whisper',
+      STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1',
+      STENOAI_E2E_MOCK_WHISPER_CURRENT: 'large-v3-turbo',
+    },
+  });
+
+  await expect(page.locator('html')).toHaveAttribute('data-setup-gate', 'setup');
+  await beginSetup(page);
+
+  const transcriptionStep = page.locator('[data-setup-step="transcription"]');
+  await expect(transcriptionStep).toHaveAttribute('data-setup-status', 'running');
+  await expect(transcriptionStep).toContainText('Downloading Whisper large-v3-turbo...');
+  const bar = transcriptionStep.locator('[data-setup-transcription-progress]');
+  await expect(bar.getByText('Downloading Whisper large-v3-turbo…')).toBeVisible();
+  await expect(bar.getByText('37%')).toBeVisible();
+  await expect(transcriptionStep.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '37');
+});
+
+test('Whisper selected with its model installed skips the transcription download', async ({
+  launchApp,
+}) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_MOCK_ENGINE: 'whisper',
+      STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '0',
+      STENOAI_E2E_MOCK_WHISPER_CURRENT: 'large-v3-turbo',
+    },
+  });
+  // Install the selected model through the mock before setup checks it.
+  await page.evaluate(() => window.stenoai.whisperModels.pull('large-v3-turbo'));
+  await page.evaluate(() => { window.location.hash = '#/setup'; });
+  await beginSetup(page);
+
+  await expect(page.locator('[data-setup-step="transcription"]')).toHaveAttribute(
+    'data-setup-status',
+    'done',
+  );
+});

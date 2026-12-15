@@ -74,6 +74,9 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
+import { checkTranscriptionReadiness } from '@/lib/transcriptionReadiness';
+import { whisperKeys } from '@/hooks/useModels';
+import { parsePullPercent } from '@/routes/settings/model-card';
 import { cn, isMac } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
@@ -439,6 +442,13 @@ export function Setup() {
   // Live download progress surfaced on the step cards. Parakeet only exposes a
   // measured file progress (indeterminate bar); Ollama streams byte-level percent.
   const [parakeetStage, setParakeetStage] = React.useState<ParakeetPullProgressEvent | null>(null);
+  // Whisper model download started by setup when Whisper is the selected
+  // engine and its model is missing. Percent comes from the pull's progress
+  // lines, keyed by model so an unrelated Settings download can't move it.
+  const [whisperPull, setWhisperPull] = React.useState<{
+    model: string;
+    percent: number | null;
+  } | null>(null);
   const [ollamaProgress, setOllamaProgress] = React.useState<{
     status: string;
     pct: number;
@@ -489,10 +499,16 @@ export function Setup() {
     const offSpeakers = ipc().on.speakerModelsProgress((progress) => {
       setSpeakerProgress(progress);
     });
+    const offWhisper = ipc().on.whisperPullProgress(({ model, progress }) => {
+      const percent = parsePullPercent(progress);
+      if (percent === null) return;
+      setWhisperPull((prev) => (prev && prev.model === model ? { model, percent } : prev));
+    });
     return () => {
       offParakeet();
       offOllama();
       offSpeakers();
+      offWhisper();
     };
   }, []);
 
@@ -622,21 +638,26 @@ export function Setup() {
   const runTranscription = async (): Promise<boolean> => {
     setStatus('transcription', 'running', t('setup.transcription.checking'));
     try {
-      // Skip the install if any ASR engine is already on disk — covers
-      // existing Whisper users running setup again and Parakeet users
-      // rerunning to fix a different step.
-      const [parakeetStatus, whisperList] = await Promise.all([
-        ipc().parakeetModels.status(),
-        ipc().whisperModels.list(),
-      ]);
-      const parakeetInstalled =
-        parakeetStatus.success && parakeetStatus.installed === true;
-      const anyWhisperInstalled =
-        whisperList.success &&
-        Object.values(whisperList.supported_models ?? {}).some(
-          (m) => (m as { installed?: boolean }).installed === true,
+      // Skip the install when the selected engine already has its model on
+      // disk -- covers existing Whisper users running setup again and
+      // Parakeet users rerunning to fix a different step. A Whisper user
+      // without the selected Whisper model gets that model, not Parakeet.
+      const readiness = await checkTranscriptionReadiness();
+      if (readiness.ready) {
+        setStatus('transcription', 'done', t('setup.transcription.ready'));
+        return true;
+      }
+      if (readiness.install === 'whisper') {
+        setStatus(
+          'transcription',
+          'running',
+          t('setup.transcription.downloadingWhisper', { model: readiness.model }),
         );
-      if (parakeetInstalled || anyWhisperInstalled) {
+        setWhisperPull({ model: readiness.model, percent: null });
+        const result = await ipc().whisperModels.pull(readiness.model);
+        if (!result.success) throw new Error(result.error);
+        setWhisperPull(null);
+        void queryClient.invalidateQueries({ queryKey: whisperKeys.all });
         setStatus('transcription', 'done', t('setup.transcription.ready'));
         return true;
       }
@@ -652,6 +673,7 @@ export function Setup() {
       return true;
     } catch (err) {
       setParakeetStage(null);
+      setWhisperPull(null);
       setStatus('transcription', 'failed', err instanceof Error ? err.message : t('setup.stepFailed'));
       return false;
     }
@@ -878,7 +900,14 @@ export function Setup() {
       status: statuses.transcription,
       detail: details.transcription,
       progressNode:
-        statuses.transcription === 'running' && parakeetStage !== null ? (
+        statuses.transcription === 'running' && whisperPull !== null ? (
+          <DownloadProgressBar
+            data-setup-transcription-progress
+            label={t('downloads.whisper.downloading', { model: whisperPull.model })}
+            percent={whisperPull.percent}
+            aria-label={t('downloads.parakeet.ariaLabel')}
+          />
+        ) : statuses.transcription === 'running' && parakeetStage !== null ? (
           parakeetProgressPercent(parakeetStage) !== null ? (
             <DownloadProgressBar
               data-setup-transcription-progress

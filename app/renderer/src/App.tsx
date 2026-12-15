@@ -37,20 +37,14 @@ import { useSystemAudioCapture } from '@/hooks/useSystemAudioCapture';
 import { useCalendarEvents, useCalendarAuthBus } from '@/hooks/useCalendarEvents';
 import { navigate, useRoute, rememberNonSettingsRoute } from '@/lib/router';
 import { ipc } from '@/lib/ipc';
+import { checkTranscriptionReadiness } from '@/lib/transcriptionReadiness';
 import { primeDebugLogs } from '@/lib/debugLogs';
 import { useMeetingTransferEvents } from '@/hooks/useMeetingTransfer';
 import { WhatsNewProvider } from '@/components/WhatsNew';
 import { FirstRunTips } from '@/components/FirstRunTips';
 
 async function hasInstalledTranscriptionModel() {
-  const [parakeet, whisper] = await Promise.all([
-    ipc().parakeetModels.status(),
-    ipc().whisperModels.list(),
-  ]);
-  return (parakeet.success && parakeet.installed === true) ||
-    (whisper.success && Object.values(whisper.supported_models ?? {}).some(
-      model => (model as { installed?: boolean }).installed === true,
-    ));
+  return (await checkTranscriptionReadiness()).ready;
 }
 
 export function App() {
