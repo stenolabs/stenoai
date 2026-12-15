@@ -1802,6 +1802,7 @@
         "idle",
         "idle",
         "idle",
+        "join",
         "language",
         "language",
         "list",
@@ -1820,11 +1821,11 @@
         "settings",
         "settings",
         "sortformer",
+        "start",
         "status",
         "unavailable",
         "unknown",
-        "verifying",
-        "whisper"
+        "verifying"
       ]
     },
     "renderer/src/hooks/useOrg.ts": {
