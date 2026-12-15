@@ -502,8 +502,12 @@ function install({ ipcMain }) {
     // STENOAI_E2E_MOCK_WHISPER_CURRENT names the selected main Whisper model
     // (the catalog default leaves it empty); it starts uninstalled and a pull
     // installs it, or with STENOAI_E2E_SETUP_PROGRESS=1 reports 37% and holds.
-    whisperCurrentModel: process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT || '',
-    whisperCurrentInstalled: false,
+    // STENOAI_E2E_MOCK_WHISPER_INSTALLED=1 starts with that model (default
+    // large-v3-turbo) selected and installed, as a real Whisper user has it.
+    whisperCurrentModel:
+      process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT ||
+      (process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1' ? 'large-v3-turbo' : ''),
+    whisperCurrentInstalled: process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1',
     languageModelsEnabled: true, // config.language_models_enabled default
     diarizationEngine: 'sortformer',
     // STENOAI_E2E_SPEAKER_MODELS_MISSING=1 simulates an upgraded install whose
