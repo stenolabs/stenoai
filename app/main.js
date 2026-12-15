@@ -86,6 +86,7 @@ const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = requ
 const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
 const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { recordingStartFromStem } = require('./meeting-start');
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -7050,7 +7051,7 @@ function writeInstantPlaceholderNote({ summaryFile, name, transcriptText, isDiar
   const lines = [
     '---',
     `title: ${yamlQuote(name)}`,
-    `date: ${yamlQuote(new Date().toISOString())}`,
+    `date: ${yamlQuote((recordingStartFromStem(summaryFile) || new Date()).toISOString())}`,
     `is_diarised: ${isDiarised ? 'true' : 'false'}`,
     'is_live_transcript: true',
     'processing: true',
