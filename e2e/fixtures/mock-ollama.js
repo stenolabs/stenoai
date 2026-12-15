@@ -189,7 +189,8 @@ function startMockOllama(opts = {}) {
         err &&
         err.code === 'EADDRINUSE' &&
         (opts.port ?? OLLAMA_PORT) === OLLAMA_PORT &&
-        !process.env.CI &&
+        // Same rule as kill-ollama.ts killsEverything(): CI=false/0 is local.
+        !(process.env.CI && !/^(0|false|no)$/i.test(process.env.CI.trim())) &&
         process.env.STENOAI_E2E_KILL_OLLAMA !== '1'
       ) {
         err.message =
