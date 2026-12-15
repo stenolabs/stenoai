@@ -1370,6 +1370,9 @@ function install({ ipcMain }) {
     // go Download -> installed switch -> off (hebrew-model.t1). A pull of the
     // Hebrew model installs it at once; nothing is downloaded.
     'list-whisper-models': async () => {
+      if (process.env.STENOAI_E2E_MOCK_WHISPER_LIST_FAIL === '1') {
+        return { success: false, error: 'synthetic whisper model list failure' };
+      }
       const base = DEFAULTS['list-whisper-models'];
       const hebrew = base.language_models['ivrit-large-v3-turbo'];
       const current = state.whisperCurrentModel;

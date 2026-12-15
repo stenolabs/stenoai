@@ -317,7 +317,6 @@ test('Whisper selected without its model: setup downloads that Whisper model, no
   await expect(transcriptionStep).toHaveAttribute('data-setup-status', 'running');
   await expect(transcriptionStep).toContainText('Downloading Whisper Large V3 Turbo (1.6 GB)...');
   const bar = transcriptionStep.locator('[data-setup-transcription-progress]');
-  await expect(bar.getByText('Downloading model…')).toBeVisible();
   await expect(bar.getByText('37%')).toBeVisible();
   await expect(transcriptionStep.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '37');
 });
@@ -342,4 +341,28 @@ test('Whisper selected with its model installed skips the transcription download
     'data-setup-status',
     'done',
   );
+});
+
+test('Whisper selected but its model list unreadable: setup says so and offers to try again', async ({
+  launchApp,
+}) => {
+  // #600: guessing here would either skip a missing model or download
+  // Parakeet for a Whisper user. The first-run gate sends the app to setup,
+  // whose transcription step reports the failure instead.
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_MOCK_ENGINE: 'whisper',
+      STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1',
+      STENOAI_E2E_MOCK_WHISPER_LIST_FAIL: '1',
+    },
+  });
+
+  await expect(page.locator('html')).toHaveAttribute('data-setup-gate', 'setup');
+  await beginSetup(page);
+
+  const transcriptionStep = page.locator('[data-setup-step="transcription"]');
+  await expect(transcriptionStep).toHaveAttribute('data-setup-status', 'failed');
+  await expect(transcriptionStep).toContainText("Couldn't check the transcription model.");
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 });

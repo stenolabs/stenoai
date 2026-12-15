@@ -670,7 +670,13 @@ export function Setup() {
       // without the selected Whisper model gets that model, not Parakeet.
       const readiness = await checkTranscriptionReadiness();
       if (readiness.ready) {
-        setStatus('transcription', 'done', t('setup.transcription.ready'));
+        setStatus(
+          'transcription',
+          'done',
+          readiness.cloudKeyMissing
+            ? t('setup.transcription.cloudKeyMissing')
+            : t('setup.transcription.ready'),
+        );
         return true;
       }
       if (readiness.install === 'whisper') {
@@ -944,7 +950,7 @@ export function Setup() {
         statuses.transcription === 'running' && whisperPull !== null ? (
           <DownloadProgressBar
             data-setup-transcription-progress
-            label={t('downloads.whisper.downloading')}
+            label=""
             percent={whisperPull.percent}
             aria-label={t('downloads.transcription.ariaLabel')}
           />

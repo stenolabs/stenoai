@@ -1,4 +1,5 @@
 import type {
+  GetOpenAiAsrConfigResponse,
   GetTranscriptionEngineResponse,
   ListWhisperModelsResponse,
   ParakeetStatusResponse,
@@ -20,7 +21,10 @@ import { ipc } from '@/lib/ipc';
  * would either skip a missing model or download the wrong engine's.
  */
 export type TranscriptionReadiness =
-  | { ready: true }
+  /** `cloudKeyMissing`: cloud transcription is selected but has no API key
+   * yet. Setup can do nothing about that (the key lives in Settings), so it
+   * counts as ready and setup only says where to add the key. */
+  | { ready: true; cloudKeyMissing?: true }
   | { ready: false; install: 'parakeet' }
   | {
       ready: false;
@@ -43,6 +47,8 @@ export interface TranscriptionReadinessInput {
   engine: GetTranscriptionEngineResponse | null;
   parakeet: ParakeetStatusResponse | null;
   whisper: ListWhisperModelsResponse | null;
+  /** Cloud transcription config; only consulted when that engine is selected. */
+  cloud?: GetOpenAiAsrConfigResponse | null;
 }
 
 function anyWhisperInstalled(whisper: ListWhisperModelsResponse | null): boolean {
@@ -56,11 +62,16 @@ export function transcriptionReadiness({
   engine,
   parakeet,
   whisper,
+  cloud = null,
 }: TranscriptionReadinessInput): TranscriptionReadiness {
   const parakeetInstalled = parakeet?.success === true && parakeet.installed === true;
   const selected = engine?.success === true ? engine.engine : null;
 
-  if (selected === 'openai-asr') return { ready: true };
+  if (selected === 'openai-asr') {
+    return cloud?.success === true && !cloud.api_key_set
+      ? { ready: true, cloudKeyMissing: true }
+      : { ready: true };
+  }
   if (selected === 'whisper') {
     if (whisper?.success !== true || !whisper.current_model) throw new TranscriptionStatusError();
     const model = whisper.current_model;
@@ -78,19 +89,29 @@ export function transcriptionReadiness({
     if (parakeet?.success !== true) throw new TranscriptionStatusError();
     return parakeetInstalled ? { ready: true } : { ready: false, install: 'parakeet' };
   }
-  // The engine could not be read: any local model counts.
+  // The engine could not be read: any local model counts. Without one, a
+  // model list that could not be read either leaves readiness unknown.
   if (parakeetInstalled || anyWhisperInstalled(whisper)) return { ready: true };
+  if (parakeet?.success !== true || whisper?.success !== true) throw new TranscriptionStatusError();
   return { ready: false, install: 'parakeet' };
 }
 
-/** Reads the three inputs over IPC. A failed call counts as unknown. */
+/**
+ * Reads the inputs over IPC. A call that rejects or answers success: false
+ * counts as unknown (the handlers report backend failures as success: false
+ * rather than rejecting).
+ */
 export async function checkTranscriptionReadiness(): Promise<TranscriptionReadiness> {
-  const settle = <T,>(p: Promise<T>) => p.catch(() => null);
+  const settle = <T extends { success: boolean }>(p: Promise<T>) =>
+    p.then((r) => (r && r.success === true ? r : null)).catch(() => null);
   const [engine, parakeet, whisper] = await Promise.all([
     settle(ipc().transcriptionEngine.get()),
     settle(ipc().parakeetModels.status()),
     settle(ipc().whisperModels.list()),
   ]);
-  if (parakeet === null && whisper === null) throw new TranscriptionStatusError();
-  return transcriptionReadiness({ engine, parakeet, whisper });
+  const cloud =
+    engine?.success === true && engine.engine === 'openai-asr'
+      ? await settle(ipc().openaiAsr.getConfig())
+      : null;
+  return transcriptionReadiness({ engine, parakeet, whisper, cloud });
 }
