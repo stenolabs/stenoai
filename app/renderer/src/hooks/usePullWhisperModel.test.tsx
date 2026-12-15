@@ -135,6 +135,17 @@ describe('usePullWhisperModel', () => {
     expect(h.pull).not.toHaveBeenCalled();
   });
 
+  test('a download that failed just before the join shows its error', async () => {
+    h.activePulls.mockResolvedValue({ [MAIN]: 'Downloading 99%' });
+    h.join.mockResolvedValue({ success: false, error: 'Download failed' });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => usePullWhisperModel(), { wrapper });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.error?.message).toBe('Download failed');
+    expect(h.pull).not.toHaveBeenCalled();
+  });
+
   test('a failed download surfaces its error and frees the row', async () => {
     h.pull.mockResolvedValue({ success: false, error: 'Download failed' });
     const { wrapper } = setup();

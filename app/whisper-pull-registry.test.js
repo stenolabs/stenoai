@@ -67,15 +67,66 @@ test('join waits for the whole operation, selection included', async () => {
   assert.strictEqual(calls.useWhisperEngine, 1);
 });
 
-test('join never starts a download, also right after one ended', async () => {
+test('join never starts a download; right after one ended it reports how', async () => {
+  let clock = 1000;
+  const calls = [];
+  const registry = createWhisperPullRegistry({
+    runPull: async (model) => { calls.push(model); return { success: false, error: 'Download failed' }; },
+    readEngine: async () => 'parakeet',
+    selectModel: async () => {},
+    useWhisperEngine: async () => {},
+    now: () => clock,
+  });
+  await registry.pull('large-v3-turbo');
+  assert.deepStrictEqual(await registry.join('large-v3-turbo'), { success: false, error: 'Download failed' });
+  clock += 61_000;
+  const later = await registry.join('large-v3-turbo');
+  assert.strictEqual(later.error_code, 'not-running');
+  assert.strictEqual(calls.length, 1);
+});
+
+test('an unreadable engine never switches to Whisper', async () => {
+  const { registry, calls, downloads, state } = setup();
+  const result = registry.pull('large-v3-turbo', { select: true, expectEngine: 'parakeet' });
+  state.engine = null;
+  downloads[0].resolve({ success: true });
+  assert.deepStrictEqual(await result, { success: true, selected: false, skipped: 'engine-unknown' });
+  assert.deepStrictEqual(calls.selectModel, []);
+  assert.strictEqual(calls.useWhisperEngine, 0);
+});
+
+test('a request without a known engine baseline never switches', async () => {
   const { registry, calls, downloads } = setup();
-  const running = registry.pull('large-v3-turbo');
-  downloads[0].resolve({ success: false, error: 'Download failed' });
-  await running;
-  const result = await registry.join('large-v3-turbo');
-  assert.strictEqual(result.success, false);
-  assert.strictEqual(result.error_code, 'not-running');
-  assert.strictEqual(calls.runPull.length, 1);
+  const result = registry.pull('large-v3-turbo', { select: true, expectEngine: null });
+  downloads[0].resolve({ success: true });
+  assert.strictEqual((await result).skipped, 'engine-unknown');
+  assert.strictEqual(calls.useWhisperEngine, 0);
+});
+
+test('an engine change while the model is being saved is not overwritten', async () => {
+  let engine = 'parakeet';
+  let switched = 0;
+  const registry = createWhisperPullRegistry({
+    runPull: async () => ({ success: true }),
+    readEngine: async () => engine,
+    selectModel: async () => { engine = 'openai-asr'; },
+    useWhisperEngine: async () => { switched += 1; },
+  });
+  const result = await registry.pull('large-v3-turbo', { select: true, expectEngine: 'parakeet' });
+  assert.strictEqual(result.skipped, 'engine-changed');
+  assert.strictEqual(switched, 0);
+  assert.strictEqual(engine, 'openai-asr');
+});
+
+test('a download that throws settles as a failure, not a rejection', async () => {
+  const registry = createWhisperPullRegistry({
+    runPull: async () => { throw new Error('spawn ENOENT'); },
+    readEngine: async () => 'parakeet',
+    selectModel: async () => {},
+    useWhisperEngine: async () => {},
+  });
+  assert.deepStrictEqual(await registry.pull('large-v3-turbo'), { success: false, error: 'spawn ENOENT' });
+  assert.deepStrictEqual(registry.snapshot(), {});
 });
 
 test('the selection is skipped when the engine was changed meanwhile', async () => {

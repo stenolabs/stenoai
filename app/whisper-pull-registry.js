@@ -24,22 +24,51 @@
  * @param {(model: string) => Promise<void>} deps.selectModel  throws on failure
  * @param {() => Promise<void>} deps.useWhisperEngine  throws on failure
  */
-function createWhisperPullRegistry({ runPull, readEngine, selectModel, useWhisperEngine }) {
+function createWhisperPullRegistry({
+  runPull,
+  readEngine,
+  selectModel,
+  useWhisperEngine,
+  now = () => Date.now(),
+  recentResultMs = 60_000,
+}) {
   const active = new Map();
+  // How the last download of each model ended, for a page that looked it up
+  // as running and joins just after it finished (a failure must not read as
+  // "nothing to wait for").
+  const recent = new Map();
 
   async function applySelection(model, request) {
-    const engine = await readEngine();
-    if (engine !== null && engine !== 'whisper' && engine !== request.expectEngine) {
+    const before = await readEngine();
+    // Unreadable, or no baseline to compare with: never switch blindly.
+    if (before === null || (before !== 'whisper' && request.expectEngine === null)) {
+      return { selected: false, skipped: 'engine-unknown' };
+    }
+    if (before !== 'whisper' && before !== request.expectEngine) {
       return { selected: false, skipped: 'engine-changed' };
     }
     await selectModel(model);
-    if (engine !== 'whisper') await useWhisperEngine();
+    if (before === 'whisper') return { selected: true };
+    // Read again right before switching: the engine may have been changed
+    // while the model was being saved.
+    if ((await readEngine()) !== before) return { selected: false, skipped: 'engine-changed' };
+    await useWhisperEngine();
     return { selected: true };
+  }
+
+  async function runSafely(model, entry) {
+    try {
+      return await runPull(model, (text) => { entry.progress = text; });
+    } catch (e) {
+      return { success: false, error: e && e.message ? e.message : String(e) };
+    }
   }
 
   function pull(model, options = {}) {
     const select = options && options.select === true;
-    const request = select ? { expectEngine: options.expectEngine ?? null } : null;
+    const request = select
+      ? { expectEngine: typeof options.expectEngine === 'string' ? options.expectEngine : null }
+      : null;
     const running = active.get(model);
     if (running) {
       // The first caller that asked for a selection decides what the engine
@@ -49,7 +78,7 @@ function createWhisperPullRegistry({ runPull, readEngine, selectModel, useWhispe
     }
     const entry = { progress: '', select: request, promise: null };
     entry.promise = (async () => {
-      const result = await runPull(model, (text) => { entry.progress = text; });
+      const result = await runSafely(model, entry);
       if (!result || result.success !== true || !entry.select) return result;
       try {
         return { ...result, ...(await applySelection(model, entry.select)) };
@@ -60,7 +89,11 @@ function createWhisperPullRegistry({ runPull, readEngine, selectModel, useWhispe
           error: `Downloaded, but could not switch to this model: ${e && e.message ? e.message : e}`,
         };
       }
-    })().finally(() => active.delete(model));
+    })().then((result) => {
+      active.delete(model);
+      recent.set(model, { result, at: now() });
+      return result;
+    });
     active.set(model, entry);
     return entry.promise;
   }
@@ -68,6 +101,8 @@ function createWhisperPullRegistry({ runPull, readEngine, selectModel, useWhispe
   function join(model) {
     const running = active.get(model);
     if (running) return running.promise;
+    const last = recent.get(model);
+    if (last && now() - last.at <= recentResultMs) return Promise.resolve(last.result);
     return Promise.resolve({ success: false, error_code: 'not-running', error: 'No download is running for this model' });
   }
 

@@ -607,8 +607,14 @@ export function usePullWhisperModel() {
         if (!res.success && res.error_code === 'not-running') return null;
         return unwrap(res);
       }
-      const expectEngine =
+      // The engine the user is switching away from; main only switches to
+      // Whisper if it is still that one when the download ends.
+      let expectEngine =
         qc.getQueryData<TranscriptionEngine>(transcriptionEngineKeys.current()) ?? null;
+      if (expectEngine === null) {
+        const current = await ipc().transcriptionEngine.get().catch(() => null);
+        expectEngine = current?.success === true ? current.engine : null;
+      }
       return unwrap(await ipc().whisperModels.pull(name, { select: true, expectEngine }));
     },
     onSettled: (_data, _error, { name }) => {
