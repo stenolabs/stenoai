@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { MainToolbar } from '@/components/MainToolbar';
+import { TitleBarSpacer } from '@/components/TitleBarSpacer';
 import { UpdateToast } from '@/components/UpdateToast';
 import { UndoDeleteToast } from '@/components/UndoDeleteToast';
 import { cn } from '@/lib/utils';
@@ -65,6 +66,7 @@ export function AppShell({
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
         style={{ marginLeft: effectiveWidth, transition: 'margin-left 180ms ease' }}
       >
+        {hideToolbar && <TitleBarSpacer />}
         {!hideToolbar && (
           <MainToolbar
             recordingStatus={recordingStatus}

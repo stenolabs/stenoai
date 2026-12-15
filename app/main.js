@@ -1769,6 +1769,27 @@ function hardenWindow(win, { allowExternalLinks = false } = {}) {
   });
 }
 
+// Windows caption-button overlay (see createWindow). Height matches the
+// renderer's 40px MainToolbar; colours are the paper/ink page tokens of each
+// theme (globals.css --page / --fg-1), so the buttons sit on the page itself.
+const TITLE_BAR_OVERLAY_HEIGHT = 40;
+const TITLE_BAR_OVERLAY_COLORS = {
+  light: { color: '#FAF9F5', symbolColor: '#1B1B19' },
+  dark: { color: '#1A1A18', symbolColor: '#EDEAE0' },
+};
+
+ipcMain.on('set-title-bar-theme', (event, theme) => {
+  if (process.platform !== 'win32') return;
+  if (theme !== 'light' && theme !== 'dark') return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed() || win !== mainWindow) return;
+  try {
+    win.setTitleBarOverlay({ ...TITLE_BAR_OVERLAY_COLORS[theme], height: TITLE_BAR_OVERLAY_HEIGHT });
+  } catch (e) {
+    sendDebugLog(`setTitleBarOverlay failed: ${e.message}`);
+  }
+});
+
 function createWindow(options = {}) {
   rendererShortcutReady = false;
 
@@ -1812,7 +1833,17 @@ function createWindow(options = {}) {
           // top band rather than floating above a fixed titlebar.
           trafficLightPosition: { x: 18, y: 18 },
         }
-      : {}),
+      : process.platform === 'win32'
+        ? {
+            // Frameless like macOS: no native title bar above the app's own
+            // toolbar, only the caption buttons drawn over its top-right
+            // corner (Window Controls Overlay). The renderer reserves their
+            // space via the titlebar-area-* CSS env() values and recolours
+            // them on theme changes (set-title-bar-theme).
+            titleBarStyle: 'hidden',
+            titleBarOverlay: { ...TITLE_BAR_OVERLAY_COLORS.light, height: TITLE_BAR_OVERLAY_HEIGHT },
+          }
+        : {}),
   };
   if (options.bounds && typeof options.bounds.x === 'number') {
     Object.assign(windowOpts, options.bounds);

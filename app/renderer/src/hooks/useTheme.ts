@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isWindows } from '@/lib/utils';
 
 export type Theme = 'light' | 'dark' | 'system';
 
@@ -25,6 +26,8 @@ function applyResolved(resolved: 'light' | 'dark') {
   // The design-v2 token layer keys off [data-theme="dark"] in addition to
   // .dark, so mirror the class onto the attribute for both designs.
   document.documentElement.setAttribute('data-theme', resolved);
+  // Windows caption buttons are native and outside the DOM: recolour them.
+  if (isWindows) window.stenoai?.window?.setTitleBarTheme?.(resolved);
 }
 
 export function useTheme() {

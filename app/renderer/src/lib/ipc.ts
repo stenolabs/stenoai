@@ -1377,7 +1377,12 @@ export interface StenoaiBridge {
     getVersion: RequestFn<[], AppVersionResponse>;
   };
 
-  window: { focus: SendFn<[]>; readyToShow: SendFn<[]> };
+  window: {
+    focus: SendFn<[]>;
+    readyToShow: SendFn<[]>;
+    /** Windows: recolour the caption-button overlay to match the theme. */
+    setTitleBarTheme: SendFn<[theme: 'light' | 'dark']>;
+  };
 
   shell: {
     openExternal: RequestFn<[url: string, eventId?: string], Result<Record<string, never>>>;
