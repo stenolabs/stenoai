@@ -27,7 +27,7 @@ export function UpdateToast() {
 
   return (
     <div
-      className="pointer-events-auto fixed right-4 top-4 z-50 flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px]"
+      className="update-toast pointer-events-auto fixed right-4 top-4 z-50 flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px]"
       style={{
         background: 'var(--surface-raised)',
         color: 'var(--fg-1)',

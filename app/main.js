@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard, nativeTheme } = require('electron');
 
 // safeStorage is accessed lazily via getSafeStorage(), NOT destructured from the
 // require above. On macOS, merely retrieving the safeStorage binding at load
@@ -1769,6 +1769,76 @@ function hardenWindow(win, { allowExternalLinks = false } = {}) {
   });
 }
 
+// Windows caption-button overlay (see createWindow). Height matches the
+// renderer's 40px MainToolbar; colours are the paper/ink page tokens of each
+// theme (globals.css --page / --fg-1), so the buttons sit on the page itself.
+const TITLE_BAR_OVERLAY_HEIGHT = 40;
+const TITLE_BAR_OVERLAY_COLORS = {
+  light: { color: '#FAF9F5', symbolColor: '#1B1B19' },
+  dark: { color: '#1A1A18', symbolColor: '#EDEAE0' },
+};
+
+// The renderer's theme (stored in its localStorage) is remembered here too, so
+// the next launch draws the caption buttons in it from the first frame
+// instead of flashing light before the renderer reports a dark theme.
+function titleBarThemeFile() {
+  return path.join(getUserDataDir(), 'window-theme.json');
+}
+
+function initialTitleBarTheme() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(titleBarThemeFile(), 'utf8')).theme;
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch (_) { /* first launch or unreadable: fall back to the OS */ }
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+}
+
+ipcMain.on('set-title-bar-theme', (event, theme) => {
+  if (process.platform !== 'win32') return;
+  if (theme !== 'light' && theme !== 'dark') return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed() || win !== mainWindow) return;
+  try {
+    win.setTitleBarOverlay({ ...TITLE_BAR_OVERLAY_COLORS[theme], height: TITLE_BAR_OVERLAY_HEIGHT });
+  } catch (e) {
+    sendDebugLog(`setTitleBarOverlay failed: ${e.message}`);
+  }
+  try {
+    fs.writeFileSync(titleBarThemeFile(), JSON.stringify({ theme }));
+  } catch (_) { /* cosmetic only */ }
+});
+
+// Without a native title bar, Alt no longer reveals the menu bar on Windows.
+// Keep the keyboard route to the application menu (Help included): Alt
+// pressed and released on its own, or F10, opens it as a popup at the
+// window's top-left, where the menu bar used to be.
+function attachWindowsMenuKey(win) {
+  let altAlone = false;
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown') {
+      altAlone = input.key === 'Alt' && !input.isAutoRepeat
+        && !input.control && !input.shift && !input.meta;
+      if (input.key === 'F10' && !input.alt && !input.control && !input.shift && !input.meta) {
+        event.preventDefault();
+        popupApplicationMenu(win);
+      }
+      return;
+    }
+    if (input.type === 'keyUp' && input.key === 'Alt' && altAlone) {
+      altAlone = false;
+      event.preventDefault();
+      popupApplicationMenu(win);
+    }
+  });
+  win.on('blur', () => { altAlone = false; });
+}
+
+function popupApplicationMenu(win) {
+  const menu = Menu.getApplicationMenu();
+  if (!menu || win.isDestroyed()) return;
+  menu.popup({ window: win, x: 8, y: TITLE_BAR_OVERLAY_HEIGHT });
+}
+
 function createWindow(options = {}) {
   rendererShortcutReady = false;
 
@@ -1812,7 +1882,20 @@ function createWindow(options = {}) {
           // top band rather than floating above a fixed titlebar.
           trafficLightPosition: { x: 18, y: 18 },
         }
-      : {}),
+      : process.platform === 'win32'
+        ? {
+            // Frameless like macOS: no native title bar above the app's own
+            // toolbar, only the caption buttons drawn over its top-right
+            // corner (Window Controls Overlay). The renderer reserves their
+            // space via the titlebar-area-* CSS env() values and recolours
+            // them on theme changes (set-title-bar-theme).
+            titleBarStyle: 'hidden',
+            titleBarOverlay: {
+              ...TITLE_BAR_OVERLAY_COLORS[initialTitleBarTheme()],
+              height: TITLE_BAR_OVERLAY_HEIGHT,
+            },
+          }
+        : {}),
   };
   if (options.bounds && typeof options.bounds.x === 'number') {
     Object.assign(windowOpts, options.bounds);
@@ -1820,6 +1903,7 @@ function createWindow(options = {}) {
 
   mainWindow = new BrowserWindow(windowOpts);
   hardenWindow(mainWindow, { allowExternalLinks: true });
+  if (process.platform === 'win32') attachWindowsMenuKey(mainWindow);
   const recordingWebContents = mainWindow.webContents;
   recordingWebContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) abandonCaptureForRenderer(recordingWebContents);

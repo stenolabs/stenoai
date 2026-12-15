@@ -228,6 +228,7 @@ function CommandPalette({ onClose }: { onClose: () => void }) {
   return (
     <div
       data-testid="command-palette"
+      data-modal-backdrop
       className="fixed inset-0 z-[200] flex items-start justify-center"
       onMouseDown={onClose}
     >
