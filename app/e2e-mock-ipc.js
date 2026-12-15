@@ -502,9 +502,17 @@ function install({ ipcMain }) {
     // STENOAI_E2E_MOCK_WHISPER_CURRENT names the selected main Whisper model
     // (the catalog default leaves it empty). Main models start uninstalled and
     // a pull installs them, or with STENOAI_E2E_SETUP_PROGRESS=1 the current
-    // one reports 37% and holds.
-    whisperCurrentModel: process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT || '',
-    mainWhisperInstalled: new Set(),
+    // one reports 37% and holds. STENOAI_E2E_MOCK_WHISPER_INSTALLED=1 starts
+    // with that model (default large-v3-turbo) selected and installed, as a
+    // real Whisper user has it.
+    whisperCurrentModel:
+      process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT ||
+      (process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1' ? 'large-v3-turbo' : ''),
+    mainWhisperInstalled: new Set(
+      process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1'
+        ? [process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT || 'large-v3-turbo']
+        : [],
+    ),
     // STENOAI_E2E_MOCK_WHISPER_PULL_RUNNING=1 starts the app with the
     // large-v3-turbo download already running, as after leaving Settings
     // mid-download; the test ends it with globalThis.__releaseWhisperPull().
