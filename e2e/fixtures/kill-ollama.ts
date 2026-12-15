@@ -1,5 +1,5 @@
 import { execFileSync, execSync } from 'child_process';
-import { readlinkSync } from 'fs';
+import { readlinkSync, realpathSync } from 'fs';
 import path from 'path';
 
 /**
@@ -22,8 +22,12 @@ import path from 'path';
 const PREEXISTING_ENV = 'STENOAI_E2E_PREEXISTING_OLLAMA_PIDS';
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
+function isSet(value: string | undefined): boolean {
+  return !!value && !/^(0|false|no)$/i.test(value.trim());
+}
+
 export function killsEverything(): boolean {
-  return !!process.env.CI || process.env.STENOAI_E2E_KILL_OLLAMA === '1';
+  return isSet(process.env.CI) || process.env.STENOAI_E2E_KILL_OLLAMA === '1';
 }
 
 interface OllamaProcess {
@@ -45,7 +49,9 @@ export function listOllamaProcesses(): OllamaProcess[] | null {
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          'Get-Process -Name ollama -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id)|$($_.Path)" }',
+          // No match is not an error; anything else fails the command, and
+          // the lookup counts as failed rather than as "none running".
+          "$ErrorActionPreference = 'Stop'; Get-Process | Where-Object { $_.ProcessName -eq 'ollama' } | ForEach-Object { \"$($_.Id)|$($_.Path)\" }",
         ],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
       );
@@ -82,7 +88,8 @@ function executableOf(pid: number): string | null {
   try {
     if (process.platform === 'linux') return readlinkSync(`/proc/${pid}/exe`);
     // macOS ps prints the full path of an exec'd binary in `comm`.
-    const out = execFileSync('ps', ['-o', 'comm=', '-p', String(pid)], {
+    // -ww: never cut a long path to the terminal width.
+    const out = execFileSync('ps', ['-ww', '-o', 'comm=', '-p', String(pid)], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
@@ -105,30 +112,56 @@ function testBundleRoots(): string[] {
   return roots;
 }
 
+/** Resolves symlinks (a linked checkout, an AppImage mount) so paths compare. */
+function realPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
 function isInside(file: string, dir: string): boolean {
-  const rel = path.relative(dir, file);
+  const rel = path.relative(realPath(dir), realPath(file));
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-/** Global setup, local runs: remember the Ollama that was up before the run. */
+/**
+ * Global setup, local runs: remember the Ollama of the app under test that
+ * was already up before the run (for example the user's own Steno, when that
+ * is the packaged app being tested). Only those need sparing: an Ollama
+ * outside the test bundle is never stopped anyway, and recording its PID
+ * would wrongly spare a test Ollama that later reuses it. A failed lookup
+ * leaves no record, and killOllama() then stops nothing.
+ */
 export function rememberPreexistingOllama(): void {
+  delete process.env[PREEXISTING_ENV];
   if (killsEverything()) return;
   const procs = listOllamaProcesses();
-  // A failed lookup records nothing, and killOllama() then stops nothing.
-  if (procs) process.env[PREEXISTING_ENV] = procs.map((p) => p.pid).join(',');
+  if (!procs) return;
+  const roots = testBundleRoots();
+  process.env[PREEXISTING_ENV] = procs
+    .filter((p) => !p.exe || roots.some((root) => isInside(p.exe as string, root)))
+    .map((p) => p.pid)
+    .join(',');
 }
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function isAlive(pid: number): boolean {
+function isAlive(target: number): boolean {
   try {
-    process.kill(pid, 0);
+    process.kill(target, 0);
     return true;
   } catch {
     return false;
   }
+}
+
+/** The server or any runner left in its process group. */
+function treeAlive(pid: number): boolean {
+  return isAlive(-pid) || isAlive(pid);
 }
 
 /**
@@ -157,8 +190,8 @@ function stopTree(pid: number): void {
     }
   };
   signal('SIGTERM');
-  for (let i = 0; i < 20 && isAlive(pid); i++) sleepSync(100);
-  if (isAlive(pid)) signal('SIGKILL');
+  for (let i = 0; i < 20 && treeAlive(pid); i++) sleepSync(100);
+  if (treeAlive(pid)) signal('SIGKILL');
 }
 
 export function killOllama(): void {
