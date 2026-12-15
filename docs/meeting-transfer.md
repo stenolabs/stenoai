@@ -1,13 +1,15 @@
 # Steno meeting packages
 
-On macOS, Steno can exchange `.stenomeeting` files with the Swift Steno app.
+Steno can exchange `.stenomeeting` files with the Swift Steno app on Mac,
+iPhone and iPad, on macOS, Windows and Linux alike.
 
 ## Receive a meeting
 
 Choose **Import Steno package…** in the recording options menu, drop a package
-onto Steno, or use Finder's **Open With → Steno**. Opening a package also works
-when Steno is closed. Confirm the title and included content before importing.
-Packages received through AirDrop use the same file-opening path.
+onto Steno, or open it from Finder, Explorer or your Linux file manager
+(**Open With → Steno**). Opening a package also works when Steno is closed.
+Confirm the title and included content before importing. Packages received
+through AirDrop use the same file-opening path.
 
 Imported notes appear under **My notes**. Transcripts retain their structured
 timing, speaker labels and language provenance for subsequent export. Importing
@@ -22,9 +24,11 @@ menu. The package includes the saved summary, personal notes and transcript.
 Select **Include audio** if the recipient should also receive the recording;
 audio is excluded by default.
 
-Choose **Save and share…**, select a new file location, then choose **AirDrop**
-in the macOS sharing menu. **Save…** creates the package without opening that
-menu. The saved file remains at the selected location after sharing. Packages
+On macOS, choose **Save and share…**, select a new file location, then choose
+**AirDrop** in the sharing menu. **Save…** creates the package without opening
+that menu. The saved file remains at the selected location after sharing.
+Windows and Linux offer **Save…** only: move the file to the other device any
+way you like, for example a USB stick, a cloud folder or a messenger. Packages
 are not encrypted, so store and share them with the same care as the meeting.
 
 Recording or processing must finish before importing or exporting. Unsaved
@@ -51,6 +55,17 @@ editor changes are not part of the export.
   Other recording formats retain the existing ffmpeg-to-PCM normalization
   before native AAC encoding; multichannel normalized PCM remains PCM. Native
   helper failures never trigger a fallback.
+  Windows and Linux have no native helper: the bundled ffmpeg converts a WAV,
+  WebM or other recording to a 16-bit PCM CAF at its original rate and channel
+  count. That is larger than AAC (about 690 MB per hour of 48 kHz stereo), so
+  audio stays opt-in. A recording that is already a CAF, and imported AAC and
+  Opus tracks, are re-exported byte-identically, so a 24-bit or float PCM CAF
+  stays as it is.
+  A recording cut short fails the audio export instead of producing a shorter
+  track: ffmpeg runs with `-v error` and any message it prints fails the
+  conversion (it exits 0 for a truncated WebM), and a WAV whose data chunk is
+  shorter than its header declares is refused before conversion, with the
+  converted length checked against the declared one.
   Imported tracks are retained for package export; the maintenance command
   `full-reprocess` rejects imported meetings to protect their source media.
   Normal note generation from an imported transcript remains available.
@@ -65,8 +80,11 @@ editor changes are not part of the export.
   meeting becomes visible. Existing destination files are never overwritten.
   Failed imports remove their staging files. Deleting an imported meeting
   retains audio during Undo and removes its owned tracks when deletion commits.
-- The transfer UI and macOS document integration are gated to macOS. Windows
-  and Linux retain their existing import and export behavior.
+- File associations: macOS declares the `org.steno.meeting-transfer` type;
+  the Windows installer registers `.stenomeeting`; the Linux .deb installs the
+  `application/x-stenomeeting` MIME type and the AppImage desktop entry
+  declares it. Windows and Linux pass an opened package on the command line,
+  including to an already running Steno.
 
 ## Tests
 

@@ -2141,15 +2141,13 @@ if (!gotSingleInstanceLock) {
     prepareAudio: prepareMeetingTransferAudio,
     makeShareMenu: items => new (require('electron').ShareMenu)(items),
   });
-  if (process.platform === 'darwin') {
-    for (const arg of process.argv.slice(1)) meetingTransfer.openFile(arg);
-  }
+  // A package opened from Finder, Explorer or a Linux file manager arrives as
+  // a command-line argument on a cold start (macOS uses open-file once running).
+  for (const arg of process.argv.slice(1)) meetingTransfer.openFile(arg, process.cwd());
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
-  app.on('second-instance', (event, argv) => {
-    if (process.platform === 'darwin') {
-      for (const arg of argv.slice(1)) meetingTransfer.openFile(arg);
-    }
+  app.on('second-instance', (event, argv, workingDirectory) => {
+    for (const arg of argv.slice(1)) meetingTransfer.openFile(arg, workingDirectory);
     const shortcutUrl = extractShortcutUrlFromArgv(argv);
     if (shortcutUrl) {
       if (app.isReady()) {
@@ -3257,9 +3255,12 @@ async function prepareMeetingTransferAudio(source) {
     const candidates = name => [path.join(backendDir, '_internal', name), path.join(backendDir, name)];
     const helperCandidates = candidates('steno-audio-encode');
     if (!app.isPackaged) helperCandidates.push(path.join(__dirname, '..', 'bin', 'steno-audio-encode'));
+    const ffmpegName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+    const ffmpegCandidates = candidates(ffmpegName);
+    if (!app.isPackaged) ffmpegCandidates.push(path.join(__dirname, '..', 'bin', ffmpegName));
     const values = await require('./meeting-transfer-audio').convertTransferAudio(input, target, {
       nativeHelper: helperCandidates.find(candidate => fs.existsSync(candidate)),
-      ffmpeg: candidates('ffmpeg').find(candidate => fs.existsSync(candidate)),
+      ffmpeg: ffmpegCandidates.find(candidate => fs.existsSync(candidate)),
     });
     await fs.promises.chmod(target, 0o600);
     const metadata = { ...values, logicalTrackID: 'track-1', kind: 'imported' };

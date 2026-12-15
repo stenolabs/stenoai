@@ -47,13 +47,18 @@ test('import persists exact text; duplicate preserves local edits and changed or
   await assert.rejects(importIntoLibrary(changed, output), { code: 'transfer_conflict' });
   assert.equal((await fs.readdir(output)).filter(name => name.endsWith('_summary.json')).length, 1);
 });
-test('import never follows a conflicting summary symlink or changes its target', { skip: process.platform === 'win32' }, async t => {
+test('import never follows a conflicting summary symlink or changes its target', async t => {
   const root = await setup(t);
   const output = path.join(root, 'output');
   await fs.mkdir(output);
   const victim = path.join(root, 'keep.json');
   await fs.writeFile(victim, 'do not touch');
-  await fs.symlink(victim, path.join(output, `transfer_${ID}_summary.json`));
+  // Windows has no O_NOFOLLOW, so this is the case that matters most there;
+  // creating a file symlink needs Developer Mode or elevation, though.
+  try { await fs.symlink(victim, path.join(output, `transfer_${ID}_summary.json`), 'file'); } catch (error) {
+    if (error.code === 'EPERM') { t.skip('Creating a symlink needs Developer Mode or elevation on Windows'); return; }
+    throw error;
+  }
   const pkg = await packageAt(t, root, 'original', fixture());
   await assert.rejects(importIntoLibrary(pkg, output));
   assert.equal(await fs.readFile(victim, 'utf8'), 'do not touch');
@@ -165,4 +170,73 @@ test('export rejects a media root replaced with a symlink even when track hashes
   await fs.symlink(moved, media);
   await assert.rejects(importedAudioSources(meeting, imported.summaryFile), { code: 'unsafe_storage' });
   assert.equal((await fs.readdir(path.join(moved, meeting.steno_transfer.mediaDirectory))).length, 1);
+});
+
+test('a volume without hard links publishes through an exclusive reservation and still deduplicates', async t => {
+  const root = await setup(t);
+  const output = path.join(root, 'output');
+  const noLinks = async () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }); };
+  const pkg = await packageAt(t, root, 'nolinks', fixture());
+  const result = await importIntoLibrary(pkg, output, { link: noLinks });
+  assert.equal(result.duplicate, false);
+  const meeting = JSON.parse(await fs.readFile(result.summaryFile, 'utf8'));
+  assert.equal(meeting.user_notes, 'Synthetic private agenda');
+  assert.deepEqual((await fs.readdir(output)).filter(name => !name.startsWith('.')), [path.basename(result.summaryFile)]);
+  assert.equal((await importIntoLibrary(pkg, output, { link: noLinks })).duplicate, true);
+  const changed = await packageAt(t, root, 'nolinks-changed', fixture('Changed agenda'));
+  await assert.rejects(importIntoLibrary(changed, output, { link: noLinks }), { code: 'transfer_conflict' });
+});
+
+test('without hard links a failed publish leaves no partial meeting and no media', async t => {
+  const root = await setup(t);
+  const output = path.join(root, 'output');
+  const noLinks = async () => { throw Object.assign(new Error('no hard links'), { code: 'ENOTSUP' }); };
+  const failing = async () => { throw Object.assign(new Error('disk'), { code: 'EIO' }); };
+  const pkg = await packageAt(t, root, 'renamefail', fixture());
+  await assert.rejects(importIntoLibrary(pkg, output, { link: noLinks, rename: failing }), { code: 'EIO' });
+  assert.deepEqual((await fs.readdir(output)).filter(name => !name.startsWith('.')), []);
+  assert.deepEqual(await fs.readdir(path.join(output, '.meeting-transfer')), []);
+  // The import can simply be retried.
+  assert.equal((await importIntoLibrary(pkg, output, { link: noLinks })).duplicate, false);
+});
+
+test('without hard links cleanup never removes a file that replaced the reservation', async t => {
+  const root = await setup(t);
+  const output = path.join(root, 'output');
+  const noLinks = async () => { throw Object.assign(new Error('no hard links'), { code: 'EXDEV' }); };
+  const summary = path.join(output, `transfer_${ID}_summary.json`);
+  const replacing = async () => {
+    await fs.unlink(summary);
+    await fs.writeFile(summary, 'someone else');
+    throw Object.assign(new Error('disk'), { code: 'EIO' });
+  };
+  const pkg = await packageAt(t, root, 'replaced', fixture());
+  await assert.rejects(importIntoLibrary(pkg, output, { link: noLinks, rename: replacing }), { code: 'EIO' });
+  assert.equal(await fs.readFile(summary, 'utf8'), 'someone else');
+});
+
+test('an empty reservation left by an interrupted import does not block a retry', async t => {
+  const root = await setup(t);
+  const output = path.join(root, 'output');
+  await fs.mkdir(output);
+  const summary = path.join(output, `transfer_${ID}_summary.json`);
+  await fs.writeFile(summary, '');
+  const pkg = await packageAt(t, root, 'stale', fixture());
+  const noLinks = async () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }); };
+  const result = await importIntoLibrary(pkg, output, { link: noLinks });
+  assert.equal(result.duplicate, false);
+  assert.equal(JSON.parse(await fs.readFile(summary, 'utf8')).user_notes, 'Synthetic private agenda');
+  // A damaged, non-empty document is still never replaced.
+  await fs.writeFile(summary, '{"broken"');
+  await assert.rejects(importIntoLibrary(pkg, output, { link: noLinks }), SyntaxError);
+  assert.equal(await fs.readFile(summary, 'utf8'), '{"broken"');
+});
+
+test('other hard-link failures are not mistaken for a missing feature', async t => {
+  const root = await setup(t);
+  const output = path.join(root, 'output');
+  const pkg = await packageAt(t, root, 'linkfail', fixture());
+  const failing = async () => { throw Object.assign(new Error('disk'), { code: 'EIO' }); };
+  await assert.rejects(importIntoLibrary(pkg, output, { link: failing }), { code: 'EIO' });
+  assert.deepEqual((await fs.readdir(output)).filter(name => !name.startsWith('.')), []);
 });

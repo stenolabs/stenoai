@@ -1,7 +1,8 @@
 'use strict';
 
 // Library mapping is separate from the untrusted archive decoder. The only
-// publication point is the exclusive link of a complete summary document.
+// publication point is the exclusive link of a complete summary document (or,
+// without hard links, its rename over an exclusive reservation).
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
@@ -10,6 +11,7 @@ const { inspectCAF, LIMITS, TransferError } = require('./meeting-transfer-codec'
 const STORE_DOCUMENT_LIMIT = 100 * 1024 * 1024;
 const EPOCH = Date.UTC(2001, 0, 1) / 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV']);
 
 class StoreError extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -26,13 +28,65 @@ async function privateDirectory(parent, name) {
   return fs.realpath(root);
 }
 
+function sameIdentity(a, b) {
+  return !!a && !!b && a.dev === b.dev && a.ino === b.ino;
+}
+
 async function readJSON(file) {
-  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  // Windows has no O_NOFOLLOW (the flag is 0 there), so the lstat before and
+  // the identity check after opening are what refuse a link; on Darwin and
+  // Linux the open itself already does.
+  const before = await fs.lstat(file, { bigint: true });
+  if (!before.isFile()) throw new StoreError('unsafe_storage');
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > STORE_DOCUMENT_LIMIT) throw new StoreError('unsafe_storage');
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || !sameIdentity(before, stat) || stat.size > BigInt(STORE_DOCUMENT_LIMIT)) {
+      throw new StoreError('unsafe_storage');
+    }
     return JSON.parse(await handle.readFile('utf8'));
   } finally { await handle.close(); }
+}
+
+// Inode numbers are reused at once, so size and change times are compared too.
+function unchangedFile(a, b) {
+  return sameIdentity(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+// Remove a file this import created, but never one that has replaced it since.
+async function unlinkIfSame(file, identity) {
+  const current = await fs.lstat(file, { bigint: true }).catch(() => null);
+  if (current && unchangedFile(current, identity)) await fs.unlink(file).catch(() => {});
+}
+
+// FAT/exFAT volumes and some network shares (a custom storage location on
+// Windows or Linux) have no hard links. Reserve the name with an exclusive
+// create, which never replaces an existing meeting, then rename the complete
+// staged document over the empty reservation. A reader therefore sees either
+// no file, an empty one, or the whole document, never a partial one.
+// Returns false when the name is already taken.
+async function publishWithoutLink(staged, summaryFile, rename = fs.rename) {
+  let handle;
+  try { handle = await fs.open(summaryFile, 'wx', 0o600); } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  }
+  let reserved = null;
+  try {
+    try { reserved = await handle.stat({ bigint: true }); } finally { await handle.close(); }
+    if (!unchangedFile(await fs.lstat(summaryFile, { bigint: true }), reserved)) throw new StoreError('transfer_conflict');
+    await rename(staged, summaryFile);
+    return true;
+  } catch (error) {
+    if (reserved) await unlinkIfSame(summaryFile, reserved);
+    else {
+      // The reservation exists but its identity is unknown: remove it only
+      // while it is still the empty file this import created.
+      const current = await fs.lstat(summaryFile).catch(() => null);
+      if (current?.isFile() && current.size === 0) await fs.unlink(summaryFile).catch(() => {});
+    }
+    throw error;
+  }
 }
 
 function transcriptText(snapshot) {
@@ -45,10 +99,20 @@ function transcriptText(snapshot) {
   }).join('\n');
 }
 
-async function existingImport(summaryFile, sourceID, digest) {
+async function existingImport(summaryFile, sourceID, digest, { recover = false } = {}) {
   let existing;
   try { existing = await readJSON(summaryFile); } catch (error) {
     if (error.code === 'ENOENT') return null;
+    // An empty file at this name is a reservation left by an import that was
+    // interrupted before its rename (imports run one at a time in the single
+    // app instance). Clear it so the import can be retried.
+    if (recover && error instanceof SyntaxError) {
+      const stale = await fs.lstat(summaryFile, { bigint: true }).catch(() => null);
+      if (stale?.isFile() && stale.size === 0n) {
+        await unlinkIfSame(summaryFile, stale);
+        return null;
+      }
+    }
     throw error;
   }
   const receipt = existing.steno_transfer;
@@ -61,7 +125,7 @@ function transcriptFingerprint(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT } = {}) {
+async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT, link = fs.link, rename = fs.rename } = {}) {
   // A caller may impose a smaller bound (including in tests), never relax the
   // document limit shared with the application's summary reader.
   if (!Number.isSafeInteger(documentLimit) || documentLimit < 1 || documentLimit > STORE_DOCUMENT_LIMIT) {
@@ -72,7 +136,7 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
   const sourceID = pkg.manifest.sourceMeetingID;
   if (!UUID.test(sourceID)) throw new StoreError('invalid_package');
   const summaryFile = path.join(output, `transfer_${sourceID.toLowerCase()}_summary.json`);
-  const duplicate = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+  const duplicate = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest, { recover: true });
   if (duplicate) return duplicate;
   const root = await privateDirectory(output, '.meeting-transfer');
   let owned = await fs.mkdtemp(path.join(root, 'import-'));
@@ -139,10 +203,13 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
     const handle = await fs.open(staged, 'wx', 0o600);
     try { await handle.writeFile(serialized); await handle.sync(); } finally { await handle.close(); }
     try {
-      await fs.link(staged, summaryFile);
+      await link(staged, summaryFile);
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+      if (error.code === 'EEXIST') return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+      if (!NO_HARD_LINKS.has(error.code)) throw error;
+      if (!await publishWithoutLink(staged, summaryFile, rename)) {
+        return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+      }
     }
     published = true;
     await fs.unlink(staged).catch(() => {});

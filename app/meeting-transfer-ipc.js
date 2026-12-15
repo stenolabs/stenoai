@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
+const { fileURLToPath } = require('node:url');
 const { sameAudioSource, sameFileIdentity } = require('./meeting-transfer-audio');
 const { readPackage, writePackage } = require('./meeting-transfer-codec');
 const { importIntoLibrary, makeExportContent, importedAudioSources } = require('./meeting-transfer-store');
@@ -20,13 +21,19 @@ const COPY = {
   unsafe_storage: 'Steno could not safely access the meeting storage.',
   empty_package: 'This meeting has no notes, transcript, or selected audio to export.',
   busy: 'Wait until recording and processing have finished, then try again.',
-  unsupported_platform: 'Steno package sharing is currently available on macOS.',
   transfer_failed: 'The Steno package could not be transferred. Check available disk space and try again.',
 };
 
-function safeFailure(error) {
-  const code = Object.hasOwn(COPY, error?.code) ? error.code : 'transfer_failed';
-  return { success: false, error: COPY[code], error_code: code };
+// On export the audio is the user's own recording, so the import advice to
+// ask the sender does not apply.
+const EXPORT_COPY = {
+  ...COPY,
+  unsupported_audio: 'The audio of this meeting could not be converted. Export it without audio.',
+};
+
+function safeFailure(error, copy = COPY) {
+  const code = Object.hasOwn(copy, error?.code) ? error.code : 'transfer_failed';
+  return { success: false, error: copy[code], error_code: code };
 }
 
 function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, exposeMainWindow,
@@ -41,8 +48,10 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
     serial = next.catch(() => {});
     return next;
   };
+  // Electron's ShareMenu (and with it AirDrop) exists only on macOS. Every
+  // other step is platform-neutral, so other platforms save without sharing.
+  const canShare = platform === 'darwin';
   const guard = (summaryFile) => {
-    if (platform !== 'darwin') throw { code: 'unsupported_platform' };
     if (isBusy(summaryFile)) throw { code: 'busy' };
   };
   const currentWindow = () => {
@@ -93,13 +102,18 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         && snapshot.meeting.steno_transfer.audio.length > 0;
       const sourceAudio = hasImportedAudio ? null : await findAudioSource(snapshot.realPath).catch(() => null);
       const canIncludeAudio = hasImportedAudio || !!sourceAudio;
+      const buttons = canShare ? ['Save and share…', 'Save…', 'Cancel'] : ['Save…', 'Cancel'];
+      const cancelId = buttons.length - 1;
       const selection = await dialog.showMessageBox(win, {
         type: 'question', title: 'Export Steno package', message: snapshot.meeting.session_info.name || 'Meeting',
-        detail: 'The package includes the saved notes, summary and transcript. It is not encrypted. After saving, choose AirDrop in the sharing menu to send it to another device.',
-        buttons: ['Save and share…', 'Save…', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
+        detail: canShare
+          ? 'The package includes the saved notes, summary and transcript. It is not encrypted. After saving, choose AirDrop in the sharing menu to send it to another device.'
+          : 'The package includes the saved notes, summary and transcript. It is not encrypted. Copy the saved file to the other device to open it there.',
+        buttons, defaultId: 0, cancelId, noLink: true,
         ...(canIncludeAudio ? { checkboxLabel: 'Include audio', checkboxChecked: false } : {}),
       });
-      if (selection.response === 2) return { success: true, cancelled: true };
+      if (selection.response === cancelId) return { success: true, cancelled: true };
+      const share = canShare && selection.response === 0;
       const selected = await dialog.showSaveDialog(win, {
         title: 'Save Steno package', defaultPath: 'Meeting.stenomeeting',
         filters: [{ name: 'Steno meeting', extensions: ['stenomeeting'] }],
@@ -129,13 +143,13 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       // The writer uses exclusive create: even a save-dialog overwrite
       // confirmation never allows us to truncate a pre-existing package.
       await writePackage(destination, content);
-      if (selection.response === 0) {
+      if (share) {
         // ShareMenu supplies no transfer-completed event. Share the deliberately
         // saved file, which remains available after the menu closes.
         makeShareMenu({ filePaths: [destination] }).popup({ window: win });
       }
       return { success: true, cancelled: false };
-    } catch (error) { return safeFailure(error); }
+    } catch (error) { return safeFailure(error, EXPORT_COPY); }
     finally { if (prepared) await prepared.cleanup(); }
   }
 
@@ -153,8 +167,9 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       }).catch(() => {});
     }
   };
-  const openFile = (file) => {
-    if (typeof file !== 'string' || path.extname(file).toLowerCase() !== '.stenomeeting') return false;
+  const openFile = (arg, workingDirectory) => {
+    const file = packageFromArgument(arg, workingDirectory, platform);
+    if (!file) return false;
     if (pendingFiles.length < 32 && !pendingFiles.includes(file)) pendingFiles.push(file);
     drain();
     return true;
@@ -189,6 +204,38 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
   return { openFile };
 }
 
+// macOS delivers absolute paths through open-file. Windows and Linux pass the
+// file on the command line: a path relative to the launching directory, or a
+// file:// URI from a desktop entry's %U. Switches, other URL schemes (such as
+// stenoai:// shortcuts) and Windows network or device paths are never treated
+// as packages. Windows paths are parsed with Windows rules on every host.
+function packageFromArgument(arg, workingDirectory, platform = process.platform) {
+  if (typeof arg !== 'string' || !arg || arg.startsWith('-')) return null;
+  const windows = platform === 'win32';
+  const paths = windows ? path.win32 : path.posix;
+  let file = arg;
+  if (/^file:/i.test(arg)) {
+    try { file = fileURLToPath(arg, { windows }); } catch { return null; }
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(arg) || /^stenoai:/i.test(arg)
+    || (windows && /^[a-z][a-z0-9+.-]+:/i.test(arg))) {
+    // On Linux a colon is an ordinary filename character (notes:2026.stenomeeting).
+    return null;
+  }
+  if (paths.extname(file).toLowerCase() !== '.stenomeeting') return null;
+  // Reserved device names open a device on Windows, whatever the extension.
+  if (windows && /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(paths.basename(file))) return null;
+  // A Windows path is either fully qualified (C:\...) or relative to the
+  // launching directory. Root-relative (\dir\x) and drive-relative (C:x)
+  // forms depend on per-drive state that a second instance does not share.
+  const qualified = value => (windows ? /^[a-z]:[\\/]/i.test(value) : paths.isAbsolute(value));
+  if (windows && (/^[\\/]/.test(file) || /^[a-z]:(?![\\/])/i.test(file))) return null;
+  if (!qualified(file)) {
+    if (typeof workingDirectory !== 'string' || !qualified(workingDirectory)) return null;
+    file = paths.resolve(workingDirectory, file);
+  }
+  return paths.normalize(file);
+}
+
 // Capture a fixed local source before decoding/converting it. Never pass a
 // renderer-supplied arbitrary file into ffmpeg through the export handler.
 async function copyRegularFile(source, target, expectedIdentity) {
@@ -214,4 +261,4 @@ async function copyRegularFile(source, target, expectedIdentity) {
   } finally { await handle.close(); }
 }
 
-module.exports = { registerMeetingTransferIpc, copyRegularFile, safeFailure };
+module.exports = { registerMeetingTransferIpc, copyRegularFile, safeFailure, packageFromArgument };
