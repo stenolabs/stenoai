@@ -726,7 +726,11 @@ export function GeneralTab() {
 
       <SettingRow
         label={t('settings.general.launchLogin')}
-        description={t('settings.general.startStenoAutomatically')}
+        description={
+          isMac
+            ? t('settings.general.startStenoAutomatically')
+            : t('settings.general.startStenoAutomaticallyTray')
+        }
       >
         <Switch
           checked={launchOnLogin.data ?? true}
