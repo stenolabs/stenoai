@@ -37,20 +37,14 @@ import { useSystemAudioCapture } from '@/hooks/useSystemAudioCapture';
 import { useCalendarEvents, useCalendarAuthBus } from '@/hooks/useCalendarEvents';
 import { navigate, useRoute, rememberNonSettingsRoute } from '@/lib/router';
 import { ipc } from '@/lib/ipc';
+import { checkTranscriptionReadiness, TranscriptionStatusError } from '@/lib/transcriptionReadiness';
 import { primeDebugLogs } from '@/lib/debugLogs';
 import { useMeetingTransferEvents } from '@/hooks/useMeetingTransfer';
 import { WhatsNewProvider } from '@/components/WhatsNew';
 import { FirstRunTips } from '@/components/FirstRunTips';
 
 async function hasInstalledTranscriptionModel() {
-  const [parakeet, whisper] = await Promise.all([
-    ipc().parakeetModels.status(),
-    ipc().whisperModels.list(),
-  ]);
-  return (parakeet.success && parakeet.installed === true) ||
-    (whisper.success && Object.values(whisper.supported_models ?? {}).some(
-      model => (model as { installed?: boolean }).installed === true,
-    ));
+  return (await checkTranscriptionReadiness()).ready;
 }
 
 export function App() {
@@ -193,9 +187,15 @@ export function App() {
         } else {
           markSetupGate('installed');
         }
-      } catch {
-        // Best-effort onboarding gate; never block the app on it.
-        markSetupGate('error');
+      } catch (err) {
+        if (err instanceof TranscriptionStatusError) {
+          // The model status could not be read: setup shows that, with Retry,
+          // rather than the app carrying on without a transcription model.
+          setInitialSetup(true);
+        } else {
+          // Best-effort onboarding gate; never block the app on it.
+          markSetupGate('error');
+        }
       } finally {
         setSetupGateResolved(true);
       }
@@ -219,7 +219,16 @@ export function App() {
         if (installed) setInitialSetup(false);
         else navigate('/setup');
         markSetupGate(installed ? 'installed' : 'setup');
-      } catch {
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof TranscriptionStatusError) {
+          // Unknown model status: setup's transcription step reports it and
+          // offers Retry, so the user is not left without a working model.
+          didSetupRedirectRef.current = true;
+          navigate('/setup');
+          markSetupGate('setup');
+          return;
+        }
         // A failed check must not send a configured user back through setup.
         markSetupGate('error');
       }
