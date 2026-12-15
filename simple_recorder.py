@@ -294,6 +294,39 @@ def _find_recording_for_stem(recordings_dir, stem: str):
     return None
 
 
+# Renderer-driven recordings are named ``sysaudio-<epoch ms>-<name>`` by the
+# capture open() in main.js, so the stem carries the moment recording started.
+_RECORDING_START_STEM = re.compile(r'^sysaudio-(\d{13})-')
+
+
+def _meeting_start_iso(summary_path: Path) -> str:
+    """The ``date:`` to write for a note: when its meeting started (#596).
+
+    ``date:`` is what the notes list sorts by and what the note shows as its
+    time, so it must not move to whenever processing happened to finish. In
+    order: the recording start encoded in the stem, the date an existing note
+    at ``summary_path`` already carries (an imported file processed again),
+    and only then the current time.
+    """
+    match = _RECORDING_START_STEM.match(summary_path.stem)
+    if match:
+        try:
+            started = datetime.fromtimestamp(int(match.group(1)) / 1000)
+        except (OverflowError, OSError, ValueError):
+            started = None
+        if started is not None and datetime(2020, 1, 1) <= started <= datetime.now():
+            return started.isoformat()
+    if summary_path.suffix == '.md' and summary_path.exists():
+        try:
+            existing = _parse_meeting_markdown(summary_path)['session_info'].get('processed_at')
+        except Exception as e:  # an unreadable note must not block saving a new one
+            logger.warning(f"Could not read the date of {summary_path}: {e}")
+            existing = None
+        if isinstance(existing, str) and existing:
+            return existing
+    return datetime.now().isoformat()
+
+
 def _render_frontmatter(meta: dict) -> list[str]:
     """Render a meeting .md YAML frontmatter block (including the enclosing
     ``---`` fences) from a flat dict, with the type-specific scalar
@@ -697,7 +730,7 @@ Summary output language: {config.get_language_name(output_language)}
         # through _parse_meeting_markdown.
         short_error = " ".join(error.split())[:200]
         summary_path = self.output_dir / f"{audio_path.stem}_summary.md"
-        processed_at = datetime.now().isoformat()
+        processed_at = _meeting_start_iso(summary_path)
         duration_seconds = transcript_data.get("duration_seconds")
         md_meta = {
             'title': session_name,
@@ -803,7 +836,7 @@ Summary output language: {config.get_language_name(output_language)}
                 transcript_text=text_for_summary,
             )
             summary_path = self.output_dir / f"{audio_path.stem}_summary.md"
-            processed_at = datetime.now().isoformat()
+            processed_at = _meeting_start_iso(summary_path)
             md_meta = {
                 'title': session_name,
                 'date': processed_at,
@@ -898,7 +931,7 @@ Summary output language: {config.get_language_name(output_language)}
 
         # Step 5: Save as .md (primary format for new meetings)
         summary_path = self.output_dir / f"{audio_path.stem}_summary.md"
-        processed_at = datetime.now().isoformat()
+        processed_at = _meeting_start_iso(summary_path)
         md_meta = {
             'title': session_name,
             'date': processed_at,
@@ -1385,7 +1418,7 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes):
     summary_path = recorder.output_dir / f"{audio_path.stem}_summary.md"
     md_meta = {
         'title': session_name,
-        'date': datetime.now().isoformat(),
+        'date': _meeting_start_iso(summary_path),
         'duration_seconds': int(snapshot.duration_seconds) if snapshot.duration_seconds else None,
         'language': output_language,
         'configured_language': configured_language,
@@ -1689,7 +1722,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             )
             audio_path = Path(audio_file)
             summary_path = recorder.output_dir / f"{audio_path.stem}_summary.md"
-            processed_at = datetime.now().isoformat()
+            processed_at = _meeting_start_iso(summary_path)
             md_meta = {
                 'title': name,
                 'date': processed_at,
@@ -1812,7 +1845,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
 
         # Save as .md only (primary format for new meetings)
         summary_path = summary_path.with_suffix('.md')
-        processed_at = datetime.now().isoformat()
+        processed_at = _meeting_start_iso(summary_path)
         md_meta = {
             'title': session_name,
             'date': processed_at,
