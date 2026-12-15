@@ -309,13 +309,15 @@ test('Whisper selected without its model: setup downloads that Whisper model, no
   });
 
   await expect(page.locator('html')).toHaveAttribute('data-setup-gate', 'setup');
+  // The welcome note names the Whisper download, not Parakeet's size.
+  await expect(page.getByText('speech model (1.6 GB)')).toBeVisible();
   await beginSetup(page);
 
   const transcriptionStep = page.locator('[data-setup-step="transcription"]');
   await expect(transcriptionStep).toHaveAttribute('data-setup-status', 'running');
-  await expect(transcriptionStep).toContainText('Downloading Whisper large-v3-turbo...');
+  await expect(transcriptionStep).toContainText('Downloading Whisper Large V3 Turbo (1.6 GB)...');
   const bar = transcriptionStep.locator('[data-setup-transcription-progress]');
-  await expect(bar.getByText('Downloading Whisper large-v3-turbo…')).toBeVisible();
+  await expect(bar.getByText('Downloading model…')).toBeVisible();
   await expect(bar.getByText('37%')).toBeVisible();
   await expect(transcriptionStep.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '37');
 });

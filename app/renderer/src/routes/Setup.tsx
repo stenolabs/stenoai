@@ -74,7 +74,10 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
-import { checkTranscriptionReadiness } from '@/lib/transcriptionReadiness';
+import {
+  checkTranscriptionReadiness,
+  TranscriptionStatusError,
+} from '@/lib/transcriptionReadiness';
 import { whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
 import { cn, isMac } from '@/lib/utils';
@@ -416,6 +419,11 @@ function EngineCard({
   );
 }
 
+/** Catalog sizes read "1.6GB"; the rest of setup writes "2.5 GB". */
+function formatModelSize(size: string): string {
+  return size.replace(/(\d)\s*([KMGT]B)$/i, '$1 $2');
+}
+
 export function Setup() {
   const navigate = useNavigate();
   const recording = useRecording();
@@ -449,6 +457,24 @@ export function Setup() {
     model: string;
     percent: number | null;
   } | null>(null);
+  // Size of the Whisper model setup will download for a Whisper user, so the
+  // welcome note names that download instead of Parakeet's. Null keeps the
+  // Parakeet size, which is what a new install downloads.
+  const [plannedWhisperSize, setPlannedWhisperSize] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    checkTranscriptionReadiness()
+      .then((r) => {
+        if (!cancelled && !r.ready && r.install === 'whisper' && r.size) {
+          setPlannedWhisperSize(formatModelSize(r.size));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const plannedSpeechModelSize = plannedWhisperSize ?? (isMac ? '~2.5 GB' : '~670 MB');
   const [ollamaProgress, setOllamaProgress] = React.useState<{
     status: string;
     pct: number;
@@ -651,7 +677,14 @@ export function Setup() {
         setStatus(
           'transcription',
           'running',
-          t('setup.transcription.downloadingWhisper', { model: readiness.model }),
+          readiness.size
+            ? t('setup.transcription.downloadingWhisper', {
+                name: readiness.name ?? readiness.model,
+                size: formatModelSize(readiness.size),
+              })
+            : t('setup.transcription.downloadingWhisperNoSize', {
+                name: readiness.name ?? readiness.model,
+              }),
         );
         setWhisperPull({ model: readiness.model, percent: null });
         const result = await ipc().whisperModels.pull(readiness.model);
@@ -674,7 +707,15 @@ export function Setup() {
     } catch (err) {
       setParakeetStage(null);
       setWhisperPull(null);
-      setStatus('transcription', 'failed', err instanceof Error ? err.message : t('setup.stepFailed'));
+      setStatus(
+        'transcription',
+        'failed',
+        err instanceof TranscriptionStatusError
+          ? t('setup.transcription.statusUnavailable')
+          : err instanceof Error
+            ? err.message
+            : t('setup.stepFailed'),
+      );
       return false;
     }
   };
@@ -903,9 +944,9 @@ export function Setup() {
         statuses.transcription === 'running' && whisperPull !== null ? (
           <DownloadProgressBar
             data-setup-transcription-progress
-            label={t('downloads.whisper.downloading', { model: whisperPull.model })}
+            label={t('downloads.whisper.downloading')}
             percent={whisperPull.percent}
-            aria-label={t('downloads.parakeet.ariaLabel')}
+            aria-label={t('downloads.transcription.ariaLabel')}
           />
         ) : statuses.transcription === 'running' && parakeetStage !== null ? (
           parakeetProgressPercent(parakeetStage) !== null ? (
@@ -1101,7 +1142,7 @@ export function Setup() {
                   {t('setup.you.continue')}
                 </Button>
                 <Muted className="max-w-[420px] text-center text-[12px]">
-                  {t('setup.you.backgroundNote', { size: isMac ? '~2.5 GB' : '~670 MB' })}
+                  {t('setup.you.backgroundNote', { size: plannedSpeechModelSize })}
                 </Muted>
               </div>
             </>

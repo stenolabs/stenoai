@@ -5,7 +5,7 @@ import type {
   ParakeetStatusResponse,
   TranscriptionEngine,
 } from '@/lib/ipc';
-import { transcriptionReadiness } from './transcriptionReadiness';
+import { TranscriptionStatusError, transcriptionReadiness } from './transcriptionReadiness';
 
 const engine = (e: TranscriptionEngine): GetTranscriptionEngineResponse => ({
   success: true,
@@ -25,7 +25,10 @@ const whisper = (
   current_model: current,
   provider: 'local',
   supported_models: Object.fromEntries(
-    Object.entries(installed).map(([name, ok]) => [name, { name, installed: ok }]),
+    Object.entries(installed).map(([id, ok]) => [
+      id,
+      { name: `Whisper ${id}`, size: '1.6GB', installed: ok },
+    ]),
   ),
 });
 const failed = { success: false as const, error: 'boom' };
@@ -38,7 +41,13 @@ describe('transcriptionReadiness', () => {
         parakeet: parakeet(true),
         whisper: whisper('large-v3-turbo', { 'large-v3-turbo': false, small: false }),
       }),
-    ).toEqual({ ready: false, install: 'whisper', model: 'large-v3-turbo' });
+    ).toEqual({
+      ready: false,
+      install: 'whisper',
+      model: 'large-v3-turbo',
+      name: 'Whisper large-v3-turbo',
+      size: '1.6GB',
+    });
   });
 
   it('counts only the selected Whisper model, not another one on disk', () => {
@@ -48,7 +57,7 @@ describe('transcriptionReadiness', () => {
         parakeet: parakeet(false),
         whisper: whisper('large-v3-turbo', { 'large-v3-turbo': false, small: true }),
       }),
-    ).toEqual({ ready: false, install: 'whisper', model: 'large-v3-turbo' });
+    ).toMatchObject({ ready: false, install: 'whisper', model: 'large-v3-turbo' });
   });
 
   it('is ready on Whisper when the selected model is installed', () => {
@@ -81,21 +90,14 @@ describe('transcriptionReadiness', () => {
     ).toEqual({ ready: true });
   });
 
-  it('keeps the any-model rule for the cloud engine', () => {
-    expect(
-      transcriptionReadiness({
-        engine: engine('openai-asr'),
-        parakeet: parakeet(false),
-        whisper: whisper('large-v3-turbo', { small: true }),
-      }),
-    ).toEqual({ ready: true });
+  it('is ready on the cloud engine without any local model', () => {
     expect(
       transcriptionReadiness({
         engine: engine('openai-asr'),
         parakeet: parakeet(false),
         whisper: whisper('large-v3-turbo', {}),
       }),
-    ).toEqual({ ready: false, install: 'parakeet' });
+    ).toEqual({ ready: true });
   });
 
   it('falls back to the any-model rule when the engine cannot be read', () => {
@@ -110,20 +112,27 @@ describe('transcriptionReadiness', () => {
     }
   });
 
-  it('falls back when the selected engine has no readable model status', () => {
-    expect(
+  it('refuses to guess when the selected engine has no readable model status', () => {
+    expect(() =>
       transcriptionReadiness({
         engine: engine('whisper'),
         parakeet: parakeet(true),
         whisper: failed,
       }),
-    ).toEqual({ ready: true });
-    expect(
+    ).toThrow(TranscriptionStatusError);
+    expect(() =>
+      transcriptionReadiness({
+        engine: engine('whisper'),
+        parakeet: parakeet(false),
+        whisper: whisper('', { 'large-v3-turbo': true }),
+      }),
+    ).toThrow(TranscriptionStatusError);
+    expect(() =>
       transcriptionReadiness({
         engine: engine('parakeet'),
         parakeet: null,
         whisper: whisper('large-v3-turbo', { 'large-v3-turbo': true }),
       }),
-    ).toEqual({ ready: true });
+    ).toThrow(TranscriptionStatusError);
   });
 });
