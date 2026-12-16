@@ -37,11 +37,13 @@ import math
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Tuple
@@ -267,6 +269,63 @@ def _validate_openai_asr_api_key(api_key: str) -> str:
     ):
         raise RuntimeError("openai-asr API key has an invalid format")
     return api_key
+
+
+class _PrivateNetworkHTTPConnection(http.client.HTTPConnection):
+    """A plain-HTTP connection that can only reach loopback or private networks.
+
+    Plain HTTP is configured only for private-looking hosts (see
+    src.config._is_private_http_host), but a name's form proves nothing about
+    where it resolves: a DNS search domain, a rogue resolver or DNS rebinding
+    can point ``whisper.local`` at a public address. So the name is resolved
+    here, every address it returns must be private, and the socket connects
+    to one of exactly those checked addresses. Each connection, including a
+    retry or a same-origin redirect, resolves and checks again.
+
+    Mixed answers fail closed: a ``.local`` name that mDNS also resolves to a
+    link-local (fe80::) or global IPv6 address is refused as a whole. Use the
+    server's private IP, or make it answer with private addresses only.
+    """
+
+    def connect(self):
+        from src.config import is_private_http_address
+        infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
+        if not infos:
+            raise OSError(f"{self.host} did not resolve")
+        for *_rest, sockaddr in infos:
+            if not is_private_http_address(sockaddr[0]):
+                raise OSError(
+                    f"{self.host} resolves to {sockaddr[0]}, outside loopback and "
+                    "private networks; refusing plain HTTP"
+                )
+        last_error: Optional[OSError] = None
+        for family, socktype, proto, _canonname, sockaddr in infos:
+            sock = None
+            try:
+                # Inside the try: an IPv6 socket can fail to open on an
+                # IPv4-only host, and the next checked address should still
+                # be tried.
+                sock = socket.socket(family, socktype, proto)
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(self.timeout)
+                if self.source_address:
+                    sock.bind(self.source_address)
+                sock.connect(sockaddr)
+            except OSError as e:
+                if sock is not None:
+                    sock.close()
+                last_error = e
+                continue
+            self.sock = sock
+            return
+        raise last_error or OSError(f"could not connect to {self.host}")
+
+
+class _PrivateNetworkHTTPHandler(urllib.request.HTTPHandler):
+    """Replaces urllib's HTTPHandler for plain-HTTP ASR endpoints."""
+
+    def http_open(self, req):
+        return self.do_open(_PrivateNetworkHTTPConnection, req)
 
 
 def _openai_asr_upload_metadata(audio_path: Path) -> tuple[str, str]:
@@ -2687,13 +2746,15 @@ class WhisperTranscriber:
                 )
         endpoint_parts = urllib.parse.urlsplit(endpoint)
         opener_handlers = [NoRedirectHandler]
-        if (
-            endpoint_parts.scheme == "http"
-            and endpoint_parts.hostname in {"localhost", "127.0.0.1", "::1"}
-        ):
-            # urllib otherwise inherits HTTP_PROXY/ALL_PROXY from the parent
-            # environment. Plain HTTP has no TLS layer, so sending a loopback
-            # API key and recording through such a proxy would disclose both.
+        if endpoint_parts.scheme == "http":
+            # Plain HTTP is only accepted for loopback and private-network
+            # endpoints (see config._is_private_http_host), and every
+            # connection is pinned to a checked private address.
+            opener_handlers.insert(0, _PrivateNetworkHTTPHandler)
+            # urllib otherwise inherits HTTP_PROXY/ALL_PROXY from the
+            # parent environment, and
+            # with no TLS layer, sending the API key and recording through
+            # such a proxy would disclose both.
             # An explicit empty ProxyHandler also avoids platform-dependent
             # proxy-bypass rules on macOS and Windows.
             opener_handlers.insert(0, urllib.request.ProxyHandler({}))

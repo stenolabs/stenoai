@@ -156,7 +156,7 @@ const {
 // `spawn` (windowsHide wrapper) and `killProcessTree` now live in ./backend-cli
 // (imported above), with unit coverage in backend-cli.test.js.
 const fs = require('fs');
-const https = require('https');
+const { createMainHttp } = require('./main-http');
 const http = require('http');
 const os = require('os');
 const { URL, URLSearchParams } = require('url');
@@ -931,6 +931,24 @@ const OUTLOOK_CLIENT_ID = '53a8ba1f-3a2e-4fc9-afb1-b9b8ff13de19';
 const OUTLOOK_SCOPES = 'Calendars.Read offline_access openid email profile';
 const OUTLOOK_AUTH_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize';
 const OUTLOOK_TOKEN_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/token';
+
+// Calendar OAuth/events and the update check go through net.fetch so they follow
+// the OS system proxy and trust store (#243). Created on first use: net.fetch
+// needs the app to be ready.
+let mainHttpInstance = null;
+function mainHttp() {
+  if (!mainHttpInstance) {
+    mainHttpInstance = createMainHttp({
+      fetch: (url, init) => net.fetch(url, init),
+      googleClientId: GOOGLE_CLIENT_ID,
+      googleClientSecret: GOOGLE_CLIENT_SECRET,
+      outlookClientId: OUTLOOK_CLIENT_ID,
+      outlookTokenUrl: OUTLOOK_TOKEN_URL,
+      normalizeOutlookEvent,
+    });
+  }
+  return mainHttpInstance;
+}
 
 /**
  * Register or remove the OS "launch on login" item.
@@ -12069,110 +12087,43 @@ async function findOllamaExecutable() {
 // following below means an old build keeps working through GitHub's 301 too).
 const UPDATE_CHECK_URL = 'https://api.github.com/repos/stenolabs/stenoai/releases/latest';
 
-// Update checking functionality. Follows HTTP redirects (301/302/307/308):
-// GitHub's REST API returns a 301 to the new owner/repo path when a repo is
-// renamed or transferred, and Node's https.request does NOT follow redirects on
-// its own — so without this, a transfer would silently break the manual update
-// check for every already-installed app.
+// Update checking functionality. Follows HTTP redirects: GitHub's REST API
+// returns a 301 to the new owner/repo path when a repo is renamed or
+// transferred, so a transfer must not break the check for installed apps.
+// net.fetch (see ./main-http) follows redirects and the system proxy.
 async function checkForUpdates() {
-  const MAX_REDIRECTS = 5;
-  // One 10s budget shared across the whole redirect chain, so a slow chain of
-  // hops can't keep the check hanging for redirects × 10s (each hop used to
-  // reset its own timeout).
-  const deadline = Date.now() + 10000;
-
-  function fetchLatest(urlStr, redirectsLeft) {
-    return new Promise((resolve) => {
-      let url;
-      try {
-        url = new URL(urlStr);
-      } catch {
-        resolve({ success: false, error: 'Invalid update URL' });
-        return;
-      }
-      const options = {
-        hostname: url.hostname,
-        path: url.pathname + url.search,
-        method: 'GET',
-        headers: { 'User-Agent': 'Steno-Updater' },
-      };
-
-      const req = https.request(options, (res) => {
-        // Follow a redirect (repo rename/transfer → 301 to the new path).
-        if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
-          res.resume(); // drain the response so the socket can be reused/freed
-          if (redirectsLeft <= 0) {
-            resolve({ success: false, error: 'Too many redirects' });
-            return;
-          }
-          // location may be relative; resolve it against the current URL. A
-          // malformed Location would make new URL() throw synchronously inside
-          // this callback (crashing the main process), so guard it and fail the
-          // check normally instead.
-          let next;
-          try {
-            next = new URL(res.headers.location, urlStr).toString();
-          } catch {
-            resolve({ success: false, error: 'Invalid redirect URL' });
-            return;
-          }
-          resolve(fetchLatest(next, redirectsLeft - 1));
-          return;
-        }
-
-        let data = '';
-        res.on('data', (chunk) => {
-          data += chunk;
-        });
-
-        res.on('end', () => {
-          try {
-            const release = JSON.parse(data);
-            const latestVersion = release.tag_name.replace(/^v/, ''); // Remove 'v' prefix if present
-
-            // Get current version from package.json
-            const packagePath = path.join(__dirname, 'package.json');
-            const packageContent = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-            const currentVersion = packageContent.version;
-
-            console.log(`Current version: ${currentVersion}, Latest version: ${latestVersion}`);
-
-            // Simple version comparison (works for semantic versioning)
-            const isUpdateAvailable = compareVersions(currentVersion, latestVersion) < 0;
-
-            resolve({
-              success: true,
-              updateAvailable: isUpdateAvailable,
-              currentVersion: currentVersion,
-              latestVersion: latestVersion,
-              releaseUrl: release.html_url,
-              releaseName: release.name || `Version ${latestVersion}`,
-              downloadUrl: getDownloadUrl(release.assets)
-            });
-          } catch (error) {
-            console.error('Error parsing GitHub API response:', error);
-            resolve({ success: false, error: 'Failed to parse update data' });
-          }
-        });
-      });
-
-      req.on('error', (error) => {
-        console.error('Error checking for updates:', error);
-        resolve({ success: false, error: error.message });
-      });
-
-      // Share the single deadline across all hops (min 1ms so an already-expired
-      // budget still fires promptly rather than being treated as "no timeout").
-      req.setTimeout(Math.max(1, deadline - Date.now()), () => {
-        req.destroy();
-        resolve({ success: false, error: 'Update check timeout' });
-      });
-
-      req.end();
-    });
+  const result = await mainHttp().fetchLatestRelease(UPDATE_CHECK_URL);
+  if (!result.success) {
+    console.error('Error checking for updates:', result.error);
+    return result;
   }
+  try {
+    const release = result.release;
+    const latestVersion = release.tag_name.replace(/^v/, ''); // Remove 'v' prefix if present
 
-  return fetchLatest(UPDATE_CHECK_URL, MAX_REDIRECTS);
+    // Get current version from package.json
+    const packagePath = path.join(__dirname, 'package.json');
+    const packageContent = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+    const currentVersion = packageContent.version;
+
+    console.log(`Current version: ${currentVersion}, Latest version: ${latestVersion}`);
+
+    // Simple version comparison (works for semantic versioning)
+    const isUpdateAvailable = compareVersions(currentVersion, latestVersion) < 0;
+
+    return {
+      success: true,
+      updateAvailable: isUpdateAvailable,
+      currentVersion: currentVersion,
+      latestVersion: latestVersion,
+      releaseUrl: release.html_url,
+      releaseName: release.name || `Version ${latestVersion}`,
+      downloadUrl: getDownloadUrl(release.assets)
+    };
+  } catch (error) {
+    console.error('Error parsing GitHub API response:', error);
+    return { success: false, error: 'Failed to parse update data' };
+  }
 }
 
 function compareVersions(current, latest) {
@@ -12607,50 +12558,7 @@ function startGoogleAuth() {
 }
 
 function exchangeCodeForTokens(code, codeVerifier, port) {
-  return new Promise((resolve, reject) => {
-    const redirectUri = `http://127.0.0.1:${port}/callback`;
-    const postData = new URLSearchParams({
-      code,
-      client_id: GOOGLE_CLIENT_ID,
-      client_secret: GOOGLE_CLIENT_SECRET,
-      redirect_uri: redirectUri,
-      grant_type: 'authorization_code',
-      code_verifier: codeVerifier
-    }).toString();
-
-    const options = {
-      hostname: 'oauth2.googleapis.com',
-      path: '/token',
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Content-Length': Buffer.byteLength(postData)
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            reject(new Error(`Token exchange failed: ${parsed.error_description || parsed.error}`));
-            return;
-          }
-          // Store expiry as absolute timestamp
-          parsed.expires_at = Date.now() + (parsed.expires_in * 1000);
-          resolve(parsed);
-        } catch {
-          reject(new Error('Failed to parse token response'));
-        }
-      });
-    });
-
-    req.on('error', reject);
-    req.write(postData);
-    req.end();
-  });
+  return mainHttp().exchangeGoogleCode(code, codeVerifier, port);
 }
 
 // ── Google Calendar: Token Refresh ──────────────────────────────────────
@@ -12702,45 +12610,7 @@ async function getValidAccessToken() {
 }
 
 function refreshAccessToken(refreshToken) {
-  return new Promise((resolve, reject) => {
-    const postData = new URLSearchParams({
-      client_id: GOOGLE_CLIENT_ID,
-      client_secret: GOOGLE_CLIENT_SECRET,
-      refresh_token: refreshToken,
-      grant_type: 'refresh_token'
-    }).toString();
-
-    const options = {
-      hostname: 'oauth2.googleapis.com',
-      path: '/token',
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Content-Length': Buffer.byteLength(postData)
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            reject(new Error(`Refresh failed: ${parsed.error_description || parsed.error}`));
-            return;
-          }
-          resolve(parsed);
-        } catch {
-          reject(new Error('Failed to parse refresh response'));
-        }
-      });
-    });
-
-    req.on('error', reject);
-    req.write(postData);
-    req.end();
-  });
+  return mainHttp().refreshGoogleToken(refreshToken);
 }
 
 // ── Google Calendar: Fetch Events ───────────────────────────────────────
@@ -12752,64 +12622,11 @@ function refreshAccessToken(refreshToken) {
 // only" filter handle the visual slicing; the fetch just needs to return
 // enough raw events to draw from.
 async function fetchGoogleCalendarList(accessToken, signal) {
-  return new Promise((resolve, reject) => {
-    const options = {
-      hostname: 'www.googleapis.com',
-      path: '/calendar/v3/users/me/calendarList',
-      method: 'GET',
-      headers: { 'Authorization': `Bearer ${accessToken}` }
-    };
-    if (signal) options.signal = signal;
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            reject(new Error(`Calendar API error: ${parsed.error.message || parsed.error}`));
-            return;
-          }
-          resolve(parsed.items || []);
-        } catch {
-          reject(new Error('Failed to parse calendar list response'));
-        }
-      });
-    });
-    req.on('error', reject);
-    req.end();
-  });
+  return mainHttp().fetchGoogleCalendarList(accessToken, signal);
 }
 
 function fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal) {
-  return new Promise((resolve) => {
-    const options = {
-      hostname: 'www.googleapis.com',
-      path: `/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
-      method: 'GET',
-      headers: { 'Authorization': `Bearer ${accessToken}` }
-    };
-    if (signal) options.signal = signal;
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            resolve([]);
-            return;
-          }
-          resolve(parsed.items || []);
-        } catch (err) {
-          console.warn(`Failed to parse Google events for calendar ${calendarId}:`, err);
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', () => resolve([]));
-    req.end();
-  });
+  return mainHttp().fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal);
 }
 
 async function fetchCalendarEvents(accessToken, maxResults = 50, signal) {
@@ -13014,51 +12831,7 @@ function startOutlookAuth() {
 }
 
 function exchangeOutlookCodeForTokens(code, codeVerifier, port) {
-  return new Promise((resolve, reject) => {
-    // Must match the redirect_uri used in startOutlookAuth's auth request.
-    // See the comment there — bypass name resolution by using the IP literal.
-    const redirectUri = `http://127.0.0.1:${port}`;
-    const postData = new URLSearchParams({
-      code,
-      client_id: OUTLOOK_CLIENT_ID,
-      redirect_uri: redirectUri,
-      grant_type: 'authorization_code',
-      code_verifier: codeVerifier
-    }).toString();
-
-    const tokenUrl = new URL(OUTLOOK_TOKEN_URL);
-    const options = {
-      hostname: tokenUrl.hostname,
-      path: tokenUrl.pathname,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Content-Length': Buffer.byteLength(postData)
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            reject(new Error(`Token exchange failed: ${parsed.error_description || parsed.error}`));
-            return;
-          }
-          parsed.expires_at = Date.now() + (parsed.expires_in * 1000);
-          resolve(parsed);
-        } catch {
-          reject(new Error('Failed to parse token response'));
-        }
-      });
-    });
-
-    req.on('error', reject);
-    req.write(postData);
-    req.end();
-  });
+  return mainHttp().exchangeOutlookCode(code, codeVerifier, port);
 }
 
 // ── Outlook Calendar: Token Refresh ─────────────────────────────────────
@@ -13104,120 +12877,17 @@ async function getValidOutlookAccessToken() {
 }
 
 function refreshOutlookAccessToken(refreshToken) {
-  return new Promise((resolve, reject) => {
-    // No `scope` param: Microsoft defaults a refresh to whatever the
-    // refresh_token was originally granted. Sending OUTLOOK_SCOPES here
-    // would ask pre-existing connections (granted before openid/email were
-    // added) for scope they never consented to, and Microsoft rejects
-    // that — breaking their calendar connection the next time the access
-    // token expires. New connections still get the full scope, since it's
-    // requested at initial authorization (startOutlookAuth) and a refresh
-    // without `scope` inherits it.
-    const postData = new URLSearchParams({
-      client_id: OUTLOOK_CLIENT_ID,
-      refresh_token: refreshToken,
-      grant_type: 'refresh_token'
-    }).toString();
-
-    const tokenUrl = new URL(OUTLOOK_TOKEN_URL);
-    const options = {
-      hostname: tokenUrl.hostname,
-      path: tokenUrl.pathname,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Content-Length': Buffer.byteLength(postData)
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            reject(new Error(`Refresh failed: ${parsed.error_description || parsed.error}`));
-            return;
-          }
-          resolve(parsed);
-        } catch {
-          reject(new Error('Failed to parse refresh response'));
-        }
-      });
-    });
-
-    req.on('error', reject);
-    req.write(postData);
-    req.end();
-  });
+  return mainHttp().refreshOutlookToken(refreshToken);
 }
 
 // ── Outlook Calendar: Fetch Events ──────────────────────────────────────
 
 async function fetchOutlookCalendarList(accessToken, signal) {
-  return new Promise((resolve, reject) => {
-    const options = {
-      hostname: 'graph.microsoft.com',
-      path: '/v1.0/me/calendars',
-      method: 'GET',
-      headers: { 'Authorization': `Bearer ${accessToken}` }
-    };
-    if (signal) options.signal = signal;
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            reject(new Error(`Outlook API error: ${parsed.error.message || parsed.error}`));
-            return;
-          }
-          resolve(parsed.value || []);
-        } catch {
-          reject(new Error('Failed to parse Outlook calendar list response'));
-        }
-      });
-    });
-    req.on('error', reject);
-    req.end();
-  });
+  return mainHttp().fetchOutlookCalendarList(accessToken, signal);
 }
 
 function fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal) {
-  return new Promise((resolve) => {
-    const options = {
-      hostname: 'graph.microsoft.com',
-      path: `/v1.0/me/calendars/${encodeURIComponent(calendarId)}/calendarView?${params.toString()}`,
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Prefer': 'outlook.timezone="UTC"'
-      }
-    };
-    if (signal) options.signal = signal;
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            resolve([]);
-            return;
-          }
-          const events = (parsed.value || []).map(normalizeOutlookEvent);
-          resolve(events);
-        } catch (err) {
-          console.warn(`Failed to parse Outlook events for calendar ${calendarId}:`, err);
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', () => resolve([]));
-    req.end();
-  });
+  return mainHttp().fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal);
 }
 
 async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal) {
@@ -13390,17 +13060,7 @@ ipcMain.handle('google-auth-disconnect', async () => {
     deleteGoogleTokens();
     if (tokens && tokens.access_token) {
       try {
-        await new Promise((resolve) => {
-          const revokeParams = new URLSearchParams({ token: tokens.access_token });
-          const req = https.request({
-            hostname: 'oauth2.googleapis.com',
-            path: `/revoke?${revokeParams.toString()}`,
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
-          }, () => resolve());
-          req.on('error', () => resolve()); // Best-effort
-          req.end();
-        });
+        await mainHttp().revokeGoogleToken(tokens.access_token);
       } catch {
         // Best-effort revocation -- ignore errors
       }
