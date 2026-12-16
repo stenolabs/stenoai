@@ -43,6 +43,9 @@ export function OpenAiAsrConfig() {
   }, [config.data?.api_url, config.data?.model]);
 
   const keySet = config.data?.api_key_set ?? false;
+  // #584: plain HTTP is accepted only for this computer and private networks.
+  // Say so while it is typed, before a public http:// URL is rejected on save.
+  const plainHttp = apiUrl.trim().toLowerCase().startsWith('http://');
 
   const saveEndpointField = (field: 'api_url' | 'model', value: string) => {
     const edit = fieldEdits.current[field];
@@ -125,7 +128,13 @@ export function OpenAiAsrConfig() {
             else dirtyFields.current.api_url = false;
           }}
           className={COMPACT_INPUT}
+          aria-describedby={plainHttp ? 'openai-asr-api-url-http' : undefined}
         />
+        {plainHttp && (
+          <p id="openai-asr-api-url-http" className="mt-1 text-[11.5px]" style={{ color: 'var(--fg-muted)' }}>
+            {t('settings.ai.cloudAsr.plainHttpHint')}
+          </p>
+        )}
       </div>
       <div>
         <label

@@ -8,6 +8,7 @@
   "settings.ai.cloudAsr.saveSettingError": "Could not save this cloud transcription setting. The previous value is still active.",
   "settings.ai.cloudAsr.saveKeyError": "Could not securely save the API key. The existing key was not changed.",
   "settings.ai.cloudAsr.apiBaseUrlLabel": "API base URL",
+  "settings.ai.cloudAsr.plainHttpHint": "Plain HTTP works only for this computer and private networks (LAN, VPN). The recording and the API key are sent unencrypted, so use it only on a network you trust, with a key used nowhere else.",
   "settings.ai.cloudAsr.modelLabel": "Model",
   "settings.ai.cloudAsr.apiKeyLabel": "API key",
   "settings.ai.cloudAsr.clearAction": "Clear",

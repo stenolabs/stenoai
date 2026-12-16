@@ -7,6 +7,7 @@ Handles storing and loading user preferences like model selection.
 import copy
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -94,6 +95,107 @@ def _redact_url_credentials(value: object) -> str:
     return "[redacted-url]"
 
 
+# Plain HTTP is accepted only for endpoints on this machine or a private
+# network (LAN, VPN, Tailscale's 100.64.0.0/10), where a self-hosted
+# Whisper server often has no certificate (#584). Public hosts keep the HTTPS
+# requirement: the request carries the recording and an API key. Link-local
+# (169.254.0.0/16, fe80::/10) stays excluded, it is where cloud metadata
+# services live. app/openai-asr-key-store.js mirrors this list.
+_PRIVATE_HTTP_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+_PRIVATE_HTTP_SUFFIXES = (".local", ".home.arpa", ".internal", ".lan")
+_DNS_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def is_private_http_address(value: str) -> bool:
+    """True for an IP address plain HTTP may reach: loopback or a private network.
+
+    Used both for the configured host and, at connect time, for every address
+    a host name resolves to (src/transcriber.py), so a name can only ever
+    reach these networks. Link-local, IPv4-mapped and scoped addresses fail.
+    """
+    if "%" in value:
+        return False
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in net for net in _PRIVATE_HTTP_NETWORKS)
+
+
+def _is_numeric_host_form(hostname: str) -> bool:
+    """True for anything a resolver reads as an IPv4 number.
+
+    inet_aton-style parsers accept 0x08080808, 127.1, 0177.0.0.1 and
+    2130706433 as addresses. Only canonical dotted-quad is allowed, so treat
+    every other numeric spelling as ambiguous: a label that is all digits or
+    starts with 0x makes the whole host numeric to such a parser.
+    """
+    return any(
+        label.isdigit() or re.fullmatch(r"0x[0-9a-f]*", label)
+        for label in hostname.split(".")
+    )
+
+
+def _is_private_http_host(hostname: str) -> bool:
+    """True for a host that plain HTTP may be configured for.
+
+    ``hostname`` is urlsplit's lowercase hostname (IPv6 without brackets).
+    An IP literal must be canonical (as ``ipaddress`` prints it) and private.
+    A name must be ``localhost``, a single label (``gpu-box``) or end in a
+    private-use suffix, with valid DNS labels. The form is only the first
+    gate: every connection re-checks each address the name resolves to and
+    connects to that checked address (see is_private_http_address).
+    """
+    if hostname == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None:
+        return str(address) == hostname and is_private_http_address(hostname)
+    if _is_numeric_host_form(hostname):
+        return False
+    labels = hostname.split(".")
+    if not all(_DNS_LABEL.match(label) for label in labels):
+        return False
+    if len(labels) == 1:
+        return True
+    # Every label is non-empty, so a match always has a name before the suffix.
+    return hostname.endswith(_PRIVATE_HTTP_SUFFIXES)
+
+
+def _is_plausible_a_label(label: str) -> bool:
+    """False for an xn-- label that is not real Punycode (xn--a, xn--).
+
+    Python's idna codec encodes such labels unchecked, while WHATWG URL in
+    Electron rejects them. The full IDNA2008 rules stay with Electron; this
+    only refuses labels that cannot decode to non-ASCII text.
+    """
+    if not label.startswith("xn--"):
+        return True
+    try:
+        decoded = label[4:].encode("ascii").decode("punycode")
+    except UnicodeError:
+        return False
+    return (
+        bool(decoded)
+        and any(ord(char) > 0x7F for char in decoded)
+        and all(ord(char) >= 0xA0 or char.isalnum() or char == "-" for char in decoded)
+    )
+
+
 def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     """Return a safe endpoint or None; legacy config must fail closed."""
     if not isinstance(value, str) or not value.strip():
@@ -119,11 +221,36 @@ def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     hostname = (parsed.hostname or "").lower()
     if not hostname or parsed.username is not None or parsed.password is not None:
         return None
+    # Brackets are only for IPv6 literals; urlsplit would also unwrap an
+    # IPvFuture form such as [v1.local], which Electron rejects.
+    if "[" in parsed.netloc:
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return None
+    # Electron and _openai_asr_api_origin both need a valid IDNA host.
+    try:
+        hostname.encode("idna")
+    except UnicodeError:
+        return None
+    if not all(_is_plausible_a_label(label) for label in hostname.split(".")):
+        return None
+    # Characters WHATWG percent-encodes in a path (newer parsers include '^')
+    # would make Electron's copy of the URL differ from this one.
+    if any(char in '"<>`{}^' for char in parsed.path):
+        return None
+    # WHATWG URL resolves dot segments (/a/../v1, %2e) and urllib does not, so
+    # reject them rather than let the stored and the requested path differ.
+    if any(
+        segment.lower().replace("%2e", ".") in (".", "..")
+        for segment in parsed.path.split("/")
+    ):
+        return None
     try:
         port = parsed.port
     except ValueError:
         return None
-    if scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}:
+    if scheme == "http" and _is_private_http_host(hostname):
         pass
     elif scheme != "https":
         return None
@@ -2570,7 +2697,7 @@ class Config:
         clean_url = _normalise_openai_asr_api_url(url)
         if clean_url is None:
             logger.error(
-                "openai_asr_api_url URL must be HTTPS (or loopback HTTP) without "
+                "openai_asr_api_url URL must be HTTPS (or HTTP to a private network) without "
                 "credentials, queries, or fragments: %s",
                 _redact_url_credentials(url),
             )
