@@ -245,6 +245,21 @@ CHARS_PER_TOKEN = 4               # English baseline; used for the reduce-fits s
                                   # needs_chunking gate uses the conservative floor below.
 _CHUNK_SAFETY_CHARS_PER_TOKEN = 2 # used for chunk budget: worst-case German/BPE (2.0 c/t floor)
 _OVERLAP_RATIO = 0.05             # last 5% of previous chunk prepended to next
+# Smallest map chunk we will still halve after a context overflow. Below this the
+# overflow is not about transcript length, so re-raise instead of recursing.
+_MIN_SPLIT_CHUNK_CHARS = 2000
+
+
+def _is_context_overflow(exc: Exception) -> bool:
+    """True if Ollama rejected the prompt for exceeding num_ctx.
+
+    The chars/token estimate is only an estimate: qwen3.5 measured 1.6 c/t on a
+    real diarised transcript (timestamps, speaker tags, repeated lines), under the
+    2.0 floor above. Ollama then returns 400 "the prompt is longer than the
+    context length ..." (older builds: "input length exceeds the context
+    length"). Both contain "context length".
+    """
+    return "context length" in str(exc).lower()
 
 
 def resolve_num_ctx(model_name: str) -> int:
@@ -545,12 +560,29 @@ class OllamaSummarizer:
         # the whole budget to the answer. No-op on non-thinking models.
         # Routed through _chat_no_think so a remote server that rejects `think`
         # falls back gracefully.
-        response = self._chat_no_think(
-            self.client,
-            model=self.model_name,
-            messages=[{"role": "user", "content": prompt}],
-            options=options,
-        )
+        try:
+            response = self._chat_no_think(
+                self.client,
+                model=self.model_name,
+                messages=[{"role": "user", "content": prompt}],
+                options=options,
+            )
+        except Exception as e:
+            if not _is_context_overflow(e) or len(chunk) < _MIN_SPLIT_CHUNK_CHARS:
+                raise
+            # The chunk was denser in tokens than the budget assumed. Halve it at
+            # a line break and extract each half; the reduce step merges them.
+            mid = chunk.rfind("\n", 0, len(chunk) // 2 + 1)
+            if mid <= 0:
+                mid = len(chunk) // 2
+            logger.warning(
+                f"Chunk {chunk_num}/{total_chunks} ({len(chunk)} chars) exceeded the "
+                "model context; splitting it in half and retrying"
+            )
+            return "\n\n".join(
+                self._summarize_chunk(half, chunk_num, total_chunks)
+                for half in (chunk[:mid], chunk[mid:])
+            )
         result = (response.get("message", {}).get("content") or "").strip()
         if not result:
             if _retry:
@@ -634,8 +666,11 @@ class OllamaSummarizer:
         estimated_tokens = (len(transcript) + len(notes or "")) / _CHUNK_SAFETY_CHARS_PER_TOKEN
         return estimated_tokens > num_ctx * 0.8
 
-    def _hierarchical_reduce(self, map_results: list[str], depth: int, progress_callback=None) -> list[str]:
-        """Re-chunk map results that are too large for a single reduce call (max depth 2)."""
+    def _hierarchical_reduce(self, map_results: list[str], depth: int, progress_callback=None, notes: str = None) -> list[str]:
+        """Re-chunk map results that are too large for a single reduce call (max depth 2).
+
+        ``notes`` go into the reduce prompt unchunked, so they count against its budget.
+        """
         if depth > 2:
             raise ValueError(
                 "Meeting is too long to summarize even after chunking — "
@@ -654,10 +689,31 @@ class OllamaSummarizer:
                 progress_callback(i + 1, n)
             new_results.append(self._summarize_chunk(chunk, i + 1, n))
         num_ctx = resolve_num_ctx(self.model_name)
-        combined_tokens = len("\n\n".join(new_results)) / CHARS_PER_TOKEN
+        combined_tokens = (len("\n\n".join(new_results)) + len(notes or "")) / CHARS_PER_TOKEN
         if combined_tokens > num_ctx * 0.7:
-            return self._hierarchical_reduce(new_results, depth + 1, progress_callback)
+            return self._hierarchical_reduce(new_results, depth + 1, progress_callback, notes)
         return new_results
+
+    def _single_call_or_map_reduce(self, prompt: str, transcript: str, language: str, notes: str, progress_callback):
+        """Stream one summary call; if Ollama rejects it as over-context, map-reduce instead.
+
+        _needs_chunking is an estimate, so a token-dense transcript just under it
+        can still overflow. Ollama rejects before the first token, so nothing has
+        been yielded yet and switching paths cannot duplicate output.
+        """
+        stream = iter(self._stream_completion(prompt))
+        try:
+            first = next(stream)
+        except StopIteration:
+            return
+        except Exception as e:
+            if self.ai_provider not in ("local", "remote") or not _is_context_overflow(e):
+                raise
+            logger.warning("Transcript exceeded the model context in one call; switching to chunked summary")
+            yield from self._map_reduce_streaming(transcript, language, notes, progress_callback)
+            return
+        yield first
+        yield from stream
 
     def _map_reduce_streaming(
         self,
@@ -682,9 +738,10 @@ class OllamaSummarizer:
 
         # Check if combined map output fits in a single reduce call
         num_ctx = resolve_num_ctx(self.model_name)
-        combined_tokens = len("\n\n".join(map_results)) / CHARS_PER_TOKEN
+        # Notes are added to the reduce prompt unchunked, so they share its budget.
+        combined_tokens = (len("\n\n".join(map_results)) + len(notes or "")) / CHARS_PER_TOKEN
         if combined_tokens > num_ctx * 0.7:
-            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback)
+            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback, notes=notes)
 
         reduce_prompt = self._create_reduce_prompt(map_results, language, notes)
         if self.ai_provider != "remote":
@@ -1742,7 +1799,7 @@ TRANSCRIPT:
             empty_message = "Model returned an empty summary"
         else:
             prompt = self._create_markdown_prompt(transcript, language, notes)
-            inner = self._stream_completion(prompt)
+            inner = self._single_call_or_map_reduce(prompt, transcript, language, notes, progress_callback)
             empty_message = "Model returned an empty summary"
 
         # Defense in depth mirroring _map_reduce_streaming's empty-reduce guard: a
