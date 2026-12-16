@@ -62,30 +62,31 @@ async function requestList(fetch, url, { accessToken, signal, field, label, pars
 }
 
 /**
- * Events for one calendar: best effort, any failure yields []. With `strict`
+ * Events for one calendar: best effort, a failure yields []. With `strict`
  * (meeting detection) a failed request rejects instead, so it cannot read as
- * an empty calendar and overwrite a good cached list.
+ * an empty calendar and overwrite a good cached list. An abort always
+ * rejects: a caller that gave up must not take the result for "no events".
  */
 async function requestEvents(fetch, url, { headers, signal, field, warn, calendarLabel, strict = false }) {
+  const fail = (error) => {
+    if (strict || signal?.aborted) throw error;
+    return [];
+  };
   let data;
   try {
     data = await getText(fetch, url, { headers, signal });
   } catch (err) {
-    if (strict) throw err;
-    return [];
+    return fail(err);
   }
   let parsed;
   try {
     parsed = JSON.parse(data);
   } catch (err) {
     warn(`Failed to parse ${calendarLabel}:`, err);
-    if (strict) throw err;
-    return [];
+    return fail(err);
   }
-  if (parsed.error) {
-    if (strict) throw new Error(`Calendar API error: ${parsed.error.message || parsed.error}`);
-    return [];
-  }
+  if (!parsed || typeof parsed !== 'object') return fail(new Error(`Calendar API error: unexpected response`));
+  if (parsed.error) return fail(new Error(`Calendar API error: ${parsed.error.message || parsed.error}`));
   return parsed[field] || [];
 }
 

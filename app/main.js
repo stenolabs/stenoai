@@ -12789,7 +12789,8 @@ async function fetchGoogleCalendarList(accessToken, signal) {
 }
 
 // strict (meeting detection): a failed request rejects instead of reading as
-// an empty calendar, so it cannot overwrite a good cached list.
+// an empty calendar, so it cannot overwrite a good cached list. An abort
+// always rejects.
 function fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal, { strict = false } = {}) {
   return mainHttp().fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal, { strict });
 }
@@ -12823,7 +12824,7 @@ async function fetchCalendarEvents(accessToken, maxResults = 50, signal, { stric
       try {
         items = await fetchGoogleEventsForCalendar(accessToken, cal.id, params, signal, { strict });
       } catch (error) {
-        if (!strict) throw error;
+        if (!strict) throw error; // an abort, as before
         failures.push({ error, primary: cal.primary === true });
         return [];
       }
@@ -13070,7 +13071,8 @@ async function fetchOutlookCalendarList(accessToken, signal) {
 }
 
 // strict (meeting detection): a failed request rejects instead of reading as
-// an empty calendar, so it cannot overwrite a good cached list.
+// an empty calendar, so it cannot overwrite a good cached list. An abort
+// always rejects.
 function fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal, { strict = false } = {}) {
   return mainHttp().fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal, { strict });
 }
@@ -13104,7 +13106,7 @@ async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal, 
       try {
         items = await fetchOutlookEventsForCalendar(accessToken, cal.id, params, signal, { strict });
       } catch (error) {
-        if (!strict) throw error;
+        if (!strict) throw error; // an abort, as before
         failures.push({ error, primary: cal.isDefaultCalendar === true });
         return [];
       }

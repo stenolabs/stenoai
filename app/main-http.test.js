@@ -108,6 +108,40 @@ test('strict events reject on a failed request instead of reading as empty', asy
   assert.deepEqual(await h.fetchOutlookEventsForCalendar('t', 'c', params, undefined, strict), [{ id: 2 }]);
 });
 
+test('an aborted events request rejects in both modes', async () => {
+  const aborting = (_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(init.signal.reason));
+  });
+  const h = http(aborting);
+  const params = new URLSearchParams();
+  for (const options of [undefined, { strict: true }]) {
+    for (const call of ['fetchGoogleEventsForCalendar', 'fetchOutlookEventsForCalendar']) {
+      const controller = new AbortController();
+      const pending = h[call]('t', 'a', params, controller.signal, options);
+      controller.abort();
+      await assert.rejects(pending, { name: 'AbortError' });
+    }
+  }
+});
+
+test('a non-object events body is a failure, not a crash', async () => {
+  const { fetch } = fakeFetch(['null', 'null']);
+  const h = http(fetch);
+  const params = new URLSearchParams();
+  assert.deepEqual(await h.fetchGoogleEventsForCalendar('t', 'a', params), []);
+  await assert.rejects(h.fetchGoogleEventsForCalendar('t', 'a', params, undefined, { strict: true }),
+    { message: 'Calendar API error: unexpected response' });
+});
+
+test('strict Outlook events reject when an event cannot be normalised', async () => {
+  const { fetch } = fakeFetch([{ value: [{ id: 1 }] }, { value: [{ id: 1 }] }]);
+  const h = http(fetch, { warn: () => {}, normalizeOutlookEvent: () => { throw new Error('bad event'); } });
+  const params = new URLSearchParams();
+  assert.deepEqual(await h.fetchOutlookEventsForCalendar('t', 'c', params), []);
+  await assert.rejects(h.fetchOutlookEventsForCalendar('t', 'c', params, undefined, { strict: true }),
+    { message: 'bad event' });
+});
+
 test('revocation never throws', async () => {
   const { fetch, calls } = fakeFetch([new Error('offline')]);
   await http(fetch).revokeGoogleToken('a b');
