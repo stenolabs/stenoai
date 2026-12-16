@@ -7,7 +7,9 @@ main model whenever it can't be used.
 """
 
 import json
+import sys
 import tempfile
+import types
 import unittest
 import wave
 from pathlib import Path
@@ -73,12 +75,6 @@ class RegistryTests(unittest.TestCase):
         url = whisper_models._download_url(HEBREW_MODEL)
         self.assertTrue(url.startswith("https://huggingface.co/ivrit-ai/"))
         self.assertNotIn("/resolve/main/", url)
-
-    def test_main_model_url_unchanged(self):
-        self.assertEqual(
-            whisper_models._download_url("large-v3-turbo"),
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
-        )
 
     def test_language_model_for_requires_install(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -150,7 +146,9 @@ class RegistryTests(unittest.TestCase):
                 dest.write_bytes(b"abc")  # the other process lands mid-download
 
             fake_response.iter_content = MagicMock(return_value=chunks())
+            main = {**whisper_models.SUPPORTED_WHISPER_MODELS["large-v3-turbo"], "sha256": ABC_SHA256}
             with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 patch.dict(whisper_models.SUPPORTED_WHISPER_MODELS, {"large-v3-turbo": main}), \
                  patch("requests.get", return_value=fake_response), \
                  patch.object(whisper_models.os, "replace", wraps=whisper_models.os.replace) as replace:
                 ok = whisper_models.download_with_progress("large-v3-turbo", lambda *a: None)
@@ -306,6 +304,10 @@ class CliTests(unittest.TestCase):
         # The pinned URL is backend-only; the renderer has no use for it.
         self.assertNotIn("url", entry)
         self.assertTrue(out["language_models_enabled"])
+        main = out["supported_models"]["large-v3-turbo"]
+        self.assertNotIn("url", main)
+        self.assertNotIn("sha256", main)
+        self.assertFalse(main["installed"])
 
     def test_set_language_models_enabled_persists(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -336,6 +338,79 @@ class CliTests(unittest.TestCase):
         out, download = self._pull_with_installed_file(b"damaged")
         self.assertEqual(out, {"success": True, "model": HEBREW_MODEL})
         download.assert_called_once()
+
+
+
+class MainModelLoadTests(unittest.TestCase):
+    """The main model is only ever loaded by path after verification."""
+
+    def _load(self, ensure_result):
+        transcriber = _build_transcriber(None)
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+             patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+             patch.object(whisper_models, "ensure_model", return_value=ensure_result) as ensure, \
+             patch("src.transcriber.WhisperCppModel") as model_cls:
+            try:
+                transcriber._load_whisper_cpp()
+                error = None
+            except RuntimeError as e:
+                error = e
+            expected_path = str(Path(tmp_dir) / "ggml-large-v3-turbo.bin")
+        return ensure, model_cls, error, expected_path
+
+    def test_loads_the_verified_file_by_path(self):
+        ensure, model_cls, error, expected_path = self._load((True, True))
+        self.assertIsNone(error)
+        ensure.assert_called_once()
+        self.assertEqual(model_cls.call_args.args[0], expected_path)
+
+    def test_unverified_model_is_never_handed_to_pywhispercpp(self):
+        _ensure, model_cls, error, _path = self._load((False, False))
+        self.assertIsNotNone(error)
+        model_cls.assert_not_called()
+
+    def _fallback(self, verified):
+        import src.transcriber as transcriber_mod
+        transcriber = _build_transcriber(None)
+        transcriber.backend = "parakeet-tdt-v3"
+        with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
+             patch.object(whisper_models, "verify_model", return_value=verified) as verify, \
+             patch.object(whisper_models, "ensure_model") as ensure, \
+             patch("src.transcriber.WhisperCppModel") as model_cls:
+            ok = transcriber._build_whisper_fallback()
+        return ok, verify, ensure, model_cls
+
+    def test_fallback_never_downloads_or_loads_a_missing_or_damaged_model(self):
+        ok, verify, ensure, model_cls = self._fallback(False)
+        self.assertFalse(ok)
+        verify.assert_called_once_with("large-v3-turbo")
+        ensure.assert_not_called()
+        model_cls.assert_not_called()
+
+    def test_fallback_loads_a_verified_model_without_hashing_it_again(self):
+        ok, verify, ensure, model_cls = self._fallback(True)
+        self.assertTrue(ok)
+        verify.assert_called_once()
+        ensure.assert_not_called()
+        model_cls.assert_called_once()
+
+    def test_download_command_uses_the_pinned_download(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config = Config(config_path=Path(tmp_dir) / "config.json")
+            with patch("src.config.get_config", return_value=config), \
+                 patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 patch.object(whisper_models, "ensure_model", return_value=(True, False)) as ensure, \
+                 patch.dict(sys.modules, {
+                     "pywhispercpp": types.ModuleType("pywhispercpp"),
+                     "pywhispercpp.model": types.SimpleNamespace(Model=MagicMock()),
+                 }):
+                model_cls = sys.modules["pywhispercpp.model"].Model
+                result = CliRunner().invoke(simple_recorder.download_whisper_model, [])
+            self.assertEqual(result.exit_code, 0, result.output)
+            ensure.assert_called_once()
+            self.assertEqual(
+                model_cls.call_args.args[0], str(Path(tmp_dir) / "ggml-large-v3-turbo.bin"),
+            )
 
 
 if __name__ == "__main__":

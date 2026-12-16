@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import logging
 import os
-import ssl
 import sys
 from pathlib import Path
 from typing import Callable, Optional
 
 from src.parakeet import DEFAULT_MODEL_ID  # platform-dispatched
+
+from src import tls_errors
 
 logger = logging.getLogger(__name__)
 
@@ -69,48 +70,10 @@ def _missing_ca_override_error() -> str | None:
     )
 
 
-def _is_ssl_certificate_text(text: str) -> bool:
-    return "CERTIFICATE_VERIFY_FAILED" in text or "unable to get local issuer certificate" in text
-
-
-def _is_ssl_certificate_error(error: BaseException) -> bool:
-    """Return True for direct or wrapped certificate verification failures."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return True
-        if _is_ssl_certificate_text(str(current)):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-def _ssl_certificate_reason(error: BaseException) -> str | None:
-    """Return only a fixed reason from OpenSSL's structured verify code.
-
-    Exception text can contain request URLs and local CA paths. Never include
-    it in the download error or log, even when a client wraps the SSL error.
-    """
-    reasons = {
-        9: "certificate is not yet valid",
-        10: "certificate expired",
-        62: "certificate hostname mismatch",
-        18: "certificate issuer is not trusted",
-        19: "certificate issuer is not trusted",
-        20: "certificate issuer is not trusted",
-        21: "certificate issuer is not trusted",
-        27: "certificate issuer is not trusted",
-    }
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return reasons.get(getattr(current, "verify_code", None))
-        current = current.__cause__ or current.__context__
-    return None
+# Kept under their old names: the warning filter below and tests use them.
+_is_ssl_certificate_text = tls_errors.is_certificate_text
+_is_ssl_certificate_error = tls_errors.is_certificate_error
+_ssl_certificate_reason = tls_errors.certificate_reason
 
 
 class _SslCertificateWarningFilter(logging.Filter):
