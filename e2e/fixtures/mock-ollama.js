@@ -6,8 +6,9 @@
 //
 // Bind is hard by design (listen throws on EADDRINUSE): if a real Ollama is
 // already answering on 11434 the test would silently hit the live LLM instead
-// of this stub, so T2 setup must `pkill -f ollama` first (the bind then proves
-// the port is ours). Used by the summary/transcription specs from PR2 on; the
+// of this stub, so T2 setup calls killOllama() first (the bind then proves the
+// port is ours). On a developer machine killOllama() spares the user's own
+// Ollama, so the bind error names that case. Used by the summary/transcription specs from PR2 on; the
 // PR1 org-lock spec doesn't exercise Ollama and so doesn't start it.
 //
 // Contract testing (Phase 4): pass { chatReply } to return a fixed assistant
@@ -183,7 +184,22 @@ function startMockOllama(opts = {}) {
       res.end(JSON.stringify({ error: 'mock: not found' }));
     });
     // No EADDRINUSE swallow — a bind failure is a real signal (live Ollama up).
-    server.on('error', reject);
+    server.on('error', (err) => {
+      if (
+        err &&
+        err.code === 'EADDRINUSE' &&
+        (opts.port ?? OLLAMA_PORT) === OLLAMA_PORT &&
+        // Same rule as kill-ollama.ts killsEverything(): CI=false/0 is local.
+        !(process.env.CI && !/^(0|false|no)$/i.test(process.env.CI.trim())) &&
+        process.env.STENOAI_E2E_KILL_OLLAMA !== '1'
+      ) {
+        err.message =
+          `mock Ollama: port ${OLLAMA_PORT} is in use, most likely by your own Ollama. ` +
+          'Local e2e runs do not stop an Ollama that was running before the run; quit it, ' +
+          'or set STENOAI_E2E_KILL_OLLAMA=1 to let the suite stop it. (' + err.message + ')';
+      }
+      reject(err);
+    });
     server.listen(opts.port ?? OLLAMA_PORT, '127.0.0.1', () => {
       resolve({
         url: `http://127.0.0.1:${server.address().port}`,
