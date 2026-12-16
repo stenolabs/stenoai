@@ -380,9 +380,14 @@ function TranscriptionModelList() {
             {parakeetProgressLabel(pullParakeet.progress[parakeetModel.name])}
           </p>
         )}
-        {(pullParakeet.isError || pullWhisper.isError) && (
+        {pullParakeet.isError && (
           <p role="alert" className="mt-2 max-w-[240px] text-xs" style={{ color: 'var(--danger)' }}>
-            {String((pullParakeet.isError ? pullParakeet.error : pullWhisper.error)?.message ?? '')}
+            {String(pullParakeet.error?.message ?? '')}
+          </p>
+        )}
+        {pullWhisper.isError && (
+          <p role="alert" className="mt-2 max-w-[240px] text-xs" style={{ color: 'var(--danger)' }}>
+            {String(pullWhisper.error?.message ?? '')}
           </p>
         )}
       </SettingRow>

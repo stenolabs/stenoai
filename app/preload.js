@@ -286,7 +286,8 @@ const stenoai = {
   whisperModels: {
     list: () => invoke('list-whisper-models'),
     set: (name) => invoke('set-whisper-model', name),
-    pull: (name) => invoke('pull-whisper-model', name),
+    pull: (name, options) => invoke('pull-whisper-model', name, options),
+    join: (name) => invoke('join-whisper-pull', name),
     setLanguageModelsEnabled: (enabled) => invoke('set-language-models-enabled', enabled),
     activePulls: () => invoke('get-active-whisper-pulls'),
   },
