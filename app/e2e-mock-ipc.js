@@ -500,14 +500,25 @@ function install({ ipcMain }) {
     transcriptionEngine: process.env.STENOAI_E2E_MOCK_ENGINE || 'parakeet',
     hebrewModelInstalled: false, // ivrit-large-v3-turbo; flipped by pull-whisper-model
     // STENOAI_E2E_MOCK_WHISPER_CURRENT names the selected main Whisper model
-    // (the catalog default leaves it empty); it starts uninstalled and a pull
-    // installs it, or with STENOAI_E2E_SETUP_PROGRESS=1 reports 37% and holds.
-    // STENOAI_E2E_MOCK_WHISPER_INSTALLED=1 starts with that model (default
-    // large-v3-turbo) selected and installed, as a real Whisper user has it.
+    // (the catalog default leaves it empty). Main models start uninstalled and
+    // a pull installs them, or with STENOAI_E2E_SETUP_PROGRESS=1 the current
+    // one reports 37% and holds. STENOAI_E2E_MOCK_WHISPER_INSTALLED=1 starts
+    // with that model (default large-v3-turbo) selected and installed, as a
+    // real Whisper user has it.
     whisperCurrentModel:
       process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT ||
       (process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1' ? 'large-v3-turbo' : ''),
-    whisperCurrentInstalled: process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1',
+    mainWhisperInstalled: new Set(
+      process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1'
+        ? [process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT || 'large-v3-turbo']
+        : [],
+    ),
+    // STENOAI_E2E_MOCK_WHISPER_PULL_RUNNING=1 starts the app with the
+    // large-v3-turbo download already running, as after leaving Settings
+    // mid-download; the test ends it with globalThis.__releaseWhisperPull().
+    mainWhisperPull: process.env.STENOAI_E2E_MOCK_WHISPER_PULL_RUNNING === '1'
+      ? { progress: 'Downloading 42%', select: { expectEngine: 'parakeet' }, waiters: [] }
+      : null,
     languageModelsEnabled: true, // config.language_models_enabled default
     diarizationEngine: 'sortformer',
     // STENOAI_E2E_SPEAKER_MODELS_MISSING=1 simulates an upgraded install whose
@@ -519,6 +530,22 @@ function install({ ipcMain }) {
     openAiAsrUrl: 'https://api.openai.com/v1',
     openAiAsrModel: 'whisper-1',
     openAiAsrKeySet: process.env.STENOAI_E2E_OAI_ASR_KEY_SET === '1',
+  };
+  // The select step of whisper-pull-registry.js: use large-v3-turbo unless the
+  // engine was changed away from what the requester saw.
+  function mockSelectWhisper(expectEngine) {
+    const engine = state.transcriptionEngine;
+    if (engine !== 'whisper' && engine !== expectEngine) return { selected: false, skipped: 'engine-changed' };
+    state.transcriptionEngine = 'whisper';
+    return { selected: true };
+  }
+  global.__releaseWhisperPull = () => {
+    const pull = state.mainWhisperPull;
+    if (!pull) return;
+    state.mainWhisperPull = null;
+    state.mainWhisperInstalled.add('large-v3-turbo');
+    const result = { success: true, model: 'large-v3-turbo', ...mockSelectWhisper(pull.select.expectEngine) };
+    for (const resolve of pull.waiters) resolve(result);
   };
 
   // In-memory recording state machine for the pill-dock T1: start/pause/
@@ -1382,40 +1409,50 @@ function install({ ipcMain }) {
       const current = state.whisperCurrentModel;
       return {
         ...base,
-        ...(current
-          ? {
-              current_model: current,
-              supported_models: {
-                ...base.supported_models,
-                [current]: {
-                  ...(base.supported_models[current] || { name: current }),
-                  installed: state.whisperCurrentInstalled,
-                },
-              },
-            }
-          : {}),
+        ...(current ? { current_model: current } : {}),
+        supported_models: Object.fromEntries(
+          Object.entries({
+            ...base.supported_models,
+            ...(current && !base.supported_models[current] ? { [current]: { name: current } } : {}),
+          }).map(([id, info]) => [id, { ...info, installed: state.mainWhisperInstalled.has(id) }]),
+        ),
         language_models: {
           'ivrit-large-v3-turbo': { ...hebrew, installed: state.hebrewModelInstalled },
         },
         language_models_enabled: state.languageModelsEnabled,
       };
     },
-    'pull-whisper-model': async (event, name) => {
-      if (name === 'ivrit-large-v3-turbo') state.hebrewModelInstalled = true;
-      if (name && name === state.whisperCurrentModel) {
-        if (process.env.STENOAI_E2E_SETUP_PROGRESS === '1') {
-          event.sender.send('whisper-pull-progress', { model: name, progress: 'Downloading: 37%' });
-          return new Promise(() => {});
-        }
-        state.whisperCurrentInstalled = true;
+    // Mirrors whisper-pull-registry.js: `select` uses the model after the
+    // download unless the engine changed away from `expectEngine`.
+    'pull-whisper-model': async (event, name, options) => {
+      if (name === 'ivrit-large-v3-turbo') {
+        state.hebrewModelInstalled = true;
+        return { success: true, model: name };
       }
-      return { success: true, model: name };
+      if (name === 'large-v3-turbo' && state.mainWhisperPull) {
+        return new Promise((resolve) => state.mainWhisperPull.waiters.push(resolve));
+      }
+      if (name && name === state.whisperCurrentModel && process.env.STENOAI_E2E_SETUP_PROGRESS === '1') {
+        event.sender.send('whisper-pull-progress', { model: name, progress: 'Downloading: 37%' });
+        return new Promise(() => {});
+      }
+      state.mainWhisperInstalled.add(name);
+      if (!(options && options.select === true)) return { success: true, model: name };
+      return { success: true, model: name, ...mockSelectWhisper(options.expectEngine ?? null) };
+    },
+    'join-whisper-pull': async (_event, name) => {
+      if (name !== 'large-v3-turbo' || !state.mainWhisperPull) {
+        return { success: false, error_code: 'not-running', error: 'No download is running for this model' };
+      }
+      return new Promise((resolve) => state.mainWhisperPull.waiters.push(resolve));
     },
     'set-language-models-enabled': async (_event, enabled) => {
       state.languageModelsEnabled = enabled === true;
       return { success: true, language_models_enabled: state.languageModelsEnabled };
     },
-    'get-active-whisper-pulls': async () => ({}),
+    'get-active-whisper-pulls': async () => (
+      state.mainWhisperPull ? { 'large-v3-turbo': state.mainWhisperPull.progress } : {}
+    ),
 
     'get-diarization-engine': async () => (
       process.env.STENOAI_E2E_DIARIZATION_ENGINE_READ_FAILURE === '1'
