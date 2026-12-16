@@ -2223,17 +2223,31 @@ class WhisperTranscriber:
             )
         self._ensure_ffmpeg_in_path()
 
-    def _load_whisper_cpp(self) -> None:
+    def _load_whisper_cpp(self, already_verified: bool = False) -> None:
         """Load the whisper.cpp model lazily for the Intel-Mac fallback path.
 
-        pywhispercpp auto-downloads the ggml weight on first construction;
-        ``self.model_size`` should be one of the entries in
-        ``src/whisper_models.py`` (large-v3-turbo is the default).
+        The weight is always loaded by file path after its SHA-256 has been
+        checked. Passing a model name would let pywhispercpp download an
+        unpinned, unverified copy itself. A missing model is fetched from the
+        pinned URL in ``src/whisper_models.py`` (large-v3-turbo is the
+        default); a damaged one is replaced the same way.
         """
         import multiprocessing
+        from src import whisper_models
+        if not already_verified:
+            def _log_progress(pct, _done, _total):
+                if pct % 10 == 0:
+                    logger.info("Downloading whisper.cpp model %s: %d%%", self.model_size, pct)
+            ok, _ = whisper_models.ensure_model(self.model_size, _log_progress)
+            if not ok:
+                raise RuntimeError(
+                    f"Whisper model {self.model_size!r} is missing or failed verification"
+                )
         n_threads = max(1, multiprocessing.cpu_count() - 2)
         logger.info("Loading whisper.cpp model: %s", self.model_size)
-        self.model = WhisperCppModel(self.model_size, n_threads=n_threads)
+        self.model = WhisperCppModel(
+            str(whisper_models.model_file_path(self.model_size)), n_threads=n_threads,
+        )
         logger.info("whisper.cpp model loaded (threads=%d)", n_threads)
 
     def _whisper_decoder_for(self, language: Optional[str]):
@@ -2292,12 +2306,12 @@ class WhisperTranscriber:
         """Try to stand up whisper.cpp as a crash-recovery fallback engine.
 
         Returns True only when a retry on whisper.cpp is actually possible:
-        the active backend is Parakeet, pywhispercpp is importable, and the
-        ggml weight for ``self.model_size`` is ALREADY on disk. The
-        is_installed gate is load-bearing — constructing pywhispercpp's
-        Model for a missing weight auto-downloads ~466 MB, which must never
-        happen implicitly in a failure path (offline machines, metered
-        connections). Any error means "no fallback", never a crash.
+        the active backend is Parakeet, pywhispercpp is importable, and a
+        verified ggml weight for ``self.model_size`` is ALREADY on disk. The
+        gate is load-bearing: a missing weight would otherwise be downloaded
+        (1.6 GB), which must never happen implicitly in a failure path
+        (offline machines, metered connections), and a damaged one would
+        crash the native loader. Any error means "no fallback", never a crash.
         """
         try:
             if self.backend != "parakeet-tdt-v3" or not WHISPER_CPP_AVAILABLE:
@@ -2307,13 +2321,13 @@ class WhisperTranscriber:
                 # diarised channel) — reuse it.
                 return True
             from src import whisper_models
-            if not whisper_models.is_installed(self.model_size):
+            if not whisper_models.verify_model(self.model_size):
                 logger.info(
-                    "whisper.cpp fallback unavailable: model %r not installed",
+                    "whisper.cpp fallback unavailable: model %r not installed or damaged",
                     self.model_size,
                 )
                 return False
-            self._load_whisper_cpp()
+            self._load_whisper_cpp(already_verified=True)
             return True
         except Exception as e:
             logger.warning("whisper.cpp fallback unavailable: %s", e)
@@ -2776,7 +2790,19 @@ class WhisperTranscriber:
                     raise RuntimeError(
                         "openai-asr request metadata could not be serialized"
                     ) from None
-                except (urllib.error.URLError, http.client.HTTPException):
+                except (urllib.error.URLError, http.client.HTTPException) as transport_error:
+                    from src import tls_errors
+
+                    if tls_errors.is_certificate_error(transport_error):
+                        # A certificate failure will not pass on retry. Name it
+                        # with a fixed reason only (#601): the raw text can
+                        # carry the endpoint, a proxy name or a CA path.
+                        raise RuntimeError(
+                            "openai-asr "
+                            + tls_errors.describe_certificate_failure(
+                                transport_error, "the transcription endpoint"
+                            )
+                        ) from None
                     if attempt == 0:
                         time.sleep(min(2, max(0, request_deadline - time.monotonic())))
                         continue
