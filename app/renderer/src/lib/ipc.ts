@@ -788,6 +788,14 @@ export type ParakeetStatusResponse = Result<{
 
 export type TranscriptionEngine = 'parakeet' | 'whisper' | 'openai-asr';
 
+/** pull-whisper-model / join-whisper-pull. `selected` is present when the
+ * pull asked to use the model: false means the engine changed meanwhile. */
+export interface WhisperPullResult {
+  model?: string;
+  selected?: boolean;
+  skipped?: 'engine-changed';
+}
+
 export type GetTranscriptionEngineResponse = Result<{
   engine: TranscriptionEngine;
   valid_engines: TranscriptionEngine[];
@@ -1614,7 +1622,16 @@ export interface StenoaiBridge {
   whisperModels: {
     list: RequestFn<[], ListWhisperModelsResponse>;
     set: RequestFn<[name: string], Result<Record<string, never>>>;
-    pull: RequestFn<[name: string], Result<Record<string, never>>>;
+    /** Download a model. With `select`, the main process then uses it as the
+     * Whisper model and switches the engine to Whisper, unless the engine was
+     * changed away from `expectEngine` meanwhile. Joins a running download. */
+    pull: RequestFn<
+      [name: string, options?: { select: true; expectEngine: TranscriptionEngine | null }],
+      Result<WhisperPullResult>
+    >;
+    /** Wait for a running download of `name`; never starts one
+     * (`error_code: 'not-running'` when none is running). */
+    join: RequestFn<[name: string], Result<WhisperPullResult>>;
     setLanguageModelsEnabled: RequestFn<
       [enabled: boolean],
       Result<{ language_models_enabled: boolean }>

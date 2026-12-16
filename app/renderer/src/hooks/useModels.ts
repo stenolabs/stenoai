@@ -559,44 +559,116 @@ export function useSetWhisperModel() {
   });
 }
 
+/**
+ * Download a main Whisper model and use it. The main process does both as one
+ * operation (pull-whisper-model with `select`), so the selection happens even
+ * when Settings unmounts mid-download, and it is skipped when the engine was
+ * changed meanwhile, so a later choice is never switched back to Whisper.
+ *
+ * On mount the hook rejoins a download that is still running
+ * (join-whisper-pull, which never starts one), so the row shows its progress
+ * and stays disabled until the model is downloaded and selected, instead of
+ * offering the choice again.
+ */
 export function usePullWhisperModel() {
   const qc = useQueryClient();
+  const whisper = useWhisperModels();
+  // A string, so the rejoin effect below runs once per mount rather than on
+  // every refetch.
+  const mainModelKey = whisper.data?.models.map((m) => m.name).join('\n') ?? '';
   const [progress, setProgress] = React.useState<Record<string, string>>({});
-  const [pendingSelect, setPendingSelect] = React.useState<string | null>(null);
+  // Set synchronously on the first start or rejoin, so a double click, or a
+  // click that lands before the rejoin lookup answers, never runs a second
+  // operation alongside the first.
+  const busy = React.useRef(false);
 
   React.useEffect(() => {
     const offProgress = ipc().on.whisperPullProgress(({ model, progress: p }) => {
       setProgress((prev) => ({ ...prev, [model]: p }));
     });
-    const offComplete = ipc().on.whisperPullComplete(async ({ model, success }) => {
+    const offComplete = ipc().on.whisperPullComplete(({ model }) => {
       setProgress((prev) => {
         const { [model]: _drop, ...rest } = prev;
         return rest;
       });
-      if (success && pendingSelect === model) {
-        await ipc().whisperModels.set(model);
-        await ipc().transcriptionEngine.set('whisper');
-        setPendingSelect(null);
-      }
-      qc.invalidateQueries({ queryKey: whisperKeys.all });
-      qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
     });
     return () => {
       offProgress();
       offComplete();
     };
-  }, [qc, pendingSelect]);
-
-  const pullAndSelect = async (name: string) => {
-    setPendingSelect(name);
-    unwrap(await ipc().whisperModels.pull(name));
-  };
+  }, []);
 
   const mutation = useMutation({
-    mutationFn: pullAndSelect,
+    mutationFn: async ({ name, mode }: { name: string; mode: 'start' | 'join' }) => {
+      if (mode === 'join') {
+        const res = await ipc().whisperModels.join(name);
+        // Ended between the lookup and the join: nothing to wait for, and
+        // the refetch in onSettled shows how it ended.
+        if (!res.success && res.error_code === 'not-running') return null;
+        return unwrap(res);
+      }
+      // The engine the user is switching away from; main only switches to
+      // Whisper if it is still that one when the download ends.
+      let expectEngine =
+        qc.getQueryData<TranscriptionEngine>(transcriptionEngineKeys.current()) ?? null;
+      if (expectEngine === null) {
+        const current = await ipc().transcriptionEngine.get().catch(() => null);
+        expectEngine = current?.success === true ? current.engine : null;
+      }
+      return unwrap(await ipc().whisperModels.pull(name, { select: true, expectEngine }));
+    },
+    onSettled: (_data, _error, { name }) => {
+      busy.current = false;
+      setProgress((prev) => {
+        const { [name]: _drop, ...rest } = prev;
+        return rest;
+      });
+      void qc.invalidateQueries({ queryKey: whisperKeys.all });
+      void qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
+    },
   });
 
-  return { ...mutation, progress };
+  const { mutate } = mutation;
+  React.useEffect(() => {
+    if (!mainModelKey) return;
+    const names = new Set(mainModelKey.split('\n'));
+    let cancelled = false;
+    void ipc()
+      .whisperModels.activePulls()
+      .then((active) => {
+        if (cancelled || busy.current || !active || typeof active !== 'object') return;
+        const name = Object.keys(active).find((model) => names.has(model));
+        if (!name) return;
+        busy.current = true;
+        // A live progress event may already have arrived; it is newer.
+        setProgress((prev) => (name in prev ? prev : { ...prev, [name]: active[name] ?? '' }));
+        mutate({ name, mode: 'join' });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [mutate, mainModelKey]);
+
+  const download = React.useCallback(
+    (name: string) => {
+      if (busy.current) return;
+      busy.current = true;
+      mutate({ name, mode: 'start' });
+    },
+    [mutate],
+  );
+
+  return {
+    mutate: download,
+    isPending: mutation.isPending,
+    isError: mutation.isError,
+    error: mutation.error,
+    isSuccess: mutation.isSuccess,
+    data: mutation.data,
+    reset: mutation.reset,
+    progress,
+  };
 }
 
 // ---------------------------------------------------------------------------

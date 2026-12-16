@@ -378,6 +378,7 @@ function TranscriptionModelList() {
           </p>
         )}
         {pullParakeet.isError && <p role="alert">{String(pullParakeet.error.message)}</p>}
+        {pullWhisper.isError && <p role="alert">{String(pullWhisper.error?.message)}</p>}
       </SettingRow>
 
       {activeEngine === 'openai-asr' && <OpenAiAsrConfig />}

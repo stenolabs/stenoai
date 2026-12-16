@@ -118,6 +118,7 @@ const {
   buildCaptureErrorBody,
 } = require('./notification-copy');
 const { makeLineReader, lastJsonResultLine } = require('./backend-stream');
+const { createWhisperPullRegistry } = require('./whisper-pull-registry');
 const { classifyReprocessError } = require('./reprocess-error');
 // Pure deep-link (stenoai://) parsing/sanitizing lives in ./shortcut-url
 // (unit-tested). The stateful side — window creation, IPC dispatch,
@@ -9741,33 +9742,58 @@ ipcMain.handle('list-whisper-models', async () => {
   } catch (e) { return { success: false, error: e.message }; }
 });
 
-// In-flight pull-whisper-model downloads (model -> { promise, progress }). A
-// second pull of the same model joins the running one instead of spawning
-// another multi-GB download, and get-active-whisper-pulls lets a renderer that
-// remounted mid-download (navigated away from Settings and back) find it and
-// rejoin, rather than offering Download again.
-const activeWhisperPulls = new Map();
-
-ipcMain.handle('get-active-whisper-pulls', () => {
-  const result = {};
-  for (const [model, { progress }] of activeWhisperPulls) result[model] = progress;
-  return result;
+// In-flight pull-whisper-model downloads, joining, and the select-after-
+// download step: see whisper-pull-registry.js.
+const whisperPulls = createWhisperPullRegistry({
+  runPull: (model, onProgress) => runWhisperPull(model, onProgress),
+  readEngine: async () => {
+    try {
+      const out = await runPythonScript('simple_recorder.py', ['get-transcription-engine'], true);
+      const engine = JSON.parse(out.trim()).engine;
+      return typeof engine === 'string' ? engine : null;
+    } catch (_) {
+      return null;
+    }
+  },
+  selectModel: async (model) => {
+    const out = JSON.parse((await runPythonScript('simple_recorder.py', ['set-whisper-model', model])).trim());
+    if (out && out.success === false) throw new Error(out.error || 'set-whisper-model failed');
+    trackEvent('model_changed', { model: sanitizeModelForAnalytics(model), kind: 'transcription' });
+  },
+  useWhisperEngine: async () => {
+    const out = JSON.parse((await runPythonScript('simple_recorder.py', ['set-transcription-engine', 'whisper'])).trim());
+    if (out && out.success === false) throw new Error(out.error || 'set-transcription-engine failed');
+    trackEvent('model_changed', { model: 'whisper', kind: 'transcription_engine' });
+  },
 });
 
-ipcMain.handle('pull-whisper-model', (event, modelName) => {
-  const active = activeWhisperPulls.get(modelName);
-  if (active) return active.promise;
-  const entry = { progress: '', promise: null };
-  entry.promise = runWhisperPull(modelName, (output) => { entry.progress = output; })
-    .finally(() => activeWhisperPulls.delete(modelName));
-  activeWhisperPulls.set(modelName, entry);
-  return entry.promise;
+ipcMain.handle('get-active-whisper-pulls', () => whisperPulls.snapshot());
+
+// options: { select: true, expectEngine } downloads and then uses the model
+// (see the registry). Without options it only downloads, as language models do.
+ipcMain.handle('pull-whisper-model', (event, modelName, options) => {
+  if (typeof modelName !== 'string' || !modelName) {
+    return { success: false, error: 'Invalid model name' };
+  }
+  const opts = options && typeof options === 'object' ? options : {};
+  return whisperPulls.pull(modelName, {
+    select: opts.select === true,
+    expectEngine: typeof opts.expectEngine === 'string' ? opts.expectEngine : null,
+  });
+});
+
+// Waits for a running download of modelName; never starts one.
+ipcMain.handle('join-whisper-pull', (event, modelName) => {
+  if (typeof modelName !== 'string' || !modelName) {
+    return { success: false, error: 'Invalid model name' };
+  }
+  return whisperPulls.join(modelName);
 });
 
 async function runWhisperPull(modelName, onProgress) {
   try {
     sendDebugLog(`Pulling whisper model: ${modelName}`);
-    return new Promise((resolve) => {
+    return await new Promise((resolve) => {
       const proc = spawn(getBackendPath(), ['pull-whisper-model', modelName], {
         cwd: getBackendCwd(),
       });

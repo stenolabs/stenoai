@@ -221,7 +221,9 @@ overrides an agent's own test-level defaults.
     reports, against `e2e/fixtures/mock-imcp-server.js`; macOS only), and the onboarding spec
     `setup-check.t2` (the setup-wizard allGood + checks contract), and the Steno MCP pair
     `connect.t1` (Connect page: assistant cards, install sheets, scope controls via
-    the `connect` bridge) / `steno-mcp.t2` (spawns the server the app advertises over
+    the `connect` bridge) / `whisper-download-rejoin.t1` (a Whisper download
+    started in Settings outlives the page: it is rejoined on return and switched to
+    when done) / `steno-mcp.t2` (spawns the server the app advertises over
     stdio and calls `search_meetings`/`get_note` on seeded notes; its settings
     round-trip test needs the backend) (all model-free,
     run in `t2-macos` /
