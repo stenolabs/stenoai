@@ -2790,7 +2790,19 @@ class WhisperTranscriber:
                     raise RuntimeError(
                         "openai-asr request metadata could not be serialized"
                     ) from None
-                except (urllib.error.URLError, http.client.HTTPException):
+                except (urllib.error.URLError, http.client.HTTPException) as transport_error:
+                    from src import tls_errors
+
+                    if tls_errors.is_certificate_error(transport_error):
+                        # A certificate failure will not pass on retry. Name it
+                        # with a fixed reason only (#601): the raw text can
+                        # carry the endpoint, a proxy name or a CA path.
+                        raise RuntimeError(
+                            "openai-asr "
+                            + tls_errors.describe_certificate_failure(
+                                transport_error, "the transcription endpoint"
+                            )
+                        ) from None
                     if attempt == 0:
                         time.sleep(min(2, max(0, request_deadline - time.monotonic())))
                         continue
