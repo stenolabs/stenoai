@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const { WindowsMeetingSession } = require('./windows-meeting-session');
-const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 'utf8');
+const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 'utf8').replace(/\r\n/g, '\n');
 function section(start, end) { return source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))); }
 function harness() {
   const context = {
