@@ -89,6 +89,25 @@ test('events are best effort: failures yield an empty list', async () => {
   assert.equal(calls[3].init.headers.Prefer, 'outlook.timezone="UTC"');
 });
 
+test('strict events reject on a failed request instead of reading as empty', async () => {
+  const { fetch } = fakeFetch([
+    new Error('offline'), 'garbage', { error: { message: 'Forbidden' } }, { items: [{ id: 1 }] },
+    new Error('offline'), { error: 'x' }, { value: [{ id: 2 }] },
+  ]);
+  const h = http(fetch, { warn: () => {} });
+  const params = new URLSearchParams();
+  const strict = { strict: true };
+  await assert.rejects(h.fetchGoogleEventsForCalendar('t', 'a', params, undefined, strict), { message: 'offline' });
+  await assert.rejects(h.fetchGoogleEventsForCalendar('t', 'a', params, undefined, strict), SyntaxError);
+  await assert.rejects(h.fetchGoogleEventsForCalendar('t', 'a', params, undefined, strict),
+    { message: 'Calendar API error: Forbidden' });
+  assert.deepEqual(await h.fetchGoogleEventsForCalendar('t', 'a', params, undefined, strict), [{ id: 1 }]);
+  await assert.rejects(h.fetchOutlookEventsForCalendar('t', 'c', params, undefined, strict), { message: 'offline' });
+  await assert.rejects(h.fetchOutlookEventsForCalendar('t', 'c', params, undefined, strict),
+    { message: 'Calendar API error: x' });
+  assert.deepEqual(await h.fetchOutlookEventsForCalendar('t', 'c', params, undefined, strict), [{ id: 2 }]);
+});
+
 test('revocation never throws', async () => {
   const { fetch, calls } = fakeFetch([new Error('offline')]);
   await http(fetch).revokeGoogleToken('a b');
