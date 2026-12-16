@@ -473,5 +473,82 @@ class SummarizeTranscriptStreamingForkTests(unittest.TestCase):
                     self.fail(f"summarize_transcript_streaming raised ValueError for long transcript: {e}")
 
 
+class ContextOverflowTests(unittest.TestCase):
+    """A chunk denser in tokens than the chars/token budget assumes makes Ollama
+    return 400 "prompt is longer than the context length". Seen on qwen3.5:9b at
+    1.6 c/t on a diarised 88-min meeting: the summary failed every retry."""
+
+    OVERFLOW = Exception(
+        "the prompt is longer than the context length currently available to the model (status code: 400)"
+    )
+
+    def test_overflowing_chunk_is_halved_and_retried(self):
+        s = _make_summarizer()
+        chunk = "line of transcript text\n" * 400  # ~9.6K chars
+        limit = len(chunk) // 2 + 500  # only a half fits
+
+        def fake_chat(**kwargs):
+            if len(kwargs["messages"][0]["content"]) > limit:
+                raise self.OVERFLOW
+            return {"message": {"content": "extract"}}
+
+        with mock.patch.object(s, '_ensure_ollama_ready'), \
+                mock.patch.object(s.client, 'chat', side_effect=fake_chat) as mock_chat:
+            result = s._summarize_chunk(chunk, 1, 2)
+        self.assertEqual(result, "extract\n\nextract")
+        # full chunk + its no-think retry (both overflow), then one call per half
+        self.assertEqual(mock_chat.call_count, 4)
+        halves = [c.kwargs["messages"][0]["content"] for c in mock_chat.call_args_list[2:]]
+        self.assertTrue(all(h.count("line of transcript text") == 200 for h in halves))
+
+    def test_other_errors_are_not_split(self):
+        s = _make_summarizer()
+        with mock.patch.object(s, '_ensure_ollama_ready'), \
+                mock.patch.object(s.client, 'chat', side_effect=Exception("model is not loaded")) as mock_chat:
+            with self.assertRaises(Exception):
+                s._summarize_chunk("x\n" * 5000, 1, 1)
+        self.assertEqual(mock_chat.call_count, 2)  # call + the no-think fallback, no splitting
+
+    def test_short_chunk_overflow_is_reraised_without_splitting(self):
+        s = _make_summarizer()
+        with mock.patch.object(s, '_ensure_ollama_ready'), \
+                mock.patch.object(s.client, 'chat', side_effect=self.OVERFLOW) as mock_chat:
+            with self.assertRaises(Exception) as ctx:
+                s._summarize_chunk("short\n" * 10, 1, 1)
+        self.assertIn("context length", str(ctx.exception))
+        self.assertEqual(mock_chat.call_count, 2)  # call + no-think fallback, no halves
+
+    def test_reduce_budget_counts_notes(self):
+        # Map output alone fits the reduce call; long notes push it over, since
+        # the reduce prompt carries the notes unchunked.
+        s = _make_summarizer()  # num_ctx 8192 -> reduce budget ~5.7K tokens
+        notes = "n" * 30000  # ~7.5K tokens at CHARS_PER_TOKEN
+        with mock.patch.object(s, '_split_into_chunks', return_value=["a", "b"]), \
+                mock.patch.object(s, '_summarize_chunk', return_value="short extract"), \
+                mock.patch.object(s, '_hierarchical_reduce', return_value=["merged"]) as hr, \
+                mock.patch.object(s, '_ensure_ollama_ready'), \
+                mock.patch.object(s, '_chat_stream_no_think', side_effect=lambda *a, **k: iter([{"message": {"content": "ok"}}])):
+            list(s._map_reduce_streaming("t", notes=notes))
+            hr.assert_called_once()
+            self.assertEqual(hr.call_args.kwargs.get("notes"), notes)
+            hr.reset_mock()
+            list(s._map_reduce_streaming("t", notes=None))
+            hr.assert_not_called()
+
+    def test_single_call_overflow_falls_back_to_map_reduce(self):
+        s = _make_summarizer()
+
+        def overflowing_stream(_prompt):
+            raise self.OVERFLOW
+            yield  # pragma: no cover - makes this a generator
+
+        with mock.patch.object(s, '_needs_chunking', return_value=False), \
+                mock.patch.object(s, '_stream_completion', side_effect=overflowing_stream), \
+                mock.patch.object(s, '_map_reduce_streaming', return_value=iter(["## Summary\nok"])) as mr:
+            out = "".join(s.summarize_transcript_streaming("short transcript"))
+        self.assertEqual(out, "## Summary\nok")
+        mr.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
