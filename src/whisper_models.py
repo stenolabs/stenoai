@@ -23,7 +23,9 @@ import logging
 import os
 import secrets
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
+
+from src import tls_errors
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +172,15 @@ def _download_url(model_name: str) -> str | None:
     return entry.get("url") if entry else None
 
 
+# A fixed, user-presentable reason for the last failed download (None if it
+# failed for a reason the UI should keep calling "Download failed").
+_LAST_DOWNLOAD_ERROR: Optional[str] = None
+
+
+def get_last_download_error() -> Optional[str]:
+    return _LAST_DOWNLOAD_ERROR
+
+
 def download_with_progress(
     model_name: str,
     progress_callback: Callable[[int, int, int], None],
@@ -179,6 +190,8 @@ def download_with_progress(
     progress_callback receives ``(percent, downloaded_bytes, total_bytes)``
     on each percent change. Returns True on success.
     """
+    global _LAST_DOWNLOAD_ERROR
+    _LAST_DOWNLOAD_ERROR = None
     url = _download_url(model_name)
     if url is None:
         logger.error("Unknown whisper model: %s", model_name)
@@ -239,7 +252,16 @@ def download_with_progress(
         os.replace(tmp, dest)
         return True
     except Exception as e:
-        logger.error("Whisper model download failed: %s", e)
+        if tls_errors.is_certificate_error(e):
+            # Exception text can name the URL, a proxy or a local CA path.
+            _LAST_DOWNLOAD_ERROR = tls_errors.describe_certificate_failure(e, "Hugging Face")
+            logger.error(
+                "Whisper model download failed for %s: %s. Check certificate "
+                "validity and hostname. %s",
+                model_name, _LAST_DOWNLOAD_ERROR, tls_errors.CA_OVERRIDE_HINT,
+            )
+        else:
+            logger.error("Whisper model download failed: %s", e)
         if tmp.exists():
             try:
                 tmp.unlink()

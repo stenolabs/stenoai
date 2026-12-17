@@ -110,6 +110,30 @@ class DownloadWithProgressTests(unittest.TestCase):
             # No partial file lingers — would otherwise grow the models dir
             # over repeated aborted attempts.
             self.assertEqual(list(Path(tmp_dir).iterdir()), [])
+            # An ordinary network failure keeps the generic message.
+            self.assertIsNone(whisper_models.get_last_download_error())
+
+    def test_certificate_failure_reports_a_fixed_reason(self):
+        # #601: behind a TLS-inspecting proxy the download used to say only
+        # "Download failed". The raw error can carry the URL and a CA path.
+        import ssl
+
+        import requests
+
+        cert_error = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] /private/ca.pem")
+        cert_error.verify_code = 20
+        ssl_failure = requests.exceptions.SSLError(cert_error)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 patch("requests.get", side_effect=ssl_failure):
+                ok = whisper_models.download_with_progress("large-v3-turbo", lambda *a: None)
+        self.assertFalse(ok)
+        self.assertEqual(
+            whisper_models.get_last_download_error(),
+            "TLS certificate verification failed while contacting Hugging Face "
+            "(certificate issuer is not trusted)",
+        )
+
 
 class MainModelPinTests(unittest.TestCase):
     def test_main_model_url_is_pinned_to_a_commit(self):
