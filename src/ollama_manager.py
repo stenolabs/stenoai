@@ -179,16 +179,28 @@ def is_ollama_running() -> bool:
 
 
 def _get_pid_file() -> Path:
-    """Get the path to the Ollama PID file."""
-    if getattr(sys, 'frozen', False):
-        return Path(sys._MEIPASS) / 'ollama.pid'
-    return Path(__file__).parent.parent / 'ollama.pid'
+    """Get the path to the Ollama PID file.
+
+    It lives in the user-data directory, not in the bundle, so two instances
+    that run from the same bundle (an e2e run against the installed app, with
+    its own STENOAI_USER_DATA_DIR) never read each other's file.
+    """
+    from src.config import get_user_data_dir
+
+    return get_user_data_dir() / 'ollama.pid'
 
 
-def _write_pid(pid: int) -> None:
-    """Write Ollama's PID to a file so Electron can kill it on quit."""
+def _write_pid(pid: int, binary: Path) -> None:
+    """Write Ollama's PID and binary so Electron can stop it on quit.
+
+    The second line is the binary that was started. Electron stops the PID only
+    while it is still a process of that binary, so a stale file whose PID was
+    reused stops nothing.
+    """
     try:
-        _get_pid_file().write_text(str(pid))
+        pid_file = _get_pid_file()
+        pid_file.parent.mkdir(parents=True, exist_ok=True)
+        pid_file.write_text(f"{pid}\n{binary}\n")
     except Exception as e:
         logger.debug(f"Could not write Ollama PID file: {e}")
 
@@ -241,7 +253,7 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
         else:
             popen_kwargs["start_new_session"] = True
         proc = subprocess.Popen([str(ollama_binary), 'serve'], **popen_kwargs)
-        _write_pid(proc.pid)
+        _write_pid(proc.pid, ollama_binary)
 
         if not wait:
             return True

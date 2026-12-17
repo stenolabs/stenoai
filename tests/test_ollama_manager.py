@@ -58,3 +58,46 @@ class GetOllamaEnvMLXMetalPathTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OllamaPidFileTests(unittest.TestCase):
+    """The PID file is per user-data directory and names the binary (#658)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.user_data = Path(self._tmp.name) / "user-data"
+        self._env = patch.dict(os.environ, {"STENOAI_USER_DATA_DIR": str(self.user_data)})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def test_pid_file_lives_in_the_user_data_directory(self):
+        from src.ollama_manager import _get_pid_file
+
+        self.assertEqual(_get_pid_file(), self.user_data / "ollama.pid")
+
+    def test_write_pid_records_pid_and_binary_and_creates_the_directory(self):
+        from src.ollama_manager import _write_pid
+
+        binary = Path("/opt/steno/ollama/ollama")
+        _write_pid(4242, binary)
+        lines = (self.user_data / "ollama.pid").read_text().splitlines()
+        self.assertEqual(lines, ["4242", str(binary)])
+
+    def test_start_ollama_server_writes_the_started_binary(self):
+        import src.ollama_manager as om
+
+        binary = Path(self._tmp.name) / "ollama"
+
+        class FakeProc:
+            pid = 31337
+
+        with patch.object(om, "is_ollama_running", return_value=False), \
+                patch.object(om, "get_ollama_binary", return_value=binary), \
+                patch.object(om.subprocess, "Popen", return_value=FakeProc()):
+            self.assertTrue(om.start_ollama_server(wait=False))
+
+        lines = (self.user_data / "ollama.pid").read_text().splitlines()
+        self.assertEqual(lines, ["31337", str(binary)])
