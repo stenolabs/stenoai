@@ -221,6 +221,12 @@ You can run it locally as well (see below) if you don't want to install a DMG.
 
 Windows 10/11 (x64) is supported in **alpha**, with the full pipeline verified working: record → live Parakeet transcription → batch transcript → Ollama summary, **including system-audio loopback capture with `[You]`/`[Others]` diarisation**.
 
+Windows meeting detection uses local Core Audio sessions and the existing detection
+and recording preferences. It recognizes native conferencing applications and locally
+exposed Citrix/VDI media sessions; browser and generic Citrix activity require confirmation.
+See [Windows meeting detection](docs/windows-citrix-meeting-detection.md) for build
+instructions, tests, and compatibility limits.
+
 **Install:** download **`stenoAI-windows-x64.exe`** from the [latest release](https://github.com/stenolabs/stenoai/releases/latest) and run it — it installs per-user (no admin needed) and creates Start-menu/desktop shortcuts. On first launch, Windows SmartScreen warns because the alpha is unsigned — click **More info → Run anyway**. The first-run setup wizard then downloads the transcription model (~670 MB) and the default summarisation model, Gemma 4 E2B (~4.3 GB).
 
 > Before the first tagged Windows release lands, grab the installer from the [Windows build workflow](https://github.com/stenolabs/stenoai/actions/workflows/build-windows.yml): sign in to GitHub, open the latest green run, download the `stenoai-windows` artifact, and run the `.exe` inside.

@@ -1,0 +1,25 @@
+name: Windows meeting detection
+on:
+  pull_request:
+    paths: ['mic-monitor/windows/**', 'dev/windows-meeting/**', 'scripts/build-mic-monitor-windows.ps1', 'tests/fixtures/windows-meeting/**', 'app/windows-meeting-*', '.github/workflows/windows-meeting-detection.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile production and test helpers
+        shell: pwsh
+        run: |
+          ./scripts/build-mic-monitor-windows.ps1
+          ./scripts/build-mic-monitor-windows.ps1 -TestTools
+      - name: Install application test dependencies
+        working-directory: app
+        run: npm ci --prefer-offline
+      - name: Detection and native integration tests
+        run: node --test app/windows-meeting-detect.test.js app/windows-meeting-monitor.test.js app/windows-meeting-recording.test.js dev/windows-meeting/windows-meeting-trace.test.js mic-monitor/windows/integration.test.js mic-monitor/windows/diagnostics.test.js mic-monitor/windows/attribution.test.js

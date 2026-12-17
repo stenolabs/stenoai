@@ -76,6 +76,14 @@ jobs:
         run: |
           Get-ChildItem bin -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
 
+      - name: Build and test Windows meeting monitor
+        shell: pwsh
+        run: |
+          ./scripts/build-mic-monitor-windows.ps1
+          ./scripts/build-mic-monitor-windows.ps1 -TestTools
+          node --test app/windows-meeting-detect.test.js app/windows-meeting-monitor.test.js app/windows-meeting-recording.test.js dev/windows-meeting/windows-meeting-trace.test.js mic-monitor/windows/integration.test.js mic-monitor/windows/diagnostics.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build Python backend with PyInstaller
         shell: pwsh
         run: |
@@ -131,6 +139,12 @@ jobs:
         working-directory: app
         run: npm ci
 
+      - name: Verify Windows audio process attribution
+        shell: pwsh
+        run: |
+          node --test mic-monitor/windows/attribution.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build Electron installer (unsigned)
         working-directory: app
         shell: pwsh
@@ -158,6 +172,14 @@ jobs:
             Write-Host "electron-builder exited with $builderExit (zipBuilt=$zipBuilt, knownNsisFailure=$knownNsisFailure) — failing the job."
             exit $builderExit
           }
+
+      - name: Verify packaged meeting monitor
+        shell: pwsh
+        run: |
+          $helper = Resolve-Path 'app/dist/win-unpacked/resources/mic-monitor.exe'
+          $env:STENOAI_MIC_MONITOR_PATH = $helper.Path
+          node --test mic-monitor/windows/integration.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Show built artifacts
         if: always()

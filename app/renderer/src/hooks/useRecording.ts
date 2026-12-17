@@ -125,7 +125,7 @@ export function useRecording() {
   // duplicate cache invalidations and N navigations per recording.
 
   const startRecording = React.useCallback(
-    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string) => {
+    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string, meetingToken?: string) => {
       const requestStopVersion = recordingStopVersion;
       const requestStartVersion = ++recordingStartVersion;
       // Optimistic cache write so the UI flips to status='recording'
@@ -189,7 +189,9 @@ export function useRecording() {
       // whatever route the user is on; /recording stays reachable as an
       // optional live-note editor but is never forced.
       try {
-        const response = await ipc().recording.start(name, trigger, appendTo);
+        const response = await (meetingToken === undefined
+          ? ipc().recording.start(name, trigger, appendTo)
+          : ipc().recording.start(name, trigger, appendTo, meetingToken));
         if (!response.success && response.cancelled) {
           // A Stop cancelled this start before it began, so the draft cleared
           // above still belongs to the previous session. Restore it even when
@@ -390,7 +392,7 @@ export function useRecordingEvents() {
       bridge.on.shortcutStopRecording(() => {
         void stopRecording();
       }),
-      bridge.on.autoRecordRequested(({ sessionName, unattended }) => {
+      bridge.on.autoRecordRequested(({ sessionName, unattended, meetingToken }) => {
         // Suggested by the mic-monitor auto-detect notification ("Take Notes"),
         // or started without asking when Auto-record detected meetings is on
         // (`unattended`, tracked as its own trigger and what main uses to tie
@@ -401,7 +403,7 @@ export function useRecordingEvents() {
         // an active recording (recording/paused) is already in progress —
         // user already manually started or is mid-meeting.
         if (status === 'recording' || status === 'paused') return;
-        void startRecording(sessionName ?? undefined, unattended ? 'auto_record' : 'notification_click');
+        void startRecording(sessionName ?? undefined, unattended ? 'auto_record' : 'notification_click', undefined, meetingToken);
         // "Take Notes" is an explicit intent to write notes, so open the
         // live-note editor (main already brought the window forward). Mirrors
         // the toolbar New-note button. An unattended start does not: it would
