@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,9 +57,6 @@ class GetOllamaEnvMLXMetalPathTests(unittest.TestCase):
         self.assertIn(str(bundled_dir), env["DYLD_LIBRARY_PATH"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class OllamaPidFileTests(unittest.TestCase):
     """The PID file is per user-data directory and names the binary (#658)."""
@@ -82,9 +80,10 @@ class OllamaPidFileTests(unittest.TestCase):
         from src.ollama_manager import _write_pid
 
         binary = Path("/opt/steno/ollama/ollama")
-        _write_pid(4242, binary)
-        lines = (self.user_data / "ollama.pid").read_text().splitlines()
-        self.assertEqual(lines, ["4242", str(binary)])
+        with patch("src.ollama_manager._process_start_time", return_value="Fri Dec 18 07:00:00 2026"):
+            _write_pid(4242, binary)
+        lines = (self.user_data / "ollama.pid").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["4242", str(binary), "Fri Dec 18 07:00:00 2026"])
 
     def test_start_ollama_server_writes_the_started_binary(self):
         import src.ollama_manager as om
@@ -96,8 +95,31 @@ class OllamaPidFileTests(unittest.TestCase):
 
         with patch.object(om, "is_ollama_running", return_value=False), \
                 patch.object(om, "get_ollama_binary", return_value=binary), \
+                patch.object(om, "_process_start_time", return_value="12345"), \
                 patch.object(om.subprocess, "Popen", return_value=FakeProc()):
             self.assertTrue(om.start_ollama_server(wait=False))
 
-        lines = (self.user_data / "ollama.pid").read_text().splitlines()
-        self.assertEqual(lines, ["31337", str(binary)])
+        lines = (self.user_data / "ollama.pid").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["31337", str(binary), "12345"])
+
+    def test_write_pid_keeps_a_non_ascii_binary_path_as_utf8(self):
+        from src.ollama_manager import _write_pid
+
+        binary = Path("C:/Users/Zoë/AppData/Local/Programs/Steno/ollama.exe")
+        with patch("src.ollama_manager._process_start_time", return_value=""):
+            _write_pid(7, binary)
+        raw = (self.user_data / "ollama.pid").read_bytes()
+        self.assertIn(str(binary).encode("utf-8"), raw)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin", "procfs/ps")
+    def test_process_start_time_reads_the_running_process_and_is_stable(self):
+        from src.ollama_manager import _process_start_time
+
+        first = _process_start_time(os.getpid())
+        self.assertTrue(first)
+        self.assertEqual(_process_start_time(os.getpid()), first)
+        self.assertEqual(_process_start_time(2 ** 22 + 12345), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

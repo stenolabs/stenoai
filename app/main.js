@@ -8793,7 +8793,15 @@ ipcMain.handle('setup-ollama-and-model', async () => {
       ollamaProcess = spawn(finalOllamaPath, ['serve'], { detached: true, stdio: ['ignore', 'ignore', 'pipe'], env: getOllamaEnv() });
       ollamaPid = ollamaProcess.pid;
       // Write PID file so quit handler can find the process
-      writeOllamaPid({ fs: require('fs'), path, userDataDir: getUserDataDir(), pid: ollamaPid, binaryPath: finalOllamaPath });
+      writeOllamaPid({
+        fs: require('fs'),
+        path,
+        userDataDir: getUserDataDir(),
+        pid: ollamaPid,
+        binaryPath: finalOllamaPath,
+        platform: process.platform,
+        execFileSync: require('child_process').execFileSync,
+      });
       ollamaProcess.stderr.on('data', (data) => {
         const msg = data.toString().trim();
         if (msg) sendDebugLog(`Ollama: ${msg}`);

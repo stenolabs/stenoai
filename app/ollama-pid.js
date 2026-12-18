@@ -8,10 +8,15 @@
 // Steno and an e2e run against the installed app) used to share one file, so
 // quitting one could stop the other's Ollama.
 //
-// The file holds the PID on its first line and the binary that was started on
-// the second. The quit handler stops the PID only while it is still a process
-// of that binary, so a file left by a crash, whose PID the OS has since given to
-// another program, stops nothing.
+// The file holds three lines: the PID, the binary that was started, and the
+// process start time as the OS reports it (empty when it could not be read).
+// The quit handler stops the PID only while it is still `<binary> serve` and,
+// when a start time was recorded, only while the process still has that start
+// time. A file left by a crash, whose PID the OS has since given to another
+// program, or to another Steno's Ollama from the same bundle, stops nothing.
+//
+// src/ollama_manager.py writes the same format and reads the start time from
+// the same OS source per platform, so the two strings compare equal.
 
 const PID_FILE_NAME = 'ollama.pid';
 
@@ -19,28 +24,49 @@ function ollamaPidFile(path, userDataDir) {
   return path.join(userDataDir, PID_FILE_NAME);
 }
 
-function writeOllamaPid({ fs, path, userDataDir, pid, binaryPath }) {
-  try {
-    fs.mkdirSync(userDataDir, { recursive: true });
-    fs.writeFileSync(ollamaPidFile(path, userDataDir), `${pid}\n${binaryPath}\n`);
-  } catch (_) {}
+function readFirstLine(text) {
+  return String(text || '').split(/\r?\n/)[0].trim();
 }
 
-function readOllamaPid(fs, file) {
-  let text;
+// The start time of a process as a string that only compares by equality, or
+// '' when it cannot be read. Linux: field 22 of /proc/<pid>/stat (clock ticks
+// since boot). macOS: `ps -o lstart=`. Windows: CreationDate as a FILETIME.
+function processStartTime(pid, { platform, fs, execFileSync }) {
   try {
-    text = fs.readFileSync(file, 'utf8');
+    if (platform === 'linux') {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      // The command name (field 2) is in parentheses and may contain spaces.
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return fields[19] || '';
+    }
+    if (platform === 'win32') {
+      return readFirstLine(
+        execFileSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CreationDate.ToFileTimeUtc()`,
+          ],
+          { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 },
+        ),
+      );
+    }
+    return readFirstLine(
+      execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5000,
+      }),
+    );
   } catch (_) {
-    return null;
+    return '';
   }
-  const [pidLine = '', binaryLine = ''] = text.split(/\r?\n/);
-  const pid = parseInt(pidLine.trim(), 10);
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  return { pid, binaryPath: binaryLine.trim() };
 }
 
 // The command line of a running process, or null when it is not running or
-// cannot be read.
+// cannot be read. On Linux the arguments are joined with single spaces.
 function processCommandLine(pid, { platform, fs, execFileSync }) {
   try {
     if (platform === 'linux') {
@@ -70,15 +96,51 @@ function processCommandLine(pid, { platform, fs, execFileSync }) {
   }
 }
 
+function writeOllamaPid({ fs, path, userDataDir, pid, binaryPath, platform, execFileSync }) {
+  try {
+    const startTime = processStartTime(pid, { platform, fs, execFileSync });
+    fs.mkdirSync(userDataDir, { recursive: true });
+    fs.writeFileSync(ollamaPidFile(path, userDataDir), `${pid}\n${binaryPath}\n${startTime}\n`, 'utf8');
+  } catch (_) {}
+}
+
+function readOllamaPid(fs, file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (_) {
+    return null;
+  }
+  const [pidLine = '', binaryLine = '', startLine = ''] = text.split(/\r?\n/);
+  const pidText = pidLine.trim();
+  if (!/^\d+$/.test(pidText)) return null;
+  const pid = Number(pidText);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  return { pid, binaryPath: binaryLine.trim(), startTime: startLine.trim() };
+}
+
+// True when the command line is exactly the recorded binary with `serve` as its
+// first argument. The binary may be quoted on Windows, where paths are compared
+// without case.
 function isOllamaServeOf(commandLine, binaryPath, platform) {
   if (!commandLine || !binaryPath) return false;
   const fold = (text) => (platform === 'win32' ? text.toLowerCase() : text);
-  const command = fold(commandLine);
-  return command.includes(fold(binaryPath)) && /(^|\s|")serve(\s|"|$)/.test(command);
+  const command = fold(commandLine.trim());
+  const binary = fold(binaryPath);
+  let rest;
+  if (command.startsWith(`"${binary}"`)) {
+    rest = command.slice(binary.length + 2);
+  } else if (command.startsWith(binary)) {
+    rest = command.slice(binary.length);
+  } else {
+    return false;
+  }
+  if (!/^\s/.test(rest)) return false;
+  return /^serve(\s|$)/.test(rest.trimStart());
 }
 
 // Read and remove the PID file, and return the PID to stop, or null when the
-// file is missing or no longer names an `ollama serve` of the binary it records.
+// file is missing or no longer names the `ollama serve` that it recorded.
 function takeOwnedOllamaPid({ fs, path, userDataDir, platform, execFileSync }) {
   const file = ollamaPidFile(path, userDataDir);
   const entry = readOllamaPid(fs, file);
@@ -86,8 +148,11 @@ function takeOwnedOllamaPid({ fs, path, userDataDir, platform, execFileSync }) {
     fs.unlinkSync(file);
   } catch (_) {}
   if (!entry) return null;
-  const commandLine = processCommandLine(entry.pid, { platform, fs, execFileSync });
-  return isOllamaServeOf(commandLine, entry.binaryPath, platform) ? entry.pid : null;
+  const probe = { platform, fs, execFileSync };
+  const commandLine = processCommandLine(entry.pid, probe);
+  if (!isOllamaServeOf(commandLine, entry.binaryPath, platform)) return null;
+  if (entry.startTime && processStartTime(entry.pid, probe) !== entry.startTime) return null;
+  return entry.pid;
 }
 
 module.exports = {
@@ -95,6 +160,7 @@ module.exports = {
   writeOllamaPid,
   readOllamaPid,
   processCommandLine,
+  processStartTime,
   isOllamaServeOf,
   takeOwnedOllamaPid,
 };
