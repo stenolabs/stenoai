@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -119,6 +120,34 @@ class OllamaPidFileTests(unittest.TestCase):
         self.assertTrue(first)
         self.assertEqual(_process_start_time(os.getpid()), first)
         self.assertEqual(_process_start_time(2 ** 22 + 12345), "")
+
+    def test_process_start_time_on_windows_asks_powershell_for_the_filetime(self):
+        import src.ollama_manager as om
+
+        binary = Path("C:/Steno/ollama.exe")
+        done = subprocess.CompletedProcess(args=[], returncode=0, stdout="134105796001234567\r\n")
+        with patch.object(om.sys, "platform", "win32"), \
+                patch.object(om.subprocess, "run", return_value=done) as run:
+            self.assertEqual(om._process_start_time(4242), "134105796001234567")
+            om._write_pid(4242, binary)
+
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0], "powershell.exe")
+        self.assertIn('-Filter "ProcessId=4242"', argv[-1])
+        self.assertIn(".CreationDate.ToFileTimeUtc()", argv[-1])
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
+        lines = (self.user_data / "ollama.pid").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["4242", str(binary), "134105796001234567"])
+
+    def test_process_start_time_on_windows_is_empty_when_powershell_fails(self):
+        import src.ollama_manager as om
+
+        with patch.object(om.sys, "platform", "win32"), \
+                patch.object(om.subprocess, "run", side_effect=FileNotFoundError("powershell.exe")):
+            self.assertEqual(om._process_start_time(4242), "")
+        with patch.object(om.sys, "platform", "win32"), \
+                patch.object(om.subprocess, "run", side_effect=subprocess.TimeoutExpired("powershell.exe", 5)):
+            self.assertEqual(om._process_start_time(4242), "")
 
 
 if __name__ == "__main__":
