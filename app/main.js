@@ -8264,12 +8264,104 @@ function scheduleBrowserRecheck(evt, waitMs) {
     browserRechecks.delete(key);
     pendingMicStarts.prune();
     if (!pendingMicStarts.isOpen(key)) return;
-    // Its own recording's app is handled by the resume path, not as a new meeting.
-    if (autoStartedSession && evt.app_id === autoStartedSession.app_id) return;
     sendDebugLog(`[auto-detect] calendar event started; checking the open browser mic again: ${humanizeAppName(evt)}`);
+    // Its own recording's app is a resume (the next meeting in the same
+    // browser while the recording is still paused), not a new meeting.
+    if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
+      resumeAutoStartedSession(evt);
+      return;
+    }
     evaluateMicStart(evt);
   }, waitMs + BROWSER_RECHECK_MARGIN_MS);
   browserRechecks.set(key, timer);
+}
+
+// Meeting briefly went silent then came back — same app resuming. Cancel any
+// pending pause AND any pending auto-stop, and auto-resume the recording so
+// the user doesn't have to do anything. Cancelling the auto-stop is the whole
+// point of the grace window: a brief mic drop (device switch) must not
+// finalize a still-live meeting.
+async function resumeAutoStartedSession(evt) {
+  // The same browser opening the mic well after its meeting ended (dictation
+  // in the grace window) must not resume the recording (#262). Resuming starts
+  // capture again without asking, so outside the event it was started in (and
+  // the overrun allowed below) it needs a calendar list fetched now.
+  // Nothing to resume or cancel while the recording runs on.
+  if (!autoStartedSession.pauseTimer && !autoStartedSession.paused) return;
+  // The event this recording was started in is known: while it runs, and for
+  // a while after its scheduled end, the browser coming back is the same
+  // meeting (a device switch, a meeting running over) and needs no lookup,
+  // which could fail or no longer list an event that has just ended.
+  const knownEndMs = autoStartedSession.calendarEndMs;
+  const inKnownEvent = Number.isFinite(knownEndMs) && Date.now() < knownEndMs + BROWSER_RESUME_OVERRUN_MS;
+  if (isBrowserApp(evt) && !inKnownEvent) {
+    const session = autoStartedSession;
+    const resumeToken = pendingMicStarts.begin(evt);
+    // The auto-stop waits for this lookup instead of finalizing under it.
+    session.resumeLookups = (session.resumeLookups || 0) + 1;
+    let resumeEvent = null;
+    let inEvent = false;
+    try {
+      resumeEvent = await getCalendarEventForNow({ fresh: true });
+      inEvent = isCalendarEventInProgress(resumeEvent);
+    } finally {
+      session.resumeLookups -= 1;
+    }
+    pendingMicStarts.prune();
+    const current = pendingMicStarts.isCurrent(resumeToken);
+    pendingMicStarts.done(resumeToken);
+    const resumes = current && autoStartedSession === session && inEvent;
+    if (!resumes) {
+      if (!current || autoStartedSession !== session) {
+        sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
+      } else {
+        sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
+        // It may be the next meeting, joined just before it starts.
+        const untilStart = msUntilEventStart(resumeEvent);
+        if (untilStart !== null) scheduleBrowserRecheck(evt, untilStart);
+      }
+      // An auto-stop that came due during the lookup goes ahead now.
+      if (autoStartedSession === session && session.autoStopDeferred && session.resumeLookups === 0) {
+        session.autoStopDeferred = false;
+        // Only the recording it was deferred for: a manual stop and a new
+        // recording during the lookup must not be stopped by it.
+        if (session.recordingAtPause === recordingStartCount
+          && (currentRecordingProcess || systemAudioRecordingActive)) {
+          sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
+          autoStopEndedMeeting();
+        } else {
+          clearAutoStartedSession();
+        }
+      }
+      return;
+    }
+    session.autoStopDeferred = false;
+    // The meeting goes on in this event (an extended or a following one).
+    session.calendarEndMs = new Date(resumeEvent.end).getTime();
+  }
+  if (autoStartedSession.pauseTimer) {
+    clearTimeout(autoStartedSession.pauseTimer);
+    autoStartedSession.pauseTimer = null;
+    sendDebugLog(`[auto-detect] meeting resumed before pause fired: ${autoStartedSession.appName}`);
+  }
+  if (autoStartedSession.paused) {
+    // Only the recording this session paused, not one started by hand since.
+    if (autoStartedSession.recordingAtPause !== recordingStartCount) {
+      clearAutoStartedSession();
+      return;
+    }
+    autoStartedSession.paused = false;
+    if (autoStartedSession.autoStopTimer) {
+      clearTimeout(autoStartedSession.autoStopTimer);
+      autoStartedSession.autoStopTimer = null;
+    }
+    // Meeting came back before the grace window elapsed — cancel the auto-stop
+    // and keep capturing.
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('auto-resume-requested');
+    }
+    sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
+  }
 }
 
 async function handleMicEvent(line) {
@@ -8302,91 +8394,8 @@ async function handleMicEvent(line) {
   if (evt.event !== 'start') return;
   pendingMicStarts.start(evt);
 
-  // Meeting briefly went silent then came back — same app resuming. Cancel any
-  // pending pause AND any pending auto-stop, and auto-resume the recording so
-  // the user doesn't have to do anything. Cancelling the auto-stop is the whole
-  // point of the grace window: a brief mic drop (device switch) must not
-  // finalize a still-live meeting.
   if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
-    // The same browser opening the mic after its meeting ended (dictation in
-    // the grace window) must not resume the recording (#262). Resuming starts
-    // capture again without asking, so it needs a calendar list fetched now.
-    // Nothing to resume or cancel while the recording runs on.
-    if (!autoStartedSession.pauseTimer && !autoStartedSession.paused) return;
-    // The event this recording was started in is known: while it runs, and for
-    // a while after its scheduled end, the browser coming back is the same
-    // meeting (a device switch, a meeting running over) and needs no lookup,
-    // which could fail or no longer list an event that has just ended.
-    const knownEndMs = autoStartedSession.calendarEndMs;
-    const inKnownEvent = Number.isFinite(knownEndMs) && Date.now() < knownEndMs + BROWSER_RESUME_OVERRUN_MS;
-    if (isBrowserApp(evt) && !inKnownEvent) {
-      const session = autoStartedSession;
-      const resumeToken = pendingMicStarts.begin(evt);
-      // The auto-stop waits for this lookup instead of finalizing under it.
-      session.resumeLookups = (session.resumeLookups || 0) + 1;
-      let resumeEvent = null;
-      let inEvent = false;
-      try {
-        resumeEvent = await getCalendarEventForNow({ fresh: true });
-        inEvent = isCalendarEventInProgress(resumeEvent);
-      } finally {
-        session.resumeLookups -= 1;
-      }
-      pendingMicStarts.prune();
-      const current = pendingMicStarts.isCurrent(resumeToken);
-      pendingMicStarts.done(resumeToken);
-      const resumes = current && autoStartedSession === session && inEvent;
-      if (!resumes) {
-        if (!current || autoStartedSession !== session) {
-          sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
-        } else {
-          sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
-          // It may be the next meeting, joined just before it starts.
-          const untilStart = msUntilEventStart(resumeEvent);
-          if (untilStart !== null) scheduleBrowserRecheck(evt, untilStart);
-        }
-        // An auto-stop that came due during the lookup goes ahead now.
-        if (autoStartedSession === session && session.autoStopDeferred && session.resumeLookups === 0) {
-          session.autoStopDeferred = false;
-          // Only the recording it was deferred for: a manual stop and a new
-          // recording during the lookup must not be stopped by it.
-          if (session.recordingAtPause === recordingStartCount
-            && (currentRecordingProcess || systemAudioRecordingActive)) {
-            sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
-            autoStopEndedMeeting();
-          } else {
-            clearAutoStartedSession();
-          }
-        }
-        return;
-      }
-      session.autoStopDeferred = false;
-      // The meeting goes on in this event (an extended or a following one).
-      session.calendarEndMs = new Date(resumeEvent.end).getTime();
-    }
-    if (autoStartedSession.pauseTimer) {
-      clearTimeout(autoStartedSession.pauseTimer);
-      autoStartedSession.pauseTimer = null;
-      sendDebugLog(`[auto-detect] meeting resumed before pause fired: ${autoStartedSession.appName}`);
-    }
-    if (autoStartedSession.paused) {
-      // Only the recording this session paused, not one started by hand since.
-      if (autoStartedSession.recordingAtPause !== recordingStartCount) {
-        clearAutoStartedSession();
-        return;
-      }
-      autoStartedSession.paused = false;
-      if (autoStartedSession.autoStopTimer) {
-        clearTimeout(autoStartedSession.autoStopTimer);
-        autoStartedSession.autoStopTimer = null;
-      }
-      // Meeting came back before the grace window elapsed — cancel the auto-stop
-      // and keep capturing.
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('auto-resume-requested');
-      }
-      sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
-    }
+    await resumeAutoStartedSession(evt);
     return;
   }
 
