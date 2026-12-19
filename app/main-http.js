@@ -61,22 +61,33 @@ async function requestList(fetch, url, { accessToken, signal, field, label, pars
   return parsed[field] || [];
 }
 
-/** Events for one calendar: best effort, any failure yields []. */
-async function requestEvents(fetch, url, { headers, signal, field, warn, calendarLabel }) {
+/**
+ * Events for one calendar: best effort, a failure yields []. With `strict`
+ * (meeting detection) a failed request rejects instead, so it cannot read as
+ * an empty calendar and overwrite a good cached list. An abort always
+ * rejects: a caller that gave up must not take the result for "no events".
+ */
+async function requestEvents(fetch, url, { headers, signal, field, warn, calendarLabel, strict = false }) {
+  const fail = (error) => {
+    if (strict || signal?.aborted) throw error;
+    return [];
+  };
   let data;
   try {
     data = await getText(fetch, url, { headers, signal });
-  } catch {
-    return [];
+  } catch (err) {
+    return fail(err);
   }
+  let parsed;
   try {
-    const parsed = JSON.parse(data);
-    if (parsed.error) return [];
-    return parsed[field] || [];
+    parsed = JSON.parse(data);
   } catch (err) {
     warn(`Failed to parse ${calendarLabel}:`, err);
-    return [];
+    return fail(err);
   }
+  if (!parsed || typeof parsed !== 'object') return fail(new Error(`Calendar API error: unexpected response`));
+  if (parsed.error) return fail(new Error(`Calendar API error: ${parsed.error.message || parsed.error}`));
+  return parsed[field] || [];
 }
 
 function createMainHttp({
@@ -131,11 +142,11 @@ function createMainHttp({
       });
     },
 
-    fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal) {
+    fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal, { strict = false } = {}) {
       return requestEvents(fetch,
         `${GOOGLE_CALENDAR_API}/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`, {
           headers: { Authorization: `Bearer ${accessToken}` }, signal, field: 'items', warn,
-          calendarLabel: `Google events for calendar ${calendarId}`,
+          calendarLabel: `Google events for calendar ${calendarId}`, strict,
         });
     },
 
@@ -167,16 +178,17 @@ function createMainHttp({
       });
     },
 
-    async fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal) {
+    async fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal, { strict = false } = {}) {
       const events = await requestEvents(fetch,
         `${GRAPH_API}/me/calendars/${encodeURIComponent(calendarId)}/calendarView?${params.toString()}`, {
           headers: { Authorization: `Bearer ${accessToken}`, Prefer: 'outlook.timezone="UTC"' },
-          signal, field: 'value', warn, calendarLabel: `Outlook events for calendar ${calendarId}`,
+          signal, field: 'value', warn, calendarLabel: `Outlook events for calendar ${calendarId}`, strict,
         });
       try {
         return events.map(normalizeOutlookEvent);
       } catch (err) {
         warn(`Failed to parse Outlook events for calendar ${calendarId}:`, err);
+        if (strict) throw err;
         return [];
       }
     },

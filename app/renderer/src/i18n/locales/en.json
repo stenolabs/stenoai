@@ -558,7 +558,7 @@
   "settings.general.scheduledMeetings": "Scheduled meetings",
   "settings.general.showNotificationBefore": "Show a notification before meetings start, based on your calendar.",
   "settings.general.autoDetectedMeetings": "Auto-detected meetings",
-  "settings.general.autoDetect.description": "Watch for other apps using your microphone and notify you when a call starts, with a one-click button to record.",
+  "settings.general.autoDetect.description": "Watch for other apps using your microphone and notify you when a call starts, with a one-click button to record. A browser counts only during a calendar event.",
   "settings.general.postMeetingNotifications": "Post meeting notifications",
   "settings.general.notifyWhenNotes": "Notify when your notes are ready or a recording auto-stops from silence.",
   "settings.general.recording": "Recording",
