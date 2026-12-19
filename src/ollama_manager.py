@@ -197,6 +197,32 @@ def _write_pid(pid: int) -> None:
         logger.debug(f"Could not write Ollama PID file: {e}")
 
 
+def _read_pid_text() -> Optional[str]:
+    """Return the PID file's raw content, or None when there is none."""
+    try:
+        return _get_pid_file().read_text(encoding='utf-8')
+    except Exception:
+        return None
+
+
+def _restore_pid(previous: Optional[str], ours: int) -> None:
+    """Undo our PID write once our process turned out not to be the server.
+
+    Only while the file still holds our PID: a later starter may have
+    recorded its own process since, and that record must stay.
+    """
+    current = _read_pid_text()
+    if current is None or current.strip() != str(ours):
+        return
+    if previous is None:
+        _clear_pid()
+        return
+    try:
+        _get_pid_file().write_text(previous, encoding='utf-8')
+    except Exception as e:
+        logger.debug(f"Could not restore Ollama PID file: {e}")
+
+
 def _clear_pid() -> None:
     """Remove the PID file."""
     try:
@@ -249,30 +275,32 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
             )
         else:
             popen_kwargs["start_new_session"] = True
+        # Record our PID right away, so a quit while the server is still
+        # starting stops it too. Keep what was there: if our process turns
+        # out to have lost the port to a concurrently started server, that
+        # server's PID goes back (see _restore_pid), so Electron's quit
+        # handler does not end up holding our dead PID instead.
+        previous_pid_text = _read_pid_text()
         proc = subprocess.Popen([str(ollama_binary), 'serve'], **popen_kwargs)
+        _write_pid(proc.pid)
 
         if not wait:
-            _write_pid(proc.pid)
             return True
-
-        # Record our PID only once we know our process is the one serving (or
-        # still running at the deadline). Writing it at spawn would overwrite
-        # the PID of a concurrently started server that wins the port, and
-        # Electron's quit handler would then kill our dead PID instead.
 
         # Wait for server to be ready (bail early if ollama serve exits)
         start_time = time.time()
         while time.time() - start_time < timeout:
             if is_ollama_running():
-                if proc.poll() is None:
-                    _write_pid(proc.pid)
+                if proc.poll() is not None:
+                    _restore_pid(previous_pid_text, proc.pid)
                 logger.info("Ollama server is ready")
                 return True
             if proc.poll() is not None:
                 # Our process is gone. It may have lost the port to another
                 # `ollama serve` that is still coming up, so give that one a
-                # short grace period before reporting failure. Its PID was
-                # never recorded, so the PID file is left alone.
+                # short grace period before reporting failure. Our PID is
+                # withdrawn so the file names the surviving server again.
+                _restore_pid(previous_pid_text, proc.pid)
                 grace_deadline = min(start_time + timeout, time.time() + OLLAMA_EXIT_GRACE_SECONDS)
                 while time.time() < grace_deadline:
                     if is_ollama_running():
@@ -283,9 +311,8 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
                 return False
             time.sleep(0.5)
 
-        if proc.poll() is None:
-            # Still starting: keep it tracked so quit can stop it.
-            _write_pid(proc.pid)
+        # Still starting at the deadline: its PID stays recorded, so quit can
+        # stop it.
         logger.error(f"Ollama server did not start within {timeout} seconds")
         return False
 

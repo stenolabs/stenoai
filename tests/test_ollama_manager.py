@@ -59,54 +59,106 @@ class GetOllamaEnvMLXMetalPathTests(unittest.TestCase):
 
 
 class StartOllamaServerPidTests(unittest.TestCase):
-    """start_ollama_server records its PID only for a process it owns."""
+    """start_ollama_server records its PID at spawn and withdraws it again
+    when its process turns out not to be the one serving."""
 
-    def _start(self, running_answers, poll_answers):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.pid_file = Path(tmp.name) / "ollama.pid"
+
+    def _start(self, running_answers, poll_answers, previous=None, on_popen=None):
         from unittest.mock import MagicMock
         from src import ollama_manager
 
+        if previous is not None:
+            self.pid_file.write_text(previous, encoding="utf-8")
         proc = MagicMock(pid=4242, returncode=1)
         proc.poll.side_effect = poll_answers
-        with patch.object(ollama_manager, "is_ollama_running", side_effect=running_answers), \
+        seen_at_first_poll = []
+
+        def running(*_args):
+            seen_at_first_poll.append(self.pid_file.read_text(encoding="utf-8") if self.pid_file.exists() else None)
+            return running_answers() if callable(running_answers) else running_answers.pop(0)
+
+        def popen(*_args, **_kwargs):
+            if on_popen:
+                on_popen()
+            return proc
+
+        with patch.object(ollama_manager, "is_ollama_running", side_effect=running), \
              patch.object(ollama_manager, "get_ollama_binary", return_value=Path("/bin/ollama")), \
              patch.object(ollama_manager, "get_ollama_env", return_value={}), \
-             patch.object(ollama_manager, "_write_pid") as write_pid, \
-             patch.object(ollama_manager, "_clear_pid") as clear_pid, \
-             patch.object(ollama_manager.subprocess, "Popen", return_value=proc), \
+             patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager.subprocess, "Popen", side_effect=popen), \
              patch.object(ollama_manager.time, "sleep"):
             ok = ollama_manager.start_ollama_server(wait=True, timeout=30)
-        return ok, write_pid, clear_pid
+        # seen_at_first_poll[0] is the "already running?" check before spawn;
+        # [1] is the first readiness poll after spawn.
+        return ok, seen_at_first_poll
 
-    def test_own_server_ready_records_its_pid(self):
-        # Initial check, then ready while our process is alive.
-        ok, write_pid, _ = self._start([False, True], lambda: None)
-        self.assertTrue(ok)
-        write_pid.assert_called_once_with(4242)
+    def _pid(self):
+        return self.pid_file.read_text(encoding="utf-8") if self.pid_file.exists() else None
 
-    def test_server_started_elsewhere_counts_as_ready_and_keeps_its_pid(self):
-        # Our process exited; the grace poll then sees the other server.
-        ok, write_pid, clear_pid = self._start([False, False, True], lambda: 1)
+    def test_pid_is_recorded_while_the_server_is_still_starting(self):
+        # A quit during startup reads the PID file: it must already name our
+        # process at the first readiness poll, not only once it is ready.
+        ok, seen = self._start([False, False, True], lambda: None)
         self.assertTrue(ok)
-        write_pid.assert_not_called()
-        clear_pid.assert_not_called()
+        self.assertEqual(seen[1], "4242")
+        self.assertEqual(self._pid(), "4242")
+
+    def test_server_started_elsewhere_gets_its_pid_back(self):
+        # Another starter recorded 777 and wins the port; our process exits.
+        ok, _ = self._start([False, False, True], lambda: 1, previous="777")
+        self.assertTrue(ok)
+        self.assertEqual(self._pid(), "777")
+
+    def test_ready_after_our_process_exited_gets_the_previous_pid_back(self):
+        ok, _ = self._start([False, True], lambda: 1, previous="777")
+        self.assertTrue(ok)
+        self.assertEqual(self._pid(), "777")
+
+    def test_lost_port_without_a_previous_pid_leaves_no_file(self):
+        ok, _ = self._start([False, False, True], lambda: 1)
+        self.assertTrue(ok)
+        self.assertIsNone(self._pid())
+
+    def test_a_pid_recorded_by_a_later_starter_is_kept(self):
+        # After our spawn, another starter overwrote the file with its PID;
+        # our withdrawal must not touch that record.
+        def other_starter_writes():
+            self.pid_file.write_text("999", encoding="utf-8")
+
+        answers = [False, False, True]
+
+        def running():
+            if len(answers) == 2:
+                other_starter_writes()
+            return answers.pop(0)
+
+        ok, _ = self._start(running, lambda: 1, previous="777")
+        self.assertTrue(ok)
+        self.assertEqual(self._pid(), "999")
 
     def test_reports_failure_when_nothing_comes_up(self):
         from src import ollama_manager
 
         ticks = iter(range(0, 1000))
         with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
-            ok, write_pid, _ = self._start(lambda: False, lambda: 1)
+            ok, _ = self._start(lambda: False, lambda: 1, previous="777")
         self.assertFalse(ok)
-        write_pid.assert_not_called()
+        self.assertEqual(self._pid(), "777")
 
     def test_still_starting_at_the_deadline_stays_tracked(self):
         from src import ollama_manager
 
         ticks = iter(range(0, 1000, 10))
         with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
-            ok, write_pid, _ = self._start(lambda: False, lambda: None)
+            ok, _ = self._start(lambda: False, lambda: None)
         self.assertFalse(ok)
-        write_pid.assert_called_once_with(4242)
+        self.assertEqual(self._pid(), "4242")
+
 
 if __name__ == "__main__":
     unittest.main()
