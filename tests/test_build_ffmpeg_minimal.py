@@ -108,8 +108,10 @@ class BuildFfmpegPreflightTests(unittest.TestCase):
             root = Path(tmp)
             tools = root / "tools"
             tools.mkdir()
-            for name in ("basename", "dirname", "mkdir", "mktemp", "rm", "sha256sum", "cat", "cp"):
+            for name in ("basename", "dirname", "mkdir", "mktemp", "rm", "cat", "cp"):
                 (tools / name).symlink_to(shutil.which(name))
+            checks = root / "checksum-calls"
+            _counting_sha256sum(tools, checks)
             for name in ("musl-gcc", "readelf", "nproc", "sleep"):
                 stub = tools / name
                 stub.write_text("#!/bin/sh\nexit 0\n")
@@ -125,12 +127,13 @@ class BuildFfmpegPreflightTests(unittest.TestCase):
             tarball.write_bytes(b"not the pinned release")
             result = subprocess.run(
                 [shutil.which("bash"), str(SCRIPT), str(root / "ffmpeg")],
-                env={**os.environ, "PATH": str(tools), "FFMPEG_TARBALL": str(tarball)},
+                env={**_linux_build_env(tools), "FFMPEG_TARBALL": str(tarball)},
                 capture_output=True,
                 text=True,
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(calls.exists())
+            self.assertEqual(len(checks.read_text().splitlines()), 1)
             self.assertIn("does not match the pinned ffmpeg", result.stderr)
             self.assertFalse((root / "ffmpeg").exists())
 
