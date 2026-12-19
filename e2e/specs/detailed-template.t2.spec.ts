@@ -43,7 +43,12 @@ const test = base.extend<{ ollama: Awaited<ReturnType<typeof startMockOllama>> }
     await use((opts) => launchApp({ ...opts, env: { ...opts?.env, ...env } }));
   },
   ollama: [async ({}, use) => {
-    const mock = await startMockOllama({ chatReply: REPORT_REPLY });
+    // On Apple Silicon the backend sends the MLX tag of the default model
+    // (resolve_runtime_tag), so list it too or the report path pulls it.
+    const mock = await startMockOllama({
+      chatReply: REPORT_REPLY,
+      installedModels: ['gemma4:e2b-it-qat', 'gemma4:e2b-nvfp4', 'llama3.2:3b'],
+    });
     try {
       await use(mock);
     } finally {
