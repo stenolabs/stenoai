@@ -730,7 +730,7 @@ export function usePullParakeetModel() {
   // matches the Whisper hook shape so the UI doesn't fork on engine.
   const [progress, setProgress] = React.useState<Record<string, ParakeetPullProgressEvent>>({});
   const pendingSelectRef = React.useRef<string | null>(null);
-  const inFlightPullsRef = React.useRef(new Set<string>());
+  const inFlightPullsRef = React.useRef(new Map<string, Promise<void>>());
 
   React.useEffect(() => {
     const offProgress = ipc().on.parakeetPullProgress((event) => {
@@ -768,21 +768,26 @@ export function usePullParakeetModel() {
     };
   }, [qc]);
 
-  const pullAndSelect = async (id: string) => {
+  const pullAndSelect = (id: string): Promise<void> => {
     // Main does not reject a second pull of the same model; it would run a
     // second downloader whose completion could clear the selection the first
-    // one still owes. Join the running pull instead (its events drive the UI).
-    if (inFlightPullsRef.current.has(id)) return;
-    inFlightPullsRef.current.add(id);
+    // one still owes. Join the running pull instead: a second request shares
+    // its outcome, so it neither reports success early nor misses a failure.
+    const running = inFlightPullsRef.current.get(id);
+    if (running) return running;
     pendingSelectRef.current = id;
-    try {
-      unwrap(await ipc().parakeetModels.pull(id));
-    } catch (err) {
-      if (pendingSelectRef.current === id) pendingSelectRef.current = null;
-      throw err;
-    } finally {
-      inFlightPullsRef.current.delete(id);
-    }
+    const pull = (async () => {
+      try {
+        unwrap(await ipc().parakeetModels.pull(id));
+      } catch (err) {
+        if (pendingSelectRef.current === id) pendingSelectRef.current = null;
+        throw err;
+      } finally {
+        inFlightPullsRef.current.delete(id);
+      }
+    })();
+    inFlightPullsRef.current.set(id, pull);
+    return pull;
   };
 
   const mutation = useMutation({
