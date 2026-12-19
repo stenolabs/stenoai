@@ -1,0 +1,101 @@
+"""src/frontmatter.py: the shared cases (also run by app/frontmatter.test.js)
+and round trips through the Python note writers."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.frontmatter import join_frontmatter, normalize_newlines, split_frontmatter
+
+FIXTURE = Path(__file__).parent / "fixtures" / "frontmatter-split.json"
+
+
+class SharedSplitCasesTests(unittest.TestCase):
+    def test_shared_cases(self):
+        for case in json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]:
+            with self.subTest(case=case["name"]):
+                split = split_frontmatter(case["content"])
+                self.assertEqual(split.frontmatter, case["frontmatter"])
+                self.assertEqual(split.body, case["body"])
+                self.assertEqual(split.legacy, case["legacy"])
+
+    def test_well_formed_notes_round_trip(self):
+        for case in json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]:
+            split = split_frontmatter(case["content"])
+            if split.frontmatter is None or split.legacy or case["name"] in (
+                "fences with trailing whitespace",
+                "close at end of file",  # the writer ends the fence line with a newline
+            ):
+                continue
+            with self.subTest(case=case["name"]):
+                self.assertEqual(
+                    join_frontmatter(split.frontmatter, split.body),
+                    normalize_newlines(case["content"]),
+                )
+
+
+NOTE = (
+    '---\n'
+    'title: "A---B"\n'
+    'duration_seconds: 60\n'
+    'folders: ["a"]\n'
+    '---\n'
+    '\n'
+    '## Summary\n'
+    'First part\n'
+    '---\n'
+    'Second part\n'
+    '\n'
+    '## Transcript\n'
+    'Hello\n'
+    '\n'
+    '--- Resumed 10:00 ---\n'
+    '\n'
+    'Again\n'
+)
+
+
+class WriterRoundTripTests(unittest.TestCase):
+    """Write, read, rewrite: '---' in values and in the body must survive."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.note = self.dir / "Note_summary.md"
+        self.note.write_text(NOTE, encoding="utf-8")
+
+    def _parsed(self):
+        from simple_recorder import _parse_meeting_markdown
+
+        return _parse_meeting_markdown(self.note)
+
+    def test_folder_writer_keeps_values_and_body(self):
+        from src.folders import FoldersManager
+
+        manager = FoldersManager(self.dir)
+        self.assertTrue(manager.add_meeting_to_folder(self.note, "b"))
+        self.assertTrue(manager.remove_meeting_from_folder(self.note, "b"))
+        self.assertEqual(self.note.read_text(encoding="utf-8"), NOTE)
+        parsed = self._parsed()
+        self.assertEqual(parsed["session_info"]["name"], "A---B")
+        self.assertEqual(parsed["folders"], ["a"])
+        self.assertEqual(parsed["summary"], "First part\n---\nSecond part")
+
+    def test_continue_recording_writer_keeps_values_and_body(self):
+        import simple_recorder
+
+        simple_recorder._append_segment_to_note(self.note, "More words", 30, "rec2")
+        text = self.note.read_text(encoding="utf-8")
+        parsed = self._parsed()
+        self.assertEqual(parsed["session_info"]["name"], "A---B")
+        self.assertEqual(parsed["session_info"]["duration_seconds"], 90)
+        self.assertEqual(parsed["folders"], ["a"])
+        self.assertEqual(parsed["summary"], "First part\n---\nSecond part")
+        self.assertIn("--- Resumed 10:00 ---\n\nAgain\n", text)
+        self.assertTrue(text.rstrip("\n").endswith("More words"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -105,6 +105,7 @@ const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { userNotesFilePath } = require('./notes-file');
+const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const {
   setSummary,
   setKeyPoints,
@@ -5040,111 +5041,109 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       // is missing or never closed leaves this false, and the guard fires.
       let frontmatterParsed = false;
 
-      if (raw.startsWith('---')) {
-        // Split with NO limit and rejoin the tail: split('---', 3) DISCARDS any
-        // '---' in the body (markdown thematic breaks in summaries, and the
-        // '--- Resumed HH:MM ---' separators continue-recording writes into
-        // every continued note), silently TRUNCATING the transcript from the
-        // first in-body '---' to EOF on the next My-notes autosave. Mirrors
-        // clearNoteProcessingFlag / parseMeetingMarkdown's split/slice(2).join.
-        const parts = raw.split('---');
-        if (parts.length >= 3) {
-          frontmatterParsed = true;
-          const fmText = parts[1];
-          body = parts.slice(2).join('---');
-          const lines = fmText.split('\n');
-          let titleSeen = false;
-          let updatedAtSeen = false;
-          const newLines = lines.map((line) => {
-            const colon = line.indexOf(':');
-            if (colon === -1) return line;
-            const key = line.slice(0, colon).trim();
-            if (key === 'title') {
-              titleSeen = true;
-              const original = line.slice(colon + 1);
-              if (updates.name !== undefined) {
-                return `title: ${yamlQuote(updates.name)}`;
-              }
-              title = readTitle(original);
-              return line;
+      // The reader's own boundaries (app/frontmatter.js): '---' lines in the
+      // body (thematic breaks, the '--- Resumed HH:MM ---' separators of
+      // continued notes) and in quoted values (a title "A---B") are content.
+      // A split on every '---' cut such a title in half and wrote the tail
+      // into the body, and a note the reader saw no frontmatter in could
+      // still be edited here. The whole body after the fence is kept as is.
+      const split = splitFrontmatter(raw);
+      if (split.frontmatter !== null) {
+        frontmatterParsed = true;
+        const fmText = split.frontmatter;
+        body = split.body;
+        const lines = fmText.split('\n');
+        let titleSeen = false;
+        let updatedAtSeen = false;
+        const newLines = lines.map((line) => {
+          const colon = line.indexOf(':');
+          if (colon === -1) return line;
+          const key = line.slice(0, colon).trim();
+          if (key === 'title') {
+            titleSeen = true;
+            const original = line.slice(colon + 1);
+            if (updates.name !== undefined) {
+              return `title: ${yamlQuote(updates.name)}`;
             }
-            if (key === 'updated_at') {
-              updatedAtSeen = true;
-              return `updated_at: ${yamlQuote(updatedAt)}`;
-            }
+            title = readTitle(original);
             return line;
-          });
-          if (!titleSeen && updates.name !== undefined) {
-            // Insert before the trailing blank line (if any) for readability.
-            const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
-            newLines.splice(insertIdx, 0, `title: ${yamlQuote(updates.name)}`);
-            title = updates.name;
-          } else if (updates.name !== undefined) {
-            title = updates.name;
           }
-          if (!updatedAtSeen) {
-            const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
-            newLines.splice(insertIdx, 0, `updated_at: ${yamlQuote(updatedAt)}`);
+          if (key === 'updated_at') {
+            updatedAtSeen = true;
+            return `updated_at: ${yamlQuote(updatedAt)}`;
           }
-          // Upsert the "## User Notes" body section (My notes tab). It is
-          // always the LAST section (summary → ## Transcript → ## User Notes,
-          // matching simple_recorder.py's write order), so replacing from the
-          // header to EOF preserves the summary + transcript verbatim.
-          if (updates.user_notes !== undefined) {
-            body = upsertUserNotesSection(body, updates.user_notes);
-          }
-
-          // Snapshot BEFORE the first structural edit. For a note that predates
-          // this feature the current content is the model's own output, because
-          // the note has never been editable - so a lazy capture here is still
-          // an accurate original.
-          if (structural && !readSnapshot(realPath)) {
-            try {
-              const before = parseMeetingMarkdown(raw, realPath);
-              captureSnapshot(
-                realPath,
-                {
-                  summary: before.summary,
-                  key_points: before.key_points,
-                  action_items: before.action_items,
-                  discussion_areas: before.discussion_areas,
-                  participants: before.participants,
-                },
-                'first_edit',
-              );
-            } catch (snapshotError) {
-              // note-snapshot's writes throw by design (a path it cannot derive
-              // a sidecar from must not be written to). That contract protects
-              // the note, and it must not also cost the user their edit: the
-              // sidecar is a diff base for later learning, the edit is the
-              // product. Log it and save anyway. The cost is that this note has
-              // no original to compare against, so a later regenerate cannot
-              // warn that it is about to discard edits (see the regenerate
-              // guard) - worth surfacing in the log, not worth refusing a save
-              // that would otherwise succeed.
-              console.error('Note snapshot capture failed (saving anyway):', snapshotError);
-            }
-          }
-
-          if (updates.summary !== undefined) {
-            body = setSummary(body, updates.summary);
-            changed.push('summary');
-          }
-          if (updates.discussion_areas !== undefined) {
-            body = setDiscussionAreas(body, updates.discussion_areas);
-            changed.push('discussion_areas');
-          }
-          if (updates.key_points !== undefined) {
-            body = setKeyPoints(body, updates.key_points);
-            changed.push('key_points');
-          }
-          if (updates.action_items !== undefined) {
-            body = setActionItems(body, updates.action_items);
-            changed.push('action_items');
-          }
-
-          updatedRaw = `---${newLines.join('\n')}---${body}`;
+          return line;
+        });
+        if (!titleSeen && updates.name !== undefined) {
+          // Insert before the trailing blank line (if any) for readability.
+          const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
+          newLines.splice(insertIdx, 0, `title: ${yamlQuote(updates.name)}`);
+          title = updates.name;
+        } else if (updates.name !== undefined) {
+          title = updates.name;
         }
+        if (!updatedAtSeen) {
+          const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
+          newLines.splice(insertIdx, 0, `updated_at: ${yamlQuote(updatedAt)}`);
+        }
+        // Upsert the "## User Notes" body section (My notes tab). It is
+        // always the LAST section (summary → ## Transcript → ## User Notes,
+        // matching simple_recorder.py's write order), so replacing from the
+        // header to EOF preserves the summary + transcript verbatim.
+        if (updates.user_notes !== undefined) {
+          body = upsertUserNotesSection(body, updates.user_notes);
+        }
+
+        // Snapshot BEFORE the first structural edit. For a note that predates
+        // this feature the current content is the model's own output, because
+        // the note has never been editable - so a lazy capture here is still
+        // an accurate original.
+        if (structural && !readSnapshot(realPath)) {
+          try {
+            const before = parseMeetingMarkdown(raw, realPath);
+            captureSnapshot(
+              realPath,
+              {
+                summary: before.summary,
+                key_points: before.key_points,
+                action_items: before.action_items,
+                discussion_areas: before.discussion_areas,
+                participants: before.participants,
+              },
+              'first_edit',
+            );
+          } catch (snapshotError) {
+            // note-snapshot's writes throw by design (a path it cannot derive
+            // a sidecar from must not be written to). That contract protects
+            // the note, and it must not also cost the user their edit: the
+            // sidecar is a diff base for later learning, the edit is the
+            // product. Log it and save anyway. The cost is that this note has
+            // no original to compare against, so a later regenerate cannot
+            // warn that it is about to discard edits (see the regenerate
+            // guard) - worth surfacing in the log, not worth refusing a save
+            // that would otherwise succeed.
+            console.error('Note snapshot capture failed (saving anyway):', snapshotError);
+          }
+        }
+
+        if (updates.summary !== undefined) {
+          body = setSummary(body, updates.summary);
+          changed.push('summary');
+        }
+        if (updates.discussion_areas !== undefined) {
+          body = setDiscussionAreas(body, updates.discussion_areas);
+          changed.push('discussion_areas');
+        }
+        if (updates.key_points !== undefined) {
+          body = setKeyPoints(body, updates.key_points);
+          changed.push('key_points');
+        }
+        if (updates.action_items !== undefined) {
+          body = setActionItems(body, updates.action_items);
+          changed.push('action_items');
+        }
+
+        updatedRaw = joinFrontmatter(newLines.join('\n'), body);
       }
 
       // A content edit only reaches `body` inside the frontmatter block above.
@@ -6985,15 +6984,12 @@ function clearNoteProcessingFlag(summaryFile) {
   try {
     if (!summaryFile || !summaryFile.endsWith('.md') || !fs.existsSync(summaryFile)) return;
     const raw = fs.readFileSync(summaryFile, 'utf8');
-    if (!raw.startsWith('---')) return;
-    // Split with NO limit and rejoin the tail: split('---', 3) would DISCARD
-    // any '---' in the body (markdown thematic breaks in summaries, resumed-
-    // segment separators), silently truncating the note. Mirrors
-    // parseMeetingMarkdown's split/slice(2).join('---') for the same reason.
-    const parts = raw.split('---');
-    if (parts.length < 3) return;
-    const frontmatter = parts[1];
-    const body = parts.slice(2).join('---');
+    // The reader's own boundaries (app/frontmatter.js), so '---' lines in the
+    // body and in quoted values stay where they are.
+    const split = splitFrontmatter(raw);
+    if (split.frontmatter === null) return;
+    const frontmatter = split.frontmatter;
+    const body = split.body;
     // `refining` is the early-note state (summary written from the live
     // transcript, batch refine still running): clearing it leaves a valid
     // note WITH notes, so only a cleared `processing` placeholder (which has
@@ -7014,7 +7010,7 @@ function clearNoteProcessingFlag(summaryFile) {
       const at = kept[kept.length - 1] === '' ? kept.length - 1 : kept.length;
       kept.splice(at, 0, 'notes_generated: false');
     }
-    const out = `---${kept.join('\n')}---${body}`;
+    const out = joinFrontmatter(kept.join('\n'), body);
     const tmp = `${summaryFile}.tmp-${Date.now()}`;
     fs.writeFileSync(tmp, out, 'utf8');
     fs.renameSync(tmp, summaryFile);
