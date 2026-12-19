@@ -236,10 +236,22 @@ def _pid_file_lock(timeout: float = 2.0, stale_after: float = 10.0):
         try:
             lock.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            data = token.encode('utf-8')
             try:
-                os.write(fd, token.encode('utf-8'))
+                written = os.write(fd, data)
+            except OSError:
+                written = -1
             finally:
                 os.close(fd)
+            if written != len(data):
+                # A lock without our full token could never be released by
+                # us; remove it now instead of leaving it to go stale.
+                logger.debug("Could not write Ollama PID lock token; continuing without it")
+                try:
+                    lock.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                break
             acquired = True
             break
         except FileExistsError:

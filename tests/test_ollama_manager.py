@@ -171,6 +171,26 @@ class StartOllamaServerPidTests(unittest.TestCase):
                 lock.write_text("other-holder", encoding="utf-8")
         self.assertEqual(lock.read_text(encoding="utf-8"), "other-holder")
 
+    def test_a_failed_token_write_leaves_no_lock_behind(self):
+        from src import ollama_manager
+
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager.os, "write", side_effect=OSError(28, "No space left on device")):
+            with ollama_manager._pid_file_lock() as acquired:
+                self.assertFalse(acquired)
+        self.assertFalse(lock.exists())
+
+    def test_a_short_token_write_leaves_no_lock_behind(self):
+        from src import ollama_manager
+
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager.os, "write", return_value=3):
+            with ollama_manager._pid_file_lock() as acquired:
+                self.assertFalse(acquired)
+        self.assertFalse(lock.exists())
+
     def test_restore_is_skipped_when_the_lock_cannot_be_taken(self):
         from src import ollama_manager
 
