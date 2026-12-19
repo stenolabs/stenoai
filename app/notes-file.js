@@ -49,6 +49,15 @@ function takeDraftNotesSnapshot(notesFile, snapshotDir, log = () => {}) {
     fs.writeFileSync(snapshotPath, draft, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
   } catch (e) {
     log(`[notes] failed to snapshot draft notes, keeping the draft: ${e.message}`);
+    // A write that failed part way (disk full) leaves a partial copy that no
+    // job will ever clean up. 'wx' means an EEXIST file is not ours to remove.
+    if (snapshotPath && !(e && e.code === 'EEXIST')) {
+      try {
+        fs.unlinkSync(snapshotPath);
+      } catch (_) {
+        // Never created, or already gone.
+      }
+    }
     return null;
   }
   try {

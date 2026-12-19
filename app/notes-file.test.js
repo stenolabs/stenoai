@@ -105,3 +105,41 @@ test('takeDraftNotesSnapshot returns null without a draft and logs nothing', (t)
   assert.strictEqual(takeDraftNotesSnapshot(path.join(dir, 'missing.txt'), dir, (m) => logs.push(m)), null);
   assert.deepStrictEqual(logs, []);
 });
+
+test('takeDraftNotesSnapshot removes a partial snapshot when the write fails', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const draft = path.join(dir, 'Note_notes.txt');
+  fs.writeFileSync(draft, 'keep me');
+  const snapDir = path.join(dir, 'tmp-notes');
+  const realWrite = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(file).startsWith(snapDir)) {
+      realWrite(file, 'partial');
+      const err = new Error('ENOSPC: no space left on device');
+      err.code = 'ENOSPC';
+      throw err;
+    }
+    return realWrite(file, ...rest);
+  });
+  assert.strictEqual(takeDraftNotesSnapshot(draft, snapDir), null);
+  assert.deepStrictEqual(fs.readdirSync(snapDir), []);
+  assert.strictEqual(fs.readFileSync(draft, 'utf-8'), 'keep me');
+});
+
+test('takeDraftNotesSnapshot keeps the snapshot when the draft cannot be removed', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const draft = path.join(dir, 'Note_notes.txt');
+  fs.writeFileSync(draft, 'typed');
+  const realUnlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', (file) => {
+    if (file === draft) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    return realUnlink(file);
+  });
+  const logs = [];
+  const snapshot = takeDraftNotesSnapshot(draft, path.join(dir, 'tmp-notes'), (m) => logs.push(m));
+  assert.ok(snapshot);
+  assert.strictEqual(fs.readFileSync(snapshot, 'utf-8'), 'typed');
+  assert.match(logs.join('\n'), /failed to remove draft notes after snapshotting/);
+});
