@@ -62,11 +62,8 @@ vi.mock('@/hooks/useModels', async (importOriginal) => ({
   usePullWhisperModel: () => idleMutation(),
 }));
 
-import {
-  SpeakerIdentificationSetting,
-  SpeakerSeparationSetting,
-  TranscriptionSection,
-} from './AiTab';
+import { SpeakerIdentificationSetting, SpeakerSeparationSetting } from './ai/SpeakerSettings';
+import { TranscriptionSection } from './ai/TranscriptionSection';
 
 describe('Parakeet language hint', () => {
   beforeEach(() => {

@@ -1,0 +1,87 @@
+---
+title: "Use Rapid-MLX with Steno"
+description: "Run an MLX language model locally on Apple Silicon with Rapid-MLX and connect Steno through its custom OpenAI-compatible endpoint."
+icon: "microchip"
+---
+
+[Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) is an open-source local inference server for Apple Silicon Macs (M1 or later) built on MLX. It exposes an OpenAI-compatible API covering chat completions, streaming, tool calls, and `/v1/models`, so Steno can use it for summarization and chat through the **Custom endpoint** option.
+
+## Start Rapid-MLX
+
+<Steps>
+  <Step title="Install Rapid-MLX">
+    Install with Homebrew:
+
+    ```bash
+    brew install rapid-mlx
+    ```
+
+    Or with `pip` (Python 3.12 or later):
+
+    ```bash
+    pip install rapid-mlx
+    ```
+  </Step>
+  <Step title="Serve a model">
+    Start the server on a local port. The first run downloads the model automatically:
+
+    ```bash
+    rapid-mlx serve qwen3.5-4b-4bit --port 8000
+    ```
+
+    The API is available at `http://127.0.0.1:8000/v1`. You can serve larger models the same way if your Mac has the memory; see the [Rapid-MLX README](https://github.com/raullenchai/Rapid-MLX) for the list of model aliases.
+  </Step>
+</Steps>
+
+## Connect Steno
+
+| Field | What to enter |
+|-------|---------------|
+| **API base URL** | `http://127.0.0.1:8000/v1` |
+| **API key** | Any non-empty placeholder such as `rapid-mlx`. Steno requires a non-empty key; Rapid-MLX ignores it unless you started the server with `--api-key <key>`, in which case enter that key. |
+| **Model** | Click **Test connection** to read `/v1/models` and pick the served model (for example `mlx-community/Qwen3.5-4B-MLX-4bit`). `default` also works and routes to the loaded model. |
+
+<Steps>
+  <Step title="Choose the custom endpoint">
+    **During setup**: on **How should Steno think?**, choose **Cloud**, open **Other providers** and pick **Custom endpoint (LiteLLM, vLLM, …)**.
+
+    **Later**: open **Settings → AI**, set **AI provider** to **Cloud API** and set **Service** to **Custom endpoint (LiteLLM, vLLM, …)**.
+  </Step>
+  <Step title="Enter the base URL and key">
+    Enter `http://127.0.0.1:8000/v1` in **API base URL** and `rapid-mlx` (or your `--api-key` value) in **API key**.
+  </Step>
+  <Step title="Connect and pick a model">
+    **During setup**: click **Connect** and finish setup. To choose the served model, open **Settings → AI** afterwards.
+
+    **In Settings → AI**: click **Test connection** to load the model list from `/v1/models` and pick the served model, or choose **Custom…** and enter `default`.
+  </Step>
+</Steps>
+
+## What works
+
+- **Notes**: streaming and non-streaming summaries.
+- **Ask and chat**: question answering with OpenAI-style tool calls to search your meetings.
+- **Model list**: **Test connection** reads `/v1/models` and shows the model Rapid-MLX is serving.
+
+## Privacy and local network use
+
+<Note>
+Steno labels this path **Cloud API** in settings because it uses the same OpenAI-compatible client — that is expected. Because **API base URL** points to `127.0.0.1`, transcripts and notes are sent only to the server on your own Mac. If you separately enable cloud transcription, audio still goes to the speech-to-text endpoint you configure.
+</Note>
+
+To run Rapid-MLX on another Apple Silicon Mac on your local network, start it on that Mac with an API key and the hostnames Steno will use to reach it. Rapid-MLX listens only on `127.0.0.1` by default, requires an API key when it listens on other addresses, and rejects requests whose `Host` header it does not expect:
+
+```bash
+export RAPID_MLX_API_KEY="$(openssl rand -hex 32)"
+rapid-mlx serve qwen3.5-4b-4bit --host 0.0.0.0 --port 8000 \
+  --trusted-hosts <mac-lan-ip> <mac-hostname>.local
+```
+
+In Steno, use `http://<mac-lan-ip>:8000/v1` as **API base URL** and the value of `RAPID_MLX_API_KEY` as **API key**. Audio stays on the recording Mac; the transcript and notes travel over your local network. The connection is plain HTTP, so the key and meeting text are not encrypted in transit: only do this on a network you trust, or put the server behind a VPN or a TLS proxy.
+
+## Troubleshooting
+
+- **Connection refused**: Rapid-MLX is not running or is listening on a different port. Check that `rapid-mlx serve` is running and that the port matches **API base URL**.
+- **404 on Test connection**: **API base URL** is missing `/v1`. Use `http://127.0.0.1:8000/v1`.
+- **401 Unauthorized**: the server has an API key set (`--api-key` or `RAPID_MLX_API_KEY`) and the **API key** in Steno does not match it.
+- **400 from a server on another Mac**: the address in **API base URL** is not in that server's `--trusted-hosts` list.
