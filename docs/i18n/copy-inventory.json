@@ -4496,7 +4496,7 @@
         "Try again",
         "Unknown device (disconnected)",
         "Waiting for authorization…",
-        "Watch for other apps using your microphone and notify you when a call starts, with a one-click button to record.",
+        "Watch for other apps using your microphone and notify you when a call starts, with a one-click button to record. A browser counts only during a calendar event.",
         "Watch for other apps using your microphone and notify you when a call starts. Requires macOS 14 (Sonoma) or later, you're on {{…}}.",
         "Watch for other apps using your microphone and notify you when a call starts. Requires macOS 14 (Sonoma) or later.",
         "When",

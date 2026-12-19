@@ -435,7 +435,7 @@
   "settings.general.scheduledMeetings": "排程會議通知",
   "settings.general.showNotificationBefore": "根據行事曆，在會議開始前顯示通知。",
   "settings.general.autoDetectedMeetings": "自動偵測會議",
-  "settings.general.autoDetect.description": "偵測其他應用程式使用麥克風，在通話開始時通知您，並提供一鍵錄音按鈕。",
+  "settings.general.autoDetect.description": "偵測其他應用程式使用麥克風，在通話開始時通知您，並提供一鍵錄音按鈕。瀏覽器只在行事曆活動進行中才算作會議。",
   "settings.general.postMeetingNotifications": "會議結束後通知",
   "settings.general.notifyWhenNotes": "在筆記就緒或錄音因靜音自動停止時通知您。",
   "settings.general.recording": "錄音中",
