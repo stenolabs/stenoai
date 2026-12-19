@@ -17,7 +17,13 @@ const MEETING_APP_ALLOWLIST = [
   /^co\.pop\.desktop/,                 // Pop
   /^com\.google\.meetings/,            // Google Meet (standalone PWA)
   /^com\.apple\.VoiceMemos/,           // Apple Voice Memos
-  // Browsers — most web meetings route mic capture through here
+];
+
+// Browsers: most web meetings (Meet, Teams web, Whereby) capture the mic
+// through the browser or a helper process, but so do dictation, voice search,
+// Loom and any WebRTC site. A browser therefore counts as a meeting only while
+// a calendar event is running (#262); main.js checks that before notifying.
+const BROWSER_ALLOWLIST = [
   /^com\.apple\.WebKit/,               // Safari (helper)
   /^com\.apple\.Safari/,               // Safari (main)
   /^com\.google\.Chrome/,              // Chrome (+ helpers)
@@ -27,6 +33,10 @@ const MEETING_APP_ALLOWLIST = [
   /^com\.brave\.Browser/,              // Brave
   /^org\.mozilla\./,                   // Firefox
 ];
+
+function isBrowserApp(evt) {
+  return Boolean(evt && evt.app_id) && BROWSER_ALLOWLIST.some((re) => re.test(evt.app_id));
+}
 
 // Decide whether an app_id-less ("device-level") mic event should still be
 // treated as a meeting. macOS 12/13 emit device-level signals with no app_id,
@@ -61,7 +71,14 @@ function isMacos14Plus(platform, systemVersion) {
 function isMeetingApp(evt, { allowDeviceLevelFallback = false } = {}) {
   if (!evt) return false;
   if (!evt.app_id) return allowDeviceLevelFallback;
-  return MEETING_APP_ALLOWLIST.some((re) => re.test(evt.app_id));
+  return MEETING_APP_ALLOWLIST.some((re) => re.test(evt.app_id)) || isBrowserApp(evt);
 }
 
-module.exports = { MEETING_APP_ALLOWLIST, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus };
+module.exports = {
+  BROWSER_ALLOWLIST,
+  MEETING_APP_ALLOWLIST,
+  isBrowserApp,
+  isMeetingApp,
+  allowsDeviceLevelFallback,
+  isMacos14Plus,
+};
