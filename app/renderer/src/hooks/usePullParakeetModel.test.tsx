@@ -100,6 +100,23 @@ describe('usePullParakeetModel duplicate requests', () => {
     expect(h.pull).toHaveBeenCalledTimes(1);
   });
 
+  test('a synchronous IPC failure does not block the next attempt', async () => {
+    h.pull
+      .mockImplementationOnce(() => {
+        throw new Error('bridge gone');
+      })
+      .mockResolvedValueOnce({ success: true });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => usePullParakeetModel(), { wrapper });
+    await act(async () => {
+      await expect(result.current.mutateAsync(MODEL)).rejects.toThrow('bridge gone');
+    });
+    await act(async () => {
+      await result.current.mutateAsync(MODEL);
+    });
+    expect(h.pull).toHaveBeenCalledTimes(2);
+  });
+
   test('a request after the download finished starts a new download', async () => {
     h.pull.mockResolvedValue({ success: true });
     const { wrapper } = setup();

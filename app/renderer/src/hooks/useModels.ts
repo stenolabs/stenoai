@@ -782,11 +782,16 @@ export function usePullParakeetModel() {
       } catch (err) {
         if (pendingSelectRef.current === id) pendingSelectRef.current = null;
         throw err;
-      } finally {
-        inFlightPullsRef.current.delete(id);
       }
     })();
     inFlightPullsRef.current.set(id, pull);
+    // Clean up only after registering: a synchronous IPC failure already
+    // settles `pull`, and deleting inside it would run before the set above
+    // and leave that rejection cached, so every retry would replay it.
+    const forget = () => {
+      if (inFlightPullsRef.current.get(id) === pull) inFlightPullsRef.current.delete(id);
+    };
+    void pull.then(forget, forget);
     return pull;
   };
 
