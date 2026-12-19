@@ -590,6 +590,20 @@ class ConfigOpenAiAsrTests(unittest.TestCase):
                     self.assertTrue(config.set_openai_asr_api_url(url))
                     self.assertEqual(config.get_openai_asr_api_url(), url)
 
+    def test_private_network_plain_http_matches_the_shared_table(self):
+        # #584: a self-hosted server on the LAN or a VPN may use plain HTTP;
+        # a public host may not. app/openai-asr-safety.test.js reads the
+        # same table, so the Electron gate cannot drift from this one.
+        table = json.loads(
+            (Path(__file__).parent / "fixtures" / "openai-asr-http-endpoints.json").read_text()
+        )
+        for url, canonical in table["accepted"].items():
+            with self.subTest(url=url):
+                self.assertEqual(config_mod._normalise_openai_asr_api_url(url), canonical)
+        for url in table["rejected"]:
+            with self.subTest(url=url):
+                self.assertIsNone(config_mod._normalise_openai_asr_api_url(url))
+
     def test_set_api_url_rejects_malformed_url_without_raising(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             config = Config(config_path=Path(tmp_dir) / "config.json")
@@ -794,6 +808,178 @@ class ConfigAutoDetectMeetingsTests(unittest.TestCase):
             self.assertTrue(reloaded.get_auto_detect_meetings_enabled())
 
 
+
+class ConfigAutoRecordMeetingsTests(unittest.TestCase):
+    """Auto-record records without asking, so it must stay off unless the user
+    turned it on: no default, a missing key and a non-boolean all read off."""
+
+    def test_default_is_off(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config = Config(config_path=Path(tmp_dir) / "config.json")
+            self.assertFalse(config.get_auto_record_meetings_enabled())
+
+    def test_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            self.assertTrue(config.set_auto_record_meetings_enabled(True))
+            self.assertTrue(Config(config_path=path).get_auto_record_meetings_enabled())
+            self.assertTrue(config.set_auto_record_meetings_enabled(False))
+            self.assertFalse(Config(config_path=path).get_auto_record_meetings_enabled())
+
+    def test_only_a_real_true_turns_it_on(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config = Config(config_path=Path(tmp_dir) / "config.json")
+            for value in ("true", 1, "yes", None):
+                config._config["auto_record_meetings_enabled"] = value
+                self.assertFalse(config.get_auto_record_meetings_enabled(), value)
+
+
+class ConfigAutoOpenMeetingsTests(unittest.TestCase):
+    DEFAULTS = {
+        "auto_open_meetings": "off",
+        "auto_open_lead_minutes": 1,
+        "auto_open_providers": [],
+        "auto_open_accepted_only": True,
+    }
+
+    def test_defaults_on_fresh_config(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config = Config(config_path=Path(tmp_dir) / "config.json")
+            self.assertEqual(config.get_auto_open_meetings(), self.DEFAULTS)
+
+    def test_round_trip_survives_reload(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            self.assertTrue(config.set_auto_open_meetings(
+                mode="auto", lead_minutes=0,
+                providers=["zoom", "meet", "zoom"], accepted_only=False,
+            ))
+            self.assertEqual(Config(config_path=path).get_auto_open_meetings(), {
+                "auto_open_meetings": "auto",
+                "auto_open_lead_minutes": 0,
+                "auto_open_providers": ["zoom", "meet"],
+                "auto_open_accepted_only": False,
+            })
+
+    def test_partial_update_leaves_other_keys(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            self.assertTrue(config.set_auto_open_meetings(mode="ask"))
+            got = Config(config_path=path).get_auto_open_meetings()
+            self.assertEqual(got, {**self.DEFAULTS, "auto_open_meetings": "ask"})
+
+    def test_invalid_fields_raise_and_write_nothing(self):
+        bad = [
+            {"mode": "always"},
+            {"lead_minutes": -1},
+            {"lead_minutes": 31},
+            {"lead_minutes": True},
+            {"lead_minutes": 1.5},
+            {"providers": ["meet", "slack"]},
+            {"accepted_only": "yes"},
+            {"mode": "auto", "lead_minutes": 99},
+        ]
+        for kwargs in bad:
+            with self.subTest(kwargs=kwargs), tempfile.TemporaryDirectory() as tmp_dir:
+                path = Path(tmp_dir) / "config.json"
+                config = Config(config_path=path)
+                self.assertTrue(config.set_auto_open_meetings(mode="ask", lead_minutes=5))
+                before = path.read_text()
+                with self.assertRaises(ValueError):
+                    config.set_auto_open_meetings(**kwargs)
+                self.assertEqual(path.read_text(), before)
+                self.assertEqual(
+                    Config(config_path=path).get_auto_open_meetings()["auto_open_meetings"], "ask"
+                )
+
+    def test_bad_stored_values_fall_back_per_key(self):
+        cases = {
+            "auto_open_meetings": ["nope", 3, None],
+            "auto_open_lead_minutes": [-1, 31, True, 2.5, "3"],
+            "auto_open_providers": ["meet", "teams", 5, {"a": 1}],
+            "auto_open_accepted_only": ["true", 1, None],
+        }
+        for key, values in cases.items():
+            for value in values:
+                with self.subTest(key=key, value=value), tempfile.TemporaryDirectory() as tmp_dir:
+                    path = Path(tmp_dir) / "config.json"
+                    path.write_text(json.dumps({
+                        "auto_open_meetings": "auto",
+                        "auto_open_lead_minutes": 7,
+                        "auto_open_providers": ["teams"],
+                        "auto_open_accepted_only": False,
+                        key: value,
+                    }))
+                    got = Config(config_path=path).get_auto_open_meetings()
+                    self.assertEqual(got[key], self.DEFAULTS[key])
+                    for other in set(cases) - {key}:
+                        self.assertNotEqual(got[other], self.DEFAULTS[other])
+
+    def test_bad_provider_entries_are_dropped_not_widened(self):
+        cases = [
+            (["meet", "bogus"], ["meet"]),
+            (["zoom", "meet", "zoom"], ["zoom", "meet"]),
+            (["slack", 1, ["meet"]], []),
+        ]
+        for stored, expected in cases:
+            with self.subTest(stored=stored), tempfile.TemporaryDirectory() as tmp_dir:
+                path = Path(tmp_dir) / "config.json"
+                path.write_text(json.dumps({"auto_open_providers": stored}))
+                self.assertEqual(
+                    Config(config_path=path).get_auto_open_meetings()["auto_open_providers"], expected
+                )
+
+    def test_cli_get_and_set(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            with patch("src.config.get_config", return_value=config):
+                runner = CliRunner()
+                got = runner.invoke(simple_recorder.get_auto_open_meetings_cmd, [])
+                self.assertEqual(got.exit_code, 0, got.output)
+                self.assertEqual(json.loads(got.output), self.DEFAULTS)
+
+                res = runner.invoke(simple_recorder.set_auto_open_meetings_cmd, [
+                    "--mode", "auto", "--lead-minutes", "3",
+                    "--providers", "meet,zoom", "--accepted-only", "false",
+                ])
+                self.assertEqual(res.exit_code, 0, res.output)
+                self.assertEqual(json.loads(res.output), {
+                    "success": True,
+                    "auto_open_meetings": "auto",
+                    "auto_open_lead_minutes": 3,
+                    "auto_open_providers": ["meet", "zoom"],
+                    "auto_open_accepted_only": False,
+                })
+
+                res = runner.invoke(
+                    simple_recorder.set_auto_open_meetings_cmd, ["--providers", ""]
+                )
+                self.assertEqual(res.exit_code, 0, res.output)
+                out = json.loads(res.output)
+                self.assertEqual(out["auto_open_providers"], [])
+                self.assertEqual(out["auto_open_meetings"], "auto")
+
+    def test_cli_rejects_invalid_with_exit_1(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            before = path.read_text()
+            with patch("src.config.get_config", return_value=config):
+                for args in (["--mode", "bogus"], ["--accepted-only", "maybe"],
+                             ["--lead-minutes", "99"], ["--providers", "slack"]):
+                    with self.subTest(args=args):
+                        res = CliRunner().invoke(simple_recorder.set_auto_open_meetings_cmd, args)
+                        self.assertEqual(res.exit_code, 1, res.output)
+                        out = json.loads(res.output)
+                        self.assertFalse(out["success"])
+                        self.assertTrue(out["error"])
+            self.assertEqual(path.read_text(), before)
+
+
 class ConfigLaunchOnLoginTests(unittest.TestCase):
     def test_default_launch_on_login_is_true(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -845,6 +1031,33 @@ class ConfigRecordHotkeyTests(unittest.TestCase):
             self.assertFalse(reloaded.get_record_hotkey_enabled())
             self.assertTrue(reloaded.set_record_hotkey_enabled(True))
             self.assertTrue(reloaded.get_record_hotkey_enabled())
+
+    def test_accelerator_defaults_to_none_for_new_and_legacy_configs(self):
+        # None = follow the platform default, so a user who never customised
+        # the shortcut gets the new Control+Alt+R default.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.assertIsNone(Config(config_path=Path(tmp_dir) / "a.json").get_record_hotkey_accelerator())
+            legacy = Path(tmp_dir) / "b.json"
+            legacy.write_text(json.dumps({"record_hotkey_enabled": True}))
+            self.assertIsNone(Config(config_path=legacy).get_record_hotkey_accelerator())
+
+    def test_accelerator_round_trip_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            self.assertTrue(config.set_record_hotkey_accelerator("Alt+Shift+K"))
+            self.assertEqual(Config(config_path=path).get_record_hotkey_accelerator(), "Alt+Shift+K")
+            self.assertTrue(config.set_record_hotkey_accelerator(""))
+            self.assertIsNone(Config(config_path=path).get_record_hotkey_accelerator())
+
+    def test_accelerator_rejects_non_strings_and_overlong_values(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            self.assertFalse(config.set_record_hotkey_accelerator(42))
+            self.assertFalse(config.set_record_hotkey_accelerator("A" * 65))
+            path.write_text(json.dumps({"record_hotkey_accelerator": ["Alt+K"]}))
+            self.assertIsNone(Config(config_path=path).get_record_hotkey_accelerator())
 
 
 class ConfigPrivacyNoticeTests(unittest.TestCase):

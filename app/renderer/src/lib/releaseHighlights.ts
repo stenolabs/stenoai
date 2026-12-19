@@ -3,40 +3,70 @@ import { version } from '../../../package.json';
 // Release preparation updates this list alongside the public changelog.
 // The renderer build binds the content to package.json's version.
 export const RELEASE_VERSION = version;
-type ReleaseHighlight = {
+export type ReleaseHighlight = {
   id: string;
   title: string;
   description: string;
   action: string;
   route: string;
   visual?: 'agents' | 'chart';
+  /** The icon on the highlight's generated cover (components/WhatsNew.tsx). */
+  icon?: 'edit' | 'language' | 'speakers' | 'calendar' | 'record' | 'connect' | 'recipes' | 'chart' | 'sparkles';
 };
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
   {
-    id: 'agents',
-    title: 'Your meeting notes, in your agent',
+    id: 'connect',
+    icon: 'connect',
+    title: 'Connect your AI apps',
     description:
-      'Connect Claude Code or Codex to Steno with a copyable install prompt and a setup guide.',
-    action: 'Try Agents',
-    route: '/agents',
-    visual: 'agents',
+      'Claude, Cursor, Claude Code and Codex can read your meetings through a read-only connection on this computer.',
+    action: 'Open Connect',
+    route: '/connect',
   },
   {
-    id: 'charts',
-    title: 'See the numbers in your notes',
+    id: 'actions',
+    icon: 'sparkles',
+    title: 'Approve follow-ups after each note',
     description:
-      'Ask Chat for a bar or line chart based on your meeting notes. Open View data to inspect the values.',
-    action: 'Open Chat',
-    route: '/chat',
-    visual: 'chart',
+      'Connect Linear, Notion or Jira, and Steno suggests follow-ups. Approve each one, or choose Always allow to let an app run them.',
+    action: 'Connect an app',
+    route: '/connect',
   },
   {
-    id: 'speaker-models',
-    title: 'Choose when to add individual speakers',
+    id: 'instant-transcripts',
+    icon: 'speakers',
+    title: 'Read your transcript right after Stop',
     description:
-      'On macOS, speaker models are optional during setup. Download them later in AI settings, with progress shown as they install.',
+      'With the Parakeet engine, the transcript and a first summary are ready at once. Steno refines both in the background.',
     action: 'Open AI settings',
     route: '/settings?tab=ai',
+  },
+  {
+    id: 'recipes',
+    icon: 'recipes',
+    title: 'Run a recipe with /',
+    description:
+      'Recipes are saved chat prompts, such as a weekly recap or a decision log. Type / in Chat to run one.',
+    action: 'Browse recipes',
+    route: '/cookbooks?tab=recipes',
+  },
+  {
+    id: 'editable-notes',
+    icon: 'edit',
+    title: 'Click a note to edit it',
+    description:
+      'Every note is editable in place, with no edit mode. Changes save automatically.',
+    action: 'Browse notes',
+    route: '/',
+  },
+  {
+    id: 'record-shortcut',
+    icon: 'record',
+    title: 'A new record shortcut',
+    description:
+      'The default is now ⌃⌥R (Ctrl+Alt+R on Windows and Linux), because ⌘⇧R clashed with refresh. Set your own in Preferences.',
+    action: 'Open Preferences',
+    route: '/settings?tab=general',
   },
 ];
 

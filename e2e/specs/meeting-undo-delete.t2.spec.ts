@@ -72,6 +72,17 @@ function seedNote(userDataDir: string, stem: string, name: string) {
   const summaryFile = path.join(outputDir, `${stem}_summary.json`);
   const reportsSidecar = path.join(outputDir, `${stem}_reports.json`);
   const originalSidecar = path.join(outputDir, `${stem}_original.json`);
+  const callSidecar = path.join(outputDir, `${stem}_call.json`);
+  // Re-transcribe copies the previous note and voice-embedding sidecar (#599).
+  // full-reprocess can also copy the transcript.
+  const noteBackup = path.join(outputDir, `${stem}_summary.json.bak-20240101000000-0123456789abcdef0123456789abcdef`);
+  // full-reprocess can back up a note under one suffix and rewrite it as the other.
+  const otherSuffixBackup = path.join(outputDir, `${stem}_summary.md.bak-20240101000000`);
+  const speakersBackup = path.join(outputDir, `${stem}_speakers.json.bak-20240101000000`);
+  const transcriptBackup = path.join(
+    transcriptsDir,
+    `${stem}_transcript.txt.bak-20240101000000`,
+  );
   const transcriptFile = path.join(transcriptsDir, `${stem}_transcript.txt`);
   const audioFile = path.join(recordingsDir, `${stem}.wav`);
 
@@ -106,7 +117,27 @@ function seedNote(userDataDir: string, stem: string, name: string) {
       edited_at: null,
     }),
   );
+  // Caller recognition's sidecar (src/call_info.py): who the call was with,
+  // by name and number. Invented data.
+  writeFileSync(
+    callSidecar,
+    JSON.stringify({
+      calls: [
+        {
+          name: 'Erika Mustermann',
+          number: '+12025550100',
+          direction: 'incoming',
+          service: 'phone',
+          started_at: '2024-01-01T00:00:00Z',
+        },
+      ],
+    }),
+  );
   writeFileSync(transcriptFile, `transcript for ${name}`);
+  writeFileSync(noteBackup, JSON.stringify({ summary: `Previous summary for ${name}` }));
+  writeFileSync(speakersBackup, JSON.stringify({ clusters: [] }));
+  writeFileSync(otherSuffixBackup, `Previous markdown note for ${name}`);
+  writeFileSync(transcriptBackup, `previous transcript for ${name}`);
   // Minimal but non-empty "audio" payload — the handler never decodes it, so a
   // stub is enough to prove the recording survives the delete window.
   writeFileSync(audioFile, Buffer.from('RIFFstub-wav-bytes'));
@@ -118,6 +149,11 @@ function seedNote(userDataDir: string, stem: string, name: string) {
     summaryFile,
     reportsSidecar,
     originalSidecar,
+    callSidecar,
+    noteBackup,
+    otherSuffixBackup,
+    speakersBackup,
+    transcriptBackup,
     transcriptFile,
     audioFile,
     outputDir,
@@ -183,6 +219,10 @@ test('delete hides only the summary (note vanishes from the backend); transcript
   expect(existsSync(seed.audioFile)).toBe(true);
   expect(existsSync(seed.reportsSidecar)).toBe(true);
   expect(existsSync(seed.originalSidecar)).toBe(true);
+  expect(existsSync(seed.callSidecar)).toBe(true);
+  expect(existsSync(seed.noteBackup)).toBe(true);
+  expect(existsSync(seed.speakersBackup)).toBe(true);
+  expect(existsSync(seed.transcriptBackup)).toBe(true);
 
   // main is the source of truth for the deadline: list-pending-deletes reports it.
   const pending = await page.evaluate(() =>
@@ -234,6 +274,10 @@ test('undo renames the summary back — the note reappears and the scaffold is c
   expect(existsSync(seed.audioFile)).toBe(true);
   expect(existsSync(seed.reportsSidecar)).toBe(true);
   expect(existsSync(seed.originalSidecar)).toBe(true);
+  expect(existsSync(seed.callSidecar)).toBe(true);
+  expect(existsSync(seed.noteBackup)).toBe(true);
+  expect(existsSync(seed.speakersBackup)).toBe(true);
+  expect(existsSync(seed.transcriptBackup)).toBe(true);
 
   // Nothing left pending.
   const pending = await page.evaluate(() =>
@@ -312,6 +356,11 @@ test('commit (explicit dismiss) permanently removes the summary + transcript + r
     seed.audioFile,
     seed.reportsSidecar,
     seed.originalSidecar,
+    seed.callSidecar,
+    seed.noteBackup,
+    seed.otherSuffixBackup,
+    seed.speakersBackup,
+    seed.transcriptBackup,
   ];
 
   const { page } = await launchApp();
