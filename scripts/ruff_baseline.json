@@ -23,10 +23,6 @@
   "tests/test_default_template_report.py": {
     "E401": {
       "c6bebfc221eda61984bc7fd8c8e222bb36f949fbfced40898f962bbc41e29145": 1
-    },
-    "F401": {
-      "06315e80c86d5a34fe1bf5bbf028c2b6e2bca42f68e1a17f82870eeb46a69279": 1,
-      "31a1f4f77fa5553f89774b25386a4e30ea54e2a98c09e88b5292ddd57111e323": 1
     }
   },
   "tests/test_report_store.py": {
