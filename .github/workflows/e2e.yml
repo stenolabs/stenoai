@@ -717,10 +717,25 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      # The ffmpeg.exe build (scripts/build-ffmpeg-minimal.sh via
+      # download-ollama.sh) needs a mingw-w64 toolchain; Git Bash has none.
+      - name: Set up MSYS2 (mingw-w64 toolchain for ffmpeg.exe)
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          # A fresh, updated MSYS2: installing from a stale package database
+          # is a partial upgrade, which MSYS2 does not support.
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc make diffutils
+
       # download-ollama.sh is a bash script; git bash is present on the runner.
       - name: Download bundled binaries (Ollama + ffmpeg)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
