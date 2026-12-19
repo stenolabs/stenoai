@@ -33,8 +33,9 @@ assert_binary() {
 # Conservative floors: the real binaries are tens of MB, while an HTML error page
 # or a truncated transfer is orders of magnitude below these.
 MIN_FFMPEG_BYTES=5000000
-# The audio-only mac build is ~2 MB; a failed link or empty file is far below this.
-MIN_MAC_FFMPEG_BYTES=1000000
+# The audio-only source build (macOS and Linux) is a few MB; a failed link or
+# empty file is far below this.
+MIN_BUILT_FFMPEG_BYTES=1000000
 MIN_OLLAMA_BYTES=1000000
 
 # --- Download ffmpeg ---
@@ -63,7 +64,7 @@ case "$(uname -s)" in
         mkdir -p "$BIN_DIR"
         "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
         cd "$BIN_DIR"
-        assert_binary ffmpeg "$MIN_MAC_FFMPEG_BYTES"
+        assert_binary ffmpeg "$MIN_BUILT_FFMPEG_BYTES"
         # Validate the binary before bundling it. Two distinct failure modes:
         #  1. Wrong architecture. An x86_64 ffmpeg runs fine HERE under Rosetta and
         #     would sail through the -version check, then crash on a Rosetta-less
@@ -86,44 +87,18 @@ case "$(uname -s)" in
         cd - > /dev/null
         ;;
     Linux)
-        # Static builds for Linux. The primary host has been unreachable from
-        # CI before (it blocked the v0.9.0 Linux build), so fall back to the
-        # BtbN builds on GitHub, which Actions can always reach. Either archive
-        # holds a single ffmpeg binary, at <dir>/ffmpeg or <dir>/bin/ffmpeg.
-        FFMPEG_URLS=(
-            "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
-        )
+        # Build the same checksum-pinned audio-only source as macOS. The Linux
+        # variant links musl statically, so the packaged binary needs no host
+        # ffmpeg or distro-specific shared libraries.
         mkdir -p "$BIN_DIR"
-        # Some upstream/proxy failures return HTTP 200 with an error page,
-        # which curl's HTTP retries cannot detect. Retry invalid archives too,
-        # and give up on a dead host quickly instead of hanging for minutes.
-        archive_ready=false
-        for FFMPEG_URL in "${FFMPEG_URLS[@]}"; do
-            for attempt in 1 2 3; do
-                if curl --fail --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_URL" -o "$BIN_DIR/ffmpeg.tar.xz" \
-                    && tar -tJf "$BIN_DIR/ffmpeg.tar.xz" > "$BIN_DIR/ffmpeg-archive-contents.txt" 2>/dev/null \
-                    && archive_member=$(grep -m 1 -E '^[^/]+(/bin)?/ffmpeg$' "$BIN_DIR/ffmpeg-archive-contents.txt"); then
-                    archive_ready=true
-                    break 2
-                fi
-                echo "Linux ffmpeg download attempt $attempt/3 from $FFMPEG_URL failed or returned an invalid archive" >&2
-                if [ "$attempt" -lt 3 ]; then sleep 2; fi
-            done
-            echo "Falling back to the next ffmpeg source" >&2
-        done
-        rm -f "$BIN_DIR/ffmpeg-archive-contents.txt"
-        if [ "$archive_ready" != true ]; then
-            echo "Could not download a valid Linux ffmpeg archive from any source" >&2
+        "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
+        cd "$BIN_DIR"
+        assert_binary ffmpeg "$MIN_BUILT_FFMPEG_BYTES"
+        if ! ( set -o pipefail; ./ffmpeg -version | grep -q "ffmpeg version 7.1.1" ); then
+            echo "Built Linux ffmpeg failed -version or is not 7.1.1" >&2
             exit 1
         fi
-        cd "$BIN_DIR"
-        tar -xJf ffmpeg.tar.xz "$archive_member"
-        mv "$archive_member" ffmpeg
-        rm -rf "${archive_member%%/*}" ffmpeg.tar.xz
-        chmod +x ffmpeg
-        assert_binary ffmpeg "$MIN_FFMPEG_BYTES"
-        echo "ffmpeg downloaded"
+        echo "ffmpeg 7.1.1 (x86_64, static, audio-only) built"
         cd - > /dev/null
         ;;
     MINGW*|MSYS*|CYGWIN*)
@@ -136,6 +111,15 @@ case "$(uname -s)" in
         # Zip nests under a versioned dir; pull just ffmpeg.exe into bin/.
         extract_zip ffmpeg.zip ffmpeg-extract
         find ffmpeg-extract -name 'ffmpeg.exe' -exec mv {} . \;
+        # BtbN's GPL build carries its licence beside the binary (#604).
+        rm -rf licenses/ffmpeg
+        mkdir -p licenses/ffmpeg
+        ffmpeg_license="$(find ffmpeg-extract -maxdepth 2 -name 'LICENSE.txt' -print -quit)"
+        if [ -z "$ffmpeg_license" ]; then
+            echo "ffmpeg archive has no LICENSE.txt; refusing to bundle it without its licence" >&2
+            exit 1
+        fi
+        cp "$ffmpeg_license" licenses/ffmpeg/LICENSE.txt
         rm -rf ffmpeg-extract ffmpeg.zip
         assert_binary ffmpeg.exe "$MIN_FFMPEG_BYTES"
         echo "ffmpeg.exe downloaded"
@@ -225,6 +209,16 @@ assert_binary "$OLLAMA_BIN" "$MIN_OLLAMA_BYTES"
 find . -maxdepth 3 -name '*.bak' -delete
 
 echo "Ollama downloaded to $BIN_DIR"
+
+# Ollama's release archives do not include its licence; take it from the same
+# tagged release (#604).
+mkdir -p licenses/ollama
+curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L \
+    "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" -o licenses/ollama/LICENSE
+if ! grep -q "MIT License" licenses/ollama/LICENSE; then
+    echo "Downloaded Ollama LICENSE does not look like the MIT licence" >&2
+    exit 1
+fi
 
 # Ollama's darwin tarball is universal (x86_64 + arm64) and additionally carries
 # the x86_64-only llama.cpp CPU runners for Intel Macs. The mac build is arm64-only
