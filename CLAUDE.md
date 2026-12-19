@@ -25,8 +25,11 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 - Inspect CLI surface: `dist/stenoai/stenoai --help`
 - Most relevant CLI commands for debugging: `status`, `setup-check`, `list_failed`, `reprocess path/to/summary.json`, `query transcript.txt`, `pipeline filename.wav`
 - Ad-hoc Python lint: `ruff check .`
+- Lint and type-check setup requires Python 3.10+ (the application runtime remains Python 3.9+).
 - Enforced Python lint ratchet: `python -m pip install -r requirements-lint.txt && python scripts/ruff_ratchet.py`
 - Intentionally update the reviewed ratchet baseline: `python scripts/ruff_ratchet.py --update`
+- Enforced Python type check (allowlisted modules, pinned mypy): `python -m pip install -r requirements-lint.txt && python -m mypy --config-file mypy.ini`
+- Add a module to the type-check allowlist: append it to `files` in `mypy.ini` (steps in the file header)
 - Run all tests: `python -m unittest discover tests`
 - Run a single test: `python -m unittest tests.test_config.ConfigStoragePathTests.test_set_storage_path_handles_permission_errors`
 
@@ -274,8 +277,8 @@ overrides an agent's own test-level defaults.
   model-free T2 lane (macOS/Windows/Linux) into 3. The required-check **names are stable**
   and belong to small aggregate jobs that `needs:` their shards and fail if any did not
   succeed: `T1 (renderer + mock IPC)` (needs the 4 T1 shards + `T1 gates`, which runs the
-  privacy scan, Electron main-process ESLint and the pinned Ruff ratchet once, so any of
-  those failures still fails the required T1 check), `T2 (real backend + mock adapter)`
+  privacy scan, Electron main-process ESLint, the pinned Ruff ratchet and the mypy
+  allowlist check once, so any of those failures still fails the required T1 check), `T2 (real backend + mock adapter)`
   (the 3 macOS shards) and `T2 pipeline (transcribe + summarize)` (unsharded, short).
   Branch protection should keep requiring exactly those three; never require a shard job.
   Each shard uploads its own failure report (`e2e-<lane>-report-shard-<i>`).
