@@ -124,16 +124,10 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   await page.evaluate(() => window.stenoai.recording.stop());
 });
 
-test("stopping a detected call by hand ends its meeting, so the call's release does not pause anything later", async ({
-  launchApp,
-  userDataDir,
-}) => {
-  // #652: a stop by hand used to leave the auto-started session and its pause
-  // timer behind, so the call releasing the mic just before the stop still sent
-  // auto-pause-requested (and scheduled an auto-stop) about 3 s later.
-  configure(userDataDir);
-  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
-  await app.evaluate(({ BrowserWindow }) => {
+// Record the auto-pause / auto-summarise requests main sends the renderer,
+// read back with autoRequests().
+const recordAutoRequests = (app: ElectronApplication) =>
+  app.evaluate(({ BrowserWindow }) => {
     const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('#/notification'));
     const contents = main!.webContents;
     const send = contents.send.bind(contents);
@@ -146,6 +140,38 @@ test("stopping a detected call by hand ends its meeting, so the call's release d
     };
   });
 
+const autoRequests = (app: ElectronApplication): Promise<string[]> =>
+  app.evaluate(() => (globalThis as any).__autoRequests);
+
+test("the call releasing the mic pauses the detected recording when nobody stopped it", async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // The positive control for the case below: without a stop by hand, the
+  // same release does send auto-pause-requested after the debounce, so an
+  // empty list there means the stop cleared it, not that nothing was wired.
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  await recordAutoRequests(app);
+
+  await detect(app, CALL);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  await detect(app, { event: 'stop', app_id: CALL.app_id, pid: CALL.pid });
+  await expect.poll(() => autoRequests(app), { timeout: 10_000 }).toContain('auto-pause-requested');
+});
+
+test("stopping a detected call by hand ends its meeting, so the call's release does not pause anything later", async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // #652: a stop by hand used to leave the auto-started session and its pause
+  // timer behind, so the call releasing the mic just before the stop still sent
+  // auto-pause-requested (and scheduled an auto-stop) about 3 s later.
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  await recordAutoRequests(app);
+
   await detect(app, CALL);
   await expect.poll(() => hasRecording(page)).toBe(true);
 
@@ -154,7 +180,7 @@ test("stopping a detected call by hand ends its meeting, so the call's release d
   await expect.poll(() => hasRecording(page)).toBe(false);
 
   await page.waitForTimeout(4500);
-  expect(await app.evaluate(() => (globalThis as any).__autoRequests)).toEqual([]);
+  expect(await autoRequests(app)).toEqual([]);
 });
 
 test('a browser using the mic with no calendar event is not a meeting', async ({ launchApp, userDataDir }) => {

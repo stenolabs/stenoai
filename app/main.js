@@ -8495,11 +8495,12 @@ if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
 
 function handleMicStop(evt) {
   if (!autoStartedSession) return;
-  // Recording may have been stopped manually (Stop button, hotkey, shortcut)
-  // since we accepted the auto-start. The autoStartedSession isn't notified
-  // of that today, so without this guard the mic-stop event would schedule
-  // a phantom pause + auto-stop for a recording that's already gone. Drop the
-  // session here so the next start is clean.
+  // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
+  // stop-recording-ui, which already cleared the session (#652). This guard
+  // covers a recording that ended any other way (say, its recorder exited):
+  // without it the mic-stop event would schedule a phantom pause +
+  // auto-stop for a recording that's already gone. Drop the session here so
+  // the next start is clean.
   if (!currentRecordingProcess && !systemAudioRecordingActive) {
     clearAutoStartedSession();
     return;

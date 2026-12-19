@@ -62,6 +62,28 @@ function descendantPids(pid: number): number[] {
   return found;
 }
 
+// Kill a process the app left behind and say so, so a leak stays visible in
+// the test output instead of being cleaned up silently (#598). A process that
+// is already gone is skipped without a line.
+function killLeftover(pid: number, why: string): void {
+  let cmd = '';
+  try {
+    cmd = execFileSync('ps', ['-o', 'args=', '-p', String(pid)], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return; // ps exits 1 when the process no longer exists
+  }
+  if (!cmd) return;
+  console.warn(`[e2e teardown] killing leftover process ${pid} (${why}): ${cmd.slice(0, 200)}`);
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    /* exited in between */
+  }
+}
+
 // Every live process whose command line mentions this test's user-data dir.
 // The backend children are handed paths below it (`process-streaming
 // <dir>/recordings/...`), and the directory name is unique per test, so this
@@ -215,24 +237,12 @@ export const test = base.extend<Fixtures>({
           /* already gone */
         }
       }
-      for (const child of children) {
-        try {
-          process.kill(child, 'SIGKILL');
-        } catch {
-          /* already exited */
-        }
-      }
+      for (const child of children) killLeftover(child, 'outlived the app');
     }
     // An app the spec closed itself (a restart spec) was skipped above, and its
     // children are already orphans. Sweep by the user-data dir to catch those.
     if (process.platform !== 'win32') {
-      for (const pid of pidsMentioning(userDataDir)) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          /* already exited */
-        }
-      }
+      for (const pid of pidsMentioning(userDataDir)) killLeftover(pid, 'still uses the test dir');
     }
   },
 });
