@@ -208,7 +208,8 @@ overrides an agent's own test-level defaults.
     detected meetings: a detection played through `STENOAI_E2E_MIC_EVENTS`
     starts a recording without asking or navigating, its toast belongs to that
     recording, a second detection is refused, Stop ends it, a later manual
-    recording gets no toast, and a browser counts only while a calendar event
+    recording gets no toast, a stop by hand ends the detected meeting so the
+    call's release sends no pause or auto-stop later, and a browser counts only while a calendar event
     is running, via `STENOAI_E2E_CALENDAR_EVENTS`: nothing without one or in the
     minutes before it starts, a recording once it runs; macOS only),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
