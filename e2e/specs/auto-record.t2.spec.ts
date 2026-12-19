@@ -227,3 +227,95 @@ test('a browser does not count in the minutes before its event starts', async ({
   expect(await hasRecording(page)).toBe(false);
   expect(await startedToasts(app)).toHaveLength(0);
 });
+
+test('a browser that joined just before its event is picked up when the event starts', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // Joining a minute early is the usual case, and the mic is already open
+  // when the event starts, so no second start ever comes: the first one is
+  // looked at again at the event's start.
+  configure(userDataDir);
+  const calendar = writeCalendar(userDataDir, null);
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+
+  // Written after launch, so the few seconds to the start are not used up by it.
+  writeCalendar(userDataDir, [calendarEvent(6_000, 30 * 60_000)]);
+  await detect(app, CHROME);
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+
+  await expect.poll(() => hasRecording(page), { timeout: 20_000 }).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+});
+
+test('a browser that released the mic before its event starts is not picked up', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  configure(userDataDir);
+  const calendar = writeCalendar(userDataDir, null);
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+
+  writeCalendar(userDataDir, [calendarEvent(8_000, 30 * 60_000)]);
+  await detect(app, CHROME);
+  await detect(app, { event: 'stop', app_id: CHROME.app_id, pid: CHROME.pid });
+  await page.waitForTimeout(12_000);
+  expect(await hasRecording(page)).toBe(false);
+  expect(await startedToasts(app)).toHaveLength(0);
+});
+
+test('a browser meeting resumes after a short mic drop even when the calendar no longer lists it', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // A device switch releases and reopens the mic. The recording was started in
+  // a known event, so it resumes without asking the calendar again: a lookup
+  // that fails, or one made after the scheduled end, must not end the recording.
+  test.setTimeout(90_000);
+  configure(userDataDir);
+  const calendar = writeCalendar(userDataDir, [calendarEvent(-60_000, 30 * 60_000)]);
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+  await app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('#/notification'));
+    const contents = main!.webContents;
+    const send = contents.send.bind(contents);
+    (globalThis as any).__autoRequests = [];
+    contents.send = (channel: string, ...args: unknown[]) => {
+      if (channel.startsWith('auto-') && channel !== 'auto-record-requested') {
+        (globalThis as any).__autoRequests.push(channel);
+      }
+      return send(channel, ...args);
+    };
+  });
+  const requests = () => app.evaluate(() => (globalThis as any).__autoRequests as string[]);
+
+  await detect(app, CHROME);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  // The calendar stops listing the event; the mic drops and comes back.
+  writeCalendar(userDataDir, []);
+  await detect(app, { event: 'stop', app_id: CHROME.app_id, pid: CHROME.pid });
+  await expect.poll(requests, { timeout: 10_000 }).toContain('auto-pause-requested');
+  await detect(app, CHROME);
+  await expect.poll(requests).toContain('auto-resume-requested');
+
+  // Past the auto-stop grace: the recording is still running.
+  await page.waitForTimeout(12_000);
+  expect(await requests()).not.toContain('auto-summarise-requested');
+  expect(await hasRecording(page)).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+});

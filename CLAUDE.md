@@ -214,7 +214,10 @@ overrides an agent's own test-level defaults.
     recording gets no toast, a stop by hand ends the detected meeting so the
     call's release sends no pause or auto-stop later, and a browser counts only while a calendar event
     is running, via `STENOAI_E2E_CALENDAR_EVENTS`: nothing without one or in the
-    minutes before it starts, a recording once it runs; macOS only),
+    minutes before it starts, a recording once it runs, and a browser that joined
+    just before its event is picked up when the event starts unless it released
+    the mic first, and a browser recording resumes after a short mic drop without
+    asking the calendar again; macOS only),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while
