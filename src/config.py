@@ -7,6 +7,7 @@ Handles storing and loading user preferences like model selection.
 import copy
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -94,6 +95,107 @@ def _redact_url_credentials(value: object) -> str:
     return "[redacted-url]"
 
 
+# Plain HTTP is accepted only for endpoints on this machine or a private
+# network (LAN, VPN, Tailscale's 100.64.0.0/10), where a self-hosted
+# Whisper server often has no certificate (#584). Public hosts keep the HTTPS
+# requirement: the request carries the recording and an API key. Link-local
+# (169.254.0.0/16, fe80::/10) stays excluded, it is where cloud metadata
+# services live. app/openai-asr-key-store.js mirrors this list.
+_PRIVATE_HTTP_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+_PRIVATE_HTTP_SUFFIXES = (".local", ".home.arpa", ".internal", ".lan")
+_DNS_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def is_private_http_address(value: str) -> bool:
+    """True for an IP address plain HTTP may reach: loopback or a private network.
+
+    Used both for the configured host and, at connect time, for every address
+    a host name resolves to (src/transcriber.py), so a name can only ever
+    reach these networks. Link-local, IPv4-mapped and scoped addresses fail.
+    """
+    if "%" in value:
+        return False
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in net for net in _PRIVATE_HTTP_NETWORKS)
+
+
+def _is_numeric_host_form(hostname: str) -> bool:
+    """True for anything a resolver reads as an IPv4 number.
+
+    inet_aton-style parsers accept 0x08080808, 127.1, 0177.0.0.1 and
+    2130706433 as addresses. Only canonical dotted-quad is allowed, so treat
+    every other numeric spelling as ambiguous: a label that is all digits or
+    starts with 0x makes the whole host numeric to such a parser.
+    """
+    return any(
+        label.isdigit() or re.fullmatch(r"0x[0-9a-f]*", label)
+        for label in hostname.split(".")
+    )
+
+
+def _is_private_http_host(hostname: str) -> bool:
+    """True for a host that plain HTTP may be configured for.
+
+    ``hostname`` is urlsplit's lowercase hostname (IPv6 without brackets).
+    An IP literal must be canonical (as ``ipaddress`` prints it) and private.
+    A name must be ``localhost``, a single label (``gpu-box``) or end in a
+    private-use suffix, with valid DNS labels. The form is only the first
+    gate: every connection re-checks each address the name resolves to and
+    connects to that checked address (see is_private_http_address).
+    """
+    if hostname == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None:
+        return str(address) == hostname and is_private_http_address(hostname)
+    if _is_numeric_host_form(hostname):
+        return False
+    labels = hostname.split(".")
+    if not all(_DNS_LABEL.match(label) for label in labels):
+        return False
+    if len(labels) == 1:
+        return True
+    # Every label is non-empty, so a match always has a name before the suffix.
+    return hostname.endswith(_PRIVATE_HTTP_SUFFIXES)
+
+
+def _is_plausible_a_label(label: str) -> bool:
+    """False for an xn-- label that is not real Punycode (xn--a, xn--).
+
+    Python's idna codec encodes such labels unchecked, while WHATWG URL in
+    Electron rejects them. The full IDNA2008 rules stay with Electron; this
+    only refuses labels that cannot decode to non-ASCII text.
+    """
+    if not label.startswith("xn--"):
+        return True
+    try:
+        decoded = label[4:].encode("ascii").decode("punycode")
+    except UnicodeError:
+        return False
+    return (
+        bool(decoded)
+        and any(ord(char) > 0x7F for char in decoded)
+        and all(ord(char) >= 0xA0 or char.isalnum() or char == "-" for char in decoded)
+    )
+
+
 def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     """Return a safe endpoint or None; legacy config must fail closed."""
     if not isinstance(value, str) or not value.strip():
@@ -119,11 +221,36 @@ def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     hostname = (parsed.hostname or "").lower()
     if not hostname or parsed.username is not None or parsed.password is not None:
         return None
+    # Brackets are only for IPv6 literals; urlsplit would also unwrap an
+    # IPvFuture form such as [v1.local], which Electron rejects.
+    if "[" in parsed.netloc:
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return None
+    # Electron and _openai_asr_api_origin both need a valid IDNA host.
+    try:
+        hostname.encode("idna")
+    except UnicodeError:
+        return None
+    if not all(_is_plausible_a_label(label) for label in hostname.split(".")):
+        return None
+    # Characters WHATWG percent-encodes in a path (newer parsers include '^')
+    # would make Electron's copy of the URL differ from this one.
+    if any(char in '"<>`{}^' for char in parsed.path):
+        return None
+    # WHATWG URL resolves dot segments (/a/../v1, %2e) and urllib does not, so
+    # reject them rather than let the stored and the requested path differ.
+    if any(
+        segment.lower().replace("%2e", ".") in (".", "..")
+        for segment in parsed.path.split("/")
+    ):
+        return None
     try:
         port = parsed.port
     except ValueError:
         return None
-    if scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}:
+    if scheme == "http" and _is_private_http_host(hostname):
         pass
     elif scheme != "https":
         return None
@@ -424,6 +551,7 @@ class Config:
         "ko": "Korean",
         "hi": "Hindi",
         "ar": "Arabic",
+        "he": "Hebrew",
     }
 
     # Full ISO 639-1 language names for auto-detect passthrough.
@@ -819,7 +947,48 @@ class Config:
                 f"Error loading config: {last_error}. Using defaults in memory; "
                 f"backup to {backup_path} also failed: {backup_error}"
             )
-        return self._get_default_config()
+        defaults = self._get_default_config()
+        # The MCP scope must not widen because the file broke: the stock
+        # defaults (every meeting, transcripts included) are for a fresh
+        # install, not for a config the user had already narrowed.
+        defaults.update(self._salvage_mcp_scope(self.config_path))
+        return defaults
+
+    # What the Steno MCP server may read after a corrupt config: nothing,
+    # until the user chooses again. The server itself refuses to run on a
+    # corrupt config (store.mjs ConfigUnreadableError); this keeps the file
+    # the recovery writes just as closed.
+    _MCP_SCOPE_FAIL_CLOSED = {"mcp_folder_allowlist": [], "mcp_exclude_transcripts": True}
+
+    @classmethod
+    def _salvage_mcp_scope(cls, path: Path) -> Dict[str, Any]:
+        """The mcp_* keys to run on after config.json failed to parse.
+
+        A torn or hand-edited file usually still carries the two scope keys
+        intact, so each is read back textually from the corrupt bytes (the
+        .corrupt backup is a copy of the same bytes) and kept when it parses
+        on its own. A key that cannot be read falls closed: an empty
+        allowlist and transcripts excluded, never the permissive defaults.
+        """
+        out: Dict[str, Any] = dict(cls._MCP_SCOPE_FAIL_CLOSED)
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return out
+        allow = re.search(r'"mcp_folder_allowlist"\s*:\s*(null|\[[^\]]*\])', text)
+        if allow:
+            try:
+                value = json.loads(allow.group(1))
+            except ValueError:
+                value = cls._MCP_SCOPE_FAIL_CLOSED["mcp_folder_allowlist"]
+            if value is None:
+                out["mcp_folder_allowlist"] = None
+            elif isinstance(value, list):
+                out["mcp_folder_allowlist"] = [f for f in value if isinstance(f, str) and f]
+        exclude = re.search(r'"mcp_exclude_transcripts"\s*:\s*(true|false)', text)
+        if exclude:
+            out["mcp_exclude_transcripts"] = exclude.group(1) == "true"
+        return out
 
     # Seconds to wait for the cross-process config lock before giving up and
     # falling back to an unlocked write. Generous enough to cover a normal
@@ -1070,11 +1239,15 @@ class Config:
             # item and suppresses the first window show on a login launch.
             # Users opt out in Settings.
             "launch_on_login": True,
-            # Default ON — the global (system-wide) record shortcut
-            # (CommandOrControl+Shift+R) is registered at startup so recording
-            # can be toggled from anywhere. Users turn it off in Settings when
-            # it conflicts with another app (e.g. a browser's hard-reload).
+            # Default ON — the global (system-wide) record shortcut is
+            # registered at startup so recording can be toggled from anywhere.
+            # Users turn it off in Settings when it conflicts with another app.
             "record_hotkey_enabled": True,
+            # The record shortcut's Electron accelerator. None = the platform
+            # default (Control+Alt+R: ⌃⌥R on macOS, Ctrl+Alt+R elsewhere),
+            # so a user who never customised it follows a changed default.
+            # Validated in app/record-hotkey.js before it is registered.
+            "record_hotkey_accelerator": None,
             # "auto" so _resolve_output_language() picks the transcript's
             # detected language instead of silently defaulting every
             # unconfigured install to English summaries (#281).
@@ -1093,6 +1266,12 @@ class Config:
             # vault folder. One-way (Steno -> vault); see app/obsidian-sync.js.
             "obsidian_sync_enabled": False,
             "obsidian_vault_path": "",
+            # Steno MCP server (app/steno-mcp): what AI assistants can read.
+            # None = every meeting; a list = only meetings in those folder ids.
+            # The server reads these keys straight from config.json on every
+            # tool call and enforces them itself.
+            "mcp_folder_allowlist": None,
+            "mcp_exclude_transcripts": False,
             # Default ON — when the app is idle and nothing is in flight, a
             # downloaded update installs itself and relaunches so the user
             # never has to click "Restart". The "update available/downloaded"
@@ -2034,6 +2213,31 @@ class Config:
         self._config["record_hotkey_enabled"] = enabled
         return self._save()
 
+    MAX_ACCELERATOR_LENGTH = 64
+
+    def get_record_hotkey_accelerator(self) -> Optional[str]:
+        """The user's own record shortcut (an Electron accelerator), or None
+        for the platform default. Anything that is not a short string reads
+        as None, matching app/record-hotkey.js customAcceleratorFromConfig."""
+        value = self._config.get("record_hotkey_accelerator")
+        if isinstance(value, str) and 0 < len(value) <= self.MAX_ACCELERATOR_LENGTH:
+            return value
+        return None
+
+    def set_record_hotkey_accelerator(self, accelerator: Optional[str]) -> bool:
+        """Save the record shortcut; None (or "") restores the default.
+        Returns False for a value that is not a short string, or if the save
+        fails. The accelerator grammar is checked by Electron's main process,
+        the only caller, before it reaches here."""
+        if accelerator == "":
+            accelerator = None
+        if accelerator is not None and (
+            not isinstance(accelerator, str) or len(accelerator) > self.MAX_ACCELERATOR_LENGTH
+        ):
+            return False
+        self._config["record_hotkey_accelerator"] = accelerator
+        return self._save()
+
     def get_premeeting_notifications_enabled(self) -> bool:
         """Get whether the calendar-based pre-meeting heads-up notification
         is enabled. Independent of notifications_enabled (post-meeting)."""
@@ -2298,6 +2502,51 @@ class Config:
         self._config["obsidian_vault_path"] = vault_path
         return self._save()
 
+    MCP_FOLDER_ALLOWLIST_MAX = 500
+    MCP_FOLDER_ID_MAX_LEN = 128
+
+    def get_mcp_folder_allowlist(self) -> Optional[list]:
+        """Folder ids the Steno MCP server may read, or None for all meetings.
+
+        Mirrors app/steno-mcp/store.mjs readScope(): a value that is set but
+        not a list reads as an empty allowlist (nothing visible), so a
+        hand-edited config can only narrow access, never widen it."""
+        raw = self._config.get("mcp_folder_allowlist")
+        if raw is None:
+            return None
+        if not isinstance(raw, list):
+            return []
+        return [f for f in raw if isinstance(f, str) and f]
+
+    def set_mcp_folder_allowlist(self, folder_ids: Optional[list]) -> bool:
+        """Set the MCP folder allowlist. None = all meetings. Ids must be
+        non-empty strings; duplicates are dropped, order kept."""
+        if folder_ids is not None:
+            if not isinstance(folder_ids, list) or len(folder_ids) > self.MCP_FOLDER_ALLOWLIST_MAX:
+                return False
+            cleaned = []
+            for fid in folder_ids:
+                if (
+                    not isinstance(fid, str)
+                    or not fid
+                    or len(fid) > self.MCP_FOLDER_ID_MAX_LEN
+                ):
+                    return False
+                if fid not in cleaned:
+                    cleaned.append(fid)
+            folder_ids = cleaned
+        self._config["mcp_folder_allowlist"] = folder_ids
+        return self._save()
+
+    def get_mcp_exclude_transcripts(self) -> bool:
+        """When true the MCP server serves notes only: get_transcript is
+        refused and search skips transcript text. Only a literal true counts."""
+        return self._config.get("mcp_exclude_transcripts") is True
+
+    def set_mcp_exclude_transcripts(self, exclude: bool) -> bool:
+        self._config["mcp_exclude_transcripts"] = bool(exclude)
+        return self._save()
+
     def get_silence_auto_stop_enabled(self) -> bool:
         """Get whether recordings auto-stop after a stretch of silence on
         both the mic and system-audio streams. Default on — the primary
@@ -2394,6 +2643,18 @@ class Config:
         self._config["whisper_model"] = model_size
         return self._save()
 
+    def get_language_models_enabled(self) -> bool:
+        """Get whether an installed language-specific Whisper model (see
+        ``LANGUAGE_WHISPER_MODELS``) replaces the main model for recordings in
+        its language. Default on: such a model is only ever present because
+        the user downloaded it, so turning this off is the opt-out."""
+        return self._config.get("language_models_enabled", True)
+
+    def set_language_models_enabled(self, enabled: bool) -> bool:
+        """Set whether installed language-specific Whisper models are used."""
+        self._config["language_models_enabled"] = enabled
+        return self._save()
+
     # ------------------------------------------------------------------
     # OpenAI-compatible ASR endpoint settings
     #
@@ -2436,7 +2697,7 @@ class Config:
         clean_url = _normalise_openai_asr_api_url(url)
         if clean_url is None:
             logger.error(
-                "openai_asr_api_url URL must be HTTPS (or loopback HTTP) without "
+                "openai_asr_api_url URL must be HTTPS (or HTTP to a private network) without "
                 "credentials, queries, or fragments: %s",
                 _redact_url_credentials(url),
             )
@@ -2675,7 +2936,7 @@ class Config:
     # --- AI provider settings ---
 
     VALID_AI_PROVIDERS = ("local", "remote", "cloud", "adapter")
-    VALID_CLOUD_PROVIDERS = ("openai", "anthropic", "bedrock", "custom")
+    VALID_CLOUD_PROVIDERS = ("openai", "anthropic", "bedrock", "custom", "openrouter")
 
     # AWS Bedrock has ~30 regions; we surface the common ones in the UI but
     # accept any value as set_bedrock_region trusts the caller. Defaulting to
@@ -2756,6 +3017,9 @@ class Config:
         "anthropic": "claude-haiku-4-5-20251001",
         "bedrock": "anthropic.claude-haiku-4-5-20251001-v1:0",
         "custom": "gpt-4o-mini",
+        # Kept in step with src.cloud_providers.OPENROUTER_DEFAULT_MODEL
+        # (asserted by tests/test_openrouter_provider.py).
+        "openrouter": "google/gemini-2.5-flash",
     }
 
     def get_cloud_provider(self) -> str:

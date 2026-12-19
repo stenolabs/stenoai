@@ -6,9 +6,11 @@ import {
   type AutoOpenMode,
   type AutoOpenProvider,
   type GetCallerIdResponse,
+  type RecordHotkeyState,
   type TelemetryToggleSource,
 } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
+import { DEFAULT_RECORD_ACCELERATOR } from '@/lib/accelerator';
 
 export const settingsKeys = {
   all: ['settings'] as const,
@@ -41,6 +43,7 @@ export const settingsKeys = {
   obsidianSync: () => [...settingsKeys.all, 'obsidianSync'] as const,
   obsidianVaultPath: () => [...settingsKeys.all, 'obsidianVaultPath'] as const,
   obsidianConflicts: () => [...settingsKeys.all, 'obsidianConflicts'] as const,
+  obsidianFailures: () => [...settingsKeys.all, 'obsidianFailures'] as const,
 };
 
 /**
@@ -97,10 +100,27 @@ export function useSetNotifications() {
 export function useRecordHotkeySetting() {
   return useQuery({
     queryKey: settingsKeys.recordHotkey(),
-    queryFn: async () => {
+    queryFn: async (): Promise<RecordHotkeyState> => {
       const res = unwrap(await ipc().settings.getRecordHotkey());
-      return { enabled: res.enabled, registered: res.registered };
+      return {
+        enabled: res.enabled,
+        registered: res.registered,
+        accelerator: res.accelerator ?? DEFAULT_RECORD_ACCELERATOR,
+        customAccelerator: res.customAccelerator ?? null,
+        defaultAccelerator: res.defaultAccelerator ?? DEFAULT_RECORD_ACCELERATOR,
+      };
     },
+  });
+}
+
+/** Change the record shortcut; null restores the default. Rejects with a
+ *  ResultError whose code is 'in-use' when another app owns it. */
+export function useSetRecordHotkeyAccelerator() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (accel: string | null) =>
+      unwrap(await ipc().settings.setRecordHotkeyAccelerator(accel)),
+    onSettled: () => qc.invalidateQueries({ queryKey: settingsKeys.recordHotkey() }),
   });
 }
 
@@ -530,6 +550,7 @@ export function useSetObsidianVaultPath() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: settingsKeys.obsidianVaultPath() });
       qc.invalidateQueries({ queryKey: settingsKeys.obsidianConflicts() });
+      qc.invalidateQueries({ queryKey: settingsKeys.obsidianFailures() });
     },
   });
 }
@@ -547,6 +568,15 @@ export function useObsidianConflicts() {
     // The backfill/sync that records conflicts runs async in main (fire-and-
     // forget), so poll while the Integrations tab is mounted to surface a
     // freshly-recorded conflict rather than showing a stale count.
+    refetchInterval: 4000,
+  });
+}
+
+/** Last Obsidian sync failures (vault unwritable/moved), polled like conflicts. */
+export function useObsidianFailures() {
+  return useQuery({
+    queryKey: settingsKeys.obsidianFailures(),
+    queryFn: async () => unwrap(await ipc().settings.getObsidianFailures()).failures,
     refetchInterval: 4000,
   });
 }

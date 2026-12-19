@@ -1,4 +1,13 @@
 import { test, expect } from '../fixtures/electron';
+import type { Page } from '@playwright/test';
+
+/** Onboarding is stepped: You -> How Steno thinks -> Getting ready. Leave the
+ *  first screen (which starts the background downloads), then keep the
+ *  default Local engine and begin. */
+async function beginSetup(page: Page) {
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('button', { name: 'Begin setup' }).click();
+}
 
 /**
  * T1 - renderer-only, mock IPC, no backend. Regression guard for #354: the
@@ -33,7 +42,7 @@ test('summarization step renders a real progress bar + percent from setup-ollama
     window.location.hash = '#/setup';
   });
 
-  await page.getByRole('button', { name: 'Begin setup' }).click();
+  await beginSetup(page);
 
   const ollamaStep = page.locator('[data-setup-step="ollama"]');
   await expect(ollamaStep).toHaveAttribute('data-setup-status', 'running');
@@ -62,7 +71,7 @@ test('transcription step renders an indeterminate "preparing" bar (no fabricated
     window.location.hash = '#/setup';
   });
 
-  await page.getByRole('button', { name: 'Begin setup' }).click();
+  await beginSetup(page);
 
   const transcriptionStep = page.locator('[data-setup-step="transcription"]');
   await expect(transcriptionStep).toHaveAttribute('data-setup-status', 'running');
@@ -104,7 +113,7 @@ test('optional speaker model failure does not block the rest of onboarding', asy
     window.location.hash = '#/setup';
   });
   await page.getByRole('switch', { name: 'Separate individual speakers' }).click();
-  await page.getByRole('button', { name: 'Begin setup' }).click();
+  await beginSetup(page);
 
   const speakerStep = page.locator('[data-setup-step="speakers"]');
   await expect(speakerStep).toHaveAttribute('data-setup-status', 'failed');
@@ -128,7 +137,7 @@ test('speaker models are opt-in: onboarding skips them unless the switch is on',
     window.location.hash = '#/setup';
   });
   await expect(page.getByRole('switch', { name: 'Separate individual speakers' })).not.toBeChecked();
-  await page.getByRole('button', { name: 'Begin setup' }).click();
+  await beginSetup(page);
 
   await expect(page.getByRole('button', { name: 'Continue to app' })).toBeVisible();
   await expect(page.locator('[data-setup-step="speakers"]')).toHaveCount(0);
@@ -166,7 +175,7 @@ test('opted-in speaker download shows a real percent bar', async ({ launchApp })
     window.location.hash = '#/setup';
   });
   await page.getByRole('switch', { name: 'Separate individual speakers' }).click();
-  await page.getByRole('button', { name: 'Begin setup' }).click();
+  await beginSetup(page);
 
   const speakerStep = page.locator('[data-setup-step="speakers"]');
   await expect(speakerStep).toHaveAttribute('data-setup-status', 'running');
@@ -195,7 +204,7 @@ test('Parakeet shows a real percent once the backend reports byte totals', async
   await page.evaluate(() => {
     window.location.hash = '#/setup';
   });
-  await page.getByRole('button', { name: 'Begin setup' }).click();
+  await beginSetup(page);
 
   const step = page.locator('[data-setup-step="transcription"]');
   await expect(step).toHaveAttribute('data-setup-status', 'running');
@@ -245,7 +254,7 @@ test('speaker model setup is absent on non-macOS', async ({ launchApp }) => {
   await page.evaluate(() => {
     window.location.hash = '#/setup';
   });
-  await page.getByRole('button', { name: 'Begin setup' }).click();
+  await beginSetup(page);
 
   await expect(page.locator('[data-setup-step="speakers"]')).toHaveCount(0);
   await expect(page.locator('[data-setup-step="ollama"]')).toHaveAttribute(
@@ -278,7 +287,82 @@ for (const [platform, size] of [['darwin', '~2.5 GB'], ['win32', '~670 MB']] as 
       STENOAI_E2E_SETUP_PROGRESS: '1', STENOAI_E2E_RENDERER_PLATFORM: platform,
     } });
     await page.evaluate(() => { window.location.hash = '#/setup'; });
-    await page.getByRole('button', { name: 'Begin setup' }).click();
+    await beginSetup(page);
     await expect(page.locator('[data-setup-step="transcription"]')).toContainText(`Downloading Parakeet TDT v3 (${size})...`);
   });
 }
+
+test('Whisper selected without its model: setup downloads that Whisper model, not Parakeet', async ({
+  launchApp,
+}) => {
+  // #600: an installed Parakeet model used to count as ready even with Whisper
+  // selected, and setup could only download Parakeet. Start on the notes list
+  // so the first-run gate itself has to send the app to setup.
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_SETUP_PROGRESS: '1',
+      STENOAI_E2E_MOCK_ENGINE: 'whisper',
+      STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1',
+      STENOAI_E2E_MOCK_WHISPER_CURRENT: 'large-v3-turbo',
+    },
+  });
+
+  await expect(page.locator('html')).toHaveAttribute('data-setup-gate', 'setup');
+  // The welcome note names the Whisper download, not Parakeet's size.
+  await expect(page.getByText('speech model (1.6 GB)')).toBeVisible();
+  await beginSetup(page);
+
+  const transcriptionStep = page.locator('[data-setup-step="transcription"]');
+  await expect(transcriptionStep).toHaveAttribute('data-setup-status', 'running');
+  await expect(transcriptionStep).toContainText('Downloading Whisper Large V3 Turbo (1.6 GB)...');
+  const bar = transcriptionStep.locator('[data-setup-transcription-progress]');
+  await expect(bar.getByText('37%')).toBeVisible();
+  await expect(transcriptionStep.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '37');
+});
+
+test('Whisper selected with its model installed skips the transcription download', async ({
+  launchApp,
+}) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_MOCK_ENGINE: 'whisper',
+      STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '0',
+      STENOAI_E2E_MOCK_WHISPER_CURRENT: 'large-v3-turbo',
+    },
+  });
+  // Install the selected model through the mock before setup checks it.
+  await page.evaluate(() => window.stenoai.whisperModels.pull('large-v3-turbo'));
+  await page.evaluate(() => { window.location.hash = '#/setup'; });
+  await beginSetup(page);
+
+  await expect(page.locator('[data-setup-step="transcription"]')).toHaveAttribute(
+    'data-setup-status',
+    'done',
+  );
+});
+
+test('Whisper selected but its model list unreadable: setup says so and offers to try again', async ({
+  launchApp,
+}) => {
+  // #600: guessing here would either skip a missing model or download
+  // Parakeet for a Whisper user. The first-run gate sends the app to setup,
+  // whose transcription step reports the failure instead.
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_MOCK_ENGINE: 'whisper',
+      STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1',
+      STENOAI_E2E_MOCK_WHISPER_LIST_FAIL: '1',
+    },
+  });
+
+  await expect(page.locator('html')).toHaveAttribute('data-setup-gate', 'setup');
+  await beginSetup(page);
+
+  const transcriptionStep = page.locator('[data-setup-step="transcription"]');
+  await expect(transcriptionStep).toHaveAttribute('data-setup-status', 'failed');
+  await expect(transcriptionStep).toContainText("Couldn't check the transcription model.");
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+});
