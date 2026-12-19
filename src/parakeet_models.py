@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import logging
 import os
-import ssl
 import sys
 from pathlib import Path
 from typing import Callable, Optional
 
 from src.parakeet import DEFAULT_MODEL_ID  # platform-dispatched
+
+from src import tls_errors
 
 logger = logging.getLogger(__name__)
 
@@ -69,48 +70,10 @@ def _missing_ca_override_error() -> str | None:
     )
 
 
-def _is_ssl_certificate_text(text: str) -> bool:
-    return "CERTIFICATE_VERIFY_FAILED" in text or "unable to get local issuer certificate" in text
-
-
-def _is_ssl_certificate_error(error: BaseException) -> bool:
-    """Return True for direct or wrapped certificate verification failures."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return True
-        if _is_ssl_certificate_text(str(current)):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-def _ssl_certificate_reason(error: BaseException) -> str | None:
-    """Return only a fixed reason from OpenSSL's structured verify code.
-
-    Exception text can contain request URLs and local CA paths. Never include
-    it in the download error or log, even when a client wraps the SSL error.
-    """
-    reasons = {
-        9: "certificate is not yet valid",
-        10: "certificate expired",
-        62: "certificate hostname mismatch",
-        18: "certificate issuer is not trusted",
-        19: "certificate issuer is not trusted",
-        20: "certificate issuer is not trusted",
-        21: "certificate issuer is not trusted",
-        27: "certificate issuer is not trusted",
-    }
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return reasons.get(getattr(current, "verify_code", None))
-        current = current.__cause__ or current.__context__
-    return None
+# Kept under their old names: the warning filter below and tests use them.
+_is_ssl_certificate_text = tls_errors.is_certificate_text
+_is_ssl_certificate_error = tls_errors.is_certificate_error
+_ssl_certificate_reason = tls_errors.certificate_reason
 
 
 class _SslCertificateWarningFilter(logging.Filter):
@@ -199,13 +162,17 @@ def is_installed(model_id: str = DEFAULT_MODEL_ID) -> bool:
     ``maybe_enable_offline`` must set its environment before the hub is first
     imported.
     """
+    return bool(_complete_snapshots(model_id))
+
+
+def _complete_snapshots(model_id: str) -> list[Path]:
+    """Snapshot directories holding every runtime file, newest first."""
     required_files = _REQUIRED_SNAPSHOT_FILES.get(model_id)
     if required_files is None:
-        return False
+        return []
 
     snapshots = _hf_cache_dir_for(model_id) / "snapshots"
-    if not snapshots.is_dir():
-        return False
+    complete = []
     try:
         for snapshot in snapshots.iterdir():
             if not snapshot.is_dir():
@@ -216,12 +183,54 @@ def is_installed(model_id: str = DEFAULT_MODEL_ID) -> bool:
                     and (snapshot / name).stat().st_size > 0
                     for name in required_files
                 ):
-                    return True
+                    complete.append((snapshot.stat().st_mtime, snapshot))
             except OSError:
                 continue
     except OSError:
-        return False
-    return False
+        return []
+    return [snapshot for _, snapshot in sorted(complete, reverse=True)]
+
+
+def _write_main_ref(model_id: str, revision: str) -> None:
+    """Point the cache's ``refs/main`` at ``revision``.
+
+    The app loads models by repo id, which resolves ``main``. Offline, the hub
+    can only do that through ``refs/main``, and it writes that file only when a
+    download asks for ``main`` by name. A download pinned to a commit hash
+    leaves no ref, so the model sits complete on disk and still can't load.
+    """
+    ref = _hf_cache_dir_for(model_id) / "refs" / "main"
+    try:
+        if ref.is_file() and ref.read_text().strip() == revision:
+            return
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ref.with_name(f".main.{os.getpid()}.tmp")
+        tmp.write_text(revision)
+        os.replace(tmp, ref)
+    except OSError as e:
+        logger.warning("Could not record refs/main for %s: %s", model_id, e)
+
+
+def _repair_main_ref(model_id: str) -> None:
+    """Make ``refs/main`` point at a complete snapshot before going offline.
+
+    A pinned download from before _download_snapshot wrote the ref is complete
+    but unloadable, and is_installed() means it is never downloaded again; this
+    lets it load as it is. A ref to a partial or deleted snapshot (an
+    interrupted download of a newer revision, say) would fail the same way
+    while an older complete one sits beside it, so that is moved too. A ref
+    that already points at a complete snapshot is left alone.
+    """
+    complete = _complete_snapshots(model_id)
+    if not complete:
+        return
+    ref = _hf_cache_dir_for(model_id) / "refs" / "main"
+    try:
+        if ref.is_file() and ref.read_text().strip() in {snapshot.name for snapshot in complete}:
+            return
+    except (OSError, UnicodeError):
+        pass
+    _write_main_ref(model_id, complete[0].name)
 
 
 def maybe_enable_offline(model_id: str = DEFAULT_MODEL_ID) -> bool:
@@ -243,6 +252,7 @@ def maybe_enable_offline(model_id: str = DEFAULT_MODEL_ID) -> bool:
     """
     if not is_installed(model_id):
         return False
+    _repair_main_ref(model_id)
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
     return True
@@ -398,6 +408,7 @@ def _download_snapshot(model_id: str, emit: Callable[[dict], None]) -> None:
     # sizes and the downloads describe the same files. Otherwise the first
     # download resolves it, as before.
     revision, sizes = _snapshot_file_sizes(model_id, files)
+    pinned = revision is not None
     done_bytes = 0
     for index, filename in enumerate(files):
         base = {"stage": "downloading", "completed_files": index, "total_files": len(files)}
@@ -437,6 +448,10 @@ def _download_snapshot(model_id: str, emit: Callable[[dict], None]) -> None:
             done_bytes += sizes[filename]
             finished["downloaded_bytes"] = done_bytes
         emit(finished)
+    if pinned:
+        # Pinned downloads never write refs/main (see _write_main_ref). The
+        # metadata's revision is what main pointed to, so record it.
+        _write_main_ref(model_id, revision)
 
 
 def _snapshot_file_sizes(

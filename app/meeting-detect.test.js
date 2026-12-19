@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 
 test('isMeetingApp accepts a known meeting app bundle id', () => {
   assert.strictEqual(isMeetingApp({ app_id: 'us.zoom.xos' }), true);
@@ -93,4 +93,22 @@ test('isMacos14Plus is permissive (true) for an unparseable version on darwin', 
   assert.strictEqual(isMacos14Plus('darwin', ''), true);
   assert.strictEqual(isMacos14Plus('darwin', undefined), true);
   assert.strictEqual(isMacos14Plus('darwin', 'garbage'), true);
+});
+
+test('isBrowserApp marks browsers, whose mic use needs a calendar event (#262)', () => {
+  for (const id of [
+    'com.google.Chrome.helper',
+    'com.apple.WebKit.GPU',
+    'com.apple.Safari',
+    'company.thebrowser.browser.helper',
+    'org.mozilla.firefox',
+    'com.microsoft.edgemac',
+  ]) {
+    assert.strictEqual(isBrowserApp({ app_id: id }), true, id);
+  }
+  for (const id of ['us.zoom.xos', 'com.apple.FaceTime', 'com.microsoft.teams2', 'com.example.Conductor']) {
+    assert.strictEqual(isBrowserApp({ app_id: id }), false, id);
+  }
+  assert.strictEqual(isBrowserApp({ event: 'start' }), false);
+  assert.strictEqual(isBrowserApp(null), false);
 });

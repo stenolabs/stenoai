@@ -13,8 +13,8 @@ test('cached Obsidian failures hide when sync is disabled or the vault is cleare
   });
   expect(await app.evaluate(() => process.env.STENOAI_USER_DATA_DIR)).toBe(userDataDir);
 
-  await page.evaluate(() => { window.location.hash = '#/settings?tab=integrations'; });
-  const section = page.locator('[data-settings-tab="integrations"]');
+  await page.evaluate(() => { window.location.hash = '#/connect'; });
+  const section = page.locator('section[aria-labelledby="connect-sync-heading"]');
   const alert = section.locator('[data-obsidian-failures]');
   const toggle = section.getByRole('switch', { name: 'Sync to Obsidian' });
   await expect(alert).toHaveText(
@@ -29,5 +29,5 @@ test('cached Obsidian failures hide when sync is disabled or the vault is cleare
   await expect(alert).toBeVisible();
   await section.getByRole('button', { name: 'Clear', exact: true }).click();
   await expect(alert).toHaveCount(0);
-  await expect(section.getByText(/Sync is on but no vault folder is set yet/)).toBeVisible();
+  await expect(section.getByText(/Choose a vault folder to start syncing/)).toBeVisible();
 });
