@@ -5,6 +5,7 @@ Handles finding and running the bundled Ollama binary that ships with StenoAI,
 eliminating the need for users to install Ollama separately.
 """
 
+import contextlib
 import logging
 import os
 import shutil
@@ -197,30 +198,86 @@ def _write_pid(pid: int) -> None:
         logger.debug(f"Could not write Ollama PID file: {e}")
 
 
-def _read_pid_text() -> Optional[str]:
-    """Return the PID file's raw content, or None when there is none."""
+# The PID file's content could not be read (not merely missing): nothing
+# reliable to restore, so a withdrawal leaves the file alone.
+_PID_UNREADABLE = object()
+
+
+def _read_pid_text():
+    """Return the PID file's raw content, None when there is none, or
+    _PID_UNREADABLE when it exists but could not be read."""
     try:
         return _get_pid_file().read_text(encoding='utf-8')
-    except Exception:
+    except FileNotFoundError:
         return None
+    except Exception as e:
+        logger.debug(f"Could not read Ollama PID file: {e}")
+        return _PID_UNREADABLE
 
 
-def _restore_pid(previous: Optional[str], ours: int) -> None:
+@contextlib.contextmanager
+def _pid_file_lock(timeout: float = 2.0, stale_after: float = 10.0):
+    """Serialize PID-file ownership changes between concurrent starters.
+
+    Held only for a read, a spawn and a write, so it is short. Best effort:
+    a lock left behind by a crashed process is broken after `stale_after`
+    seconds, and on timeout the caller proceeds unlocked rather than not
+    starting Ollama at all.
+    """
+    lock = _get_pid_file().with_name('ollama.pid.lock')
+    acquired = False
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            acquired = True
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > stale_after:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                logger.debug("Ollama PID lock busy; continuing without it")
+                break
+            time.sleep(0.05)
+        except OSError as e:
+            logger.debug(f"Could not take Ollama PID lock: {e}")
+            break
+    try:
+        yield
+    finally:
+        if acquired:
+            try:
+                lock.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _restore_pid(previous, ours: int) -> None:
     """Undo our PID write once our process turned out not to be the server.
 
     Only while the file still holds our PID: a later starter may have
-    recorded its own process since, and that record must stay.
+    recorded its own process since, and that record must stay. Runs under
+    the PID lock, so that check and the restore cannot interleave with
+    another starter's write.
     """
-    current = _read_pid_text()
-    if current is None or current.strip() != str(ours):
-        return
-    if previous is None:
-        _clear_pid()
-        return
-    try:
-        _get_pid_file().write_text(previous, encoding='utf-8')
-    except Exception as e:
-        logger.debug(f"Could not restore Ollama PID file: {e}")
+    with _pid_file_lock():
+        current = _read_pid_text()
+        if not isinstance(current, str) or current.strip() != str(ours):
+            return
+        if previous is _PID_UNREADABLE:
+            return
+        if previous is None:
+            _clear_pid()
+            return
+        try:
+            _get_pid_file().write_text(previous, encoding='utf-8')
+        except Exception as e:
+            logger.debug(f"Could not restore Ollama PID file: {e}")
 
 
 def _clear_pid() -> None:
@@ -280,9 +337,12 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
         # out to have lost the port to a concurrently started server, that
         # server's PID goes back (see _restore_pid), so Electron's quit
         # handler does not end up holding our dead PID instead.
-        previous_pid_text = _read_pid_text()
-        proc = subprocess.Popen([str(ollama_binary), 'serve'], **popen_kwargs)
-        _write_pid(proc.pid)
+        # Read, spawn and write under one lock, so a concurrent starter
+        # cannot record its PID in between and have it overwritten.
+        with _pid_file_lock():
+            previous_pid_text = _read_pid_text()
+            proc = subprocess.Popen([str(ollama_binary), 'serve'], **popen_kwargs)
+            _write_pid(proc.pid)
 
         if not wait:
             return True
@@ -312,7 +372,9 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
             time.sleep(0.5)
 
         # Still starting at the deadline: its PID stays recorded, so quit can
-        # stop it.
+        # stop it. If it exited during the last sleep, withdraw it.
+        if proc.poll() is not None:
+            _restore_pid(previous_pid_text, proc.pid)
         logger.error(f"Ollama server did not start within {timeout} seconds")
         return False
 

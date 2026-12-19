@@ -141,6 +141,43 @@ class StartOllamaServerPidTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(self._pid(), "999")
 
+    def test_a_starter_cannot_record_its_pid_between_our_read_and_write(self):
+        # The other starter tries to take the PID lock while we spawn; it
+        # must not get in before our write, so its later record survives
+        # our withdrawal instead of being overwritten by it.
+
+        got_lock_during_spawn = []
+
+        def other_starter_tries_lock():
+            lock = self.pid_file.with_name("ollama.pid.lock")
+            got_lock_during_spawn.append(not lock.exists())
+
+        ok, _ = self._start([False, False, True], lambda: 1, previous="777", on_popen=other_starter_tries_lock)
+        self.assertTrue(ok)
+        self.assertEqual(got_lock_during_spawn, [False])
+        self.assertFalse(self.pid_file.with_name("ollama.pid.lock").exists())
+        self.assertEqual(self._pid(), "777")
+
+    def test_exit_during_the_last_wait_withdraws_our_pid(self):
+        from src import ollama_manager
+
+        ticks = iter(range(0, 1000, 10))
+        # Two polls inside the loop see it running, the final one sees it gone.
+        polls = iter([None, None, 1, 1, 1])
+        with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
+            ok, _ = self._start(lambda: False, lambda: next(polls), previous="777")
+        self.assertFalse(ok)
+        self.assertEqual(self._pid(), "777")
+
+    def test_unreadable_previous_pid_file_is_left_alone(self):
+        from src import ollama_manager
+
+        with patch.object(ollama_manager, "_read_pid_text", side_effect=[ollama_manager._PID_UNREADABLE, "4242"]):
+            self.pid_file.write_text("4242", encoding="utf-8")
+            with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
+                ollama_manager._restore_pid(ollama_manager._PID_UNREADABLE, 4242)
+        self.assertEqual(self._pid(), "4242")
+
     def test_reports_failure_when_nothing_comes_up(self):
         from src import ollama_manager
 
