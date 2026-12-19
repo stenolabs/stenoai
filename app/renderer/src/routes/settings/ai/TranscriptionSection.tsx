@@ -74,7 +74,18 @@ export function TranscriptionSection() {
       </p>
       <SettingRow
         label={t('settings.ai.language.label')}
-        description={t('settings.ai.language.description')}
+        description={
+          <>
+            {t('settings.ai.language.description')}
+            {/* Parakeet cannot transcribe the Whisper-only languages and the
+                picker hides them, so say where they went (#429). */}
+            {engineQuery.data === 'parakeet' && (
+              <span className="mt-1 block" data-testid="language-engine-hint">
+                {t('settings.ai.language.parakeetHint')}
+              </span>
+            )}
+          </>
+        }
       >
         <Select
           value={displayValue}
