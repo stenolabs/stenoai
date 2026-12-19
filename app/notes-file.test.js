@@ -53,3 +53,55 @@ test('userNotesFilePath does NOT resolve into the app bundle', () => {
   const p = userNotesFilePath('/data/output', 'Note');
   assert.ok(!p.includes('_internal'), `notes path leaked into the bundle: ${p}`);
 });
+
+const fs = require('fs');
+const os = require('os');
+const { takeDraftNotesSnapshot } = require('./notes-file');
+
+function tempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'notes-file-test-'));
+}
+
+test('takeDraftNotesSnapshot moves the draft into a snapshot and removes the draft', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const draft = path.join(dir, 'Note_notes.txt');
+  fs.writeFileSync(draft, 'typed during the meeting');
+  const snapshot = takeDraftNotesSnapshot(draft, path.join(dir, 'tmp-notes'));
+  assert.ok(snapshot);
+  assert.strictEqual(fs.readFileSync(snapshot, 'utf-8'), 'typed during the meeting');
+  assert.strictEqual(fs.existsSync(draft), false);
+});
+
+test('takeDraftNotesSnapshot keeps the draft when the snapshot cannot be written', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const draft = path.join(dir, 'Note_notes.txt');
+  fs.writeFileSync(draft, 'do not lose me');
+  // A regular file where the snapshot directory should be: mkdir fails.
+  const blocked = path.join(dir, 'tmp-notes');
+  fs.writeFileSync(blocked, '');
+  const logs = [];
+  const snapshot = takeDraftNotesSnapshot(draft, blocked, (m) => logs.push(m));
+  assert.strictEqual(snapshot, null);
+  assert.strictEqual(fs.readFileSync(draft, 'utf-8'), 'do not lose me');
+  assert.match(logs.join('\n'), /keeping the draft/);
+});
+
+test('takeDraftNotesSnapshot drops an empty draft and returns no snapshot', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const draft = path.join(dir, 'Note_notes.txt');
+  fs.writeFileSync(draft, '  \n');
+  assert.strictEqual(takeDraftNotesSnapshot(draft, path.join(dir, 'tmp-notes')), null);
+  assert.strictEqual(fs.existsSync(draft), false);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'tmp-notes')), false);
+});
+
+test('takeDraftNotesSnapshot returns null without a draft and logs nothing', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const logs = [];
+  assert.strictEqual(takeDraftNotesSnapshot(path.join(dir, 'missing.txt'), dir, (m) => logs.push(m)), null);
+  assert.deepStrictEqual(logs, []);
+});

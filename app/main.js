@@ -104,7 +104,7 @@ const { isLinuxLoopbackSupported, startLoopbackCapture, createFrameAligner, crea
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
-const { userNotesFilePath } = require('./notes-file');
+const { userNotesFilePath, takeDraftNotesSnapshot } = require('./notes-file');
 const {
   setSummary,
   setKeyPoints,
@@ -11806,24 +11806,9 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     // owns its notes and the draft can't leak forward. The temp is cleaned up
     // in the queue's finally.
     const notesFile = userNotesFilePath(getOutputDir(), actualSessionName);
-    let notesPath;
-    if (fs.existsSync(notesFile)) {
-      try {
-        const draft = fs.readFileSync(notesFile, 'utf-8');
-        fs.unlinkSync(notesFile);
-        if (draft.trim()) {
-          const notesTmpDir = path.join(getUserDataDir(), 'tmp-notes');
-          fs.mkdirSync(notesTmpDir, { recursive: true, mode: 0o700 });
-          notesPath = path.join(
-            notesTmpDir,
-            `stenoai-notes-${Date.now()}-${require('crypto').randomBytes(8).toString('hex')}.txt`,
-          );
-          fs.writeFileSync(notesPath, draft, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-        }
-      } catch (e) {
-        sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);
-      }
-    }
+    const notesPath =
+      takeDraftNotesSnapshot(notesFile, path.join(getUserDataDir(), 'tmp-notes'), sendDebugLog) ||
+      undefined;
 
     // Snapshot the live transcript captured during this recording (#207) so the
     // backend can fall back to it if the batch transcription comes back empty.

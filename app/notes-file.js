@@ -1,5 +1,7 @@
 'use strict';
 
+const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 
 // Stem used for a session's sidecar files. The `u` flag mirrors Python's
@@ -15,4 +17,48 @@ function userNotesFilePath(outputDir, sessionName) {
   return path.join(outputDir, `${safeSessionStem(sessionName)}_notes.txt`);
 }
 
-module.exports = { safeSessionStem, userNotesFilePath };
+// Move a recording's shared draft notes into a per-job snapshot in
+// `snapshotDir` and return its path (null when there is nothing to keep).
+// The draft is deleted only after the snapshot is on disk: if writing the
+// snapshot fails, the draft stays where it is (the user's typed notes are
+// never lost) and the error is reported through `log`. An empty draft is
+// still deleted, so it cannot leak into the next same-named recording.
+function takeDraftNotesSnapshot(notesFile, snapshotDir, log = () => {}) {
+  let draft;
+  try {
+    draft = fs.readFileSync(notesFile, 'utf-8');
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') log(`[notes] failed to read draft notes: ${e.message}`);
+    return null;
+  }
+  if (!draft.trim()) {
+    try {
+      fs.unlinkSync(notesFile);
+    } catch (e) {
+      log(`[notes] failed to remove empty draft notes: ${e.message}`);
+    }
+    return null;
+  }
+  let snapshotPath;
+  try {
+    fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+    snapshotPath = path.join(
+      snapshotDir,
+      `stenoai-notes-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.txt`,
+    );
+    fs.writeFileSync(snapshotPath, draft, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+  } catch (e) {
+    log(`[notes] failed to snapshot draft notes, keeping the draft: ${e.message}`);
+    return null;
+  }
+  try {
+    fs.unlinkSync(notesFile);
+  } catch (e) {
+    // The job already owns its snapshot; a draft left behind is the old
+    // leak-forward case, which is reported but does not lose anything.
+    log(`[notes] failed to remove draft notes after snapshotting: ${e.message}`);
+  }
+  return snapshotPath;
+}
+
+module.exports = { safeSessionStem, userNotesFilePath, takeDraftNotesSnapshot };
