@@ -125,6 +125,41 @@
       "frontmatter": null,
       "body": "--- \ntitle: T\n---\nBody",
       "legacy": false
+    },
+    {
+      "name": "legacy folder id with a literal line separator",
+      "content": "---\nfolders: [\"a b\", \"c d\"]\n---# Heading\nBody",
+      "frontmatter": "folders: [\"a b\", \"c d\"]",
+      "body": "# Heading\nBody",
+      "legacy": true
+    },
+    {
+      "name": "dash line inside the block is not a legacy fence",
+      "content": "---\nfolders: [\"a\"]\n----\ntitle: Important\nprocessing: true\n---\n## Summary\nBody",
+      "frontmatter": "folders: [\"a\"]\n----\ntitle: Important\nprocessing: true",
+      "body": "## Summary\nBody",
+      "legacy": false
+    },
+    {
+      "name": "legacy fence whose body is text, before a later rule",
+      "content": "---\nfolders: [\"a\"]\n---# Heading\nNotes: see below\nBody\n---\nMore",
+      "frontmatter": "folders: [\"a\"]",
+      "body": "# Heading\nNotes: see below\nBody\n---\nMore",
+      "legacy": true
+    },
+    {
+      "name": "empty folders list still marks the writer",
+      "content": "---\nfolders: []\n---# Heading",
+      "frontmatter": "folders: []",
+      "body": "# Heading",
+      "legacy": true
+    },
+    {
+      "name": "spaced folders key",
+      "content": "---\nfolders : [\"a\"]\n---# Heading",
+      "frontmatter": "folders : [\"a\"]",
+      "body": "# Heading",
+      "legacy": true
     }
   ]
 }

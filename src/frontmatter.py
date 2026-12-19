@@ -9,12 +9,12 @@ are documented there.
 
 import json
 import re
-from typing import NamedTuple, Optional
+from typing import List, NamedTuple, Optional
 
 _FENCE_RE = re.compile(r'---[ \t]*')
 _KEY_LINE_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_-]*[ \t]*:')
 _BLANK_RE = re.compile(r'[ \t]*')
-_FOLDERS_LINE_RE = re.compile(r'folders[ \t]*:(.*)')
+_FOLDERS_LINE_RE = re.compile(r'folders[ \t]*:(.*)', re.DOTALL)
 
 
 class Frontmatter(NamedTuple):
@@ -27,15 +27,34 @@ def normalize_newlines(text: str) -> str:
     return re.sub(r'\r\n?', '\n', text)
 
 
+def _is_key_or_blank_line(line: str) -> bool:
+    return bool(_BLANK_RE.fullmatch(line) or _KEY_LINE_RE.match(line))
+
+
+def _key_lines_run_into_fence(lines: List[str], i: int) -> bool:
+    """Whether the lines after index `i` are key or blank lines up to a fence."""
+    for line in lines[i + 1:]:
+        if _FENCE_RE.fullmatch(line):
+            return True
+        if not _is_key_or_blank_line(line):
+            return False
+    return False
+
+
 def _is_folders_array_line(line: str) -> bool:
     m = _FOLDERS_LINE_RE.fullmatch(line)
     if not m:
         return False
     try:
         value = json.loads(m.group(1).strip(' \t'))
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def opens_frontmatter(content: str) -> bool:
+    """Whether the note's first line is an opening fence (closed or not)."""
+    return bool(_FENCE_RE.fullmatch(normalize_newlines(content).split('\n', 1)[0]))
 
 
 def split_frontmatter(content: str) -> Frontmatter:
@@ -56,7 +75,7 @@ def split_frontmatter(content: str) -> Frontmatter:
         if _FENCE_RE.fullmatch(line):
             return Frontmatter('\n'.join(lines[1:i]), '\n'.join(lines[i + 1:]), False)
         if line.startswith('---'):
-            if key_lines_only and has_folders:
+            if key_lines_only and has_folders and not _key_lines_run_into_fence(lines, i):
                 return Frontmatter(
                     '\n'.join(lines[1:i]), '\n'.join([line[3:]] + lines[i + 1:]), True
                 )

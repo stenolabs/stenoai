@@ -5052,7 +5052,8 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
         frontmatterParsed = true;
         const fmText = split.frontmatter;
         body = split.body;
-        const lines = fmText.split('\n');
+        // An empty block has no lines (''.split would give one blank line).
+        const lines = fmText ? fmText.split('\n') : [];
         let titleSeen = false;
         let updatedAtSeen = false;
         const newLines = lines.map((line) => {
@@ -6998,8 +6999,11 @@ function clearNoteProcessingFlag(summaryFile) {
     let removedProcessing = false;
     let sawNotesGenerated = false;
     const kept = [];
-    for (const line of frontmatter.split('\n')) {
-      const key = line.slice(0, line.indexOf(':')).trim();
+    for (const line of frontmatter ? frontmatter.split('\n') : []) {
+      const colon = line.indexOf(':');
+      // A line without a colon is no key (slice(0, -1) would read `processingX`
+      // as `processing`).
+      const key = colon === -1 ? '' : line.slice(0, colon).trim();
       if (key === 'processing') { removed = true; removedProcessing = true; continue; }
       if (key === 'refining') { removed = true; continue; }
       if (key === 'notes_generated') sawNotesGenerated = true;

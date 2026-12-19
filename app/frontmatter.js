@@ -18,16 +18,32 @@
 //     to a note that had none by gluing the note's text to the closing fence
 //     (`---# Heading`). Such a line closes the block when every line before it
 //     is blank or a `key: value` line and one of them is `folders:` with a JSON
-//     array of strings, which is what that writer produced. The text after the
-//     `---` is the start of the body.
+//     array of strings, which is what that writer produced, and the lines after
+//     it do not run on as key lines into a fence (then the `---` line sits
+//     inside the block and is content). The text after the `---` is the start
+//     of the body.
 
 const FENCE_RE = /^---[ \t]*$/;
 const KEY_LINE_RE = /^[A-Za-z_][A-Za-z0-9_-]*[ \t]*:/;
 const BLANK_RE = /^[ \t]*$/;
-const FOLDERS_LINE_RE = /^folders[ \t]*:(.*)$/;
+// [\s\S] rather than `.`: JS's `.` stops at U+2028/U+2029, Python's does not.
+const FOLDERS_LINE_RE = /^folders[ \t]*:([\s\S]*)$/;
 
 function normalizeNewlines(text) {
   return String(text).replace(/\r\n?/g, "\n");
+}
+
+function isKeyOrBlankLine(line) {
+  return BLANK_RE.test(line) || KEY_LINE_RE.test(line);
+}
+
+// Whether the lines after index `i` are key or blank lines up to a fence.
+function keyLinesRunIntoFence(lines, i) {
+  for (let j = i + 1; j < lines.length; j++) {
+    if (FENCE_RE.test(lines[j])) return true;
+    if (!isKeyOrBlankLine(lines[j])) return false;
+  }
+  return false;
 }
 
 function isFoldersArrayLine(line) {
@@ -62,7 +78,7 @@ function splitFrontmatter(content) {
       };
     }
     if (line.startsWith("---")) {
-      if (keyLinesOnly && hasFolders) {
+      if (keyLinesOnly && hasFolders && !keyLinesRunIntoFence(lines, i)) {
         return {
           frontmatter: lines.slice(1, i).join("\n"),
           body: [line.slice(3), ...lines.slice(i + 1)].join("\n"),

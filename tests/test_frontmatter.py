@@ -97,5 +97,45 @@ class WriterRoundTripTests(unittest.TestCase):
         self.assertTrue(text.rstrip("\n").endswith("More words"))
 
 
+class WriterEdgeCaseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.note = self.dir / "Note_summary.md"
+
+    def test_folder_writer_replaces_a_spaced_folders_key(self):
+        from src.folders import FoldersManager
+
+        self.note.write_text('---\nfolders : ["a"]\n---# Heading\nBody\n', encoding="utf-8")
+        self.assertTrue(FoldersManager(self.dir).add_meeting_to_folder(self.note, "b"))
+        text = self.note.read_text(encoding="utf-8")
+        self.assertEqual(text.count("folders"), 1)
+        self.assertTrue(text.endswith("---\n# Heading\nBody\n"))
+        self.assertEqual(sorted(json.loads(text.split("folders: ", 1)[1].split("\n", 1)[0])), ["a", "b"])
+
+    def test_folder_writer_handles_non_ascii_folder_ids(self):
+        from src.folders import FoldersManager
+
+        self.note.write_text('---\ntitle: T\nfolders: ["a"]\n---\nBody\n', encoding="utf-8")
+        self.assertTrue(FoldersManager(self.dir).add_meeting_to_folder(self.note, "café"))
+        from simple_recorder import _parse_meeting_markdown
+
+        self.assertEqual(sorted(_parse_meeting_markdown(self.note)["folders"]), ["a", "café"])
+
+    def test_continue_recording_refuses_a_never_closed_frontmatter(self):
+        import simple_recorder
+
+        original = "---\ntitle: T\n## Transcript\nHello\n"
+        self.note.write_text(original, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            simple_recorder._append_segment_to_note(self.note, "More", 30, "rec2")
+        self.assertEqual(self.note.read_text(encoding="utf-8"), original)
+
+    def test_deeply_nested_folders_value_is_not_an_error(self):
+        line = "folders: " + "[" * 100000 + "]" * 100000
+        self.assertIsNone(split_frontmatter("---\n" + line + "\n---x").frontmatter)
+
+
 if __name__ == "__main__":
     unittest.main()

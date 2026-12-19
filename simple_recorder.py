@@ -61,7 +61,7 @@ except ImportError:
     OllamaSummarizer = None
 
 from src.language_detect import detect_transcript_language
-from src.frontmatter import join_frontmatter, split_frontmatter
+from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -1208,6 +1208,10 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         #    helper: a split on every '---' cut quoted values such as a title
         #    "A---B" in half and wrote the tail into the body.
         split = split_frontmatter(content)
+        if split.frontmatter is None and opens_frontmatter(content):
+            # Opens like frontmatter but never closes: refuse, as the old
+            # split did by failing, rather than append without the metadata.
+            raise ValueError(f"{target.name}: frontmatter is never closed; not appending")
         if split.frontmatter is not None:
             mid = split.frontmatter
             fm_lines = [

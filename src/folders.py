@@ -256,7 +256,9 @@ class FoldersManager:
             body = split.body
 
             current: List[str] = []
-            m = _re.search(r'^folders:\s*(.+)$', frontmatter, _re.MULTILINE)
+            # Same key syntax the readers accept (`folders :` included), and
+            # [ \t] rather than \s so the match cannot run onto the next line.
+            m = _re.search(r'^folders[ \t]*:[ \t]*(.+)$', frontmatter, _re.MULTILINE)
             if m:
                 try:
                     current = json.loads(m.group(1))
@@ -267,7 +269,11 @@ class FoldersManager:
             folders_line = f'folders: {json.dumps(updated)}'
 
             if m:
-                frontmatter = _re.sub(r'^folders:.*$', folders_line, frontmatter, flags=_re.MULTILINE)
+                # A function, not a template: json.dumps escapes such as \u00e9
+                # are not valid re replacement syntax.
+                frontmatter = _re.sub(
+                    r'^folders[ \t]*:.*$', lambda _m: folders_line, frontmatter, flags=_re.MULTILINE
+                )
             else:
                 base = frontmatter.rstrip('\n')
                 frontmatter = f'{base}\n{folders_line}' if base else folders_line
