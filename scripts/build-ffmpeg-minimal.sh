@@ -51,12 +51,31 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 echo "=== Building minimal ffmpeg $FFMPEG_VERSION ==="
-curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L \
-    "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$WORK/ffmpeg.tar.xz"
-if [ "$HOST_OS" = "Linux" ]; then
-    echo "$FFMPEG_SHA256  $WORK/ffmpeg.tar.xz" | sha256sum -c -
-else
-    echo "$FFMPEG_SHA256  $WORK/ffmpeg.tar.xz" | shasum -a 256 -c -
+verify_source() {
+    if [ "$HOST_OS" = "Linux" ]; then
+        echo "$FFMPEG_SHA256  $WORK/ffmpeg.tar.xz" | sha256sum -c -
+    else
+        echo "$FFMPEG_SHA256  $WORK/ffmpeg.tar.xz" | shasum -a 256 -c -
+    fi
+}
+# curl retries transport errors itself, but a proxy or upstream error page can
+# arrive as a complete HTTP 200; the pinned checksum is what catches that, so
+# a mismatch gets a fresh download too. Bounded timeouts keep a dead host from
+# hanging the build (same values as the other binary downloads).
+source_ready=false
+for attempt in 1 2 3; do
+    if curl --fail --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -L \
+        "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$WORK/ffmpeg.tar.xz" &&
+        verify_source; then
+        source_ready=true
+        break
+    fi
+    echo "ffmpeg $FFMPEG_VERSION source download attempt $attempt/3 failed or did not match the pinned checksum" >&2
+    if [ "$attempt" -lt 3 ]; then sleep 2; fi
+done
+if [ "$source_ready" != true ]; then
+    echo "Could not download a verified ffmpeg $FFMPEG_VERSION source tarball" >&2
+    exit 1
 fi
 tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK"
 cd "$WORK/ffmpeg-$FFMPEG_VERSION"
@@ -115,7 +134,13 @@ make -j"$JOBS" ffmpeg >/dev/null
 strip ffmpeg
 
 if [ "$HOST_OS" = "Linux" ]; then
-    if readelf -l ffmpeg | grep -q INTERP || readelf -d ffmpeg 2>&1 | grep -q NEEDED; then
+    # Capture readelf first: inside the `if`, a failing readelf would only
+    # look like "no match" and let an uninspected binary through.
+    if ! program_headers="$(readelf -l ffmpeg)" || ! dynamic_section="$(readelf -d ffmpeg 2>&1)"; then
+        echo "Could not inspect the Linux ffmpeg with readelf" >&2
+        exit 1
+    fi
+    if grep -q INTERP <<<"$program_headers" || grep -q NEEDED <<<"$dynamic_section"; then
         echo "Linux ffmpeg unexpectedly depends on a dynamic loader or shared library" >&2
         exit 1
     fi
