@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -219,18 +220,26 @@ def _read_pid_text():
 def _pid_file_lock(timeout: float = 2.0, stale_after: float = 10.0):
     """Serialize PID-file ownership changes between concurrent starters.
 
-    Held only for a read, a spawn and a write, so it is short. Best effort:
-    a lock left behind by a crashed process is broken after `stale_after`
-    seconds, and on timeout the caller proceeds unlocked rather than not
-    starting Ollama at all.
+    Yields True when the lock was taken. Held only for a read, a spawn and a
+    write, so it is short. A lock left behind by a crashed process is broken
+    after `stale_after` seconds. The lock file carries a token unique to this
+    holder and is removed on release only while it still carries that token,
+    so a holder whose lock was broken as stale never removes a newer holder's
+    lock. On timeout it yields False: the spawn path still starts Ollama, but
+    callers that only rewrite ownership (see _restore_pid) must skip it.
     """
     lock = _get_pid_file().with_name('ollama.pid.lock')
+    token = f"{os.getpid()}:{uuid.uuid4().hex}"
     acquired = False
     deadline = time.monotonic() + timeout
     while True:
         try:
             lock.parent.mkdir(parents=True, exist_ok=True)
-            os.close(os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, token.encode('utf-8'))
+            finally:
+                os.close(fd)
             acquired = True
             break
         except FileExistsError:
@@ -248,11 +257,12 @@ def _pid_file_lock(timeout: float = 2.0, stale_after: float = 10.0):
             logger.debug(f"Could not take Ollama PID lock: {e}")
             break
     try:
-        yield
+        yield acquired
     finally:
         if acquired:
             try:
-                lock.unlink(missing_ok=True)
+                if lock.read_text(encoding='utf-8') == token:
+                    lock.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -265,7 +275,13 @@ def _restore_pid(previous, ours: int) -> None:
     the PID lock, so that check and the restore cannot interleave with
     another starter's write.
     """
-    with _pid_file_lock():
+    with _pid_file_lock() as locked:
+        if not locked:
+            # Without the lock another starter may write between our check
+            # and the restore; leaving our PID is the smaller harm than
+            # overwriting a newer server's record.
+            logger.debug("Ollama PID lock busy; leaving the PID file as it is")
+            return
         current = _read_pid_text()
         if not isinstance(current, str) or current.strip() != str(ours):
             return

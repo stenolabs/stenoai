@@ -6860,13 +6860,15 @@ async function processNextInQueue() {
         }
       } catch (_) { /* best-effort cleanup */ }
     }
-    // Remove the per-job notes snapshot temp (only temps under tmpdir reach the
-    // job now; the shared draft was already deleted at queue time).
-    if (
-      currentProcessingJob &&
-      currentProcessingJob.notesFile &&
-      currentProcessingJob.notesFile.startsWith(os.tmpdir())
-    ) {
+    // Remove the per-job notes snapshot (takeDraftNotesSnapshot writes it to
+    // userData/tmp-notes; the shared draft was already deleted at queue time).
+    // Checked by containment, so a notes path outside that dir is never removed.
+    const notesSnapshotDir = path.join(getUserDataDir(), 'tmp-notes');
+    const notesRel =
+      currentProcessingJob && currentProcessingJob.notesFile
+        ? path.relative(notesSnapshotDir, currentProcessingJob.notesFile)
+        : '';
+    if (notesRel && !notesRel.startsWith('..') && !path.isAbsolute(notesRel)) {
       try {
         if (fs.existsSync(currentProcessingJob.notesFile)) {
           fs.unlinkSync(currentProcessingJob.notesFile);

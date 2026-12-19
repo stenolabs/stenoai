@@ -146,17 +146,42 @@ class StartOllamaServerPidTests(unittest.TestCase):
         # must not get in before our write, so its later record survives
         # our withdrawal instead of being overwritten by it.
 
+        from src import ollama_manager
+
         got_lock_during_spawn = []
 
         def other_starter_tries_lock():
-            lock = self.pid_file.with_name("ollama.pid.lock")
-            got_lock_during_spawn.append(not lock.exists())
+            with ollama_manager._pid_file_lock(timeout=0.1) as acquired:
+                got_lock_during_spawn.append(acquired)
 
         ok, _ = self._start([False, False, True], lambda: 1, previous="777", on_popen=other_starter_tries_lock)
         self.assertTrue(ok)
         self.assertEqual(got_lock_during_spawn, [False])
         self.assertFalse(self.pid_file.with_name("ollama.pid.lock").exists())
         self.assertEqual(self._pid(), "777")
+
+    def test_a_holder_whose_lock_was_broken_keeps_the_newer_lock(self):
+        from src import ollama_manager
+
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
+            with ollama_manager._pid_file_lock() as acquired:
+                self.assertTrue(acquired)
+                # Broken as stale and taken by a newer holder meanwhile.
+                lock.write_text("other-holder", encoding="utf-8")
+        self.assertEqual(lock.read_text(encoding="utf-8"), "other-holder")
+
+    def test_restore_is_skipped_when_the_lock_cannot_be_taken(self):
+        from src import ollama_manager
+
+        self.pid_file.write_text("4242", encoding="utf-8")
+        self.pid_file.with_name("ollama.pid.lock").write_text("busy", encoding="utf-8")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager.time, "sleep"):
+            real_lock = ollama_manager._pid_file_lock
+            with patch.object(ollama_manager, "_pid_file_lock", lambda: real_lock(timeout=0.05)):
+                ollama_manager._restore_pid("777", 4242)
+        self.assertEqual(self._pid(), "4242")
 
     def test_exit_during_the_last_wait_withdraws_our_pid(self):
         from src import ollama_manager

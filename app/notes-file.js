@@ -19,10 +19,13 @@ function userNotesFilePath(outputDir, sessionName) {
 
 // Move a recording's shared draft notes into a per-job snapshot in
 // `snapshotDir` and return its path (null when there is nothing to keep).
-// The draft is deleted only after the snapshot is on disk: if writing the
-// snapshot fails, the draft stays where it is (the user's typed notes are
-// never lost) and the error is reported through `log`. An empty draft is
-// still deleted, so it cannot leak into the next same-named recording.
+// The draft is deleted only after the snapshot is on disk. If writing the
+// snapshot fails (disk full), the draft itself is renamed into `snapshotDir`,
+// which needs no free space, so the job still owns the notes and the next
+// same-named recording's stale-draft cleanup cannot delete them. Only when
+// that fails too (another volume) does the draft stay where it is. Errors are
+// reported through `log`. An empty draft is still deleted, so it cannot leak
+// into the next same-named recording.
 function takeDraftNotesSnapshot(notesFile, snapshotDir, log = () => {}) {
   let draft;
   try {
@@ -58,7 +61,7 @@ function takeDraftNotesSnapshot(notesFile, snapshotDir, log = () => {}) {
         // Never created, or already gone.
       }
     }
-    return null;
+    return moveDraftIntoSnapshotDir(notesFile, snapshotDir, log);
   }
   try {
     fs.unlinkSync(notesFile);
@@ -68,6 +71,23 @@ function takeDraftNotesSnapshot(notesFile, snapshotDir, log = () => {}) {
     log(`[notes] failed to remove draft notes after snapshotting: ${e.message}`);
   }
   return snapshotPath;
+}
+
+function moveDraftIntoSnapshotDir(notesFile, snapshotDir, log) {
+  try {
+    if (!fs.statSync(snapshotDir).isDirectory()) return null;
+    const movedPath = path.join(
+      snapshotDir,
+      `stenoai-notes-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.txt`,
+    );
+    if (fs.existsSync(movedPath)) return null;
+    fs.renameSync(notesFile, movedPath);
+    log('[notes] moved the draft into the job snapshot instead');
+    return movedPath;
+  } catch (e) {
+    log(`[notes] could not move the draft either, it stays in place: ${e.message}`);
+    return null;
+  }
 }
 
 module.exports = { safeSessionStem, userNotesFilePath, takeDraftNotesSnapshot };

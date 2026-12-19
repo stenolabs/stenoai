@@ -122,9 +122,36 @@ test('takeDraftNotesSnapshot removes a partial snapshot when the write fails', (
     }
     return realWrite(file, ...rest);
   });
-  assert.strictEqual(takeDraftNotesSnapshot(draft, snapDir), null);
+  const snapshot = takeDraftNotesSnapshot(draft, snapDir);
+  // The partial copy is gone and the draft itself became the job's snapshot,
+  // so a later same-named recording's stale-draft cleanup cannot delete it.
+  assert.ok(snapshot);
+  assert.deepStrictEqual(fs.readdirSync(snapDir), [path.basename(snapshot)]);
+  assert.strictEqual(fs.readFileSync(snapshot, 'utf-8'), 'keep me');
+  assert.strictEqual(fs.existsSync(draft), false);
+});
+
+test('takeDraftNotesSnapshot keeps the draft in place when it can neither be copied nor moved', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const draft = path.join(dir, 'Note_notes.txt');
+  fs.writeFileSync(draft, 'keep me');
+  const snapDir = path.join(dir, 'tmp-notes');
+  const realWrite = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(file).startsWith(snapDir)) {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    }
+    return realWrite(file, ...rest);
+  });
+  t.mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' });
+  });
+  const logs = [];
+  assert.strictEqual(takeDraftNotesSnapshot(draft, snapDir, (m) => logs.push(m)), null);
   assert.deepStrictEqual(fs.readdirSync(snapDir), []);
   assert.strictEqual(fs.readFileSync(draft, 'utf-8'), 'keep me');
+  assert.match(logs.join('\n'), /stays in place/);
 });
 
 test('takeDraftNotesSnapshot keeps the snapshot when the draft cannot be removed', (t) => {
