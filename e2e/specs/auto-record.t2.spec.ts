@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
 import { writeUserConfig } from '../fixtures/user-config';
 import type { ElectronApplication, Page } from '@playwright/test';
@@ -11,6 +13,8 @@ import type { ElectronApplication, Page } from '@playwright/test';
  *  - STENOAI_E2E_MIC_EVENTS=1 exposes globalThis.__stenoE2EMicEvent in main,
  *    which feeds one mic-monitor line to handleMicEvent (app/main.js). The
  *    events are what mic-monitor prints for a phone or FaceTime call.
+ *  - STENOAI_E2E_CALENDAR_EVENTS points meeting detection at a JSON file of
+ *    calendar events (null = no calendar), for the browser rule (#262).
  *  - fakeAudio gives the renderer a microphone to capture, so the recording
  *    really starts; Whisper and no summary keep the post-stop work local.
  */
@@ -19,6 +23,7 @@ test.skip(process.platform !== 'darwin', 'meeting detection is macOS-only');
 
 const CALL = { event: 'start', app_id: 'com.apple.avconferenced', app_name: 'avconferenced', pid: 4242 };
 const FACETIME = { event: 'start', app_id: 'com.apple.FaceTime', app_name: 'FaceTime', pid: 5151 };
+const CHROME = { event: 'start', app_id: 'com.google.Chrome.helper', app_name: 'Google Chrome Helper', pid: 6262 };
 
 function configure(userDataDir: string) {
   writeUserConfig(userDataDir, {
@@ -117,4 +122,75 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   await page.waitForTimeout(1500);
   expect(await startedToasts(app)).toHaveLength(0);
   await page.evaluate(() => window.stenoai.recording.stop());
+});
+
+test('a browser using the mic with no calendar event is not a meeting', async ({ launchApp, userDataDir }) => {
+  // #262: dictation, voice search or any WebRTC site opens the mic through the
+  // browser too. With no calendar connected there is no running event, so
+  // nothing starts; a native meeting app right after still does.
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+
+  await detect(app, CHROME);
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+  expect(await startedToasts(app)).toHaveLength(0);
+
+  await detect(app, FACETIME);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+});
+
+function writeCalendar(userDataDir: string, events: object[] | null): string {
+  const file = path.join(userDataDir, 'e2e-calendar.json');
+  fs.writeFileSync(file, JSON.stringify(events));
+  return file;
+}
+
+const calendarEvent = (startOffsetMs: number, durationMs: number) => ({
+  id: 'e2e-event',
+  title: 'Design review',
+  start: new Date(Date.now() + startOffsetMs).toISOString(),
+  end: new Date(Date.now() + startOffsetMs + durationMs).toISOString(),
+});
+
+test('a browser counts once its calendar event is running, not before', async ({ launchApp, userDataDir }) => {
+  // #262: no calendar at first, so Chrome's mic start is ignored without
+  // claiming the debounce; once an event is running, the next start from the
+  // same browser records.
+  configure(userDataDir);
+  const calendar = writeCalendar(userDataDir, null);
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+
+  await detect(app, CHROME);
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+
+  writeCalendar(userDataDir, [calendarEvent(-60_000, 30 * 60_000)]);
+  await detect(app, CHROME);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+});
+
+test('a browser does not count in the minutes before its event starts', async ({ launchApp, userDataDir }) => {
+  // The early grace that names a recording after an upcoming event does not
+  // make a browser's mic a meeting.
+  configure(userDataDir);
+  const calendar = writeCalendar(userDataDir, [calendarEvent(4 * 60_000, 30 * 60_000)]);
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+
+  await detect(app, CHROME);
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+  expect(await startedToasts(app)).toHaveLength(0);
 });

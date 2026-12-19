@@ -108,7 +108,7 @@
     },
     {
       "name": "all surfaced sections and flags",
-      "content": "---\ntitle: Complete\nis_diarised: true\nnotes_generated: false\nnotes_stale: true\nis_live_transcript: true\nprocessing: true\ntranscription_failed: true\nreprocessable: true\naudio_file: synthetic.wav\nerror: synthetic failure\n---\n## SUMMARY\nFirst\nSecond\n## Participants\nAnn, Bob,,\n## Key Topics\n### Budget\nLine one\nLine two\n## Key Points\n- one\n- two\n## Action Items\n- [ ] open\n- [x] done\n## Transcript\nA\nB\n## User Notes\nMine\nSecond",
+      "content": "---\ntitle: Complete\nis_diarised: true\nnotes_generated: false\nnotes_stale: true\nis_live_transcript: true\nprocessing: true\nrefining: true\ntranscription_failed: true\nreprocessable: true\naudio_file: synthetic.wav\nerror: synthetic failure\n---\n## SUMMARY\nFirst\nSecond\n## Participants\nAnn, Bob,,\n## Key Topics\n### Budget\nLine one\nLine two\n## Key Points\n- one\n- two\n## Action Items\n- [ ] open\n- [x] done\n## Transcript\nA\nB\n## User Notes\nMine\nSecond",
       "expected": {
         "session_info": {
           "name": "Complete",
@@ -116,6 +116,7 @@
           "notes_stale": true,
           "is_live_transcript": true,
           "processing": true,
+          "refining": true,
           "transcription_failed": true,
           "reprocessable": true,
           "audio_file": "synthetic.wav",

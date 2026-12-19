@@ -140,6 +140,11 @@ function parseMeetingMarkdown(content, mdPath) {
   if (meta.processing) {
     sessionInfo.processing = true;
   }
+  // Early note (instant transcript): notes written from the live transcript
+  // while the batch pass refines the transcript and notes in the background.
+  if (meta.refining) {
+    sessionInfo.refining = true;
+  }
 
   return {
     session_info: sessionInfo,
