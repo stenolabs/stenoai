@@ -124,6 +124,39 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   await page.evaluate(() => window.stenoai.recording.stop());
 });
 
+test("stopping a detected call by hand ends its meeting, so the call's release does not pause anything later", async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // #652: a stop by hand used to leave the auto-started session and its pause
+  // timer behind, so the call releasing the mic just before the stop still sent
+  // auto-pause-requested (and scheduled an auto-stop) about 3 s later.
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  await app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('#/notification'));
+    const contents = main!.webContents;
+    const send = contents.send.bind(contents);
+    (globalThis as any).__autoRequests = [];
+    contents.send = (channel: string, ...args: unknown[]) => {
+      if (channel === 'auto-pause-requested' || channel === 'auto-summarise-requested') {
+        (globalThis as any).__autoRequests.push(channel);
+      }
+      return send(channel, ...args);
+    };
+  });
+
+  await detect(app, CALL);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  await detect(app, { event: 'stop', app_id: CALL.app_id, pid: CALL.pid });
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+
+  await page.waitForTimeout(4500);
+  expect(await app.evaluate(() => (globalThis as any).__autoRequests)).toEqual([]);
+});
+
 test('a browser using the mic with no calendar event is not a meeting', async ({ launchApp, userDataDir }) => {
   // #262: dictation, voice search or any WebRTC site opens the mic through the
   // browser too. With no calendar connected there is no running event, so

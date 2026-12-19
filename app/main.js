@@ -7462,6 +7462,9 @@ ipcMain.handle('resume-recording-ui', async () => {
 });
 
 ipcMain.handle('stop-recording-ui', async (event) => {
+  // Every stop ends the detected meeting it belonged to, so its pause and
+  // auto-stop timers cannot act on a recording that no longer exists.
+  clearAutoStartedSession();
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
   try {
