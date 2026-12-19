@@ -590,6 +590,20 @@ class ConfigOpenAiAsrTests(unittest.TestCase):
                     self.assertTrue(config.set_openai_asr_api_url(url))
                     self.assertEqual(config.get_openai_asr_api_url(), url)
 
+    def test_private_network_plain_http_matches_the_shared_table(self):
+        # #584: a self-hosted server on the LAN or a VPN may use plain HTTP;
+        # a public host may not. app/openai-asr-safety.test.js reads the
+        # same table, so the Electron gate cannot drift from this one.
+        table = json.loads(
+            (Path(__file__).parent / "fixtures" / "openai-asr-http-endpoints.json").read_text()
+        )
+        for url, canonical in table["accepted"].items():
+            with self.subTest(url=url):
+                self.assertEqual(config_mod._normalise_openai_asr_api_url(url), canonical)
+        for url in table["rejected"]:
+            with self.subTest(url=url):
+                self.assertIsNone(config_mod._normalise_openai_asr_api_url(url))
+
     def test_set_api_url_rejects_malformed_url_without_raising(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             config = Config(config_path=Path(tmp_dir) / "config.json")
@@ -1017,6 +1031,33 @@ class ConfigRecordHotkeyTests(unittest.TestCase):
             self.assertFalse(reloaded.get_record_hotkey_enabled())
             self.assertTrue(reloaded.set_record_hotkey_enabled(True))
             self.assertTrue(reloaded.get_record_hotkey_enabled())
+
+    def test_accelerator_defaults_to_none_for_new_and_legacy_configs(self):
+        # None = follow the platform default, so a user who never customised
+        # the shortcut gets the new Control+Alt+R default.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.assertIsNone(Config(config_path=Path(tmp_dir) / "a.json").get_record_hotkey_accelerator())
+            legacy = Path(tmp_dir) / "b.json"
+            legacy.write_text(json.dumps({"record_hotkey_enabled": True}))
+            self.assertIsNone(Config(config_path=legacy).get_record_hotkey_accelerator())
+
+    def test_accelerator_round_trip_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            self.assertTrue(config.set_record_hotkey_accelerator("Alt+Shift+K"))
+            self.assertEqual(Config(config_path=path).get_record_hotkey_accelerator(), "Alt+Shift+K")
+            self.assertTrue(config.set_record_hotkey_accelerator(""))
+            self.assertIsNone(Config(config_path=path).get_record_hotkey_accelerator())
+
+    def test_accelerator_rejects_non_strings_and_overlong_values(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            self.assertFalse(config.set_record_hotkey_accelerator(42))
+            self.assertFalse(config.set_record_hotkey_accelerator("A" * 65))
+            path.write_text(json.dumps({"record_hotkey_accelerator": ["Alt+K"]}))
+            self.assertIsNone(Config(config_path=path).get_record_hotkey_accelerator())
 
 
 class ConfigPrivacyNoticeTests(unittest.TestCase):

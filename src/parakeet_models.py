@@ -21,7 +21,73 @@ from typing import Callable, Optional
 
 from src.parakeet import DEFAULT_MODEL_ID  # platform-dispatched
 
+from src import tls_errors
+
 logger = logging.getLogger(__name__)
+
+_LAST_DOWNLOAD_ERROR: str | None = None
+_SAW_SSL_CERTIFICATE_WARNING = False
+
+
+def get_last_download_error() -> str | None:
+    """Return the last sanitized download failure, for CLI JSON responses."""
+    return _LAST_DOWNLOAD_ERROR
+
+
+def _configure_tls_for_huggingface() -> None:
+    """Apply the explicit CA choice or certifi before Hugging Face opens HTTPS.
+
+    ``simple_recorder.py`` imports ``src.tls_bootstrap`` at CLI startup, but this
+    module is also usable directly from tests and future entrypoints. Keep the
+    TLS contract local to the code that imports ``huggingface_hub`` so model
+    downloads do not depend on every caller remembering the bootstrap order.
+    """
+    from src import tls_bootstrap
+
+    tls_bootstrap.configure()
+
+
+def _missing_ca_override_error() -> str | None:
+    """A fixed message naming CA variables whose path is missing or the wrong kind.
+
+    tls_bootstrap removes such a variable so unrelated commands keep working,
+    which would leave the download trusting certifi instead of the CA the
+    operator meant. Refuse and name the variable (never its value, which is a
+    local path) so the fix is obvious.
+    """
+    from src import tls_bootstrap
+
+    _configure_tls_for_huggingface()
+    missing = tls_bootstrap.missing_ca_variables()
+    if not missing:
+        return None
+    names = " and ".join(missing)
+    verb = "points" if len(missing) == 1 else "point"
+    return (
+        f"Parakeet model download failed because {names} {verb} at a path that "
+        "doesn't exist or is the wrong kind (SSL_CERT_FILE needs a file, "
+        "SSL_CERT_DIR a folder). Fix or remove it, then restart Steno."
+    )
+
+
+# Kept under their old names: the warning filter below and tests use them.
+_is_ssl_certificate_text = tls_errors.is_certificate_text
+_is_ssl_certificate_error = tls_errors.is_certificate_error
+_ssl_certificate_reason = tls_errors.certificate_reason
+
+
+class _SslCertificateWarningFilter(logging.Filter):
+    """Remember known Hub TLS warnings without emitting their raw text."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        global _SAW_SSL_CERTIFICATE_WARNING
+        if _is_ssl_certificate_text(record.getMessage()):
+            _SAW_SSL_CERTIFICATE_WARNING = True
+            return False
+        return True
+
+
+_SSL_WARNING_FILTER = _SslCertificateWarningFilter()
 
 
 SUPPORTED_PARAKEET_MODELS: dict[str, dict] = {
@@ -96,13 +162,17 @@ def is_installed(model_id: str = DEFAULT_MODEL_ID) -> bool:
     ``maybe_enable_offline`` must set its environment before the hub is first
     imported.
     """
+    return bool(_complete_snapshots(model_id))
+
+
+def _complete_snapshots(model_id: str) -> list[Path]:
+    """Snapshot directories holding every runtime file, newest first."""
     required_files = _REQUIRED_SNAPSHOT_FILES.get(model_id)
     if required_files is None:
-        return False
+        return []
 
     snapshots = _hf_cache_dir_for(model_id) / "snapshots"
-    if not snapshots.is_dir():
-        return False
+    complete = []
     try:
         for snapshot in snapshots.iterdir():
             if not snapshot.is_dir():
@@ -113,12 +183,54 @@ def is_installed(model_id: str = DEFAULT_MODEL_ID) -> bool:
                     and (snapshot / name).stat().st_size > 0
                     for name in required_files
                 ):
-                    return True
+                    complete.append((snapshot.stat().st_mtime, snapshot))
             except OSError:
                 continue
     except OSError:
-        return False
-    return False
+        return []
+    return [snapshot for _, snapshot in sorted(complete, reverse=True)]
+
+
+def _write_main_ref(model_id: str, revision: str) -> None:
+    """Point the cache's ``refs/main`` at ``revision``.
+
+    The app loads models by repo id, which resolves ``main``. Offline, the hub
+    can only do that through ``refs/main``, and it writes that file only when a
+    download asks for ``main`` by name. A download pinned to a commit hash
+    leaves no ref, so the model sits complete on disk and still can't load.
+    """
+    ref = _hf_cache_dir_for(model_id) / "refs" / "main"
+    try:
+        if ref.is_file() and ref.read_text().strip() == revision:
+            return
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ref.with_name(f".main.{os.getpid()}.tmp")
+        tmp.write_text(revision)
+        os.replace(tmp, ref)
+    except OSError as e:
+        logger.warning("Could not record refs/main for %s: %s", model_id, e)
+
+
+def _repair_main_ref(model_id: str) -> None:
+    """Make ``refs/main`` point at a complete snapshot before going offline.
+
+    A pinned download from before _download_snapshot wrote the ref is complete
+    but unloadable, and is_installed() means it is never downloaded again; this
+    lets it load as it is. A ref to a partial or deleted snapshot (an
+    interrupted download of a newer revision, say) would fail the same way
+    while an older complete one sits beside it, so that is moved too. A ref
+    that already points at a complete snapshot is left alone.
+    """
+    complete = _complete_snapshots(model_id)
+    if not complete:
+        return
+    ref = _hf_cache_dir_for(model_id) / "refs" / "main"
+    try:
+        if ref.is_file() and ref.read_text().strip() in {snapshot.name for snapshot in complete}:
+            return
+    except (OSError, UnicodeError):
+        pass
+    _write_main_ref(model_id, complete[0].name)
 
 
 def maybe_enable_offline(model_id: str = DEFAULT_MODEL_ID) -> bool:
@@ -140,6 +252,7 @@ def maybe_enable_offline(model_id: str = DEFAULT_MODEL_ID) -> bool:
     """
     if not is_installed(model_id):
         return False
+    _repair_main_ref(model_id)
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
     return True
@@ -183,7 +296,12 @@ def download(
     sizes it also reports ``downloaded_bytes`` / ``total_bytes`` -- a measured
     percentage, never an estimate or ETA.
     """
+    global _LAST_DOWNLOAD_ERROR, _SAW_SSL_CERTIFICATE_WARNING
+    _LAST_DOWNLOAD_ERROR = None
+    _SAW_SSL_CERTIFICATE_WARNING = False
+
     if model_id not in SUPPORTED_PARAKEET_MODELS:
+        _LAST_DOWNLOAD_ERROR = f"Unknown model: {model_id}"
         logger.error("Unknown Parakeet model: %s", model_id)
         return False
 
@@ -191,13 +309,33 @@ def download(
         emit = progress_callback or (lambda event: None)
         emit({"stage": "preparing"})
         if not is_installed(model_id):
-            _download_snapshot(model_id, emit)
+            ca_error = _missing_ca_override_error()
+            if ca_error:
+                _LAST_DOWNLOAD_ERROR = ca_error
+                logger.error("Parakeet model download for %s refused: %s", model_id, ca_error)
+                return False
+            # Logger filters do not see propagated child records. Attach at
+            # the known warning emitters so the raw certificate text is not
+            # emitted while the final error remains a fixed, safe message.
+            hub_loggers = (
+                logging.getLogger("huggingface_hub"),
+                logging.getLogger("huggingface_hub.utils._http"),
+                logging.getLogger("huggingface_hub.file_download"),
+            )
+            for hub_logger in hub_loggers:
+                hub_logger.addFilter(_SSL_WARNING_FILTER)
+            try:
+                _download_snapshot(model_id, emit)
+            finally:
+                for hub_logger in hub_loggers:
+                    hub_logger.removeFilter(_SSL_WARNING_FILTER)
         emit({"stage": "loading"})
         from src.parakeet import ensure_loaded
         # The hub was imported during download. Setting HF_HUB_OFFLINE in
         # the loader's environment is now too late for its import-time flag.
         # This CLI operation must load the completed cache, not resolve main
         # online again while the UI says the download has finished.
+        _configure_tls_for_huggingface()
         from huggingface_hub import constants
         from huggingface_hub.utils import _http
         reset_sessions = getattr(_http, "reset_sessions", lambda: None)
@@ -220,7 +358,22 @@ def download(
         # upstream by huggingface_hub). Detect that shape and point at the
         # likely culprits instead of parroting the bogus local path.
         masks_http_failure = isinstance(e, FileNotFoundError) and model_id in str(e)
-        if masks_http_failure:
+        if _is_ssl_certificate_error(e) or _SAW_SSL_CERTIFICATE_WARNING:
+            reason = _ssl_certificate_reason(e)
+            _LAST_DOWNLOAD_ERROR = "TLS certificate verification failed while contacting Hugging Face"
+            if reason:
+                _LAST_DOWNLOAD_ERROR += f" ({reason})"
+            logger.error(
+                "Parakeet model download failed for %s: TLS certificate "
+                "verification failed while contacting Hugging Face%s. Check "
+                "certificate validity and hostname. If HTTPS inspection is "
+                "used, configure an explicit CA override in Steno's start "
+                "environment: SSL_CERT_FILE, SSL_CERT_DIR, or "
+                "REQUESTS_CA_BUNDLE.",
+                model_id, f" ({reason})" if reason else "",
+            )
+        elif masks_http_failure:
+            _LAST_DOWNLOAD_ERROR = "Hugging Face fetch did not complete"
             logger.error(
                 "Parakeet model download failed for %s: the HuggingFace fetch "
                 "did not complete (see the HTTP log line above). Common causes: "
@@ -230,6 +383,7 @@ def download(
                 model_id, e,
             )
         else:
+            _LAST_DOWNLOAD_ERROR = "Download failed"
             logger.error("Parakeet model download/load failed: %s", e)
         return False
 
@@ -240,9 +394,11 @@ def _download_snapshot(model_id: str, emit: Callable[[dict], None]) -> None:
     Older hub releases lack per-file tqdm injection: they still report actual
     completed files. Newer releases expose byte callbacks for HTTP and Xet.
     """
+    global _SAW_SSL_CERTIFICATE_WARNING
     import inspect
     from tqdm.auto import tqdm
 
+    _configure_tls_for_huggingface()
     disable_implicit_hf_token()
     from huggingface_hub import hf_hub_download
 
@@ -252,6 +408,7 @@ def _download_snapshot(model_id: str, emit: Callable[[dict], None]) -> None:
     # sizes and the downloads describe the same files. Otherwise the first
     # download resolves it, as before.
     revision, sizes = _snapshot_file_sizes(model_id, files)
+    pinned = revision is not None
     done_bytes = 0
     for index, filename in enumerate(files):
         base = {"stage": "downloading", "completed_files": index, "total_files": len(files)}
@@ -282,11 +439,19 @@ def _download_snapshot(model_id: str, emit: Callable[[dict], None]) -> None:
         # files to that same snapshot so an upstream update cannot mix weights.
         if revision is None:
             revision = Path(cached).parent.name
+        # The Hub retries internally. A certificate warning followed by a
+        # completed file was transient, so a later unrelated failure (a full
+        # disk, say) must not be reported as a certificate problem.
+        _SAW_SSL_CERTIFICATE_WARNING = False
         finished = {**base, "completed_files": index + 1}
         if sizes:
             done_bytes += sizes[filename]
             finished["downloaded_bytes"] = done_bytes
         emit(finished)
+    if pinned:
+        # Pinned downloads never write refs/main (see _write_main_ref). The
+        # metadata's revision is what main pointed to, so record it.
+        _write_main_ref(model_id, revision)
 
 
 def _snapshot_file_sizes(

@@ -406,10 +406,26 @@ export function useDeleteModel() {
 // Whisper models (mirrors the Ollama pattern above)
 // ---------------------------------------------------------------------------
 
+/** A single-language Whisper fine-tune, used in place of the main model for
+ *  recordings in `language` (see LANGUAGE_WHISPER_MODELS in
+ *  src/whisper_models.py). */
+export interface LanguageModel {
+  name: string;
+  displayName: string;
+  language: string;
+  size_gb?: number;
+  installed: boolean;
+}
+
 export function useWhisperModels() {
   return useQuery({
     queryKey: whisperKeys.list(),
-    queryFn: async (): Promise<{ models: ListedModel[]; current: string }> => {
+    queryFn: async (): Promise<{
+      models: ListedModel[];
+      current: string;
+      languageModels: LanguageModel[];
+      languageModelsEnabled: boolean;
+    }> => {
       const raw = unwrap(await ipc().whisperModels.list());
       const models: ListedModel[] = Object.entries(raw.supported_models).map(([id, info]) => ({
         name: id,
@@ -422,9 +438,117 @@ export function useWhisperModels() {
         speed: info.speed,
         quality: info.quality,
       }));
-      return { models, current: raw.current_model };
+      const languageModels: LanguageModel[] = Object.entries(raw.language_models ?? {}).map(
+        ([id, info]) => ({
+          name: id,
+          displayName: info.name,
+          language: info.language,
+          size_gb: parseSizeGb(info.size),
+          installed: info.installed,
+        }),
+      );
+      return {
+        models,
+        current: raw.current_model,
+        languageModels,
+        languageModelsEnabled: raw.language_models_enabled ?? true,
+      };
     },
   });
+}
+
+export function useSetLanguageModelsEnabled() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (enabled: boolean) =>
+      unwrap(await ipc().whisperModels.setLanguageModelsEnabled(enabled)),
+    onSuccess: () => qc.invalidateQueries({ queryKey: whisperKeys.all }),
+  });
+}
+
+/**
+ * Download a language model and switch language models on. Unlike
+ * usePullWhisperModel this never touches the main model or the engine: the
+ * language model only stands in for recordings in its own language. Progress
+ * arrives on the same whisper-pull-* channels, keyed by model name.
+ */
+export function usePullLanguageModel() {
+  const qc = useQueryClient();
+  const whisper = useWhisperModels();
+  // A string, so the rehydrate effect below runs once per mount rather than
+  // on every refetch.
+  const languageModelKey = whisper.data?.languageModels.map((m) => m.name).join('\n') ?? '';
+  const [progress, setProgress] = React.useState<Record<string, string>>({});
+
+  React.useEffect(() => {
+    const offProgress = ipc().on.whisperPullProgress(({ model, progress: p }) => {
+      setProgress((prev) => ({ ...prev, [model]: p }));
+    });
+    const offComplete = ipc().on.whisperPullComplete(({ model }) => {
+      setProgress((prev) => {
+        const { [model]: _drop, ...rest } = prev;
+        return rest;
+      });
+    });
+    return () => {
+      offProgress();
+      offComplete();
+    };
+  }, []);
+
+  const mutation = useMutation({
+    mutationFn: async ({ name, rejoined }: { name: string; rejoined: boolean }) => {
+      unwrap(await ipc().whisperModels.pull(name));
+      // A rejoined pull leaves the re-enable to the call that started the
+      // download, so switching the model off in between isn't undone.
+      if (rejoined) return;
+      // Re-enable in case the user had switched language models off before.
+      // Best-effort: the model is installed either way, and the switch shows
+      // the persisted state once the list refetches.
+      try {
+        unwrap(await ipc().whisperModels.setLanguageModelsEnabled(true));
+      } catch {
+        // Leave the switch to report the saved value.
+      }
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: whisperKeys.all }),
+  });
+
+  // A download started before Settings unmounted is still running in the
+  // main process. Rejoin it (pull-whisper-model returns the in-flight
+  // promise instead of starting a second download) so the row shows its
+  // progress rather than offering Download again.
+  const { mutate } = mutation;
+  React.useEffect(() => {
+    if (!languageModelKey) return;
+    const names = new Set(languageModelKey.split('\n'));
+    let cancelled = false;
+    void ipc()
+      .whisperModels.activePulls()
+      .then((active) => {
+        if (cancelled || !active || typeof active !== 'object') return;
+        const name = Object.keys(active).find((model) => names.has(model));
+        if (!name) return;
+        setProgress((prev) => ({ ...prev, [name]: active[name] ?? '' }));
+        mutate({ name, rejoined: true });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [mutate, languageModelKey]);
+
+  const download = React.useCallback(
+    (name: string) => mutate({ name, rejoined: false }),
+    [mutate],
+  );
+  const { mutateAsync } = mutation;
+  const downloadAsync = React.useCallback(
+    (name: string) => mutateAsync({ name, rejoined: false }),
+    [mutateAsync],
+  );
+
+  return { ...mutation, mutate: download, mutateAsync: downloadAsync, progress };
 }
 
 export function useSetWhisperModel() {
@@ -435,44 +559,116 @@ export function useSetWhisperModel() {
   });
 }
 
+/**
+ * Download a main Whisper model and use it. The main process does both as one
+ * operation (pull-whisper-model with `select`), so the selection happens even
+ * when Settings unmounts mid-download, and it is skipped when the engine was
+ * changed meanwhile, so a later choice is never switched back to Whisper.
+ *
+ * On mount the hook rejoins a download that is still running
+ * (join-whisper-pull, which never starts one), so the row shows its progress
+ * and stays disabled until the model is downloaded and selected, instead of
+ * offering the choice again.
+ */
 export function usePullWhisperModel() {
   const qc = useQueryClient();
+  const whisper = useWhisperModels();
+  // A string, so the rejoin effect below runs once per mount rather than on
+  // every refetch.
+  const mainModelKey = whisper.data?.models.map((m) => m.name).join('\n') ?? '';
   const [progress, setProgress] = React.useState<Record<string, string>>({});
-  const [pendingSelect, setPendingSelect] = React.useState<string | null>(null);
+  // Set synchronously on the first start or rejoin, so a double click, or a
+  // click that lands before the rejoin lookup answers, never runs a second
+  // operation alongside the first.
+  const busy = React.useRef(false);
 
   React.useEffect(() => {
     const offProgress = ipc().on.whisperPullProgress(({ model, progress: p }) => {
       setProgress((prev) => ({ ...prev, [model]: p }));
     });
-    const offComplete = ipc().on.whisperPullComplete(async ({ model, success }) => {
+    const offComplete = ipc().on.whisperPullComplete(({ model }) => {
       setProgress((prev) => {
         const { [model]: _drop, ...rest } = prev;
         return rest;
       });
-      if (success && pendingSelect === model) {
-        await ipc().whisperModels.set(model);
-        await ipc().transcriptionEngine.set('whisper');
-        setPendingSelect(null);
-      }
-      qc.invalidateQueries({ queryKey: whisperKeys.all });
-      qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
     });
     return () => {
       offProgress();
       offComplete();
     };
-  }, [qc, pendingSelect]);
-
-  const pullAndSelect = async (name: string) => {
-    setPendingSelect(name);
-    unwrap(await ipc().whisperModels.pull(name));
-  };
+  }, []);
 
   const mutation = useMutation({
-    mutationFn: pullAndSelect,
+    mutationFn: async ({ name, mode }: { name: string; mode: 'start' | 'join' }) => {
+      if (mode === 'join') {
+        const res = await ipc().whisperModels.join(name);
+        // Ended between the lookup and the join: nothing to wait for, and
+        // the refetch in onSettled shows how it ended.
+        if (!res.success && res.error_code === 'not-running') return null;
+        return unwrap(res);
+      }
+      // The engine the user is switching away from; main only switches to
+      // Whisper if it is still that one when the download ends.
+      let expectEngine =
+        qc.getQueryData<TranscriptionEngine>(transcriptionEngineKeys.current()) ?? null;
+      if (expectEngine === null) {
+        const current = await ipc().transcriptionEngine.get().catch(() => null);
+        expectEngine = current?.success === true ? current.engine : null;
+      }
+      return unwrap(await ipc().whisperModels.pull(name, { select: true, expectEngine }));
+    },
+    onSettled: (_data, _error, { name }) => {
+      busy.current = false;
+      setProgress((prev) => {
+        const { [name]: _drop, ...rest } = prev;
+        return rest;
+      });
+      void qc.invalidateQueries({ queryKey: whisperKeys.all });
+      void qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
+    },
   });
 
-  return { ...mutation, progress };
+  const { mutate } = mutation;
+  React.useEffect(() => {
+    if (!mainModelKey) return;
+    const names = new Set(mainModelKey.split('\n'));
+    let cancelled = false;
+    void ipc()
+      .whisperModels.activePulls()
+      .then((active) => {
+        if (cancelled || busy.current || !active || typeof active !== 'object') return;
+        const name = Object.keys(active).find((model) => names.has(model));
+        if (!name) return;
+        busy.current = true;
+        // A live progress event may already have arrived; it is newer.
+        setProgress((prev) => (name in prev ? prev : { ...prev, [name]: active[name] ?? '' }));
+        mutate({ name, mode: 'join' });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [mutate, mainModelKey]);
+
+  const download = React.useCallback(
+    (name: string) => {
+      if (busy.current) return;
+      busy.current = true;
+      mutate({ name, mode: 'start' });
+    },
+    [mutate],
+  );
+
+  return {
+    mutate: download,
+    isPending: mutation.isPending,
+    isError: mutation.isError,
+    error: mutation.error,
+    isSuccess: mutation.isSuccess,
+    data: mutation.data,
+    reset: mutation.reset,
+    progress,
+  };
 }
 
 // ---------------------------------------------------------------------------

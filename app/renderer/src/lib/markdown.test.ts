@@ -1,6 +1,13 @@
 import { describe, test, expect } from 'vitest';
+import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ReportProperties, renderMarkdown, splitFrontmatter, stripReasoning } from '@/lib/markdown';
+import {
+  NoteMarkdown,
+  ReportProperties,
+  renderMarkdown,
+  splitFrontmatter,
+  stripReasoning,
+} from '@/lib/markdown';
 
 /**
  * Unit coverage for stripReasoning — the guard that removes `<think>` /
@@ -173,12 +180,13 @@ describe('splitFrontmatter', () => {
 
   test('the closing delimiter is a whole line, not a prefix', () => {
     for (const input of ['---\nclient: Acme\n---oops\nBody', '---\nclient: Acme\n----\nBody']) {
-      expect(splitFrontmatter(input)).toEqual({ properties: [], body: input });
+      expect(splitFrontmatter(input)).toEqual({ properties: [], body: input, frontmatter: '' });
     }
     // Trailing blanks on a delimiter line are still a delimiter.
     expect(splitFrontmatter('--- \nclient: Acme\n---\t\n\nBody')).toEqual({
       properties: [['client', 'Acme']],
       body: 'Body',
+      frontmatter: '--- \nclient: Acme\n---\t',
     });
   });
 
@@ -190,7 +198,7 @@ describe('splitFrontmatter', () => {
   test('a nested map or list leaves the frontmatter in the body', () => {
     for (const nested of ['contact: {name: Erika Mustermann}', 'steps:\n  - [restart, retry]']) {
       const input = `---\nclient: A\n${nested}\n---\n\nprose`;
-      expect(splitFrontmatter(input)).toEqual({ properties: [], body: input });
+      expect(splitFrontmatter(input)).toEqual({ properties: [], body: input, frontmatter: '' });
     }
   });
 
@@ -201,10 +209,10 @@ describe('splitFrontmatter', () => {
     const b = Array(300).fill('*s').join(', ');
     const c = Array(300).fill('*b').join(', ');
     const input = `---\ns: &s ${s}\nb: &b [${b}]\nc: [${c}]\n---\n\nprose`;
-    expect(splitFrontmatter(input)).toEqual({ properties: [], body: input });
+    expect(splitFrontmatter(input)).toEqual({ properties: [], body: input, frontmatter: '' });
     // An alias with no anchor to point at does not parse either.
     const dangling = '---\nb: [*s, *s]\n---\n\nprose';
-    expect(splitFrontmatter(dangling)).toEqual({ properties: [], body: dangling });
+    expect(splitFrontmatter(dangling)).toEqual({ properties: [], body: dangling, frontmatter: '' });
   });
 
   test('& and * inside a value are text, not anchors or aliases', () => {
@@ -222,7 +230,7 @@ describe('splitFrontmatter', () => {
     let chain = 'a0: &a0 x\n';
     for (let i = 1; i < 3000; i++) chain += `a${i}: &a${i} [*a${i - 1}]\n`;
     const input = `---\n${chain}---\n\nprose`;
-    expect(splitFrontmatter(input)).toEqual({ properties: [], body: input });
+    expect(splitFrontmatter(input)).toEqual({ properties: [], body: input, frontmatter: '' });
   });
 
   test('reads frontmatter with CRLF line endings', () => {
@@ -243,4 +251,34 @@ describe('ReportProperties', () => {
     expect(cells([['resolved', true], ['checks', [true, false]]])).toEqual(['yes', 'yesno']);
   });
 
+});
+
+describe('NoteMarkdown', () => {
+  const table = [
+    '### Refinement',
+    '',
+    '| Ticket | Estimate | Ready? |',
+    '| :--- | :--- | :---: |',
+    '| HEFO release | 2 SP | yes |',
+    '| Components render inconsistent | 3 SP | no |',
+  ].join('\n');
+
+  test('renders a GFM pipe table as a table, one row per line', () => {
+    const html = renderToStaticMarkup(createElement(NoteMarkdown, null, table));
+    expect(html).toContain('<table>');
+    expect(html.match(/<tr>/g)).toHaveLength(3);
+    expect(html).toContain('<th style="text-align:center">Ready?</th>');
+    expect(html).toContain('<td style="text-align:left">HEFO release</td>');
+    expect(html).not.toContain('| :---');
+  });
+
+  test('still renders plain markdown and shows raw HTML as text', () => {
+    const html = renderToStaticMarkup(
+      createElement(NoteMarkdown, null, '**Decision**: ship it <b>now</b>'),
+    );
+    expect(html).toContain('<strong>Decision</strong>');
+    // The tag is escaped and shown as text, not interpreted and not dropped.
+    expect(html).toContain('ship it &lt;b&gt;now&lt;/b&gt;');
+    expect(html).not.toContain('<b>now</b>');
+  });
 });

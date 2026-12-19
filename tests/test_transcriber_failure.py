@@ -104,7 +104,7 @@ class WhisperFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             audio = _make_audio_file(tmp_dir)
             with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
-                 patch("src.whisper_models.is_installed", return_value=True), \
+                 patch("src.whisper_models.verify_model", return_value=True), \
                  patch.object(transcriber, "_load_whisper_cpp") as load_mock, \
                  patch.object(transcriber, "_run_backend",
                               side_effect=RuntimeError("metal abort")), \
@@ -124,7 +124,7 @@ class WhisperFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             audio = _make_audio_file(tmp_dir)
             with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
-                 patch("src.whisper_models.is_installed", return_value=False), \
+                 patch("src.whisper_models.verify_model", return_value=False), \
                  patch.object(transcriber, "_load_whisper_cpp") as load_mock, \
                  patch.object(transcriber, "_run_backend",
                               side_effect=RuntimeError("metal abort")):
@@ -152,7 +152,7 @@ class WhisperFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             audio = _make_audio_file(tmp_dir)
             with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
-                 patch("src.whisper_models.is_installed", return_value=True), \
+                 patch("src.whisper_models.verify_model", return_value=True), \
                  patch.object(transcriber, "_load_whisper_cpp"), \
                  patch.object(transcriber, "_run_backend",
                               side_effect=RuntimeError("metal abort")), \
@@ -203,7 +203,7 @@ class WhisperFallbackTests(unittest.TestCase):
             mic = _make_audio_file(tmp_dir, "stenoai_ch0_x.wav")
             system = _make_audio_file(tmp_dir, "stenoai_ch1_x.wav")
             with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
-                 patch("src.whisper_models.is_installed", return_value=True), \
+                 patch("src.whisper_models.verify_model", return_value=True), \
                  patch.object(transcriber, "_load_whisper_cpp"), \
                  patch.object(transcriber, "_split_stereo_to_channels",
                               return_value=(mic, system, 60.0)), \
