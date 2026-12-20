@@ -72,6 +72,15 @@ test('a marker rewrite cut off half way keeps the marker it replaces', (t) => {
   assert.deepStrictEqual(fs.readdirSync(recordings), [path.basename(markerPath(audio))], 'nothing left behind');
 });
 
+test('a recording whose marker name is as long as a name can be is still marked', { skip: process.platform === 'win32' }, () => {
+  const { recordings } = dirs();
+  // `.` + name + `.pending` is exactly 255 bytes, the usual limit.
+  const audio = path.join(recordings, `${'a'.repeat(242)}.wav`);
+  assert.strictEqual(path.basename(markerPath(audio)).length, 255);
+  assert.strictEqual(markPending(audio, { sessionName: 'Long' }), true);
+  assert.deepStrictEqual(fs.readdirSync(recordings), [path.basename(markerPath(audio))]);
+});
+
 test('an unprocessed recording without a note gets one, named after the recording', () => {
   const { recordings, summaryFileFor } = dirs();
   const audio = path.join(recordings, 'sysaudio-1-Weekly.webm');

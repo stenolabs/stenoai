@@ -26,6 +26,7 @@ const path = require('path');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 
 const SUFFIX = '.pending';
+let tempCount = 0;
 
 function markerPath(audioFile) {
   return path.join(path.dirname(audioFile), `.${path.basename(audioFile)}${SUFFIX}`);
@@ -39,8 +40,11 @@ function markPending(audioFile, { sessionName = null, appendTo = null } = {}) {
   if (!audioFile) return false;
   // Written beside it and renamed over it, so a write cut off half way keeps
   // the marker it replaces: a garbled one would lose the note it continues.
+  // The temporary name is short and not derived from the recording's, so it
+  // fits wherever the marker fits and a leftover is never taken for a
+  // recording of some stem.
   const marker = markerPath(audioFile);
-  const temp = `${marker}.${process.pid}.tmp`;
+  const temp = path.join(path.dirname(marker), `.marker-${process.pid}-${++tempCount}.tmp`);
   try {
     fs.writeFileSync(
       temp,
