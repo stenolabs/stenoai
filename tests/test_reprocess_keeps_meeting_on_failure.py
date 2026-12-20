@@ -45,7 +45,11 @@ class FakeTranscriber:
             return {"text": None, "segments": [], "transcription_failed": True,
                     "error": "synthetic engine crash"}
         return {"text": f"fresh words from {Path(audio_path).stem}", "segments": [],
-                "duration_seconds": 60, "is_diarised": False}
+                "duration_seconds": 60, "is_diarised": False,
+                # Real clusters, so the real sidecar writer replaces the file.
+                "speaker_clusters": {"system": {"recording_type": "system", "clusters": {
+                    "SPEAKER_0": {"embedding": [0.1, 0.2], "speech_duration_seconds": 5.0,
+                                  "segment_count": 2}}}}}
 
 
 def _failing_summarizer():
@@ -154,8 +158,14 @@ class FullReprocessFailureTests(unittest.TestCase):
     def test_failed_summary_keeps_the_meeting_and_reports_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             meeting = _Meeting(tmp)
-            result = meeting.run(simple_recorder.full_reprocess, ["mtg001"], FakeTranscriber())
+            summarizer = _failing_summarizer()
+            result = meeting.run(simple_recorder.full_reprocess, ["mtg001"],
+                                 FakeTranscriber(), summarizer)
             self.assertNotEqual(result.exit_code, 0, result.output)
+            # It failed where meant to: transcription done, then the summary.
+            self.assertIn("TRANSCRIPTION_COMPLETE", result.output)
+            self.assertIn("No route to host", result.output)
+            summarizer.summarize_transcript_streaming.assert_called()
             data = self._json(result.output)
             self.assertIsNotNone(data, result.output)
             self.assertFalse(data["success"])
@@ -178,12 +188,11 @@ class SuccessStillWritesEverythingTests(unittest.TestCase):
     def test_retranscribe_writes_note_transcripts_and_sidecar(self):
         with tempfile.TemporaryDirectory() as tmp:
             meeting = _Meeting(tmp, continued=True)
-            with mock.patch.object(simple_recorder, "_persist_speaker_sidecar") as persist:
-                result = meeting.run(
-                    simple_recorder.reprocess,
-                    [str(meeting.output / "mtg001_summary.md"), "--retranscribe"],
-                    FakeTranscriber(), _working_summarizer(),
-                )
+            result = meeting.run(
+                simple_recorder.reprocess,
+                [str(meeting.output / "mtg001_summary.md"), "--retranscribe"],
+                FakeTranscriber(), _working_summarizer(),
+            )
             self.assertEqual(result.exit_code, 0, result.output)
             note = (meeting.output / "mtg001_summary.md").read_text()
             self.assertIn("A fresh summary.", note)
@@ -191,11 +200,80 @@ class SuccessStillWritesEverythingTests(unittest.TestCase):
             for stem in ("mtg001", "mtg002"):
                 self.assertIn(f"fresh words from {stem}",
                               (meeting.transcripts / f"{stem}_transcript.txt").read_text())
-            persist.assert_called_once()
-            # Each transcript file was copied before it was replaced (#599).
+            sidecar = json.loads((meeting.output / "mtg001_speakers.json").read_text())
+            self.assertIn("SPEAKER_0", sidecar["channels"]["system"]["clusters"])
+            # The first recording's transcript was copied before it was
+            # replaced (#599), and no rollback copy is left over.
             backups = sorted(p.name.split(".bak-")[0] for p in meeting.transcripts.iterdir()
                              if ".bak-" in p.name)
-            self.assertEqual(backups, ["mtg001_transcript.txt", "mtg002_transcript.txt"])
+            self.assertEqual(backups, ["mtg001_transcript.txt"])
+
+
+class FailedWriteRollsBackTests(unittest.TestCase):
+    """A write that fails while the new note is saved leaves the old meeting."""
+
+    def _fail_on(self, failing_name):
+        real = simple_recorder._atomic_write_text
+
+        def flaky(path, text, *args, **kwargs):
+            if Path(path).name == failing_name:
+                raise OSError("disk full")
+            return real(path, text, *args, **kwargs)
+        return mock.patch.object(simple_recorder, "_atomic_write_text", side_effect=flaky)
+
+    def _retranscribe(self, meeting):
+        return meeting.run(
+            simple_recorder.reprocess,
+            [str(meeting.output / "mtg001_summary.md"), "--retranscribe"],
+            FakeTranscriber(), _working_summarizer(),
+        )
+
+    def test_note_write_failure_restores_the_transcripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp, continued=True)
+            with self._fail_on("mtg001_summary.md"):
+                result = self._retranscribe(meeting)
+            self.assertEqual(result.exit_code, 1, result.output)
+            for path, text in meeting.files.items():
+                self.assertEqual(path.read_text(encoding="utf-8"), text, f"{path.name} changed")
+            # Only the run's #599 safety copies remain, no rollback copies.
+            leftovers = sorted(p.name.split(".bak-")[0] for d in (meeting.output, meeting.transcripts)
+                               for p in d.iterdir() if ".bak-" in p.name)
+            self.assertEqual(leftovers, ["mtg001_speakers.json", "mtg001_summary.md",
+                                         "mtg001_transcript.txt"])
+
+    def test_second_transcript_write_failure_restores_the_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp, continued=True)
+            with self._fail_on("mtg002_transcript.txt"):
+                result = self._retranscribe(meeting)
+            self.assertEqual(result.exit_code, 1, result.output)
+            for path, text in meeting.files.items():
+                self.assertEqual(path.read_text(encoding="utf-8"), text, f"{path.name} changed")
+
+    def test_full_reprocess_note_write_failure_restores_the_transcript(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp)
+            with self._fail_on("mtg001_summary.md"):
+                result = meeting.run(simple_recorder.full_reprocess, ["mtg001"],
+                                     FakeTranscriber(), _working_summarizer())
+            self.assertNotEqual(result.exit_code, 0, result.output)
+            meeting.assert_untouched(self)
+
+
+class BackupCleanupTests(unittest.TestCase):
+    def test_a_stem_containing_bak_is_matched_to_its_own_original(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            note = Path(tmp) / "client.bak-v2_summary.md"
+            note.write_text("same", encoding="utf-8")
+            (Path(tmp) / "client").write_text("same", encoding="utf-8")
+            copy = Path(simple_recorder._backup_meeting_files((note,))[0])
+            note.write_text("changed since", encoding="utf-8")
+            simple_recorder._discard_unneeded_backup(copy)
+            self.assertTrue(copy.exists(), "a copy that differs from its note was removed")
+            note.write_text("same", encoding="utf-8")
+            simple_recorder._discard_unneeded_backup(copy)
+            self.assertFalse(copy.exists())
 
 
 class RetranscribeFailureTests(unittest.TestCase):
@@ -214,12 +292,16 @@ class RetranscribeFailureTests(unittest.TestCase):
     def test_failed_summary_keeps_the_transcript_and_sidecar(self):
         with tempfile.TemporaryDirectory() as tmp:
             meeting = _Meeting(tmp)
+            summarizer = _failing_summarizer()
             result = meeting.run(
                 simple_recorder.reprocess,
                 [str(meeting.output / "mtg001_summary.md"), "--retranscribe"],
-                FakeTranscriber(),
+                FakeTranscriber(), summarizer,
             )
             self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn("No route to host", result.output)
+            self.assertNotIn("STREAM_COMPLETE", result.output)
+            summarizer.summarize_transcript_streaming.assert_called()
             # The note and its sidecar keep their content; the run's safety
             # copies are the only new files a failed summary may leave.
             for path, text in meeting.files.items():

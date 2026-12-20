@@ -446,9 +446,10 @@ class MeetingPipeline:
         self.summarizer = None
         # A re-run of an existing meeting (reprocess --retranscribe,
         # full-reprocess) sets this: its transcript files are then held back
-        # and written by write_deferred_transcripts() only once the new note
-        # is saved, so a run that fails later (another segment, the summary,
-        # a quit) leaves the old note and the old transcript side by side.
+        # and written by save_note_with_transcripts() together with the new
+        # note, so a run that fails before (another segment, the summary, a
+        # quit) or while writing leaves the old note and the old transcript
+        # side by side.
         self.defer_transcript_writes = False
         self._deferred_transcript_writes: list = []
 
@@ -500,13 +501,46 @@ class MeetingPipeline:
         """
         return self.transcripts_dir / f"{audio_path.stem}_transcript.txt"
 
-    def write_deferred_transcripts(self) -> None:
-        """Write the transcript files held back by ``defer_transcript_writes``."""
+    def save_note_with_transcripts(self, write_note) -> None:
+        """Write the held-back transcript files and then the note as one unit.
+
+        With ``defer_transcript_writes`` off nothing is held back and this
+        just calls ``write_note``. Otherwise each transcript file is copied
+        before it is replaced, then the note is written; if any of these
+        writes fails (a full disk, a file Windows keeps locked), every file
+        already replaced is put back and the error is raised, so the meeting
+        is left as it was rather than half old and half new. The copies use
+        the ``.bak-`` naming of ``_backup_meeting_files``, so one a hard kill
+        leaves behind is still removed with its meeting.
+        """
         pending = getattr(self, "_deferred_transcript_writes", None) or []
         self._deferred_transcript_writes = []
-        for transcript_write in pending:
-            path = self._write_transcript_file(**transcript_write)
-            print(f"📄 Transcript saved: {path}")
+        replaced = []  # (transcript path, copy of the old file or None)
+        try:
+            for transcript_write in pending:
+                path = self._transcript_file_path(transcript_write["audio_path"])
+                copies = _backup_meeting_files((path,))
+                replaced.append((path, Path(copies[0]) if copies else None))
+                self._write_transcript_file(**transcript_write)
+                print(f"📄 Transcript saved: {path}")
+            write_note()
+        except BaseException:
+            for path, copy in reversed(replaced):
+                try:
+                    if copy is None:
+                        if path.exists():
+                            path.unlink()
+                    else:
+                        os.replace(copy, path)
+                except OSError as e:
+                    logger.warning(f"Could not restore {path.name} (copy kept at {copy}): {e}")
+            raise
+        for _path, copy in replaced:
+            if copy is not None:
+                try:
+                    copy.unlink()
+                except OSError:
+                    pass
 
     def _write_transcript_file(
         self,
@@ -1825,8 +1859,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 md_lines.append('## User Notes')
                 md_lines.append('')
                 md_lines.append(notes_text)
-            _atomic_write_text(summary_path, '\n'.join(md_lines))
-            recorder.write_deferred_transcripts()
+            recorder.save_note_with_transcripts(
+                lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
+            )
             _add_callers_to_participants(recorder.output_dir, audio_path.stem)
 
             # Before the audio is deleted below: the sidecar is the only
@@ -1961,8 +1996,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             md_lines.append('## User Notes')
             md_lines.append('')
             md_lines.append(notes_text)
-        _atomic_write_text(summary_path, '\n'.join(md_lines))
-        recorder.write_deferred_transcripts()
+        recorder.save_note_with_transcripts(
+            lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
+        )
         _add_callers_to_participants(recorder.output_dir, audio_path.stem)
         _write_original_snapshot(summary_path)
 
@@ -3844,11 +3880,13 @@ def list_meetings():
 
 def _discard_unneeded_backup(backup_path: Path) -> None:
     """Remove a `<name>.bak-<stamp>-<id>` copy whose original is byte-identical."""
-    original = backup_path.with_name(backup_path.name.split('.bak-', 1)[0])
+    # The stamp and id after the last `.bak-` contain no `.bak-` of their own;
+    # a stem may.
     try:
+        original = backup_path.with_name(backup_path.name.rsplit('.bak-', 1)[0])
         if original.read_bytes() == backup_path.read_bytes():
             backup_path.unlink()
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 
@@ -3976,7 +4014,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                     raise
 
             # Nothing of the meeting is written until the new note is: the
-            # transcript files wait for it (see write_deferred_transcripts),
+            # transcript files wait for it (see save_note_with_transcripts),
             # so a failed segment, a failed summary or a quit leaves the old
             # note and the old transcripts together.
             recorder.defer_transcript_writes = True
@@ -4069,16 +4107,15 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # #599: keep the old transcript and speaker clusters before the
             # first write. All segments transcribed fine and the gates above
             # passed, so a refused/failed run never leaves a backup behind.
-            # Never rewrite without the safety copy. The transcripts/*.txt
-            # files are still the old ones (their writes wait for the note),
-            # so they are copied too.
+            # Never rewrite without the safety copy. The transcript file is
+            # still the old one (its write waits for the note), so it is
+            # copied too. Only the first recording's: the meeting's delete
+            # finds copies by that stem only, and the note itself (copied
+            # here) holds every continued segment's text.
             try:
                 _backup_meeting_files(
-                    (summary_path, _output_dir / f"{stem}_speakers.json")
-                    + tuple(
-                        recorder._transcript_file_path(r)
-                        for r in [recording] + continued
-                    )
+                    (summary_path, _output_dir / f"{stem}_speakers.json",
+                     recorder._transcript_file_path(recording))
                 )
             except OSError as backup_err:
                 err_msg = f"could not back up the meeting before re-transcribing: {backup_err}"
@@ -4277,7 +4314,9 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 md_lines.append('## User Notes')
                 md_lines.append('')
                 md_lines.append(notes_text)
-            _atomic_write_text(summary_path, '\n'.join(md_lines))
+            recorder.save_note_with_transcripts(
+                lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
+            )
             # The caller first, so the snapshot is the note as written,
             # caller included, the same order as the recording pipeline.
             _add_callers_to_participants(summary_path.parent, _summary_stem(summary_path))
@@ -4298,7 +4337,9 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             session_info = existing_data.get("session_info", {})
             session_info.pop("notes_generated", None)
             session_info.pop("notes_stale", None)
-            _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
+            recorder.save_note_with_transcripts(
+                lambda: _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
+            )
             _add_callers_to_participants(summary_path.parent, _summary_stem(summary_path))
 
         # Signal completion only AFTER the note file is fully written. The
@@ -4309,8 +4350,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # while macOS happened to win the race. Mirrors process_streaming's
         # write-before-complete intent.
         if retranscribe:
-            # The note is saved: now its transcript files and speaker clusters.
-            recorder.write_deferred_transcripts()
+            # The note and its transcript files are saved: now the speaker
+            # clusters (optional; a failed write keeps the old sidecar).
             _persist_speaker_sidecar(*_pending_sidecar)
 
         print("STREAM_COMPLETE", flush=True)
