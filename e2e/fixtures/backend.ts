@@ -114,6 +114,10 @@ export function runBackend(
     proc.on('close', (code) => finish(() => resolve({ code, stdout, stderr })));
     proc.on('exit', (code) => {
       if (settled) return;
+      // The backend is done; from here only the grace below decides how long
+      // its pipes may take to drain. Left armed, the run timeout could fire
+      // inside that grace and report a backend that exited in time as hung.
+      clearTimeout(timer);
       graceTimer = setTimeout(() => {
         // Exited, but something it started still holds the pipes open. On
         // POSIX, stop what is left in its process group (Ollama starts its own
