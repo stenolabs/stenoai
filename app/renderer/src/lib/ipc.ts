@@ -1936,7 +1936,7 @@ export interface StenoaiBridge {
     navigateToMeeting: Subscribe<{ summaryFile: string }>;
     trayOpenSettings: Subscribe<void>;
     meetingTransferImported: Subscribe<MeetingTransferImportedEvent>;
-    showQuitDialog: Subscribe<{ type: 'recording' | 'processing'; jobCount?: number }>;
+    showQuitDialog: Subscribe<{ type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number }>;
     showNotification: Subscribe<{
       id?: string;
       title: string;

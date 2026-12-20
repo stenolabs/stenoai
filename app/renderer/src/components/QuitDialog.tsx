@@ -5,7 +5,7 @@ import { ipc } from '@/lib/ipc';
 import { t } from '@/i18n';
 
 interface DialogState {
-  type: 'recording' | 'processing';
+  type: 'recording' | 'processing' | 'noteJobs';
   jobCount?: number;
 }
 
@@ -49,13 +49,22 @@ export function QuitDialog() {
   if (!host) return null;
 
   const isRecording = state.type === 'recording';
-  const title = isRecording ? t('quitDialog.recording.title') : t('quitDialog.processing.title');
+  const isNoteJobs = state.type === 'noteJobs';
+  const title = isRecording
+    ? t('quitDialog.recording.title')
+    : isNoteJobs
+      ? t('quitDialog.noteJobs.title')
+      : t('quitDialog.processing.title');
   const count = state.jobCount ?? 1;
   const body = isRecording
     ? t('quitDialog.recording.body')
-    : count !== 1
-      ? t('quitDialog.processing.body.other', { count })
-      : t('quitDialog.processing.body.one', { count });
+    : isNoteJobs
+      ? count !== 1
+        ? t('quitDialog.noteJobs.body.other', { count })
+        : t('quitDialog.noteJobs.body.one', { count })
+      : count !== 1
+        ? t('quitDialog.processing.body.other', { count })
+        : t('quitDialog.processing.body.one', { count });
   const confirmLabel = isRecording ? t('quitDialog.recording.confirm') : t('quitDialog.processing.confirm');
 
   return createPortal(

@@ -19,7 +19,7 @@ function processesMentioning(dir: string): string[] {
     .filter((line) => spellings.some((d) => line.includes(d)) && !line.includes('ps -A'));
 }
 
-test('quitting the app stops a note rewrite that is still running', async ({ launchApp, userDataDir }) => {
+test('quitting the app asks first, then stops a note rewrite that is still running', async ({ launchApp, userDataDir }) => {
   // A backend job that rewrites a note (here a reprocess) keeps running after
   // the app has gone unless quit stops it: the OS reparents it, it works on
   // unseen with the model in memory, and its result is thrown away while the
@@ -84,8 +84,21 @@ test('quitting the app stops a note rewrite that is still running', async ({ lau
       }
     };
 
+    // Quit asks first: the job runs outside the recording queue, and quitting
+    // throws its result away. Cancel keeps the app and the job running.
+    const dialogTitle = page.getByText('Note update in progress');
+    await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    await expect(dialogTitle).toBeVisible();
+    await expect(page.getByText('1 note is still being updated. Quitting will cancel the update.')).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialogTitle).toBeHidden();
+    expect(app.process().exitCode, 'Cancel keeps the app running').toBeNull();
+    expect(alive(jobPid), 'Cancel keeps the job running').toBe(true);
+
+    // Quit anyway stops it.
     const exited = new Promise<void>((resolve) => app.process().once('exit', () => resolve()));
     await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    await page.getByRole('button', { name: 'Quit anyway' }).click();
     await exited;
 
     await expect.poll(() => alive(jobPid), { timeout: 10_000, message: 'the reprocess job outlived the app' }).toBe(false);

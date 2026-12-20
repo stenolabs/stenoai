@@ -69,6 +69,7 @@ const { createDebugLog } = require('./debug-log');
 const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
+const { quitConfirmation } = require('./quit-confirmation');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -2238,7 +2239,16 @@ if (!gotSingleInstanceLock) {
 
     // Synchronous flag — systemAudioRecordingActive is updated via IPC on each
     // state change. Capture is renderer-driven on every platform now.
-    if (systemAudioRecordingActive) {
+    // Quit stops every backend job, so ask before throwing any of them away
+    // (quit-confirmation.js).
+    const ask = quitConfirmation({
+      recording: systemAudioRecordingActive,
+      isProcessing,
+      queueLength: processingQueue.length,
+      noteJobs: activeReprocessJobs.size,
+      backendJobs: backendJobs.size,
+    });
+    if (ask && ask.type === 'recording') {
       event.preventDefault();
       const confirmed = await showCustomQuitDialog('recording');
       if (confirmed) {
@@ -2256,10 +2266,9 @@ if (!gotSingleInstanceLock) {
         isQuitting = true;
         app.quit();
       }
-    } else if (isProcessing || processingQueue.length > 0) {
+    } else if (ask) {
       event.preventDefault();
-      const jobCount = processingQueue.length + (isProcessing ? 1 : 0);
-      const confirmed = await showCustomQuitDialog('processing', jobCount);
+      const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount);
       if (confirmed) {
         isQuitting = true;
         app.quit();
