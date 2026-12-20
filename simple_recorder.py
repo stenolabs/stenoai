@@ -4351,8 +4351,13 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # write-before-complete intent.
         if retranscribe:
             # The note and its transcript files are saved: now the speaker
-            # clusters (optional; a failed write keeps the old sidecar).
-            _persist_speaker_sidecar(*_pending_sidecar)
+            # clusters. Optional, as everywhere: anything going wrong here
+            # (an unreadable old sidecar included) keeps the old sidecar and
+            # must not turn the saved re-transcription into a failure.
+            try:
+                _persist_speaker_sidecar(*_pending_sidecar)
+            except Exception as sidecar_err:
+                logger.warning(f"Could not update the speaker analysis: {sidecar_err}")
 
         print("STREAM_COMPLETE", flush=True)
 
@@ -4521,7 +4526,13 @@ def full_reprocess(meeting_stem, audio_file_override):
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
     transcript_path = transcripts_dir / f"{meeting_stem}_transcript.txt"
     speakers_path = output_dir / f"{meeting_stem}_speakers.json"
-    backed_up = _backup_meeting_files((summary_path, transcript_path, speakers_path), stamp)
+    try:
+        backed_up = _backup_meeting_files((summary_path, transcript_path, speakers_path), stamp)
+    except OSError as e:
+        # All or nothing (see _backup_meeting_files): nothing was copied or written.
+        print(json.dumps({"success": False, "meeting_stem": meeting_stem,
+                          "error": f"could not back up the meeting: {e}"}))
+        sys.exit(1)
 
     # Preserve what process-streaming has no way to know about on its own.
     session_name = existing_data.get('session_info', {}).get('name') or meeting_stem
@@ -4531,7 +4542,18 @@ def full_reprocess(meeting_stem, audio_file_override):
     notes_file = None
     if notes_text:
         notes_file = str(output_dir / f".full_reprocess_notes_{meeting_stem}_{stamp}.txt")
-        Path(notes_file).write_text(notes_text, encoding='utf-8')
+        try:
+            Path(notes_file).write_text(notes_text, encoding='utf-8')
+        except OSError as e:
+            try:
+                Path(notes_file).unlink()
+            except OSError:
+                pass
+            for backup in backed_up:
+                _discard_unneeded_backup(Path(backup))
+            print(json.dumps({"success": False, "meeting_stem": meeting_stem,
+                              "error": f"could not stage the meeting's notes: {e}"}))
+            sys.exit(1)
 
     failure = None
     exit_code = 1

@@ -213,12 +213,16 @@ class FailedWriteRollsBackTests(unittest.TestCase):
     """A write that fails while the new note is saved leaves the old meeting."""
 
     def _fail_on(self, failing_name):
+        """Fail the write of `failing_name`; self.written lists what landed first."""
         real = simple_recorder._atomic_write_text
+        self.written = []
 
         def flaky(path, text, *args, **kwargs):
             if Path(path).name == failing_name:
+                self.written.append(f"FAILED {failing_name}")
                 raise OSError("disk full")
-            return real(path, text, *args, **kwargs)
+            real(path, text, *args, **kwargs)
+            self.written.append(Path(path).name)
         return mock.patch.object(simple_recorder, "_atomic_write_text", side_effect=flaky)
 
     def _retranscribe(self, meeting):
@@ -234,6 +238,9 @@ class FailedWriteRollsBackTests(unittest.TestCase):
             with self._fail_on("mtg001_summary.md"):
                 result = self._retranscribe(meeting)
             self.assertEqual(result.exit_code, 1, result.output)
+            # Both transcripts really were replaced before the note failed.
+            self.assertEqual(self.written, ["mtg001_transcript.txt", "mtg002_transcript.txt",
+                                            "FAILED mtg001_summary.md"])
             for path, text in meeting.files.items():
                 self.assertEqual(path.read_text(encoding="utf-8"), text, f"{path.name} changed")
             # Only the run's #599 safety copies remain, no rollback copies.
@@ -248,6 +255,7 @@ class FailedWriteRollsBackTests(unittest.TestCase):
             with self._fail_on("mtg002_transcript.txt"):
                 result = self._retranscribe(meeting)
             self.assertEqual(result.exit_code, 1, result.output)
+            self.assertEqual(self.written, ["mtg001_transcript.txt", "FAILED mtg002_transcript.txt"])
             for path, text in meeting.files.items():
                 self.assertEqual(path.read_text(encoding="utf-8"), text, f"{path.name} changed")
 
@@ -258,6 +266,36 @@ class FailedWriteRollsBackTests(unittest.TestCase):
                 result = meeting.run(simple_recorder.full_reprocess, ["mtg001"],
                                      FakeTranscriber(), _working_summarizer())
             self.assertNotEqual(result.exit_code, 0, result.output)
+            self.assertEqual(self.written, ["mtg001_transcript.txt", "FAILED mtg001_summary.md"])
+            meeting.assert_untouched(self)
+
+
+class SidecarAfterSaveTests(unittest.TestCase):
+    def test_an_unreadable_old_sidecar_does_not_fail_a_saved_retranscribe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp)
+            (meeting.output / "mtg001_speakers.json").write_bytes(b"\xff\xfe not utf-8")
+            result = meeting.run(
+                simple_recorder.reprocess,
+                [str(meeting.output / "mtg001_summary.md"), "--retranscribe"],
+                FakeTranscriber(), _working_summarizer(),
+            )
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("STREAM_COMPLETE", result.output)
+            self.assertIn("A fresh summary.", (meeting.output / "mtg001_summary.md").read_text())
+
+
+class FullReprocessStagingFailureTests(unittest.TestCase):
+    def test_a_failed_safety_copy_reports_failure_and_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp)
+            with mock.patch.object(simple_recorder, "_backup_meeting_files",
+                                   side_effect=OSError("disk full")):
+                result = meeting.run(simple_recorder.full_reprocess, ["mtg001"],
+                                     FakeTranscriber(), _working_summarizer())
+            self.assertEqual(result.exit_code, 1, result.output)
+            data = json.loads([ln for ln in result.output.splitlines() if ln.startswith("{")][-1])
+            self.assertFalse(data["success"])
             meeting.assert_untouched(self)
 
 
