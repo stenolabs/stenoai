@@ -255,9 +255,15 @@ export const test = base.extend<Fixtures>({
       // A non-zero exit is an app that ended without quitting (a main-process
       // crash ends through process.exit(1), skipping its own teardown); say
       // so, since leftovers are then expected and the crash is the finding.
+      // A death by signal is reported too, unless it is this fixture's own
+      // kill below (already reported as such).
+      let killedHere = false;
       const reportExit = () => {
+        if (killedHere) return;
         if (proc.exitCode !== null && proc.exitCode !== 0) {
           console.warn(`[e2e teardown] the app exited with code ${proc.exitCode} instead of quitting`);
+        } else if (proc.signalCode !== null) {
+          console.warn(`[e2e teardown] the app was killed by ${proc.signalCode} instead of quitting`);
         }
       };
       if (proc.exitCode !== null || proc.signalCode !== null) {
@@ -281,6 +287,7 @@ export const test = base.extend<Fixtures>({
         try {
           const pid = proc?.pid;
           if (pid) {
+            killedHere = true;
             if (process.platform === 'win32') {
               execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
             } else {
