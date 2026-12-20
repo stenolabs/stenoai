@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/electron';
 import type { ElectronApplication, Page } from '@playwright/test';
+import { settleSetupGate } from '../fixtures/setup-gate';
 
 /**
  * T1 - renderer-only, mock IPC. The stepped onboarding (You -> How Steno
@@ -310,9 +311,13 @@ test('the setup footer rests on the bottom edge without the dock fade over it', 
   const { page } = await launchApp({ mockIpc: true });
   // Control: the fade is there where the dock is used, so the check below
   // cannot pass just because the marker went missing.
+  // Let the first-run gate finish first, so its redirect to /setup cannot land
+  // after the navigation below.
+  await settleSetupGate(page);
   await page.evaluate(() => {
     window.location.hash = '#/meetings';
   });
+  await expect(page).toHaveURL(/#\/meetings$/);
   await expect(page.locator('[data-dock-fade]')).toHaveCount(1);
   await openSetup(page);
   await expect(page.locator('[data-dock-fade]')).toHaveCount(0);
