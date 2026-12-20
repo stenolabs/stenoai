@@ -97,6 +97,52 @@ function killProcessTree(pid) {
   }, 1000);
 }
 
+// Every live descendant of `pid`, read with pgrep -P (macOS and Linux). A
+// child that started its own session (the diarize sidecar) is still found:
+// pgrep follows the parent pid, not the process group.
+function descendantPids(pid) {
+  const found = [];
+  const queue = [pid];
+  while (queue.length) {
+    const parent = queue.shift();
+    let out = '';
+    try {
+      out = require('child_process').execFileSync('pgrep', ['-P', String(parent)], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch (_) {
+      continue; // pgrep exits 1 when there are none
+    }
+    for (const line of out.split('\n')) {
+      const child = Number(line.trim());
+      if (child > 0 && !found.includes(child)) {
+        found.push(child);
+        queue.push(child);
+      }
+    }
+  }
+  return found;
+}
+
+// Stop a process and everything it started, synchronously, for the quit
+// path. killProcessTree's POSIX escalation (SIGTERM, SIGKILL a second later)
+// never reaches its second step once the app has exited, and it signals only
+// the named process: a backend job's own helpers (ffmpeg, the diarize
+// sidecar) would run on. Here the whole tree is read first and then killed,
+// leaves first. Windows: taskkill /T already walks the tree.
+function killProcessTreeNow(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    killProcessTree(pid);
+    return;
+  }
+  const tree = descendantPids(pid);
+  for (const target of [...tree.reverse(), pid]) {
+    try { process.kill(target, 'SIGKILL'); } catch (_) {}
+  }
+}
+
 /**
  * @param {object} deps
  * @param {import('electron').App} deps.app            electron app (isPackaged / resourcesPath)
@@ -215,4 +261,4 @@ function createBackendCli({
   return { getBackendPath, getBackendCwd, runPythonScript };
 }
 
-module.exports = { spawn, killProcessTree, createBackendCli, withoutOpenAiAsrKey };
+module.exports = { spawn, killProcessTree, killProcessTreeNow, createBackendCli, withoutOpenAiAsrKey };

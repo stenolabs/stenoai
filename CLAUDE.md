@@ -220,6 +220,9 @@ overrides an agent's own test-level defaults.
     the mic first, and a browser recording resumes after a short mic drop without
     asking the calendar again while its event runs or ended less than 15 minutes
     ago; macOS only),
+    `quit-stops-backend-jobs.t2` (quitting stops a note rewrite still running:
+    a reprocess held on a summariser that never answers leaves no backend
+    process behind; macOS and Linux, it reads the process table),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while
