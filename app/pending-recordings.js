@@ -60,9 +60,18 @@ function readPending(audioFile) {
   return readMarker(markerPath(audioFile));
 }
 
+// {} for a missing or garbled marker; throws when it cannot be read just now,
+// so its typed notes are not mistaken for none.
 function readMarker(file) {
+  let raw;
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    raw = fs.readFileSync(file, 'utf-8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return {};
+    throw err;
+  }
+  try {
+    const data = JSON.parse(raw);
     return data && typeof data === 'object' ? data : {};
   } catch (_) {
     return {};
@@ -86,29 +95,27 @@ function continuationAppended(audioFile, appendTo) {
 }
 
 // Put the marker's typed notes into the recording's own note, but only where it
-// has no My notes: text there is the same draft or a newer edit made on the
-// note, and must never be shadowed. False when the note holds other text.
+// has no My notes. My notes there win, as they do when processing rewrites the
+// note (simple_recorder prefers them over the queued draft): they are the same
+// draft or a later edit, and an older draft must never shadow them.
 function keepNotes(summaryFile, notesText) {
   const text = String(notesText || '').trim();
-  if (!text || !summaryFile.endsWith('.md')) return true;
-  const current = readNote(summaryFile).user_notes;
-  if (current != null) return String(current).trim() === text;
+  if (!text || !summaryFile.endsWith('.md')) return;
+  if (readNote(summaryFile).user_notes != null) return;
   const raw = fs.readFileSync(summaryFile, 'utf-8');
   const tmp = `${summaryFile}.tmp-${Date.now()}`;
   fs.writeFileSync(tmp, `${raw.replace(/\s*$/, '')}\n\n## User Notes\n\n${text}\n`, 'utf-8');
   fs.renameSync(tmp, summaryFile);
-  return true;
 }
 
 /**
  * At launch, make every recording that was saved but never processed visible.
  * For each marker in `recordingsDir`:
  *   - its audio is gone (processed and removed, or deleted): drop the marker;
- *     any other error reading it keeps the marker;
+ *     any other error reading it, or the marker, keeps the marker;
  *   - its own note exists, or it is a continuation already appended to its
  *     note: drop the marker, a note shows it. Typed notes from the marker go
- *     to an own note without My notes; an own note with other My notes keeps
- *     them, and the marker stays (logged) so its text is not lost;
+ *     to an own note without My notes (My notes on it win);
  *   - its audio is empty: drop the marker, there is nothing to process;
  *   - otherwise write a note for it with `writeNote(summaryFile, name)`, then
  *     drop the marker. A failed write keeps the marker for the next launch.
@@ -156,14 +163,17 @@ function surfaceUnprocessed({
       result.empty.push(audioFile);
       continue;
     }
-    const info = readMarker(marker);
+    let info;
+    try {
+      info = readMarker(marker);
+    } catch (err) {
+      log(`[recovery] could not read the marker of ${audioName}: ${err?.message || err}`);
+      continue;
+    }
     const summaryFile = summaryFileFor(audioFile);
     if (fs.existsSync(summaryFile)) {
       try {
-        if (!keepNotes(summaryFile, info.notesText)) {
-          log(`[recovery] ${audioName}: its note has other My notes, the marker keeps the typed ones`);
-          continue;
-        }
+        keepNotes(summaryFile, info.notesText);
       } catch (err) {
         log(`[recovery] could not keep the notes of ${audioName}: ${err?.message || err}`);
         continue; // keep the marker, try again next launch

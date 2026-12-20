@@ -166,19 +166,15 @@ test('My notes already on the note are never shadowed by older typed notes from 
   markPending(edited, { sessionName: 'E', notesText: 'typed' });
   markPending(same, { sessionName: 'S', notesText: 'agenda' });
   const before = fs.readFileSync(summaryFileFor(edited), 'utf-8');
-  const logs = [];
-  surfaceUnprocessed({
+  const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,
     writeNote: () => { throw new Error('must not write'); },
-    log: (line) => logs.push(line),
   });
+  // My notes on the note win, as they do when processing rewrites it.
   assert.strictEqual(fs.readFileSync(summaryFileFor(edited), 'utf-8'), before, 'the edited note is untouched');
-  // The marker text is not in the note: it stays on disk rather than being lost.
-  assert.strictEqual(fs.existsSync(markerPath(edited)), true);
-  assert.ok(logs.some((l) => l.includes('edited.webm')), 'the kept marker is logged');
-  // The same text in My notes: nothing to keep, the marker goes.
-  assert.strictEqual(fs.existsSync(markerPath(same)), false);
+  assert.deepStrictEqual(result.alreadyVisible.sort(), [edited, same].sort());
+  for (const f of [edited, same]) assert.strictEqual(fs.existsSync(markerPath(f)), false);
 });
 
 test('typed notes that also occur in the transcript still reach a note without My notes', () => {
@@ -220,7 +216,7 @@ test('a continuation already appended to its note (Markdown or JSON) and an empt
   for (const f of [segment, jsonSegment, empty]) assert.strictEqual(fs.existsSync(markerPath(f)), false);
 });
 
-test('only a missing recording drops its marker; another stat error keeps it', () => {
+test('only a missing recording drops its marker; another stat error keeps it', { skip: process.platform === 'win32' }, () => {
   const { recordings, summaryFileFor } = dirs();
   const looped = path.join(recordings, 'loop.webm');
   fs.symlinkSync(looped, looped); // stat fails with ELOOP, not ENOENT
@@ -240,6 +236,21 @@ test('readPending returns what the marker holds, or {} without one', () => {
   assert.deepStrictEqual(readPending(audio), {});
   markPending(audio, { sessionName: 'R', notesText: 'typed' });
   assert.strictEqual(readPending(audio).notesText, 'typed');
+});
+
+test('a marker that cannot be read just now is kept, not taken for one without notes', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'unreadable.webm');
+  fs.writeFileSync(audio, 'webm');
+  fs.mkdirSync(markerPath(audio)); // reading it fails with EISDIR, not ENOENT
+  assert.throws(() => readPending(audio));
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: () => { throw new Error('must not write'); },
+  });
+  assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
+  assert.strictEqual(fs.existsSync(markerPath(audio)), true);
 });
 
 test('a file name with a backslash is a name on POSIX, not a path', { skip: process.platform === 'win32' }, () => {
