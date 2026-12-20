@@ -107,15 +107,6 @@ test('injected now/minAgeMs controls the age boundary deterministically', () => 
   assert.deepStrictEqual(insideGuard.kept, [file]);
 });
 
-test('also sweeps an orphaned per-job notes snapshot', () => {
-  const dir = makeTmpDir();
-  const orphan = writeSnapshot(dir, 'stenoai-notes-1700000000000-a1b2c3.txt');
-
-  const result = sweepOrphanedLiveSnapshots({ tmpDir: dir });
-
-  assert.deepStrictEqual(result.deleted, [orphan]);
-});
-
 test('matches a real 13-digit-timestamp snapshot name', () => {
   const dir = makeTmpDir();
   // The exact shape the writer emits today: 13-digit epoch-ms + <=6 base36.

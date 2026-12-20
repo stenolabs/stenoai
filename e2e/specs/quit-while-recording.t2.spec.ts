@@ -72,8 +72,9 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   };
   await expect.poll(firstSize, { timeout: 20_000 }).toBeGreaterThan(0);
   await first.page.waitForTimeout(2_500);
-  // Notes typed during the recording: they reach the processing handoff only
-  // when the stop really ran, so the note below proves the handoff happened.
+  // Notes typed during the recording: the handoff moves them from their draft
+  // file into the job, as Stop does, so the draft going proves the handoff ran.
+  const draft = path.join(outputDir, 'Quit test_notes.txt');
   const saved = await first.page.evaluate(() =>
     (window as StenoWindow).stenoai.meetings.saveNotes('Quit test', 'Ask Dana about the budget'),
   );
@@ -115,6 +116,7 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   // A WebM/Matroska file starts with the EBML magic.
   expect(readFileSync(audio).subarray(0, 4).toString('hex')).toBe('1a45dfa3');
   expect(statSync(audio).size).toBeGreaterThan(1_000);
+  expect(existsSync(draft), 'the typed notes went to the job, as with Stop').toBe(false);
   // Never processed: the app went before any run could write its note.
   expect(existsSync(path.join(outputDir, `${stem}_summary.md`))).toBe(false);
 
@@ -124,7 +126,9 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   const text = readFileSync(note, 'utf-8');
   expect(text).toContain('title: "Quit test"');
   expect(text).not.toContain('processing: true');
-  expect(text, 'the typed notes survived the quit').toContain('Ask Dana about the budget');
+  // Typed notes behave as on main: they went with the job the quit stopped,
+  // the marker does not keep them.
+  expect(text).not.toContain('Ask Dana about the budget');
   expect(existsSync(path.join(recordingsDir, `.${files[0]}.pending`)), 'marker consumed').toBe(false);
   expect(existsSync(audio), 'the recording itself is kept').toBe(true);
   // The note offers its recording for processing (Re-transcribe).
@@ -144,20 +148,33 @@ const markerOf = (audio: string) => path.join(path.dirname(audio), `.${path.base
 const writeMarker = (audio: string, info: Record<string, unknown>) =>
   writeFileSync(markerOf(audio), JSON.stringify({ appendTo: null, markedAt: new Date().toISOString(), ...info }));
 
-test('Try again on a failed recording carries its typed notes to the new run', async ({
-  launchApp,
-  userDataDir,
-}) => {
+// The launch looks for unprocessed recordings after the window is ready. A
+// marker seeded before the launch gets its note once that pass ran, so a
+// marker a test writes after this is not taken by it.
+const seedRecoveryProbe = (userDataDir: string) => {
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  mkdirSync(recordingsDir, { recursive: true });
+  const audio = path.join(recordingsDir, 'sysaudio-1600000000000-Probe.webm');
+  writeFileSync(audio, Buffer.alloc(4096, 1));
+  writeMarker(audio, { sessionName: 'Probe' });
+  return () =>
+    expect
+      .poll(() => existsSync(path.join(userDataDir, 'output', 'sysaudio-1600000000000-Probe_summary.md')), {
+        timeout: 15_000,
+      })
+      .toBe(true);
+};
+
+test('Try again on a failed recording moves its marker to the new run', async ({ launchApp, userDataDir }) => {
   enableDeterministicRecording(userDataDir);
   const recordingsDir = path.join(userDataDir, 'recordings');
+  const recoveryDone = seedRecoveryProbe(userDataDir);
   const { page } = await launchApp();
-  // A recording whose run failed: the run's temp copy of the typed notes is
-  // gone, its marker is the only place that still has them. Written after the
-  // launch, or the launch would already have given it a note.
-  mkdirSync(recordingsDir, { recursive: true });
+  await recoveryDone();
+  // A recording whose run failed: it has no note, its marker is still there.
   const audio = path.join(recordingsDir, 'sysaudio-1700000000000-Retry.webm');
   writeFileSync(audio, Buffer.alloc(4096, 1));
-  writeMarker(audio, { sessionName: 'Retry', notesText: 'Bring the signed contract' });
+  writeMarker(audio, { sessionName: 'Retry' });
 
   const res = await page.evaluate(
     (file) => (window as StenoWindow).stenoai.recording.processFile(file, 'Retry'),
@@ -165,12 +182,13 @@ test('Try again on a failed recording carries its typed notes to the new run', a
   );
   expect(res.success, res.error).toBe(true);
   expect(existsSync(markerOf(audio)), 'the copy carries the work, the original is not marked').toBe(false);
-  // The re-imported copy is marked with the typed notes, so neither its run
-  // nor a quit before that run ends can lose them.
+  // The re-imported copy is marked, so a quit before its run ends still shows it.
   const markers = readdirSync(recordingsDir).filter((f) => f.startsWith('.') && f.endsWith('.pending'));
   expect(markers).toHaveLength(1);
+  expect(markers[0]).not.toBe(path.basename(markerOf(audio)));
   const info = JSON.parse(readFileSync(path.join(recordingsDir, markers[0]), 'utf-8'));
-  expect(info.notesText).toBe('Bring the signed contract');
+  expect(info.sessionName).toBe('Retry');
+  expect(info).not.toHaveProperty('notesText');
 });
 
 test('a deleted note keeps its recording marker until the delete is committed', async ({
@@ -179,15 +197,15 @@ test('a deleted note keeps its recording marker until the delete is committed', 
 }) => {
   const recordingsDir = path.join(userDataDir, 'recordings');
   const outputDir = path.join(userDataDir, 'output');
+  const recoveryDone = seedRecoveryProbe(userDataDir);
   const { page } = await launchApp();
-  mkdirSync(recordingsDir, { recursive: true });
-  mkdirSync(outputDir, { recursive: true });
+  await recoveryDone();
   const stem = 'sysaudio-1700000000001-Undo';
   const audio = path.join(recordingsDir, `${stem}.webm`);
   const summaryFile = path.join(outputDir, `${stem}_summary.md`);
   writeFileSync(audio, Buffer.alloc(4096, 1));
   writeFileSync(summaryFile, '---\ntitle: "Undo"\n---\n\n## Transcript\n\nhello\n');
-  writeMarker(audio, { sessionName: 'Undo', notesText: 'Only here' });
+  writeMarker(audio, { sessionName: 'Undo' });
   const meeting = { session_info: { name: 'Undo', summary_file: summaryFile } };
   const del = (m: unknown) => page.evaluate((x) => (window as StenoWindow).stenoai.meetings.delete(x), m);
 
@@ -208,3 +226,4 @@ test('a deleted note keeps its recording marker until the delete is committed', 
   expect(existsSync(audio)).toBe(false);
   expect(existsSync(markerOf(audio)), 'the committed delete removed the marker').toBe(false);
 });
+

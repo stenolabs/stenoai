@@ -2606,8 +2606,8 @@ if (!gotSingleInstanceLock) {
     try {
       const keepPaths = new Set(
         processingQueue
-          .flatMap((job) => [job.liveTranscriptFile, job.notesFile])
-          .concat(currentProcessingJob?.liveTranscriptFile, currentProcessingJob?.notesFile)
+          .map((job) => job && job.liveTranscriptFile)
+          .concat(currentProcessingJob && currentProcessingJob.liveTranscriptFile)
           .filter(Boolean),
       );
       const { deleted } = sweepOrphanedLiveSnapshots({
@@ -2709,14 +2709,14 @@ if (!gotSingleInstanceLock) {
       const recovered = pendingRecordings.surfaceUnprocessed({
         recordingsDir: resolveRecordingsDir(),
         summaryFileFor: summaryFileForAudio,
-        writeNote: (summaryFile, name, info) => {
+        writeNote: (summaryFile, name) => {
           fs.mkdirSync(path.dirname(summaryFile), { recursive: true });
           writeInstantPlaceholderNote({
             summaryFile,
             name,
             transcriptText: '',
             isDiarised: false,
-            notesText: typeof info.notesText === 'string' ? info.notesText : '',
+            notesText: '',
             processing: false,
             isLiveTranscript: false,
           });
@@ -3040,26 +3040,19 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
       return { success: false, error: 'Unsupported file type' };
     }
 
-    // "Try again" on a failed recording re-imports it from recordings/: the
-    // copy carries the work, and the typed notes, from here on (the failed
-    // job's snapshot of them is gone), so the original must not also come
-    // back as an unprocessed recording at the next launch.
-    const recordingsDir = resolveRecordingsDir();
-    const inRecordings = path.dirname(realAudioFile)
-      === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir));
-    const { notesText } = inRecordings ? pendingRecordings.readPending(realAudioFile) : {};
-    let notesFile = null;
-    if (typeof notesText === 'string' && notesText.trim()) {
-      const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-      notesFile = path.join(os.tmpdir(), `stenoai-notes-${id}.txt`);
-      fs.writeFileSync(notesFile, notesText, 'utf-8');
-    }
     // Copy the import into our recordings/ dir first: process-streaming
     // unlinks the source after a successful transcribe (keep_recordings
     // defaults off), so queueing the user's original path would delete it.
     const queuedFile = await copyImportIntoRecordings(realAudioFile);
-    if (inRecordings) pendingRecordings.clearPending(realAudioFile);
-    addToProcessingQueue(queuedFile, sessionName, notesFile);
+    const copyMarked = addToProcessingQueue(queuedFile, sessionName, null);
+    // "Try again" on a failed recording re-imports it from recordings/: the
+    // copy carries the work from here on, so once the copy is marked, the
+    // original must not also come back as unprocessed at the next launch.
+    const recordingsDir = resolveRecordingsDir();
+    if (copyMarked && path.dirname(realAudioFile)
+      === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir))) {
+      pendingRecordings.clearPending(realAudioFile);
+    }
     return { success: true };
   } catch (error) {
     trackEvent('error_occurred', { error_type: 'process_recording', reason: classifyErrorReason(error) });
@@ -3424,8 +3417,6 @@ ipcMain.handle('reprocess-meeting', async (event, summaryFile, regenerateTitle, 
         watchdog.clear();
         if (code === 0 && !streamFailed && !watchdog.timedOut) {
           console.log(`✅ Completed reprocessing: ${sessionName}`);
-          // The note was rewritten from its recording: nothing waits any more.
-          clearPendingForNote(realPath || summaryFile);
           // Reprocess / generate-notes / re-transcribe rewrote the note — mirror
           // it into the vault (#413) if sync is on. Use the canonical realPath
           // (not the renderer alias) so it indexes under the true summary stem.
@@ -7182,18 +7173,12 @@ function sweepStuckProcessingFlags() {
 }
 
 function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile) {
-  // The typed notes ride along in the marker: the job's snapshot is a temp file
-  // a quit or crash leaves behind, and the next launch puts them in the note.
-  let notesText = null;
-  try {
-    if (notesFile && fs.existsSync(notesFile)) notesText = fs.readFileSync(notesFile, 'utf-8');
-    // A snapshot that failed or went missing must not erase notes already kept.
-    else notesText = pendingRecordings.readPending(audioFile).notesText ?? null;
-  } catch (_) { /* best-effort */ }
-  pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null, notesText });
+  // Until a run writes its note, the recording waits (pending-recordings.js).
+  const marked = pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null });
   processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
+  return marked;
 }
 
 // Caller recognition (macOS, opt-in): finds who a phone or FaceTime recording
@@ -7592,21 +7577,6 @@ ipcMain.handle('resume-recording-ui', async () => {
 // How long quit while recording waits for that stop: the capture-stop waiter
 // in stopRecordingUi gives up after 8 s, plus room for the placeholder note.
 const QUIT_RECORDING_STOP_TIMEOUT_MS = 10_000;
-
-// Drop the "waits for processing" marker of every recording of a note (its
-// own stem), e.g. once a run rewrote the note from it. Best-effort.
-function clearPendingForNote(summaryFile) {
-  try {
-    const stem = noteStem(summaryFile);
-    if (!stem) return;
-    const dir = resolveRecordingsDir();
-    for (const name of fs.readdirSync(dir)) {
-      if (!name.startsWith('.') && path.parse(name).name === stem) {
-        pendingRecordings.clearPending(path.join(dir, name));
-      }
-    }
-  } catch (_) { /* best-effort */ }
-}
 
 // The Stop button's path, also taken by quit while recording (before-quit):
 // the renderer finalises its WebM, flushes the typed notes and hands the file
@@ -11992,11 +11962,6 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         const draft = fs.readFileSync(notesFile, 'utf-8');
         fs.unlinkSync(notesFile);
         if (draft.trim()) {
-          // The draft is gone from its shared file now: keep it with the
-          // recording first, since the drain below can outlast a quit.
-          pendingRecordings.markPending(audioFilePath, {
-            sessionName: actualSessionName, appendTo: currentRecordingAppendTarget || null, notesText: draft,
-          });
           notesPath = path.join(
             os.tmpdir(),
             `stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,

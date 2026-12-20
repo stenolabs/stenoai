@@ -1,17 +1,21 @@
 'use strict';
 
 const test = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {
-  markerPath, markPending, clearPending, readPending, surfaceUnprocessed,
-} = require('./pending-recordings');
-const { parseMeetingMarkdown } = require('./meeting-markdown');
+const { markerPath, markPending, clearPending, surfaceUnprocessed } = require('./pending-recordings');
+
+const roots = [];
+after(() => {
+  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+});
 
 function dirs() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pending-rec-'));
+  roots.push(root);
   const recordings = path.join(root, 'recordings');
   const output = path.join(root, 'output');
   fs.mkdirSync(recordings);
@@ -30,13 +34,14 @@ test('the marker is a dotfile beside the audio, so it never matches a note stem'
 test('mark and clear round-trip, and clear of a missing marker is harmless', () => {
   const { recordings } = dirs();
   const audio = path.join(recordings, 'a.webm');
-  markPending(audio, { sessionName: 'Weekly' });
+  assert.strictEqual(markPending(audio, { sessionName: 'Weekly' }), true);
   const info = JSON.parse(fs.readFileSync(markerPath(audio), 'utf-8'));
   assert.strictEqual(info.sessionName, 'Weekly');
+  assert.deepStrictEqual(Object.keys(info).sort(), ['appendTo', 'markedAt', 'sessionName'], 'no typed notes in it');
   clearPending(audio);
   assert.strictEqual(fs.existsSync(markerPath(audio)), false);
   assert.doesNotThrow(() => clearPending(audio));
-  assert.doesNotThrow(() => markPending(path.join(recordings, 'no-such-dir', 'b.webm')));
+  assert.strictEqual(markPending(path.join(recordings, 'no-such-dir', 'b.webm')), false, 'a failed write says so');
 });
 
 test('an unprocessed recording without a note gets one, named after the recording', () => {
@@ -126,68 +131,6 @@ test('a recording this launch already works on is left alone', () => {
   assert.strictEqual(fs.existsSync(markerPath(audio)), true);
 });
 
-function instantNote(file, notes) {
-  const lines = ['---', 'title: "Call"', '---', '', '## Transcript', '', 'hello there'];
-  if (notes !== undefined) lines.push('', '## User Notes', '', notes);
-  fs.writeFileSync(file, lines.join('\n') + '\n');
-}
-
-test('typed notes from the marker reach the new note, or an own note without My notes', () => {
-  const { recordings, summaryFileFor } = dirs();
-  const fresh = path.join(recordings, 'fresh.webm');
-  const known = path.join(recordings, 'known.webm');
-  fs.writeFileSync(fresh, 'webm');
-  fs.writeFileSync(known, 'webm');
-  instantNote(summaryFileFor(known));
-  markPending(fresh, { sessionName: 'A', notesText: 'typed A' });
-  markPending(known, { sessionName: 'B', notesText: 'typed B' });
-  const infos = [];
-  const result = surfaceUnprocessed({
-    recordingsDir: recordings,
-    summaryFileFor,
-    writeNote: (file, _name, info) => { infos.push(info.notesText); fs.writeFileSync(file, 'n'); },
-  });
-  assert.deepStrictEqual(infos, ['typed A']);
-  assert.deepStrictEqual(result.alreadyVisible, [known]);
-  const note = parseMeetingMarkdown(fs.readFileSync(summaryFileFor(known), 'utf-8'), summaryFileFor(known));
-  assert.strictEqual(note.user_notes, 'typed B');
-  assert.strictEqual(note.transcript, 'hello there');
-  assert.strictEqual(fs.existsSync(markerPath(known)), false);
-});
-
-test('My notes already on the note are never shadowed by older typed notes from the marker', () => {
-  const { recordings, summaryFileFor } = dirs();
-  const edited = path.join(recordings, 'edited.webm');
-  const same = path.join(recordings, 'same.webm');
-  for (const f of [edited, same]) fs.writeFileSync(f, 'webm');
-  // Edited on the instant note after the recording was queued.
-  instantNote(summaryFileFor(edited), 'typed, then edited on the note');
-  instantNote(summaryFileFor(same), 'agenda');
-  markPending(edited, { sessionName: 'E', notesText: 'typed' });
-  markPending(same, { sessionName: 'S', notesText: 'agenda' });
-  const before = fs.readFileSync(summaryFileFor(edited), 'utf-8');
-  const result = surfaceUnprocessed({
-    recordingsDir: recordings,
-    summaryFileFor,
-    writeNote: () => { throw new Error('must not write'); },
-  });
-  // My notes on the note win, as they do when processing rewrites it.
-  assert.strictEqual(fs.readFileSync(summaryFileFor(edited), 'utf-8'), before, 'the edited note is untouched');
-  assert.deepStrictEqual(result.alreadyVisible.sort(), [edited, same].sort());
-  for (const f of [edited, same]) assert.strictEqual(fs.existsSync(markerPath(f)), false);
-});
-
-test('typed notes that also occur in the transcript still reach a note without My notes', () => {
-  const { recordings, summaryFileFor } = dirs();
-  const audio = path.join(recordings, 'echo.webm');
-  fs.writeFileSync(audio, 'webm');
-  instantNote(summaryFileFor(audio));
-  markPending(audio, { sessionName: 'Echo', notesText: 'hello' });
-  surfaceUnprocessed({ recordingsDir: recordings, summaryFileFor, writeNote: () => {} });
-  const note = parseMeetingMarkdown(fs.readFileSync(summaryFileFor(audio), 'utf-8'), summaryFileFor(audio));
-  assert.strictEqual(note.user_notes, 'hello');
-});
-
 test('a continuation already appended to its note (Markdown or JSON) and an empty recording get no note', () => {
   const { recordings, output, summaryFileFor } = dirs();
   const segment = path.join(recordings, 'segment.webm');
@@ -216,11 +159,27 @@ test('a continuation already appended to its note (Markdown or JSON) and an empt
   for (const f of [segment, jsonSegment, empty]) assert.strictEqual(fs.existsSync(markerPath(f)), false);
 });
 
+test('a continuation whose note cannot be read just now keeps its marker', { skip: process.platform === 'win32' }, () => {
+  const { recordings, output, summaryFileFor } = dirs();
+  const segment = path.join(recordings, 'segment.webm');
+  fs.writeFileSync(segment, 'webm');
+  const parent = path.join(output, 'parent_summary.md');
+  fs.mkdirSync(parent); // reading it fails with EISDIR, not ENOENT
+  markPending(segment, { sessionName: 'S', appendTo: parent });
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: () => { throw new Error('must not write'); },
+  });
+  assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
+  assert.strictEqual(fs.existsSync(markerPath(segment)), true);
+});
+
 test('only a missing recording drops its marker; another stat error keeps it', { skip: process.platform === 'win32' }, () => {
   const { recordings, summaryFileFor } = dirs();
   const looped = path.join(recordings, 'loop.webm');
   fs.symlinkSync(looped, looped); // stat fails with ELOOP, not ENOENT
-  markPending(looped, { sessionName: 'L', notesText: 'typed' });
+  markPending(looped, { sessionName: 'L' });
   const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,
@@ -230,20 +189,11 @@ test('only a missing recording drops its marker; another stat error keeps it', {
   assert.strictEqual(fs.existsSync(markerPath(looped)), true);
 });
 
-test('readPending returns what the marker holds, or {} without one', () => {
-  const { recordings } = dirs();
-  const audio = path.join(recordings, 'r.webm');
-  assert.deepStrictEqual(readPending(audio), {});
-  markPending(audio, { sessionName: 'R', notesText: 'typed' });
-  assert.strictEqual(readPending(audio).notesText, 'typed');
-});
-
-test('a marker that cannot be read just now is kept, not taken for one without notes', () => {
+test('a marker that cannot be read just now is kept', () => {
   const { recordings, summaryFileFor } = dirs();
   const audio = path.join(recordings, 'unreadable.webm');
   fs.writeFileSync(audio, 'webm');
   fs.mkdirSync(markerPath(audio)); // reading it fails with EISDIR, not ENOENT
-  assert.throws(() => readPending(audio));
   const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,

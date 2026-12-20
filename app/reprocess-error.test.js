@@ -72,7 +72,6 @@ async function start(validationError) {
     sendDebugLog() {}, forwardDiagnosticStdout() {}, console: { log() {}, error() {} },
     mainWindow: { isDestroyed: () => false, webContents: { send: (name, data) => events.push({ name, ...data }) } },
     obsidianSync: { syncNoteBySummaryPath: () => { syncs++; } },
-    clearPendingForNote() {},
     runPythonScript: async () => '[]',
   });
   const promise = handler({}, '/synthetic/meeting.md', false, 'Synthetic meeting');
