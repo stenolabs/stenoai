@@ -40,7 +40,7 @@ type LaunchResult = { app: ElectronApplication; page: Page };
 // Every live descendant of `pid`, children first collected breadth-first. Read
 // before the app goes away: once Electron exits its children are reparented to
 // launchd/init and can no longer be traced back to the test that started them.
-function descendantPids(pid: number): number[] {
+export function descendantPids(pid: number): number[] {
   const found: number[] = [];
   const queue = [pid];
   while (queue.length) {
