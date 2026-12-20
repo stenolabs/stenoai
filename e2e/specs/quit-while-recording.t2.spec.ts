@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
 import { enableDeterministicRecording, writeUserConfig } from '../fixtures/user-config';
@@ -22,10 +22,14 @@ type StenoWindow = Window & {
       start: (name?: string) => Promise<{ success: boolean; error?: string }>;
       getQueue: () => Promise<{ isProcessing: boolean; queueSize: number; hasRecording: boolean }>;
       getSystemAudioSupport: () => Promise<{ success: boolean; supported?: boolean }>;
+      processFile: (filePath: string, name: string) => Promise<{ success: boolean; error?: string }>;
     };
     meetings: {
       saveNotes: (name: string, notes: string) => Promise<{ success: boolean }>;
       recordingAvailable: (summaryFile: string) => Promise<{ available?: boolean }>;
+      delete: (meeting: unknown) => Promise<{ success: boolean; error?: string; id?: string }>;
+      undoDelete: (id: string) => Promise<{ success: boolean; error?: string }>;
+      commitDelete: (id: string) => Promise<{ success: boolean; error?: string }>;
     };
     on: {
       recordingStopRequested: (cb: () => void) => void;
@@ -133,4 +137,38 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   const queue = await second.page.evaluate(() => (window as StenoWindow).stenoai.recording.getQueue());
   expect(queue.isProcessing).toBe(false);
   expect(queue.queueSize).toBe(0);
+});
+
+// A marker as pending-recordings.js writes it: `.<audio file name>.pending`.
+const markerOf = (audio: string) => path.join(path.dirname(audio), `.${path.basename(audio)}.pending`);
+const writeMarker = (audio: string, info: Record<string, unknown>) =>
+  writeFileSync(markerOf(audio), JSON.stringify({ appendTo: null, markedAt: new Date().toISOString(), ...info }));
+
+test('Try again on a failed recording carries its typed notes to the new run', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  enableDeterministicRecording(userDataDir);
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const { page } = await launchApp();
+  // A recording whose run failed: the run's temp copy of the typed notes is
+  // gone, its marker is the only place that still has them. Written after the
+  // launch, or the launch would already have given it a note.
+  mkdirSync(recordingsDir, { recursive: true });
+  const audio = path.join(recordingsDir, 'sysaudio-1700000000000-Retry.webm');
+  writeFileSync(audio, Buffer.alloc(4096, 1));
+  writeMarker(audio, { sessionName: 'Retry', notesText: 'Bring the signed contract' });
+
+  const res = await page.evaluate(
+    (file) => (window as StenoWindow).stenoai.recording.processFile(file, 'Retry'),
+    audio,
+  );
+  expect(res.success, res.error).toBe(true);
+  expect(existsSync(markerOf(audio)), 'the copy carries the work, the original is not marked').toBe(false);
+  // The re-imported copy is marked with the typed notes, so neither its run
+  // nor a quit before that run ends can lose them.
+  const markers = readdirSync(recordingsDir).filter((f) => f.startsWith('.') && f.endsWith('.pending'));
+  expect(markers).toHaveLength(1);
+  const info = JSON.parse(readFileSync(path.join(recordingsDir, markers[0]), 'utf-8'));
+  expect(info.notesText).toBe('Bring the signed contract');
 });
