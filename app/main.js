@@ -88,7 +88,8 @@ const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
-const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const linuxAutostart = require('./linux-autostart');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { recordingStartFromStem } = require('./meeting-start');
@@ -996,6 +997,10 @@ function mainHttp() {
  */
 function applyLoginItemSetting(enabled) {
   if (IS_E2E || !app.isPackaged) return;
+  if (process.platform === 'linux') {
+    applyLinuxLoginItem(enabled);
+    return;
+  }
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
@@ -1008,12 +1013,109 @@ function applyLoginItemSetting(enabled) {
 }
 
 /**
+ * Linux half of applyLoginItemSetting: setLoginItemSettings is a no-op there.
+ * An AppImage or .deb writes an XDG autostart entry; a Flatpak is not offered
+ * launch on login (launchOnLoginState), so it writes nothing. Runs only on an
+ * explicit toggle, never at startup; see linux-autostart.js for why. Returns
+ * linuxAutostart.applyLinuxLoginItem's result ('unsupported' for a Flatpak).
+ */
+function applyLinuxLoginItem(enabled) {
+  if (!currentLaunchOnLoginState(enabled).supported) return 'unsupported';
+  const result = linuxAutostart.applyLinuxLoginItem({
+    enabled,
+    env: process.env,
+    homedir: os.homedir(),
+    execPath: process.execPath,
+    fs,
+    log: (m) => sendDebugLog(`[linux-autostart] ${m}`),
+  });
+  sendDebugLog(`[linux-autostart] ${enabled ? 'enable' : 'disable'}: ${result}`);
+  return result;
+}
+
+/**
+ * What the launch-on-login switch shows for the saved setting `configured`,
+ * and whether it is offered at all here. See linux-autostart.js.
+ */
+function currentLaunchOnLoginState(configured) {
+  const isLinux = process.platform === 'linux';
+  return linuxAutostart.launchOnLoginState({
+    platform: process.platform,
+    isFlatpak: isLinux && isFlatpakInstall(),
+    configured: Boolean(configured),
+    registeredOnLinux: isLinux && linuxLaunchRegistered(),
+  });
+}
+
+// Whether this process really registers Linux login launches: not under E2E
+// or in dev, where applyLoginItemSetting is a no-op (see there).
+function linuxRegistersForReal() {
+  return !IS_E2E && app.isPackaged;
+}
+
+// Under E2E and in dev nothing is registered, so a marker in the user-data dir
+// stands in for the autostart entry and the switch still round-trips.
+function linuxLaunchStandInPath() {
+  return path.join(getUserDataDir(), 'linux-launch-on-login');
+}
+
+/** Whether Steno's login launch is registered on Linux: the entry is there and on. */
+function linuxLaunchRegistered() {
+  if (!linuxRegistersForReal()) return fs.existsSync(linuxLaunchStandInPath());
+  let text = null;
+  try {
+    text = fs.readFileSync(linuxAutostart.autostartFile({ env: process.env, homedir: os.homedir() }), 'utf8');
+  } catch (_) {
+    // No entry.
+  }
+  return linuxAutostart.autostartEntryEnabled(text);
+}
+
+/**
+ * Register or remove the Linux login launch for an explicit choice. Returns
+ * an error message when it could not, else null.
+ */
+function setLinuxLoginItem(enabled) {
+  if (!linuxRegistersForReal()) {
+    try {
+      if (enabled) fs.writeFileSync(linuxLaunchStandInPath(), '');
+      else fs.rmSync(linuxLaunchStandInPath(), { force: true });
+      return null;
+    } catch (e) {
+      return e?.message || String(e);
+    }
+  }
+  const result = applyLinuxLoginItem(enabled);
+  return result === 'wrote' || result === 'removed' ? null : `Autostart entry not updated (${result})`;
+}
+
+/**
+ * Whether a Linux desktop can show Steno's tray icon right now: the icon is
+ * switched on and a StatusNotifier host is registered. Stock GNOME
+ * has none without an extension, and a login launch hidden there would leave
+ * Steno running with no way to open it. Any doubt (no gdbus, timeout) is a no.
+ */
+function linuxTrayCanShowSteno() {
+  if (!loadShowMenuBarIconEnabled()) return false;
+  try {
+    const probe = require('child_process').spawnSync('gdbus', linuxAutostart.STATUS_NOTIFIER_PROBE_ARGS, {
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    return linuxAutostart.parseHostRegistered(probe.stdout);
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
  * Initialize PostHog telemetry by reading config from Python backend.
  */
 // One config.json read (no extra subprocess) + a token-file existence check
 // for the identify() super-properties below. `launch_on_login` defaults ON
 // (feature ships enabled-for-everyone; users opt out in Settings), so a legacy
-// config missing the key reports true.
+// config missing the key reports true, except where launchOnLoginState says
+// nothing is registered (Linux before an explicit choice, Flatpak).
 function loadIdentitySuperProperties() {
   const cfg = readConfigFile(configJsonPath()) || {};
   let calendarConnected = false;
@@ -1024,7 +1126,7 @@ function loadIdentitySuperProperties() {
     ai_provider: cfg.ai_provider || 'local',
     notifications_enabled: flagFromConfig(cfg, 'notifications_enabled'),
     calendar_connected: calendarConnected,
-    launch_on_login: flagFromConfig(cfg, 'launch_on_login'),
+    launch_on_login: currentLaunchOnLoginState(flagFromConfig(cfg, 'launch_on_login')).enabled,
   };
 }
 
@@ -2313,6 +2415,10 @@ if (!gotSingleInstanceLock) {
           ? Boolean(app.getLoginItemSettings().wasOpenedAtLogin)
           : process.argv.includes('--hidden');
       launchedHidden = openedAtLogin && launchOnLoginEnabled;
+      // Linux only stays hidden where a tray can bring the window back.
+      if (launchedHidden && process.platform === 'linux' && !linuxTrayCanShowSteno()) {
+        launchedHidden = false;
+      }
     } catch (e) {
       console.warn('Failed to resolve login-launch state (non-fatal):', e?.message);
     }
@@ -2559,8 +2665,14 @@ if (!gotSingleInstanceLock) {
     // and existing configs missing the key fall back to true (registering the
     // login item on this launch), while a user who turned it off persists false
     // and stays unregistered. Idempotent; no-op under E2E / dev (see helper).
+    //
+    // Not on Linux: there the item is registered only when the user chooses it
+    // (Setup or Settings), so an upgrade never opts existing users in and a
+    // Flatpak does not call the Background portal on every launch.
     try {
-      applyLoginItemSetting(readConfigFlag(configJsonPath(), 'launch_on_login'));
+      if (process.platform !== 'linux') {
+        applyLoginItemSetting(readConfigFlag(configJsonPath(), 'launch_on_login'));
+      }
     } catch (e) {
       console.warn('Failed to apply launch-on-login setting at startup:', e?.message);
     }
@@ -7885,9 +7997,22 @@ function autoUpdateOSEligible() {
   });
 }
 
+// Flatpak installs update through `flatpak update`; see update-os-gate.js.
+function isFlatpakInstall() {
+  return isFlatpakManagedInstall({
+    platform: process.platform,
+    env: process.env,
+    hasFlatpakInfo: process.platform === 'linux' && fs.existsSync('/.flatpak-info'),
+  });
+}
+
 function setupAutoUpdater() {
   if (IS_E2E) {
     sendDebugLog('Auto-updater: skipped (E2E mode)');
+    return;
+  }
+  if (isFlatpakInstall()) {
+    sendDebugLog('Auto-updater: skipped (Flatpak install, updates come from flatpak update)');
     return;
   }
   // Don't check for updates in dev mode
@@ -10801,31 +10926,65 @@ ipcMain.handle('get-launch-on-login', async () => {
   try {
     const result = await runPythonScript('simple_recorder.py', ['get-launch-on-login'], true);
     const jsonData = JSON.parse(result);
-    return { success: true, ...jsonData };
+    const state = currentLaunchOnLoginState(jsonData.launch_on_login);
+    return { success: true, launch_on_login: state.enabled, supported: state.supported };
   } catch (error) {
     sendDebugLog(`Error getting launch-on-login setting: ${error.message}`);
     return { success: false, error: error.message };
   }
 });
 
-ipcMain.handle('set-launch-on-login', async (_event, enabled) => {
+// Writes run one at a time, so a quick on/off cannot finish out of order and
+// leave the entry and the saved setting disagreeing with the last choice.
+let launchOnLoginWrites = Promise.resolve();
+ipcMain.handle('set-launch-on-login', (_event, enabled) => {
+  const run = launchOnLoginWrites.then(() => setLaunchOnLogin(Boolean(enabled)));
+  launchOnLoginWrites = run.catch(() => {});
+  return run;
+});
+
+async function setLaunchOnLogin(enabled) {
+  let linuxChanged = false;
+  // The setting was not saved after Linux registration changed: undo it, so
+  // the entry, the saved setting and the switch keep agreeing.
+  const undoLinux = () => {
+    if (!linuxChanged) return;
+    const error = setLinuxLoginItem(!enabled);
+    if (error) sendDebugLog(`[linux-autostart] could not undo: ${error}`);
+  };
   try {
+    if (!currentLaunchOnLoginState(enabled).supported) {
+      return { success: false, error: 'Launch on login is not available in this install' };
+    }
     sendDebugLog(`Setting launch-on-login to: ${enabled}`);
+    // Linux registers first: a failed write must not leave the saved setting
+    // (and the switch) claiming otherwise.
+    if (process.platform === 'linux') {
+      const error = setLinuxLoginItem(enabled);
+      if (error) {
+        sendDebugLog(`[linux-autostart] ${error}`);
+        return { success: false, error };
+      }
+      linuxChanged = true;
+    }
     const result = await runPythonScript('simple_recorder.py', ['set-launch-on-login', enabled ? 'True' : 'False']);
     const jsonMatch = result.match(/\{.*\}/s);
     const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { success: true, launch_on_login: enabled };
     if (parsed.success) {
       // Apply the OS login item live so the user doesn't need to restart, and
       // re-identify so the launch_on_login super-property reflects the change.
-      applyLoginItemSetting(enabled);
+      if (process.platform !== 'linux') applyLoginItemSetting(enabled);
       refreshIdentitySuperProperties();
+    } else {
+      undoLinux();
     }
     return parsed;
   } catch (error) {
+    undoLinux();
     sendDebugLog(`Error setting launch-on-login: ${error.message}`);
     return { success: false, error: error.message };
   }
-});
+}
 
 // Language IPC handlers
 // AI Provider IPC handlers
@@ -12316,7 +12475,7 @@ ipcMain.handle('check-for-updates', async () => {
   // tag and waiting for the next scheduled interval. Same guards as
   // setupAutoUpdater(): no-op (and network-free) in e2e/dev, and never on a
   // Mac below the launch floor, which must not download a build it can't run (#432).
-  if (!IS_E2E && app.isPackaged && osEligible) {
+  if (!IS_E2E && app.isPackaged && osEligible && !isFlatpakInstall()) {
     autoUpdater.checkForUpdates().catch(() => {});
   }
   // A check that just succeeded and found nothing settles an earlier FAILED

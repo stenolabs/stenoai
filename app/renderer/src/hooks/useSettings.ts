@@ -11,6 +11,7 @@ import {
 } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { DEFAULT_RECORD_ACCELERATOR } from '@/lib/accelerator';
+import { isLinux } from '@/lib/utils';
 
 export const settingsKeys = {
   all: ['settings'] as const,
@@ -27,6 +28,7 @@ export const settingsKeys = {
   premeetingNotifications: () => [...settingsKeys.all, 'premeetingNotifications'] as const,
   autoRecordMeetings: () => [...settingsKeys.all, 'autoRecordMeetings'] as const,
   launchOnLogin: () => [...settingsKeys.all, 'launchOnLogin'] as const,
+  launchOnLoginSupported: () => [...settingsKeys.all, 'launchOnLoginSupported'] as const,
   autoOpenMeetings: () => [...settingsKeys.all, 'autoOpenMeetings'] as const,
   silenceAutoStop: () => [...settingsKeys.all, 'silenceAutoStop'] as const,
   language: () => [...settingsKeys.all, 'language'] as const,
@@ -325,10 +327,34 @@ export function useSetAutoRecordMeetings() {
 }
 
 export function useLaunchOnLoginSetting() {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: settingsKeys.launchOnLogin(),
-    queryFn: async () => unwrap(await ipc().settings.getLaunchOnLogin()).launch_on_login,
+    queryFn: async () => {
+      const res = unwrap(await ipc().settings.getLaunchOnLogin());
+      // One answer carries both, so the switch can never be offered from a
+      // value that arrived before its support (see useLaunchOnLoginSupported).
+      qc.setQueryData(settingsKeys.launchOnLoginSupported(), res.supported !== false);
+      return res.launch_on_login;
+    },
   });
+}
+
+/**
+ * Whether launch on login is offered in this install: not in a Flatpak yet
+ * (main.js decides, see linux-autostart.js). Only Linux can say no, so it is
+ * always true elsewhere; on Linux it is undefined until useLaunchOnLoginSetting
+ * has loaded, which fills it in from the same answer.
+ */
+export function useLaunchOnLoginSupported(): boolean | undefined {
+  const query = useQuery({
+    queryKey: settingsKeys.launchOnLoginSupported(),
+    queryFn: () => null as boolean | null,
+    enabled: false,
+    staleTime: Infinity,
+  });
+  if (!isLinux) return true;
+  return query.data ?? undefined;
 }
 
 export function useSetLaunchOnLogin() {
