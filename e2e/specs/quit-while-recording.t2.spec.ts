@@ -20,6 +20,7 @@ type StenoWindow = Window & {
   stenoai: {
     recording: {
       start: (name?: string) => Promise<{ success: boolean; error?: string }>;
+      stop: () => Promise<{ success: boolean }>;
       getQueue: () => Promise<{ isProcessing: boolean; queueSize: number; hasRecording: boolean }>;
       getSystemAudioSupport: () => Promise<{ success: boolean; supported?: boolean }>;
       processFile: (filePath: string, name: string) => Promise<{ success: boolean; error?: string }>;
@@ -227,3 +228,67 @@ test('a deleted note keeps its recording marker until the delete is committed', 
   expect(existsSync(markerOf(audio)), 'the committed delete removed the marker').toBe(false);
 });
 
+test('quit right after Stop waits for the handoff, then asks about the queued recording', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.setTimeout(120_000);
+  enableDeterministicRecording(userDataDir);
+  writeUserConfig(userDataDir, { privacy_notice_seen: true });
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const draft = path.join(userDataDir, 'output', 'Stop test_notes.txt');
+
+  // No What's new panel over the quit dialog.
+  const { app, page } = await launchApp({ fakeAudio: true, releaseHighlightsSeen: true });
+  const support = await page.evaluate(() => (window as StenoWindow).stenoai.recording.getSystemAudioSupport());
+  if (!support?.supported) {
+    // eslint-disable-next-line no-console
+    console.warn('[t2] SKIPPED quit right after Stop: renderer-driven capture unsupported on this host.');
+  }
+  test.skip(!support?.supported, 'system-audio path unsupported on this runner');
+
+  const started = await page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Stop test'));
+  expect(started.success, started.error).toBe(true);
+  await expect
+    .poll(() => recordingsOf(recordingsDir).map((f) => statSync(path.join(recordingsDir, f)).size)[0] ?? 0, {
+      timeout: 20_000,
+    })
+    .toBeGreaterThan(0);
+  await page.waitForTimeout(1_500);
+  const saved = await page.evaluate(() =>
+    (window as StenoWindow).stenoai.meetings.saveNotes('Stop test', 'Call the venue'),
+  );
+  expect(saved.success).toBe(true);
+  await page.evaluate(() => {
+    window.location.hash = '#/meetings';
+  });
+
+  // Hold the renderer's handoff of the stopped recording for a moment, so the
+  // quit below surely comes while the recording is stopped but not handed
+  // over yet (test-only: wraps the registered IPC handler).
+  await app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => unknown> })
+      ._invokeHandlers;
+    const handoff = handlers.get('process-system-audio-recording')!;
+    handlers.set('process-system-audio-recording', async (...args: unknown[]) => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      return handoff(...args);
+    });
+  });
+  const pageLog: string[] = [];
+  page.on('console', (msg) => pageLog.push(msg.text()));
+  await page.evaluate(() => {
+    (window as StenoWindow).stenoai.on.recordingStopRequested(() => console.log('e2e: recording stop requested'));
+    void (window as StenoWindow).stenoai.recording.stop();
+  });
+  await expect.poll(() => pageLog).toContain('e2e: recording stop requested');
+
+  const exited = new Promise<void>((resolve) => app.process().once('exit', () => resolve()));
+  await app.evaluate(({ app: electronApp }) => electronApp.quit());
+  // Before, the app went at once, before the recording was handed over. Now
+  // the quit waits for the handoff and then asks about the queued job.
+  await page.getByRole('button', { name: 'Quit anyway' }).click({ timeout: 15_000 });
+  await exited;
+  expect(existsSync(draft), 'the handoff ran: the typed notes went to the job').toBe(false);
+  expect(recordingsOf(recordingsDir)).toHaveLength(1);
+});

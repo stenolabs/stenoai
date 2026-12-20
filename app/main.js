@@ -2246,6 +2246,19 @@ if (!gotSingleInstanceLock) {
       event.preventDefault();
       return;
     }
+    // Stop, then quit straight away: the recording is not running any more but
+    // not handed over yet either. Wait for that the way Stop & quit does, then
+    // ask about the work it queued.
+    const stopping = pendingCaptureStop;
+    if (stopping) {
+      event.preventDefault();
+      quitFlowActive = true;
+      await Promise.race([
+        stopping.promise,
+        new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+      ]);
+      quitFlowActive = false;
+    }
 
     // Synchronous flag — systemAudioRecordingActive is updated via IPC on each
     // state change. Capture is renderer-driven on every platform now.
@@ -2294,6 +2307,7 @@ if (!gotSingleInstanceLock) {
       }
     } else {
       isQuitting = true;
+      if (stopping) app.quit();
     }
   });
 
