@@ -42,13 +42,11 @@ class FakeTranscriber:
 
     def transcribe_diarised(self, audio_path, language="en"):
         if Path(audio_path).stat().st_size < 1000:
-            # What the real transcriber returns for such a file (mono path).
+            # The real transcriber's own path for such a file (no engine runs).
             from src.transcriber import WhisperTranscriber
             real = WhisperTranscriber.__new__(WhisperTranscriber)
             real.backend, real.model, real.model_size = "whisper.cpp", None, "large-v3-turbo"
-            result = real.transcribe_audio(Path(audio_path), language)
-            result.update(is_diarised=False, diarised_text=None)
-            return result
+            return real.transcribe_diarised(Path(audio_path), language)
         if Path(audio_path).stem in self.failing:
             return {"text": None, "segments": [], "transcription_failed": True,
                     "error": "synthetic engine crash"}
@@ -83,6 +81,16 @@ def _working_summarizer():
     return fake
 
 
+def _tiny_stereo_wav(path):
+    """A real stereo WAV under 1 KB (a recording cut off almost at once)."""
+    import wave
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x10\x00\xf0\xff" * 160)
+
+
 class _Meeting:
     def __init__(self, tmp, continued=False, tiny=()):
         self.tmp = Path(tmp)
@@ -105,10 +113,16 @@ class _Meeting:
             self.transcripts / "mtg001_transcript.txt": TRANSCRIPT,
             self.output / "mtg001_speakers.json": SIDECAR,
         }
-        (self.recordings / "mtg001.wav").write_bytes(b"\x00" * (100 if "mtg001" in tiny else 4096))
+        if "mtg001" in tiny:
+            _tiny_stereo_wav(self.recordings / "mtg001.wav")
+        else:
+            (self.recordings / "mtg001.wav").write_bytes(b"\x00" * 4096)
         if continued:
             self.files[self.transcripts / "mtg002_transcript.txt"] = "Session: mtg002\n\nsecond part\n"
-            (self.recordings / "mtg002.wav").write_bytes(b"\x00" * (100 if "mtg002" in tiny else 4096))
+            if "mtg002" in tiny:
+                _tiny_stereo_wav(self.recordings / "mtg002.wav")
+            else:
+                (self.recordings / "mtg002.wav").write_bytes(b"\x00" * 4096)
         for path, text in self.files.items():
             path.write_text(text, encoding="utf-8")
         self.config = Config(config_path=self.tmp / "config.json")
@@ -335,6 +349,57 @@ class TooSmallRecordingTests(unittest.TestCase):
             meeting.assert_untouched(self)
 
 
+class TooSmallStereoTests(unittest.TestCase):
+    def _real(self):
+        from src.transcriber import WhisperTranscriber
+        real = WhisperTranscriber.__new__(WhisperTranscriber)
+        real.backend, real.model, real.model_size = "whisper.cpp", None, "large-v3-turbo"
+        return real
+
+    def _run(self, mic_has_audio, system_has_audio):
+        # Where ffmpeg is installed the file is split into channels; stand in
+        # for a working split so the stereo path runs on any machine.
+        real = self._real()
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "tiny.wav"
+            _tiny_stereo_wav(wav)
+            mic, system = Path(tmp) / "mic.wav", Path(tmp) / "system.wav"
+            _tiny_stereo_wav(mic)
+            _tiny_stereo_wav(system)
+            energy = {str(mic): mic_has_audio, str(system): system_has_audio}
+            with mock.patch.object(real, "_split_stereo_to_channels",
+                                   return_value=(mic, system, 0.01)), \
+                    mock.patch.object(real, "_check_rms_energy",
+                                      side_effect=lambda p, *a, **k: energy[str(p)]):
+                return real.transcribe_diarised(wav, "en")
+
+    def test_a_tiny_stereo_file_keeps_its_flag(self):
+        result = self._run(True, True)
+        self.assertTrue(result.get("audio_too_small"), result)
+
+    def test_a_tiny_stereo_file_with_silent_channels_keeps_its_flag(self):
+        result = self._run(False, False)
+        self.assertTrue(result.get("audio_too_small"), result)
+
+
+    def test_a_too_small_channel_keeps_its_flag_on_a_larger_file(self):
+        # The source is over 1 KB, so only the channel's own flag can say so.
+        real = self._real()
+        flagged = {"text": "Audio file too small or empty", "audio_too_small": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "short.wav"
+            wav.write_bytes(b"\x00" * 4096)
+            mic, system = Path(tmp) / "mic.wav", Path(tmp) / "system.wav"
+            _tiny_stereo_wav(mic)
+            _tiny_stereo_wav(system)
+            with mock.patch.object(real, "_split_stereo_to_channels",
+                                   return_value=(mic, system, 0.01)), \
+                    mock.patch.object(real, "_check_rms_energy", return_value=True), \
+                    mock.patch.object(real, "transcribe_audio", return_value=flagged):
+                result = real.transcribe_diarised(wav, "en")
+        self.assertTrue(result.get("audio_too_small"), result)
+
+
 class TooSmallNewRecordingTests(unittest.TestCase):
     """A new recording under 1 KB: today's note, unless a live transcript exists."""
 
@@ -358,13 +423,20 @@ class TooSmallNewRecordingTests(unittest.TestCase):
             note = (meeting.output / "mtg001_summary.md").read_text()
             self.assertIn("We agreed to ship on Friday.", note)
             self.assertNotIn("Audio file too small", note)
+            transcript = (meeting.transcripts / "mtg001_transcript.txt").read_text()
+            self.assertIn("We agreed to ship on Friday.", transcript)
+            self.assertNotIn("Audio file too small", transcript)
 
     def test_without_a_live_transcript_the_note_is_still_saved(self):
         # Unchanged: the note is written (the recording held nothing to lose).
         with tempfile.TemporaryDirectory() as tmp:
             meeting, result = self._process(tmp)
             self.assertEqual(result.exit_code, 0, result.output)
-            self.assertTrue((meeting.output / "mtg001_summary.md").exists())
+            note = (meeting.output / "mtg001_summary.md").read_text()
+            # As before this change: a normal note with the message, no failure note.
+            self.assertIn("Audio file too small or empty", note)
+            self.assertNotIn("transcription_failed", note)
+            self.assertNotIn("TRANSCRIPTION_FAILED", result.output)
 
 
 class BackupCleanupTests(unittest.TestCase):

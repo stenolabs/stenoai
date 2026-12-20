@@ -3926,6 +3926,28 @@ class WhisperTranscriber:
             # real text and the other is just empty noise, the meeting is fine —
             # the empty channel is dropped, not treated as a failure.
             has_usable_text = bool(mic_segments) or bool(system_segments)
+            # A channel too small to transcribe returns a message as its text
+            # and no segments, and a tiny file's channels may both be skipped
+            # as silent. Either way the combined result would read as silence
+            # and lose the flag, so a re-run could save it over a meeting.
+            if not has_usable_text:
+                try:
+                    file_too_small = audio_filepath.stat().st_size < 1000
+                except OSError:
+                    file_too_small = False
+                if file_too_small or any(
+                    r and r.get("audio_too_small") for r in (mic_result, sys_result)
+                ):
+                    logger.warning("Audio file appears to be too small for transcription")
+                    return {
+                        "text": "Audio file too small or empty",
+                        "diarised_text": None,
+                        "is_diarised": False,
+                        "duration_seconds": None,
+                        "detected_language": None,
+                        "detected_language_probability": None,
+                        "audio_too_small": True,
+                    }
             if not has_usable_text and (mic_empty_on_energy or system_empty_on_energy):
                 logger.error(
                     "Diarised transcription: every energetic channel returned "
