@@ -224,6 +224,11 @@ overrides an agent's own test-level defaults.
     asks first - Cancel keeps app and job running, Quit anyway stops it: a
     reprocess held on a summariser that never answers leaves no backend
     process behind; macOS and Linux, it reads the process table),
+    `quit-while-recording.t2` (Stop & quit in the quit dialog stops the recording
+    the way the Stop button does, and the next launch gives the recording that
+    was never processed a note that offers it for Re-transcribe, without
+    processing anything on its own; skips where renderer-driven capture is
+    unsupported, on Linux it needs PipeWire's pw-record),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while

@@ -1,0 +1,126 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { test, expect } from '../fixtures/electron';
+import { enableDeterministicRecording } from '../fixtures/user-config';
+
+/**
+ * T2 - quitting while a recording runs. "Stop & quit" in the quit dialog must
+ * stop the recording the way the Stop button does (the renderer finalises its
+ * WebM and hands it over), and a recording the app went away from before it
+ * was processed must be visible at the next launch: it gets a note, and that
+ * note offers its recording for processing. Nothing is processed on its own.
+ *
+ * Model-free: the Whisper engine without a model, so the handed-over job can
+ * never finish before the app is gone, and the renderer-driven capture on
+ * Chromium's fake devices. Skips loudly where that capture path is unsupported
+ * (on Linux it needs PipeWire's pw-record).
+ */
+
+type StenoWindow = Window & {
+  stenoai: {
+    recording: {
+      start: (name?: string) => Promise<{ success: boolean; error?: string }>;
+      getQueue: () => Promise<{ isProcessing: boolean; queueSize: number; hasRecording: boolean }>;
+      getSystemAudioSupport: () => Promise<{ success: boolean; supported?: boolean }>;
+    };
+    meetings: {
+      recordingAvailable: (summaryFile: string) => Promise<{ available?: boolean }>;
+    };
+    on: {
+      recordingStopRequested: (cb: () => void) => void;
+    };
+  };
+};
+
+const recordingsOf = (dir: string) =>
+  existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith('sysaudio-') && f.endsWith('.webm')) : [];
+
+test('Stop & quit keeps the recording, and the next launch shows it with a note', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.setTimeout(120_000);
+  enableDeterministicRecording(userDataDir);
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const outputDir = path.join(userDataDir, 'output');
+
+  const first = await launchApp({ fakeAudio: true });
+  const support = await first.page.evaluate(() =>
+    (window as StenoWindow).stenoai.recording.getSystemAudioSupport(),
+  );
+  if (!support?.supported) {
+    // eslint-disable-next-line no-console
+    console.warn('[t2] SKIPPED quit while recording: renderer-driven capture unsupported on this host.');
+  }
+  test.skip(!support?.supported, 'system-audio path unsupported on this runner');
+
+  const started = await first.page.evaluate(() =>
+    (window as StenoWindow).stenoai.recording.start('Quit test'),
+  );
+  expect(started.success, started.error).toBe(true);
+  // A few one-second slices on disk before quitting.
+  const firstSize = () => {
+    const [file] = recordingsOf(recordingsDir);
+    return file ? statSync(path.join(recordingsDir, file)).size : 0;
+  };
+  await expect.poll(firstSize, { timeout: 20_000 }).toBeGreaterThan(0);
+  await first.page.waitForTimeout(2_500);
+  // Without a speech model the app opens on setup, which has no dialog host;
+  // the quit dialog belongs to the app shell, where a user records.
+  await first.page.evaluate(() => {
+    window.location.hash = '#/meetings';
+  });
+
+  // Cancel keeps both the app and the recording.
+  await first.app.evaluate(({ app }) => app.quit());
+  await first.page.getByRole('button', { name: 'Cancel' }).click();
+  await first.page.waitForTimeout(1_000);
+  expect(first.app.process().exitCode).toBeNull();
+  const kept = await first.page.evaluate(() => (window as StenoWindow).stenoai.recording.getQueue());
+  expect(kept.hasRecording, 'Cancel kept the recording').toBe(true);
+
+  // The quit must stop the recording the way the Stop button does: the
+  // renderer is asked to stop (and then finalises and hands the file over).
+  // Before, a call to a function that no longer existed failed unseen and the
+  // app went with the recorder still running.
+  const pageLog: string[] = [];
+  first.page.on('console', (msg) => pageLog.push(msg.text()));
+  await first.page.evaluate(() => {
+    (window as StenoWindow).stenoai.on.recordingStopRequested(() => console.log('e2e: recording stop requested'));
+  });
+
+  const exited = new Promise<void>((resolve) => first.app.process().once('exit', () => resolve()));
+  await first.app.evaluate(({ app }) => app.quit());
+  await first.page.getByRole('button', { name: 'Stop & quit' }).click();
+  await exited;
+  expect(pageLog, 'quit asked the renderer to stop the recording').toContain('e2e: recording stop requested');
+
+  const files = recordingsOf(recordingsDir);
+  expect(files, 'exactly one recording on disk').toHaveLength(1);
+  const audio = path.join(recordingsDir, files[0]);
+  const stem = files[0].replace(/\.webm$/, '');
+  // A WebM/Matroska file starts with the EBML magic.
+  expect(readFileSync(audio).subarray(0, 4).toString('hex')).toBe('1a45dfa3');
+  expect(statSync(audio).size).toBeGreaterThan(1_000);
+  // Never processed: the app went before any run could write its note.
+  expect(existsSync(path.join(outputDir, `${stem}_summary.md`))).toBe(false);
+
+  const second = await launchApp();
+  const note = path.join(outputDir, `${stem}_summary.md`);
+  await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
+  const text = readFileSync(note, 'utf-8');
+  expect(text).toContain('title: "Quit test"');
+  expect(text).not.toContain('processing: true');
+  expect(existsSync(path.join(recordingsDir, `.${files[0]}.pending`)), 'marker consumed').toBe(false);
+  expect(existsSync(audio), 'the recording itself is kept').toBe(true);
+  // The note offers its recording for processing (Re-transcribe).
+  const available = await second.page.evaluate(
+    (file) => (window as StenoWindow).stenoai.meetings.recordingAvailable(file),
+    note,
+  );
+  expect(available.available).toBe(true);
+  // Nothing was started on its own.
+  const queue = await second.page.evaluate(() => (window as StenoWindow).stenoai.recording.getQueue());
+  expect(queue.isProcessing).toBe(false);
+  expect(queue.queueSize).toBe(0);
+});
