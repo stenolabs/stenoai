@@ -4,6 +4,7 @@ import {
   expect,
   type ElectronApplication,
   type Page,
+  type TestInfo,
 } from '@playwright/test';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -143,12 +144,29 @@ export function pidsMentioning(dir: string): number[] {
     .filter((pid) => pid > 0 && pid !== process.pid);
 }
 
+// When each test started, for helpers that must finish inside its timeout
+// (runBackend). Playwright does not expose the start time itself.
+const testStarts = new WeakMap<TestInfo, number>();
+
+export function testStartedAt(info: TestInfo): number | undefined {
+  return testStarts.get(info);
+}
+
 type Fixtures = {
+  testClock: void;
   userDataDir: string;
   launchApp: (opts?: LaunchOptions) => Promise<LaunchResult>;
 };
 
 export const test = base.extend<Fixtures>({
+  testClock: [
+    async ({}, use, testInfo) => {
+      testStarts.set(testInfo, Date.now());
+      await use();
+    },
+    { auto: true },
+  ],
+
   // Per-test isolated user-data dir. The keystone (STENOAI_USER_DATA_DIR) routes
   // every app + backend write here instead of the real ~/Library/... dir, so a
   // test can never corrupt real user data. Removed after the test.

@@ -1,6 +1,7 @@
+import { test } from '@playwright/test';
 import { execFileSync, spawn } from 'child_process';
 import path from 'path';
-import { descendantPids, pidsMentioning } from './electron';
+import { descendantPids, pidsMentioning, testStartedAt } from './electron';
 
 /** The bundled backend that `pyinstaller stenoai.spec` writes to dist/. */
 export const BACKEND = path.resolve(
@@ -16,10 +17,12 @@ export type SpawnResult = { code: number | null; stdout: string; stderr: string 
 
 export type RunBackendOptions = {
   /**
-   * Stop the backend and fail after this long. Keep it under the test's own
-   * timeout so the failure names the command and shows its output, instead of
+   * Stop the backend and fail after this long (default 90 s). Each call is
+   * also capped at what is left of the test's own timeout, minus room for the
+   * cleanup, so the failure names the command and shows its output instead of
    * a bare "Test timeout exceeded" with no step in the trace (12-18 nightly,
-   * auto-summarize.t2 on Windows).
+   * auto-summarize.t2 on Windows), and the tree is killed before Playwright
+   * tears the test down.
    */
   timeoutMs?: number;
 };
@@ -32,6 +35,26 @@ const CLOSE_GRACE_MS = 2_000;
 const TAIL_CHARS = 4_000;
 // Each cleanup command (taskkill, the PowerShell sweep) gets at most this long.
 const CLEANUP_TIMEOUT_MS = 5_000;
+// Left of the test's timeout when a call is cut short: the drain grace, the
+// cleanup commands, and the rejection reaching the test.
+const BUDGET_MARGIN_MS = 15_000;
+const MIN_TIMEOUT_MS = 1_000;
+
+// The requested timeout, capped by the running test's remaining time. Outside
+// a test, or in one without a timeout, the request stands.
+function budgeted(requestedMs: number): { ms: number; capped: boolean } {
+  let info;
+  try {
+    info = test.info();
+  } catch {
+    return { ms: requestedMs, capped: false };
+  }
+  const started = testStartedAt(info);
+  if (!info.timeout || started === undefined) return { ms: requestedMs, capped: false };
+  const left = info.timeout - (Date.now() - started) - BUDGET_MARGIN_MS;
+  if (left >= requestedMs) return { ms: requestedMs, capped: false };
+  return { ms: Math.max(MIN_TIMEOUT_MS, left), capped: true };
+}
 
 function tail(text: string): string {
   return text.length > TAIL_CHARS ? `…${text.slice(-TAIL_CHARS)}` : text;
@@ -138,7 +161,7 @@ export function runChild(
   userDataDir: string,
   opts: RunBackendOptions = {},
 ): Promise<SpawnResult> {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const { ms: timeoutMs, capped } = budgeted(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const label = `\`${path.basename(command)} ${args.join(' ')}\``;
   return new Promise((resolve, reject) => {
     const proc = spawn(command, args, {
@@ -181,7 +204,8 @@ export function runChild(
       );
     };
 
-    const timer = setTimeout(() => fail(`did not exit within ${timeoutMs / 1000}s`), timeoutMs);
+    const limit = `${(timeoutMs / 1000).toFixed(1)}s${capped ? " (capped to the test's remaining time)" : ''}`;
+    const timer = setTimeout(() => fail(`did not exit within ${limit}`), timeoutMs);
 
     proc.on('error', (err) => finish(() => reject(err)));
     proc.on('close', (code) => finish(() => resolve({ code, stdout, stderr })));
