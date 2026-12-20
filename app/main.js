@@ -2274,7 +2274,7 @@ if (!gotSingleInstanceLock) {
     if (ask && ask.type === 'recording') {
       event.preventDefault();
       quitFlowActive = true;
-      const confirmed = await showCustomQuitDialog('recording');
+      const confirmed = await showCustomQuitDialog('recording', ask.jobCount, ask.noteJobCount);
       if (!confirmed) quitFlowActive = false;
       if (confirmed) {
         // Stop the way the Stop button does, so the renderer finalises its WebM,
@@ -6584,8 +6584,9 @@ async function processNextInQueue() {
     return;
   }
   // The app is quitting (will-quit stopped the backend jobs): start nothing.
-  // The recording stays in recordings/, untouched, so it can be processed
-  // again after the next launch; a job started now would only be stopped.
+  // The recording stays in recordings/, untouched; nothing requeues it on
+  // the next launch, so it is not processed automatically. A job started now
+  // would only be stopped.
   if (backendJobs.closed) {
     return;
   }
