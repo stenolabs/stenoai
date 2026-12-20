@@ -228,7 +228,9 @@ overrides an agent's own test-level defaults.
     the way the Stop button does, and the next launch gives the recording that
     was never processed a note that offers it for Re-transcribe, without
     processing anything on its own; skips where renderer-driven capture is
-    unsupported, on Linux it needs PipeWire's pw-record),
+    unsupported, on Linux it needs PipeWire's pw-record; also Try again on a
+    failed recording keeps its typed notes, and a deleted note's marker goes
+    only when the delete commits),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while
