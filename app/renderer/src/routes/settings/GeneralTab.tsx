@@ -729,7 +729,7 @@ export function GeneralTab() {
       <SettingRow
         label={t('settings.general.launchLogin')}
         description={
-          !launchSupported
+          launchSupported === false
             ? t('settings.general.launchLoginUnsupported')
             : isMac
               ? t('settings.general.startStenoAutomatically')
@@ -737,9 +737,9 @@ export function GeneralTab() {
         }
       >
         <Switch
-          checked={launchSupported && (launchOnLogin.data ?? true)}
+          checked={launchSupported !== false && (launchOnLogin.data ?? true)}
           onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
-          disabled={!launchSupported || launchOnLogin.data === undefined}
+          disabled={launchSupported !== true || launchOnLogin.data === undefined}
           aria-label={t('settings.general.launchLogin')}
         />
       </SettingRow>

@@ -20,7 +20,7 @@ import {
   useTelemetrySetting,
 } from '@/hooks/useSettings';
 import { t } from '@/i18n';
-import { isMac } from '@/lib/utils';
+import { isLinux, isMac } from '@/lib/utils';
 
 /**
  * One-time, soft privacy disclosure for existing installs upgrading into the
@@ -45,7 +45,7 @@ export function PrivacyConsentModal({ open }: { open: boolean }) {
   const setLaunchOnLogin = useSetLaunchOnLogin();
   const launchOnLoginEnabled = launchOnLogin.data ?? true;
   // Not offered in a Flatpak (yet); the notice then lists analytics only.
-  const launchSupported = useLaunchOnLoginSupported();
+  const launchSupported = useLaunchOnLoginSupported() !== false;
 
   // Guard so the mark-seen write fires exactly once even if the button click
   // and the Dialog's onOpenChange(false) both resolve to acknowledge.
@@ -76,7 +76,8 @@ export function PrivacyConsentModal({ open }: { open: boolean }) {
         <DialogHeader>
           <DialogTitle>{t('privacyConsent.title')}</DialogTitle>
           <DialogDescription>
-            {t('privacyConsent.body')}
+            {/* Launch on login is off by default on Linux (see linux-autostart.js). */}
+            {isLinux ? t('privacyConsent.bodyLinux') : t('privacyConsent.body')}
           </DialogDescription>
         </DialogHeader>
 

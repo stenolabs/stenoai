@@ -363,10 +363,11 @@ const launchWrites = (app: ElectronApplication) =>
   app.evaluate(() => (globalThis as unknown as { __mockLaunchOnLoginWrites: boolean[] }).__mockLaunchOnLoginWrites);
 
 test('a Flatpak is not offered launch on login, in Setup or Settings', async ({ launchApp }) => {
-  // The mock answers like main.js under Flatpak: not supported, off.
+  // The mock answers like main.js under Flatpak: not supported, off. Only a
+  // Linux renderer asks, so pin it (the T1 suite also runs on other OSes).
   const { app, page } = await launchApp({
     mockIpc: true,
-    env: { STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED: '1' },
+    env: { STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED: '1', STENOAI_E2E_RENDERER_PLATFORM: 'linux' },
   });
   await settleSetupGate(page);
   await openSetup(page);

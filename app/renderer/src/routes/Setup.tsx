@@ -567,7 +567,7 @@ export function Setup() {
   // Not offered in a Flatpak (yet), so no row there. The switch shows what is
   // registered (on Linux nothing until the user turns it on), so leaving with it
   // untouched has nothing to write; only a toggle writes.
-  const launchSupported = useLaunchOnLoginSupported();
+  const launchSupported = useLaunchOnLoginSupported() !== false;
 
   // Onboarding discloses telemetry + launch-on-login, so mark the one-time
   // privacy notice seen on the way out. Without this, an upgrader who had a

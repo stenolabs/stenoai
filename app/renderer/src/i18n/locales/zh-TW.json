@@ -133,6 +133,7 @@
   "toolbar.importAudio.hint": "轉錄並摘要現有的錄音檔案。處理期間將顯示在會議清單中。",
   "privacyConsent.title": "關於隱私的簡要說明",
   "privacyConsent.body": "為了協助找出並修復錯誤，Steno 會傳送匿名使用資料，絕不會傳送您的錄音、逐字稿或筆記。此外，Steno 預設會在開機登入時自動啟動。這兩項設定預設開啟，您可以隨時在「設定」中調整。",
+  "privacyConsent.bodyLinux": "為了協助找出並修復錯誤，Steno 會傳送匿名使用資料，絕不會傳送您的錄音、逐字稿或筆記。此項設定預設開啟，您可以隨時在「設定」中調整。您也可以讓 Steno 在開機登入時自動啟動。",
   "privacyConsent.analytics.label": "匿名使用資料",
   "privacyConsent.analytics.description": "僅傳送當機與使用訊號，絕不傳送會議內容。",
   "privacyConsent.launchAtLogin.label": "開機時自動啟動",
