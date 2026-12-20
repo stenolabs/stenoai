@@ -30,6 +30,39 @@ assert_binary() {
     fi
 }
 
+# Extract a zip into a directory, overwriting existing files. Current
+# windows-latest images no longer ship unzip in Git Bash, so fall back to
+# Python's zipfile (every build job sets up Python), then PowerShell's
+# Expand-Archive (every Windows runner has it), then 7-Zip. zipfile drops Unix
+# exec bits, which only matters off Windows, and there unzip is present; the
+# zips extracted here are Windows-only today anyway. Callers pass paths relative
+# to the current directory, so the native Windows tools need no cygpath.
+extract_zip() {
+    local zip="$1" dest="$2" py
+    if command -v unzip > /dev/null 2>&1; then
+        unzip -o -q "$zip" -d "$dest"
+        return
+    fi
+    for py in python3 python py; do
+        # Skip the Windows Store alias: it exists but only opens the Store.
+        if command -v "$py" > /dev/null 2>&1 && "$py" -c 'import zipfile' > /dev/null 2>&1; then
+            "$py" -m zipfile -e "$zip" "$dest"
+            return
+        fi
+    done
+    if command -v powershell.exe > /dev/null 2>&1; then
+        powershell.exe -NoProfile -NonInteractive -Command \
+            "\$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '$zip' -DestinationPath '$dest' -Force"
+        return
+    fi
+    if command -v 7z > /dev/null 2>&1; then
+        7z x -y -bd "-o$dest" "$zip" > /dev/null
+        return
+    fi
+    echo "Cannot extract $zip: none of unzip, python3/python/py, PowerShell or 7z is available" >&2
+    exit 1
+}
+
 # Conservative floors: the real binaries are tens of MB, while an HTML error page
 # or a truncated transfer is orders of magnitude below these.
 MIN_FFMPEG_BYTES=5000000
@@ -40,21 +73,6 @@ MIN_OLLAMA_BYTES=1000000
 
 # --- Download ffmpeg ---
 echo "=== Downloading ffmpeg ==="
-# Extract a zip archive into a directory. Current windows-latest images no
-# longer ship unzip in Git Bash, so fall back to PowerShell's Expand-Archive,
-# which every Windows runner has.
-extract_zip() {
-    if command -v unzip > /dev/null 2>&1; then
-        unzip -o "$1" -d "$2" > /dev/null
-    elif command -v powershell.exe > /dev/null 2>&1; then
-        powershell.exe -NoProfile -NonInteractive -Command \
-            "\$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '$1' -DestinationPath '$2' -Force"
-    else
-        echo "Error: neither unzip nor PowerShell is available to extract $1" >&2
-        exit 1
-    fi
-}
-
 case "$(uname -s)" in
     Darwin)
         # Built from ffmpeg.org source as an audio-only binary (~2 MB vs the ~48 MB
