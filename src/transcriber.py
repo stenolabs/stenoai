@@ -3517,9 +3517,18 @@ class WhisperTranscriber:
     ) -> Optional[dict]:
         """Transcribe a single-channel (or mono-mixed) audio file.
 
-        Returns ``None`` if the file is missing or too small to transcribe;
-        otherwise a dict with ``text`` / ``segments`` / ``duration_seconds`` /
-        ``detected_language`` / ``detected_language_probability``.
+        Returns ``None`` only if the file is missing; otherwise a dict with
+        ``text`` / ``duration_seconds`` / ``detected_language`` /
+        ``detected_language_probability``, and ``segments`` when the file
+        was transcribed.
+
+        A file too small to transcribe returns a dict whose ``text`` is a
+        message, not a transcript, and ``audio_too_small: True`` (no
+        ``segments``); callers must check that flag rather than the text. On
+        the ``openai-asr`` backend a too-small file is reported as
+        ``transcription_failed`` instead. A crash that the whisper.cpp
+        fallback does not recover sets ``transcription_failed`` (with
+        ``error``), and an empty result sets ``transcription_empty``.
 
         ``_preprocessed`` skips the cleaning pass only when the caller has
         already applied the complete high-pass + loudness-normalisation
