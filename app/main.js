@@ -1007,11 +1007,11 @@ function applyLoginItemSetting(enabled) {
  * Linux half of applyLoginItemSetting: setLoginItemSettings is a no-op there.
  * An AppImage or .deb writes an XDG autostart entry; a Flatpak is not offered
  * launch on login (launchOnLoginState), so it writes nothing. Runs only on an
- * explicit toggle, never at startup; see linux-autostart.js for why.
- * Silent-fail, like the macOS/Windows path.
+ * explicit toggle, never at startup; see linux-autostart.js for why. Returns
+ * linuxAutostart.applyLinuxLoginItem's result ('unsupported' for a Flatpak).
  */
 function applyLinuxLoginItem(enabled) {
-  if (!currentLaunchOnLoginState(enabled).supported) return;
+  if (!currentLaunchOnLoginState(enabled).supported) return 'unsupported';
   const result = linuxAutostart.applyLinuxLoginItem({
     enabled,
     env: process.env,
@@ -1021,6 +1021,7 @@ function applyLinuxLoginItem(enabled) {
     log: (m) => sendDebugLog(`[linux-autostart] ${m}`),
   });
   sendDebugLog(`[linux-autostart] ${enabled ? 'enable' : 'disable'}: ${result}`);
+  return result;
 }
 
 /**
@@ -1033,24 +1034,46 @@ function currentLaunchOnLoginState(configured) {
     platform: process.platform,
     isFlatpak: isLinux && isFlatpakInstall(),
     configured: Boolean(configured),
-    chosenOnLinux: isLinux && fs.existsSync(linuxLaunchChoicePath()),
+    registeredOnLinux: isLinux && linuxLaunchRegistered(),
   });
 }
 
-// Marks that the user turned launch on login on under Linux, where the saved
-// setting defaults to true without anything ever being registered.
-function linuxLaunchChoicePath() {
+// Whether this process really registers Linux login launches: not under E2E
+// or in dev, where applyLoginItemSetting is a no-op (see there).
+function linuxRegistersForReal() {
+  return !IS_E2E && app.isPackaged;
+}
+
+// Under E2E and in dev nothing is registered, so a marker in the user-data dir
+// stands in for the autostart entry and the switch still round-trips.
+function linuxLaunchStandInPath() {
   return path.join(getUserDataDir(), 'linux-launch-on-login');
 }
 
-function recordLinuxLaunchChoice(enabled) {
-  if (process.platform !== 'linux') return;
-  try {
-    if (enabled) fs.writeFileSync(linuxLaunchChoicePath(), '');
-    else fs.rmSync(linuxLaunchChoicePath(), { force: true });
-  } catch (e) {
-    sendDebugLog(`[linux-autostart] could not record the choice: ${e?.message}`);
+/** Whether Steno's login launch is registered on Linux: the entry exists. */
+function linuxLaunchRegistered() {
+  const file = linuxRegistersForReal()
+    ? linuxAutostart.autostartFile({ env: process.env, homedir: os.homedir() })
+    : linuxLaunchStandInPath();
+  return fs.existsSync(file);
+}
+
+/**
+ * Register or remove the Linux login launch for an explicit choice. Returns
+ * an error message when it could not, else null.
+ */
+function setLinuxLoginItem(enabled) {
+  if (!linuxRegistersForReal()) {
+    try {
+      if (enabled) fs.writeFileSync(linuxLaunchStandInPath(), '');
+      else fs.rmSync(linuxLaunchStandInPath(), { force: true });
+      return null;
+    } catch (e) {
+      return e?.message || String(e);
+    }
   }
+  const result = applyLinuxLoginItem(enabled);
+  return result === 'wrote' || result === 'removed' ? null : `Autostart entry not updated (${result})`;
 }
 
 /**
@@ -10883,20 +10906,37 @@ ipcMain.handle('get-launch-on-login', async () => {
   }
 });
 
-ipcMain.handle('set-launch-on-login', async (_event, enabled) => {
+// Writes run one at a time, so a quick on/off cannot finish out of order and
+// leave the entry and the saved setting disagreeing with the last choice.
+let launchOnLoginWrites = Promise.resolve();
+ipcMain.handle('set-launch-on-login', (_event, enabled) => {
+  const run = launchOnLoginWrites.then(() => setLaunchOnLogin(Boolean(enabled)));
+  launchOnLoginWrites = run.catch(() => {});
+  return run;
+});
+
+async function setLaunchOnLogin(enabled) {
   try {
     if (!currentLaunchOnLoginState(enabled).supported) {
       return { success: false, error: 'Launch on login is not available in this install' };
     }
     sendDebugLog(`Setting launch-on-login to: ${enabled}`);
+    // Linux registers first: a failed write must not leave the saved setting
+    // (and the switch) claiming otherwise.
+    if (process.platform === 'linux') {
+      const error = setLinuxLoginItem(enabled);
+      if (error) {
+        sendDebugLog(`[linux-autostart] ${error}`);
+        return { success: false, error };
+      }
+    }
     const result = await runPythonScript('simple_recorder.py', ['set-launch-on-login', enabled ? 'True' : 'False']);
     const jsonMatch = result.match(/\{.*\}/s);
     const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { success: true, launch_on_login: enabled };
     if (parsed.success) {
       // Apply the OS login item live so the user doesn't need to restart, and
       // re-identify so the launch_on_login super-property reflects the change.
-      applyLoginItemSetting(enabled);
-      recordLinuxLaunchChoice(enabled);
+      if (process.platform !== 'linux') applyLoginItemSetting(enabled);
       refreshIdentitySuperProperties();
     }
     return parsed;
@@ -10904,7 +10944,7 @@ ipcMain.handle('set-launch-on-login', async (_event, enabled) => {
     sendDebugLog(`Error setting launch-on-login: ${error.message}`);
     return { success: false, error: error.message };
   }
-});
+}
 
 // Language IPC handlers
 // AI Provider IPC handlers

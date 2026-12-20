@@ -23,8 +23,8 @@
 // or Settings toggle), never re-applied on every startup: that would opt in
 // existing Linux users silently and overwrite an entry the user disabled in
 // their desktop's autostart settings. So on Linux the saved setting alone does
-// not say whether an entry exists; launchOnLoginState combines it with a
-// marker main.js keeps for the explicit choice.
+// not say whether an entry exists; launchOnLoginState combines it with the
+// entry itself.
 //
 // The builders are pure; applyLinuxLoginItem takes its side effects (fs, env)
 // as arguments so it is unit-tested too.
@@ -35,6 +35,10 @@ const path = require('path').posix;
 
 const AUTOSTART_FILE = 'stenoai.desktop';
 const HIDDEN_ARG = '--hidden';
+
+function autostartFile({ env, homedir }) {
+  return path.join(autostartDir({ env, homedir }), AUTOSTART_FILE);
+}
 
 function autostartDir({ env, homedir }) {
   const base = env.XDG_CONFIG_HOME && path.isAbsolute(env.XDG_CONFIG_HOME)
@@ -112,15 +116,15 @@ function parseHostRegistered(stdout) {
  * - macOS / Windows: main.js re-applies the saved setting at every startup,
  *   so the saved value is the truth.
  * - Linux (AppImage / .deb): an entry exists only after an explicit choice,
- *   recorded by main.js's marker, so the saved value (default true) counts
- *   only together with it. An upgrade never shows a switch that is on while
- *   nothing is registered.
+ *   so the saved value (default true) counts only while the entry is there.
+ *   An upgrade never shows a switch that is on while nothing is registered,
+ *   and an entry the user deleted in their desktop's settings reads as off.
  * - Flatpak: not supported yet (see the header), so off and not offered.
  */
-function launchOnLoginState({ platform, isFlatpak, configured, chosenOnLinux }) {
+function launchOnLoginState({ platform, isFlatpak, configured, registeredOnLinux }) {
   if (platform !== 'linux') return { supported: true, enabled: configured };
   if (isFlatpak) return { supported: false, enabled: false };
-  return { supported: true, enabled: configured && chosenOnLinux };
+  return { supported: true, enabled: configured && registeredOnLinux };
 }
 
 /**
@@ -139,7 +143,7 @@ function launchOnLoginState({ platform, isFlatpak, configured, chosenOnLinux }) 
 function applyLinuxLoginItem({ enabled, env, homedir, execPath, fs, log = () => {} }) {
   try {
     const dir = autostartDir({ env, homedir });
-    const file = path.join(dir, AUTOSTART_FILE);
+    const file = autostartFile({ env, homedir });
     if (!enabled) {
       fs.rmSync(file, { force: true });
       return 'removed';
@@ -162,6 +166,7 @@ module.exports = {
   AUTOSTART_FILE,
   HIDDEN_ARG,
   autostartDir,
+  autostartFile,
   quoteExecArg,
   launchExecutable,
   buildAutostartDesktopEntry,

@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const {
   AUTOSTART_FILE,
   autostartDir,
+  autostartFile,
   quoteExecArg,
   launchExecutable,
   buildAutostartDesktopEntry,
@@ -29,6 +30,7 @@ test('autostart dir falls back to ~/.config, ignoring a relative XDG_CONFIG_HOME
     '/home/u/.config/autostart'
   );
   assert.strictEqual(AUTOSTART_FILE, 'stenoai.desktop');
+  assert.strictEqual(autostartFile({ env: {}, homedir: '/home/u' }), '/home/u/.config/autostart/stenoai.desktop');
 });
 
 test('an AppImage autostarts its stable file path, not the /tmp mount', () => {
@@ -143,7 +145,7 @@ test('macOS and Windows show the saved setting, which startup re-applies', () =>
   for (const platform of ['darwin', 'win32']) {
     for (const configured of [true, false]) {
       assert.deepStrictEqual(
-        launchOnLoginState({ platform, isFlatpak: false, configured, chosenOnLinux: false }),
+        launchOnLoginState({ platform, isFlatpak: false, configured, registeredOnLinux: false }),
         { supported: true, enabled: configured }
       );
     }
@@ -152,16 +154,17 @@ test('macOS and Windows show the saved setting, which startup re-applies', () =>
 
 test('a Flatpak does not offer launch on login and never reports it on', () => {
   assert.deepStrictEqual(
-    launchOnLoginState({ platform: 'linux', isFlatpak: true, configured: true, chosenOnLinux: true }),
+    launchOnLoginState({ platform: 'linux', isFlatpak: true, configured: true, registeredOnLinux: true }),
     { supported: false, enabled: false }
   );
 });
 
-test('Linux shows on only once the user chose it there, never from the default alone', () => {
+test('Linux shows on only while the entry exists, never from the default alone', () => {
   // An upgrade keeps launch_on_login: true from the config default, but no
   // entry was ever written; the switch must say off until the user turns it on.
-  const state = (configured, chosenOnLinux) =>
-    launchOnLoginState({ platform: 'linux', isFlatpak: false, configured, chosenOnLinux });
+  // An entry removed outside Steno reads as off too.
+  const state = (configured, registeredOnLinux) =>
+    launchOnLoginState({ platform: 'linux', isFlatpak: false, configured, registeredOnLinux });
   assert.deepStrictEqual(state(true, false), { supported: true, enabled: false });
   assert.deepStrictEqual(state(true, true), { supported: true, enabled: true });
   assert.deepStrictEqual(state(false, true), { supported: true, enabled: false });
