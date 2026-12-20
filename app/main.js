@@ -2606,8 +2606,8 @@ if (!gotSingleInstanceLock) {
     try {
       const keepPaths = new Set(
         processingQueue
-          .map((job) => job && job.liveTranscriptFile)
-          .concat(currentProcessingJob && currentProcessingJob.liveTranscriptFile)
+          .flatMap((job) => [job.liveTranscriptFile, job.notesFile])
+          .concat(currentProcessingJob?.liveTranscriptFile, currentProcessingJob?.notesFile)
           .filter(Boolean),
       );
       const { deleted } = sweepOrphanedLiveSnapshots({
