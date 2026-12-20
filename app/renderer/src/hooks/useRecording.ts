@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ipc } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { meetingsKeys } from './meetingKeys';
-import { meetingStemFromSummaryFile, speakersKeys } from './useSpeakerSuggestions';
+import { meetingStemFromSummaryFile, refreshSpeakerSuggestions } from './useSpeakerSuggestions';
 import { orgKeys } from './useOrg';
 import { useLiveDraftStore } from './liveDraftStore';
 import { navigate, routeFromHash } from '@/lib/router';
@@ -598,7 +598,7 @@ export function useRecordingProcessingEffects() {
         ? meetingStemFromSummaryFile(completedSummaryFile)
         : null;
       if (completedMeetingStem) {
-        qc.invalidateQueries({ queryKey: speakersKeys.suggestions(completedMeetingStem) });
+        void refreshSpeakerSuggestions(qc, completedMeetingStem);
       }
       qc.invalidateQueries({ queryKey: queueKey });
       // Clear any streamCache entry for the finished session. MeetingDetail
