@@ -452,3 +452,31 @@ test('during a recording the setup footer clears the recording dock', async ({ l
   });
   expect(gap).toBeGreaterThanOrEqual(0);
 });
+
+test('on macOS setup keeps a title-bar band clear of the traffic lights', async ({ launchApp }) => {
+  // hiddenInset puts the traffic lights inside the page. Setup reserves the
+  // same draggable top band as the sidebar (sb-top), and its scrolling area
+  // starts below it, so a step that overflows can never slide under them.
+  const { app, page } = await launchApp({ mockIpc: true, env: { STENOAI_E2E_RENDERER_PLATFORM: 'darwin' } });
+  await resizeWindow(app, page, 1000, 600);
+  await openSetup(page);
+  const layout = await page.evaluate(() => {
+    const band = document.querySelector('[data-setup-titlebar]') as HTMLElement | null;
+    const root = document.querySelector('[data-setup-stage]') as HTMLElement;
+    root.scrollTop = 100;
+    return {
+      bandBottom: band?.getBoundingClientRect().bottom ?? 0,
+      drag: band ? getComputedStyle(band).getPropertyValue('-webkit-app-region') : null,
+      rootTop: root.getBoundingClientRect().top,
+    };
+  });
+  expect(layout.drag).toBe('drag');
+  expect(layout.bandBottom).toBeGreaterThanOrEqual(40);
+  expect(layout.rootTop).toBeGreaterThanOrEqual(layout.bandBottom);
+});
+
+test('without traffic lights setup has no title-bar band', async ({ launchApp }) => {
+  const { page } = await launchApp({ mockIpc: true, env: { STENOAI_E2E_RENDERER_PLATFORM: 'linux' } });
+  await openSetup(page);
+  await expect(page.locator('[data-setup-titlebar]')).toHaveCount(0);
+});
