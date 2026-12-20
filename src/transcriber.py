@@ -2354,17 +2354,27 @@ class WhisperTranscriber:
         Only the whisper.cpp backend loads it here. On the Parakeet backend
         the main model exists only as the crash-recovery fallback, which
         ``_build_whisper_fallback`` loads under its own rules (never a
-        download in a failure path), so ``None`` is returned unchanged. A
-        failed load is logged and returns ``None``; the caller reports the
-        transcription as failed, as it did when the model was missing.
+        download in a failure path), so ``None`` is returned unchanged.
+
+        A failed load raises, so ``transcribe_audio`` records the recording
+        as ``transcription_failed`` (audio kept, retry offered) instead of
+        saving it as silence: before #660 the same failure stopped the job at
+        start. The failure is remembered, so the second channel of a
+        diarised meeting does not start a second 1.6 GB download.
         """
         with _WHISPER_MODEL_LOCK:
             if getattr(self, "model", None) is None and getattr(self, "backend", None) == "whisper.cpp":
+                failed = getattr(self, "_main_model_load_error", None)
+                if failed is not None:
+                    raise RuntimeError(f"Whisper model {self.model_size!r} could not be loaded: {failed}")
                 try:
                     self._load_whisper_cpp()
                 except Exception as e:
-                    logger.error("Could not load whisper.cpp model %s: %s", self.model_size, e)
+                    self._main_model_load_error = e
                     self.model = None
+                    raise RuntimeError(
+                        f"Whisper model {self.model_size!r} could not be loaded: {e}"
+                    ) from e
             return self.model
 
     def _whisper_decoder_for(self, language: Optional[str]):
@@ -2383,8 +2393,9 @@ class WhisperTranscriber:
         (measured on Apple Silicon: about 1.9 GB with the main model alone,
         3.7 GB with both). With the language pinned to Hebrew the main model
         is not loaded at all (see ``_load_main_whisper_unless_pinned``); it
-        is loaded here only if the fine-tune can't be used. Returns ``None``
-        only when the main model is needed and can't be loaded.
+        is loaded here only if the fine-tune can't be used; a failed load
+        raises (see ``_ensure_main_whisper_model``). Returns ``None`` only on
+        the Parakeet backend before its fallback model exists.
         """
         with _WHISPER_MODEL_LOCK:
             fine_tune = self._language_decoder_or_none(language)
@@ -3472,14 +3483,12 @@ class WhisperTranscriber:
         whisper.cpp is known to emit canned phrases like ``"Thank you."``
         repeatedly on silent input.
         """
-        not_loaded = {"text": None, "segments": [], "duration_seconds": None,
-                      "detected_language": None, "detected_language_probability": None}
         # Detection always runs on the main model; a pinned language may not
         # need it at all (#660), so it is loaded only on this path or as the
-        # decoder below.
+        # decoder below. A model that can't be loaded raises: an empty result
+        # here would be saved as silence.
         if language == "auto" and self._ensure_main_whisper_model() is None:
-            logger.error("whisper.cpp model not loaded")
-            return not_loaded
+            raise RuntimeError("whisper.cpp model not loaded")
 
         converted_path, duration_seconds = self._convert_to_16khz(audio_filepath)
         cleanup_converted = converted_path != audio_filepath
@@ -3512,8 +3521,7 @@ class WhisperTranscriber:
                 routing_language = None
             decoder = self._whisper_decoder_for(routing_language)
             if decoder is None:
-                logger.error("whisper.cpp model not loaded")
-                return {**not_loaded, "duration_seconds": duration_seconds}
+                raise RuntimeError("whisper.cpp model not loaded")
             transcribe_kwargs = {"media": str(converted_path)}
             if resolved_language and resolved_language != "auto":
                 transcribe_kwargs["language"] = resolved_language

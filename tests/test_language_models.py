@@ -411,12 +411,39 @@ class PinnedLanguageMainModelTests(unittest.TestCase):
         self.assertEqual(self.main_loads, 1)
         self.assertEqual(len(self.fine_tune_loads), 1)
 
-    def test_main_model_load_failure_reports_a_failed_transcription(self):
-        transcriber = self._lazy_transcriber(main_load_error=RuntimeError("missing"))
+    def _transcribe_public(self, transcriber, language):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            return transcriber.transcribe_audio(_make_wav(tmp_dir), language=language)
+
+    def test_main_model_load_failure_is_a_failed_transcription_not_silence(self):
+        # Before #660 this failure stopped the job at start; a lazy load must
+        # not turn it into "No speech detected" (which can delete the audio).
         for language in ("auto", "en"):
-            result = self._transcribe(transcriber, language)
-            self.assertIsNone(result["text"])
-            self.assertEqual(result["segments"], [])
+            with self.subTest(language=language):
+                self.main_loads = 0
+                transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
+                result = self._transcribe_public(transcriber, language)
+                self.assertTrue(result.get("transcription_failed"))
+                self.assertIsNone(result["text"])
+                self.assertNotIn("transcription_empty", result)
+                self.assertIn("download failed", result.get("error", ""))
+
+    def test_damaged_fine_tune_and_unloadable_main_model_fail_honestly(self):
+        transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
+        with patch.object(whisper_models, "verify_language_model", return_value=False):
+            result = self._transcribe_public(transcriber, "he")
+        self.assertTrue(result.get("transcription_failed"))
+        self.assertNotIn("transcription_empty", result)
+
+    def test_failed_main_model_load_is_not_retried_for_the_second_channel(self):
+        # A diarised meeting transcribes both channels on one transcriber; a
+        # failed (download) load must not start a second 1.6 GB download.
+        transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
+        first = self._transcribe_public(transcriber, "auto")
+        second = self._transcribe_public(transcriber, "auto")
+        self.assertTrue(first.get("transcription_failed"))
+        self.assertTrue(second.get("transcription_failed"))
+        self.assertEqual(self.main_loads, 1)
 
     def test_parakeet_backend_never_loads_the_main_model_lazily(self):
         # On Parakeet the whisper.cpp model is only the crash-recovery
