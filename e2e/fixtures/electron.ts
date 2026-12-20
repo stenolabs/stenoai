@@ -127,7 +127,7 @@ function killLeftover(pid: number, why: string, queries: string[]): void {
 // finds them even after Electron has exited and they were reparented - which
 // the tree walk above cannot do for an app the spec closed itself.
 // execFileSync, not execSync: a shell's own command line would match too.
-function pidsMentioning(dir: string): number[] {
+export function pidsMentioning(dir: string): number[] {
   let out = '';
   try {
     out = execFileSync('pgrep', ['-f', path.basename(dir)], {
