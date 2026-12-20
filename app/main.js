@@ -3040,24 +3040,25 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
       return { success: false, error: 'Unsupported file type' };
     }
 
-    // Copy the import into our recordings/ dir first: process-streaming
-    // unlinks the source after a successful transcribe (keep_recordings
-    // defaults off), so queueing the user's original path would delete it.
-    const queuedFile = await copyImportIntoRecordings(realAudioFile);
     // "Try again" on a failed recording re-imports it from recordings/: the
     // copy carries the work, and the typed notes, from here on (the failed
     // job's snapshot of them is gone), so the original must not also come
     // back as an unprocessed recording at the next launch.
+    const recordingsDir = resolveRecordingsDir();
+    const inRecordings = path.dirname(realAudioFile)
+      === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir));
+    const { notesText } = inRecordings ? pendingRecordings.readPending(realAudioFile) : {};
     let notesFile = null;
-    if (path.dirname(realAudioFile) === path.resolve(resolveRecordingsDir())) {
-      const { notesText } = pendingRecordings.readPending(realAudioFile);
-      if (typeof notesText === 'string' && notesText.trim()) {
-        const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-        notesFile = path.join(os.tmpdir(), `stenoai-notes-${id}.txt`);
-        fs.writeFileSync(notesFile, notesText, 'utf-8');
-      }
-      pendingRecordings.clearPending(realAudioFile);
+    if (typeof notesText === 'string' && notesText.trim()) {
+      const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      notesFile = path.join(os.tmpdir(), `stenoai-notes-${id}.txt`);
+      fs.writeFileSync(notesFile, notesText, 'utf-8');
     }
+    // Copy the import into our recordings/ dir first: process-streaming
+    // unlinks the source after a successful transcribe (keep_recordings
+    // defaults off), so queueing the user's original path would delete it.
+    const queuedFile = await copyImportIntoRecordings(realAudioFile);
+    if (inRecordings) pendingRecordings.clearPending(realAudioFile);
     addToProcessingQueue(queuedFile, sessionName, notesFile);
     return { success: true };
   } catch (error) {
