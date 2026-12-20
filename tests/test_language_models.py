@@ -437,13 +437,28 @@ class PinnedLanguageMainModelTests(unittest.TestCase):
 
     def test_failed_main_model_load_is_not_retried_for_the_second_channel(self):
         # A diarised meeting transcribes both channels on one transcriber; a
-        # failed (download) load must not start a second 1.6 GB download.
+        # failed download leaves no file and must not start a second one.
         transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
-        first = self._transcribe_public(transcriber, "auto")
-        second = self._transcribe_public(transcriber, "auto")
+        with patch.object(whisper_models, "is_installed", return_value=False):
+            first = self._transcribe_public(transcriber, "auto")
+            second = self._transcribe_public(transcriber, "auto")
         self.assertTrue(first.get("transcription_failed"))
         self.assertTrue(second.get("transcription_failed"))
         self.assertEqual(self.main_loads, 1)
+
+    def test_main_model_installed_after_a_failure_loads_on_the_next_call(self):
+        transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
+        with patch.object(whisper_models, "is_installed", return_value=False):
+            self.assertTrue(self._transcribe_public(transcriber, "auto").get("transcription_failed"))
+
+        def working_load(already_verified=False):
+            self.main_loads += 1
+            transcriber.model = self.main
+
+        transcriber._load_whisper_cpp = working_load
+        with patch.object(whisper_models, "is_installed", return_value=True):
+            self.assertEqual(self._transcribe(transcriber, "auto")["text"], "from main")
+        self.assertEqual(self.main_loads, 2)
 
     def test_parakeet_backend_never_loads_the_main_model_lazily(self):
         # On Parakeet the whisper.cpp model is only the crash-recovery

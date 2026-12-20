@@ -2359,14 +2359,20 @@ class WhisperTranscriber:
         A failed load raises, so ``transcribe_audio`` records the recording
         as ``transcription_failed`` (audio kept, retry offered) instead of
         saving it as silence: before #660 the same failure stopped the job at
-        start. The failure is remembered, so the second channel of a
-        diarised meeting does not start a second 1.6 GB download.
+        start. After a failure it is tried again only once the model file is
+        on disk, so the second channel of a diarised meeting does not start a
+        second 1.6 GB download, while a model installed in the meantime still
+        loads.
         """
         with _WHISPER_MODEL_LOCK:
             if getattr(self, "model", None) is None and getattr(self, "backend", None) == "whisper.cpp":
                 failed = getattr(self, "_main_model_load_error", None)
                 if failed is not None:
-                    raise RuntimeError(f"Whisper model {self.model_size!r} could not be loaded: {failed}")
+                    from src import whisper_models
+                    if not whisper_models.is_installed(self.model_size):
+                        raise RuntimeError(
+                            f"Whisper model {self.model_size!r} could not be loaded: {failed}"
+                        )
                 try:
                     self._load_whisper_cpp()
                 except Exception as e:
