@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
 import { enableDeterministicRecording, writeUserConfig } from '../fixtures/user-config';
+import { settleSetupGate } from '../fixtures/setup-gate';
 
 /**
  * T2 - quitting while a recording runs. "Stop & quit" in the quit dialog must
@@ -62,6 +63,10 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   }
   test.skip(!support?.supported, 'system-audio path unsupported on this runner');
 
+  // Without a speech model the app sends a neutral route to setup once, but
+  // not while it records: started before that check answers, the recording
+  // would get the redirect at Stop, and setup has no host for the quit dialog.
+  await settleSetupGate(first.page);
   const started = await first.page.evaluate(() =>
     (window as StenoWindow).stenoai.recording.start('Quit test'),
   );
@@ -247,6 +252,8 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
   }
   test.skip(!support?.supported, 'system-audio path unsupported on this runner');
 
+  // The setup redirect comes before the recording, not at its Stop (as above).
+  await settleSetupGate(page);
   const started = await page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Stop test'));
   expect(started.success, started.error).toBe(true);
   await expect
