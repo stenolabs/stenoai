@@ -277,14 +277,16 @@ test('a note with no readable frontmatter is refused, not silently accepted', as
     ['nofm', '## Summary\n\nThe team agreed to ship on Friday.\n'],
     ['openfm', '---\ntitle: "Unclosed"\n\n## Summary\n\nThe team agreed to ship on Friday.\n'],
   ];
-  // Every patch shape that reaches the note BODY: the four generated sections
-  // and the user's own notes.
+  // Every patch shape the guard covers: the four generated sections
+  // and the user's own notes in the body, and the title in the frontmatter.
   const bodyPatches: Array<[string, Record<string, unknown>]> = [
     ['summary', { summary: 'An edit that must not be reported as saved' }],
     ['user_notes', { user_notes: 'A note that must not be reported as saved' }],
     ['key_points', { key_points: ['Never written'] }],
     ['action_items', { action_items: ['Never written'] }],
     ['discussion_areas', { discussion_areas: [{ title: 'Never', analysis: 'written' }] }],
+    // A rename lives in the frontmatter as well, so it is skipped the same way.
+    ['name', { name: 'A title that must not be reported as saved' }],
   ];
 
   const { page } = await launchApp();
@@ -332,16 +334,16 @@ test('a note with no readable frontmatter is refused, not silently accepted', as
     '## User Notes\n\nA note that really is saved\n',
   );
 
-  // A title-only rename touches no body section at all, so it stays outside the
-  // guard even on a note whose frontmatter cannot be read: there is nothing to
-  // silently drop, and the existing rewrite is a no-op either way.
-  const nofmPath = path.join(outputDir, 'nofm_summary.md');
-  writeFileSync(nofmPath, cases[0][1], 'utf-8');
+  // A title-only rename on a well-formed note still succeeds and lands. (On a
+  // note without readable frontmatter it is refused above: the title lives in
+  // the frontmatter, so "success" there reported a title that was never
+  // written.)
   const renamed = await page.evaluate(
     ([f, p]) => window.stenoai.meetings.update(f as string, p as object),
-    [nofmPath, { name: 'Renamed' }] as const,
+    [goodPath, { name: 'Renamed' }] as const,
   );
   expect(renamed.success).toBe(true);
+  expect(readFileSync(goodPath, 'utf8')).toContain('title: "Renamed"');
 });
 
 test('the heading gate does not reject legitimate text that merely contains a hash', async ({

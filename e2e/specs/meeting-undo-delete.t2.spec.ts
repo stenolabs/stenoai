@@ -221,6 +221,7 @@ test('delete hides only the summary (note vanishes from the backend); transcript
   expect(existsSync(seed.originalSidecar)).toBe(true);
   expect(existsSync(seed.callSidecar)).toBe(true);
   expect(existsSync(seed.noteBackup)).toBe(true);
+  expect(existsSync(seed.otherSuffixBackup)).toBe(true);
   expect(existsSync(seed.speakersBackup)).toBe(true);
   expect(existsSync(seed.transcriptBackup)).toBe(true);
 
@@ -276,6 +277,7 @@ test('undo renames the summary back — the note reappears and the scaffold is c
   expect(existsSync(seed.originalSidecar)).toBe(true);
   expect(existsSync(seed.callSidecar)).toBe(true);
   expect(existsSync(seed.noteBackup)).toBe(true);
+  expect(existsSync(seed.otherSuffixBackup)).toBe(true);
   expect(existsSync(seed.speakersBackup)).toBe(true);
   expect(existsSync(seed.transcriptBackup)).toBe(true);
 

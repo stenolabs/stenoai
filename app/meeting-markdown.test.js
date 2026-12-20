@@ -9,7 +9,7 @@ const fixtures = require('../tests/fixtures/meeting-markdown.json');
 // The Python list parser consumes the same expected meeting dicts. Compare
 // the whole shape so new fields cannot silently disappear from the detail path.
 for (const fixture of fixtures.cases) {
-  for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+  for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']]) {
     test(`shared parser contract: ${fixture.name} (${label})`, () => {
       const mdPath = '/synthetic/fixture.md';
       const expected = {

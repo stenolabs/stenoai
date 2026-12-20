@@ -3,50 +3,51 @@
 // Extracted from main.js (RFC #327 phase 1). Pure: no electron, fs or module state.
 const path = require('path');
 const { normalizeMarkdownForParsing } = require('./note-sections');
+const { splitFrontmatter } = require('./frontmatter');
 
 // Mirrors simple_recorder._parse_meeting_markdown so the detail page (get-meeting)
 // can render .md meetings without a Python round-trip. The two parsers MUST stay
 // byte-for-byte equivalent on everything they surface into session_info / the
 // meeting dict — they drift silently otherwise (see #346, and #313 for a prior
 // drift). Any change here has to land in _parse_meeting_markdown too.
+const trimAscii = (text) => text.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '');
+
 function parseMeetingMarkdown(content, mdPath) {
-  // Python's read_text normalises CRLF before parsing. Do the same so section
-  // text, not just metadata, agrees between the list and detail paths.
-  content = content.replace(/\r\n/g, '\n');
-  // Only complete delimiter lines enclose frontmatter. Inline `---`, `----`
-  // and `---suffix` are content, including inside quoted metadata values.
+  // Python's read_text normalises CRLF and bare CR before parsing; the
+  // helper does the same, and it is the one the note writers use, so list,
+  // detail and edit paths all agree on where frontmatter ends (#613 follow-up).
   const meta = {};
-  let body = content;
-  if (content.startsWith('---\n')) {
-    const rest = content.slice(4);
-    const close = /^---(?:\n|$)/m.exec(rest);
-    if (close) {
-      const fmText = rest.slice(0, close.index).trim();
-      body = rest.slice(close.index + close[0].length).trim();
-      for (const line of fmText.split('\n')) {
-        const colon = line.indexOf(':');
-        if (colon === -1) continue;
-        const key = line.slice(0, colon).trim();
-        let value = line.slice(colon + 1).trim();
-        if (value.startsWith('"') && value.endsWith('"')) {
-          value = value.slice(1, -1).replace(/\\(.)/g, '$1');
-        } else if (value.startsWith('[')) {
-          try {
-            value = JSON.parse(value);
-          } catch (_) {
-            value = [];
-          }
-        } else if (value === 'null') {
-          value = null;
-        } else if (value === 'true') {
-          value = true;
-        } else if (value === 'false') {
-          value = false;
-        } else if (/^-?\d+$/.test(value)) {
-          value = parseInt(value, 10);
+  const split = splitFrontmatter(content);
+  let body = split.body;
+  if (split.frontmatter !== null) {
+    const fmText = split.frontmatter.trim();
+    // ASCII whitespace only, as Python's strip(' \t\n\r\f\v') does: String#trim
+    // also removes a BOM or NBSP, which Python keeps, and a BOM before the
+    // first heading would then be a heading here and body text there.
+    body = trimAscii(body);
+    for (const line of fmText.split('\n')) {
+      const colon = line.indexOf(':');
+      if (colon === -1) continue;
+      const key = line.slice(0, colon).trim();
+      let value = line.slice(colon + 1).trim();
+      if (value.startsWith('"') && value.endsWith('"')) {
+        value = value.slice(1, -1).replace(/\\(.)/g, '$1');
+      } else if (value.startsWith('[')) {
+        try {
+          value = JSON.parse(value);
+        } catch (_) {
+          value = [];
         }
-        meta[key] = value;
+      } else if (value === 'null') {
+        value = null;
+      } else if (value === 'true') {
+        value = true;
+      } else if (value === 'false') {
+        value = false;
+      } else if (/^-?\d+$/.test(value)) {
+        value = parseInt(value, 10);
       }
+      meta[key] = value;
     }
   }
 

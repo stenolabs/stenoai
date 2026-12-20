@@ -61,6 +61,7 @@ except ImportError:
     OllamaSummarizer = None
 
 from src.language_detect import detect_transcript_language
+from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -213,6 +214,9 @@ def _normalize_markdown_for_parsing(md_text: str) -> str:
 # copies live in src.config because this module already imports from src (the
 # reverse import would be circular).
 from src.config import _atomic_write_json, _atomic_write_text  # noqa: E402
+# Imported at start-up on purpose: it records the parent that started this
+# process, which a stop after a broken stdout compares against.
+from src._heartbeat import stop_if_orphaned  # noqa: E402
 
 
 def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max_beats: int = 30):
@@ -238,8 +242,14 @@ def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max
         beats = 0
         while beats < max_beats and not stop.wait(interval_s):
             beats += 1
-            sys.stdout.write(f"HEARTBEAT:{label}:{beats}\n")
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(f"HEARTBEAT:{label}:{beats}\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                # The main thread may be blocked on the summariser with no
+                # timeout; a stop here is the only one that reaches it.
+                stop_if_orphaned(from_thread=True)
+                return
 
     threading.Thread(target=_beat, daemon=True, name="summary-heartbeat").start()
     return stop
@@ -520,8 +530,9 @@ Summary output language: {config.get_language_name(output_language)}
 
 {transcript_body}
 """
-        with open(transcript_path, 'w', encoding='utf-8') as f:
-            f.write(transcript_content)
+        # Atomic: quitting the app stops a re-transcription, and a stop
+        # mid-write must not leave a truncated transcript behind.
+        _atomic_write_text(transcript_path, transcript_content)
         return transcript_path
 
     @staticmethod
@@ -1162,16 +1173,28 @@ def _unusable_batch_reason(
 _RESUMED_SEPARATOR_RE = re.compile(r'^--- Resumed\b.*---$', re.MULTILINE)
 
 
+def _frontmatter_key(line: str) -> str:
+    """The key of a frontmatter line as the readers see it ('' when none):
+    the text before the first ':', trimmed, so `key :` is the same key.
+    Note frontmatter is one key per line (the readers know no YAML block
+    values), and where a key repeats the last one is the one they read."""
+    key, colon, _ = line.partition(':')
+    return key.strip() if colon else ''
+
+
 def _parse_continued_recordings(frontmatter: str) -> list:
-    """The `continued_recordings` list from a .md note's raw frontmatter."""
+    """The `continued_recordings` list from a .md note's raw frontmatter.
+    The last key wins, as in the readers: an older writer could leave a
+    spaced `continued_recordings :` above the one it appended."""
+    found: list = []
     for line in frontmatter.split('\n'):
-        if line.startswith('continued_recordings:'):
+        if _frontmatter_key(line) == 'continued_recordings':
             try:
                 value = json.loads(line.partition(':')[2].strip())
             except ValueError:
-                return []
-            return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-    return []
+                value = None
+            found = [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+    return found
 
 
 def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
@@ -1203,16 +1226,25 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         # 1. Frontmatter surgery: upsert notes_stale + extend duration.
         #    String-level on purpose — a parse→rebuild would lose the summary
         #    body's original LLM formatting.
-        if content.startswith('---'):
-            head, mid, rest = content.split('---', 2)
+        #    The boundaries come from src/frontmatter.py, the reader's own
+        #    helper: a split on every '---' cut quoted values such as a title
+        #    "A---B" in half and wrote the tail into the body.
+        split = split_frontmatter(content)
+        if split.frontmatter is None and opens_frontmatter(content):
+            # Opens like frontmatter but never closes: refuse, as the old
+            # split did by failing, rather than append without the metadata.
+            raise ValueError(f"{target.name}: frontmatter is never closed; not appending")
+        if split.frontmatter is not None:
+            mid = split.frontmatter
             fm_lines = [
                 ln for ln in mid.strip().split('\n')
-                if not ln.startswith('notes_stale:')
-                and not ln.startswith('continued_recordings:')
+                if _frontmatter_key(ln) not in ('notes_stale', 'continued_recordings')
             ]
             continued = _parse_continued_recordings(mid)
-            for i, ln in enumerate(fm_lines):
-                if ln.startswith('duration_seconds:'):
+            # The last duration key, the one the readers see.
+            for i in reversed(range(len(fm_lines))):
+                ln = fm_lines[i]
+                if _frontmatter_key(ln) == 'duration_seconds':
                     try:
                         prev = int(ln.partition(':')[2].strip())
                         fm_lines[i] = f'duration_seconds: {prev + added_seconds}'
@@ -1220,11 +1252,11 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
                         pass
                     break
             fm_lines.append('notes_stale: true')
-            if recording_stem:
-                fm_lines.append(
-                    f'continued_recordings: {json.dumps(continued + [recording_stem])}'
-                )
-            content = f"---\n{chr(10).join(fm_lines)}\n---{rest}"
+            # Written back even without a new stem: the filter above removed it.
+            if recording_stem or continued:
+                stems = continued + [recording_stem] if recording_stem else continued
+                fm_lines.append(f'continued_recordings: {json.dumps(stems)}')
+            content = join_frontmatter('\n'.join(fm_lines), split.body)
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 
         # 2. Append to the Transcript section: insert before a trailing
@@ -1549,9 +1581,15 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 pass
 
         def _heartbeat_sink(done, total):
-            sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
-            sys.stdout.write(f"PROGRESS:transcribe:{done}/{total}\n")
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
+                sys.stdout.write(f"PROGRESS:transcribe:{done}/{total}\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                # The heartbeat registry swallows errors, which kept an
+                # orphaned run transcribing to the end once the app had quit.
+                stop_if_orphaned()
+                raise
 
         print("HEARTBEAT:transcribe:start", flush=True)
         set_chunk_heartbeat(_heartbeat_sink)
@@ -3390,39 +3428,40 @@ def _parse_meeting_markdown(md_path):
     """
     content = md_path.read_text(encoding='utf-8')
 
-    # Match the exact delimiter lines used by app/meeting-markdown.js. Inline
-    # `---`, `----` and `---suffix` are content, not frontmatter boundaries.
+    # Frontmatter boundaries come from the helper the note writers use, so
+    # the list, detail and edit paths agree on where it ends (src/frontmatter.py,
+    # mirrored by app/frontmatter.js).
     meta = {}
-    body = content
-    if content.startswith('---\n'):
-        rest = content[4:]
-        close = re.search(r'^---(?:\n|\Z)', rest, re.MULTILINE)
-        if close:
-            for line in rest[:close.start()].strip().split('\n'):
-                if ':' in line:
-                    key, _, value = line.partition(':')
-                    value = value.strip()
-                    if value.startswith('"') and value.endswith('"'):
-                        import re as _re
-                        value = _re.sub(r'\\(.)', lambda m: m.group(1), value[1:-1])
-                    elif value.startswith('['):
-                        try:
-                            value = json.loads(value)
-                        except (ValueError, TypeError):
-                            value = []
-                    elif value == 'null':
-                        value = None
-                    elif value == 'true':
-                        value = True
-                    elif value == 'false':
-                        value = False
-                    else:
-                        try:
-                            value = int(value)
-                        except (ValueError, TypeError):
-                            pass
-                    meta[key.strip()] = value
-            body = rest[close.end():].strip()
+    split = split_frontmatter(content)
+    body = split.body
+    if split.frontmatter is not None:
+        # ASCII whitespace only, as meeting-markdown.js trims it: a bare
+        # strip() also removes Unicode spaces the JS parser keeps.
+        body = body.strip(' \t\n\r\f\v')
+        for line in split.frontmatter.strip().split('\n'):
+            if ':' in line:
+                key, _, value = line.partition(':')
+                value = value.strip()
+                if value.startswith('"') and value.endswith('"'):
+                    import re as _re
+                    value = _re.sub(r'\\(.)', lambda m: m.group(1), value[1:-1])
+                elif value.startswith('['):
+                    try:
+                        value = json.loads(value)
+                    except (ValueError, TypeError):
+                        value = []
+                elif value == 'null':
+                    value = None
+                elif value == 'true':
+                    value = True
+                elif value == 'false':
+                    value = False
+                else:
+                    try:
+                        value = int(value)
+                    except (ValueError, TypeError):
+                        pass
+                meta[key.strip()] = value
 
     body = _normalize_markdown_for_parsing(body)
 
@@ -3878,8 +3917,13 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                     pass
 
             def _transcribe_heartbeat(done, total):
-                sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
-                sys.stdout.flush()
+                try:
+                    sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
+                    sys.stdout.flush()
+                except BrokenPipeError:
+                    # As in process-streaming: stop an orphaned run.
+                    stop_if_orphaned()
+                    raise
 
             results = []
             for segment_recording in [recording] + continued:
@@ -4633,8 +4677,9 @@ def regen_title(summary_file):
             text = re.sub(r'^title:.*$', f'title: "{escaped}"', text, flags=re.MULTILINE)
             _atomic_write_text(summary_path, text)
         else:
-            with open(summary_path, 'w') as f:
-                json.dump(existing_data, f, indent=2)
+            # Atomic like the Markdown path: quitting the app stops this job,
+            # and a stop between truncate and dump would empty the note.
+            _atomic_write_json(summary_path, existing_data)
 
         print(f"TITLE:{generated_title}", flush=True)
         print(f"Title updated: {generated_title}")

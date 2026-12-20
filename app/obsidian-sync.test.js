@@ -375,6 +375,25 @@ test('a failure does not outlive its note, its vault, or a damaged index', () =>
   fs.rmSync(h.root, { recursive: true, force: true });
 });
 
+test('a conflict replaces the earlier failure of the same note', (t) => {
+  const h = harness();
+  t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+  h.writeNote('n1', NOTE);
+  const p = path.join(h.output, 'n1_summary.md');
+  assert.equal(h.eng.syncNoteBySummaryPath(p).status, 'synced');
+  const idx = h.eng.loadIndex();
+  idx.failures.n1 = { code: 'EACCES', at: new Date().toISOString() };
+  h.eng.saveIndex(idx);
+  assert.equal(h.eng.listFailures().length, 1);
+
+  // The vault works again, but the copy was edited in Obsidian meanwhile.
+  fs.writeFileSync(path.join(h.vault, idx.notes.n1.vaultRelPath), 'synthetic external edit');
+  h.writeNote('n1', `${NOTE}\nmore`);
+  assert.equal(h.eng.syncNoteBySummaryPath(p).status, 'conflict');
+  assert.ok(h.eng.loadIndex().conflicts.n1, 'the conflict is what the user is told');
+  assert.deepEqual(h.eng.listFailures(), [], 'not a write error that no sync can clear any more');
+});
+
 test('failures survive a restart for the same vault and clear after a successful retry', async (t) => {
   const h = harness();
   t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));

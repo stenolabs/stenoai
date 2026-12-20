@@ -67,6 +67,8 @@ const OPENAI_ASR_CONFIG_SNAPSHOT_UNREADABLE = Symbol('openai-asr-config-snapshot
 const { registerOpenAiAsrIpc } = require('./openai-asr-ipc');
 const { createDebugLog } = require('./debug-log');
 const { createTeardownRegistry } = require('./teardown');
+const { createChildTracker } = require('./child-tracker');
+const { killProcessTreeNow } = require('./backend-cli');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -89,8 +91,13 @@ const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-ga
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { recordingStartFromStem } = require('./meeting-start');
-const { createCalendarEventsSource, isCalendarEventInProgress, strictCalendarFailure } = require('./calendar-now');
-const { createMicActivity } = require('./mic-activity');
+const {
+  createCalendarEventsSource,
+  isCalendarEventInProgress,
+  msUntilEventStart,
+  strictCalendarFailure,
+} = require('./calendar-now');
+const { createMicActivity, micSourceKey } = require('./mic-activity');
 
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
@@ -105,6 +112,7 @@ const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { userNotesFilePath } = require('./notes-file');
+const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const {
   setSummary,
   setKeyPoints,
@@ -682,6 +690,11 @@ const { getBackendPath, getBackendCwd, runPythonScript } = createBackendCli({
 // register an idempotent dispose() as they move out of main.js. Drained in
 // will-quit below.
 const teardown = createTeardownRegistry();
+// The processing pipeline and the note rewrites started from a note. Their
+// result is lost when the app goes, and the before-quit dialog says so, so
+// quit stops them instead of leaving them to run on unseen (child-tracker.js).
+const backendJobs = createChildTracker();
+teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -3242,10 +3255,10 @@ ipcMain.handle('reprocess-meeting', async (event, summaryFile, regenerateTitle, 
     const reprocessEnv = getBackendEnv(reprocessSecrets);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), args, {
+      const proc = backendJobs.track(spawn(getBackendPath(), args, {
         cwd: getBackendCwd(),
         env: reprocessEnv
-      });
+      }));
 
       let stderrBuf = '';
       // Mirrors the main pipeline: true only if summarization actually ran
@@ -3466,10 +3479,10 @@ ipcMain.handle('generate-report-meeting', async (event, summaryFile, templateId)
     const reportEnv = getBackendEnv(aiEnv);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), args, {
+      const proc = backendJobs.track(spawn(getBackendPath(), args, {
         cwd: getBackendCwd(),
         env: reportEnv
-      });
+      }));
 
       let stderrBuf = '';
 
@@ -3671,10 +3684,10 @@ ipcMain.handle('regen-meeting-title', async (event, summaryFile, sessionName) =>
     const regenEnv = getBackendEnv(aiEnv);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), ['regen-title', realPath], {
+      const proc = backendJobs.track(spawn(getBackendPath(), ['regen-title', realPath], {
         cwd: getBackendCwd(),
         env: regenEnv,
-      });
+      }));
 
       let stderrBuf = '';
       const procTimeout = setTimeout(() => { proc.kill(); }, 2 * 60 * 1000);
@@ -5040,111 +5053,110 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       // is missing or never closed leaves this false, and the guard fires.
       let frontmatterParsed = false;
 
-      if (raw.startsWith('---')) {
-        // Split with NO limit and rejoin the tail: split('---', 3) DISCARDS any
-        // '---' in the body (markdown thematic breaks in summaries, and the
-        // '--- Resumed HH:MM ---' separators continue-recording writes into
-        // every continued note), silently TRUNCATING the transcript from the
-        // first in-body '---' to EOF on the next My-notes autosave. Mirrors
-        // clearNoteProcessingFlag / parseMeetingMarkdown's split/slice(2).join.
-        const parts = raw.split('---');
-        if (parts.length >= 3) {
-          frontmatterParsed = true;
-          const fmText = parts[1];
-          body = parts.slice(2).join('---');
-          const lines = fmText.split('\n');
-          let titleSeen = false;
-          let updatedAtSeen = false;
-          const newLines = lines.map((line) => {
-            const colon = line.indexOf(':');
-            if (colon === -1) return line;
-            const key = line.slice(0, colon).trim();
-            if (key === 'title') {
-              titleSeen = true;
-              const original = line.slice(colon + 1);
-              if (updates.name !== undefined) {
-                return `title: ${yamlQuote(updates.name)}`;
-              }
-              title = readTitle(original);
-              return line;
+      // The reader's own boundaries (app/frontmatter.js): '---' lines in the
+      // body (thematic breaks, the '--- Resumed HH:MM ---' separators of
+      // continued notes) and in quoted values (a title "A---B") are content.
+      // A split on every '---' cut such a title in half and wrote the tail
+      // into the body, and a note the reader saw no frontmatter in could
+      // still be edited here. The whole body after the fence is kept as is.
+      const split = splitFrontmatter(raw);
+      if (split.frontmatter !== null) {
+        frontmatterParsed = true;
+        const fmText = split.frontmatter;
+        body = split.body;
+        // An empty block has no lines (''.split would give one blank line).
+        const lines = fmText ? fmText.split('\n') : [];
+        let titleSeen = false;
+        let updatedAtSeen = false;
+        const newLines = lines.map((line) => {
+          const colon = line.indexOf(':');
+          if (colon === -1) return line;
+          const key = line.slice(0, colon).trim();
+          if (key === 'title') {
+            titleSeen = true;
+            const original = line.slice(colon + 1);
+            if (updates.name !== undefined) {
+              return `title: ${yamlQuote(updates.name)}`;
             }
-            if (key === 'updated_at') {
-              updatedAtSeen = true;
-              return `updated_at: ${yamlQuote(updatedAt)}`;
-            }
+            title = readTitle(original);
             return line;
-          });
-          if (!titleSeen && updates.name !== undefined) {
-            // Insert before the trailing blank line (if any) for readability.
-            const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
-            newLines.splice(insertIdx, 0, `title: ${yamlQuote(updates.name)}`);
-            title = updates.name;
-          } else if (updates.name !== undefined) {
-            title = updates.name;
           }
-          if (!updatedAtSeen) {
-            const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
-            newLines.splice(insertIdx, 0, `updated_at: ${yamlQuote(updatedAt)}`);
+          if (key === 'updated_at') {
+            updatedAtSeen = true;
+            return `updated_at: ${yamlQuote(updatedAt)}`;
           }
-          // Upsert the "## User Notes" body section (My notes tab). It is
-          // always the LAST section (summary → ## Transcript → ## User Notes,
-          // matching simple_recorder.py's write order), so replacing from the
-          // header to EOF preserves the summary + transcript verbatim.
-          if (updates.user_notes !== undefined) {
-            body = upsertUserNotesSection(body, updates.user_notes);
-          }
-
-          // Snapshot BEFORE the first structural edit. For a note that predates
-          // this feature the current content is the model's own output, because
-          // the note has never been editable - so a lazy capture here is still
-          // an accurate original.
-          if (structural && !readSnapshot(realPath)) {
-            try {
-              const before = parseMeetingMarkdown(raw, realPath);
-              captureSnapshot(
-                realPath,
-                {
-                  summary: before.summary,
-                  key_points: before.key_points,
-                  action_items: before.action_items,
-                  discussion_areas: before.discussion_areas,
-                  participants: before.participants,
-                },
-                'first_edit',
-              );
-            } catch (snapshotError) {
-              // note-snapshot's writes throw by design (a path it cannot derive
-              // a sidecar from must not be written to). That contract protects
-              // the note, and it must not also cost the user their edit: the
-              // sidecar is a diff base for later learning, the edit is the
-              // product. Log it and save anyway. The cost is that this note has
-              // no original to compare against, so a later regenerate cannot
-              // warn that it is about to discard edits (see the regenerate
-              // guard) - worth surfacing in the log, not worth refusing a save
-              // that would otherwise succeed.
-              console.error('Note snapshot capture failed (saving anyway):', snapshotError);
-            }
-          }
-
-          if (updates.summary !== undefined) {
-            body = setSummary(body, updates.summary);
-            changed.push('summary');
-          }
-          if (updates.discussion_areas !== undefined) {
-            body = setDiscussionAreas(body, updates.discussion_areas);
-            changed.push('discussion_areas');
-          }
-          if (updates.key_points !== undefined) {
-            body = setKeyPoints(body, updates.key_points);
-            changed.push('key_points');
-          }
-          if (updates.action_items !== undefined) {
-            body = setActionItems(body, updates.action_items);
-            changed.push('action_items');
-          }
-
-          updatedRaw = `---${newLines.join('\n')}---${body}`;
+          return line;
+        });
+        if (!titleSeen && updates.name !== undefined) {
+          // Insert before the trailing blank line (if any) for readability.
+          const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
+          newLines.splice(insertIdx, 0, `title: ${yamlQuote(updates.name)}`);
+          title = updates.name;
+        } else if (updates.name !== undefined) {
+          title = updates.name;
         }
+        if (!updatedAtSeen) {
+          const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
+          newLines.splice(insertIdx, 0, `updated_at: ${yamlQuote(updatedAt)}`);
+        }
+        // Upsert the "## User Notes" body section (My notes tab). It is
+        // always the LAST section (summary → ## Transcript → ## User Notes,
+        // matching simple_recorder.py's write order), so replacing from the
+        // header to EOF preserves the summary + transcript verbatim.
+        if (updates.user_notes !== undefined) {
+          body = upsertUserNotesSection(body, updates.user_notes);
+        }
+
+        // Snapshot BEFORE the first structural edit. For a note that predates
+        // this feature the current content is the model's own output, because
+        // the note has never been editable - so a lazy capture here is still
+        // an accurate original.
+        if (structural && !readSnapshot(realPath)) {
+          try {
+            const before = parseMeetingMarkdown(raw, realPath);
+            captureSnapshot(
+              realPath,
+              {
+                summary: before.summary,
+                key_points: before.key_points,
+                action_items: before.action_items,
+                discussion_areas: before.discussion_areas,
+                participants: before.participants,
+              },
+              'first_edit',
+            );
+          } catch (snapshotError) {
+            // note-snapshot's writes throw by design (a path it cannot derive
+            // a sidecar from must not be written to). That contract protects
+            // the note, and it must not also cost the user their edit: the
+            // sidecar is a diff base for later learning, the edit is the
+            // product. Log it and save anyway. The cost is that this note has
+            // no original to compare against, so a later regenerate cannot
+            // warn that it is about to discard edits (see the regenerate
+            // guard) - worth surfacing in the log, not worth refusing a save
+            // that would otherwise succeed.
+            console.error('Note snapshot capture failed (saving anyway):', snapshotError);
+          }
+        }
+
+        if (updates.summary !== undefined) {
+          body = setSummary(body, updates.summary);
+          changed.push('summary');
+        }
+        if (updates.discussion_areas !== undefined) {
+          body = setDiscussionAreas(body, updates.discussion_areas);
+          changed.push('discussion_areas');
+        }
+        if (updates.key_points !== undefined) {
+          body = setKeyPoints(body, updates.key_points);
+          changed.push('key_points');
+        }
+        if (updates.action_items !== undefined) {
+          body = setActionItems(body, updates.action_items);
+          changed.push('action_items');
+        }
+
+        updatedRaw = joinFrontmatter(newLines.join('\n'), body);
       }
 
       // A content edit only reaches `body` inside the frontmatter block above.
@@ -5153,7 +5165,10 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       // - report that instead of returning success over a file we did not
       // change. This covers My notes as well as the generated sections: it is
       // the autosaving editor, so it is the one that loses text unprompted.
-      if (bodyEdit && !frontmatterParsed) {
+      // A rename is stored in the frontmatter too: on a note without readable
+      // frontmatter it was skipped the same way, and the renderer showed a
+      // title that was never written and is gone on the next load.
+      if ((bodyEdit || updates.name !== undefined) && !frontmatterParsed) {
         return { success: false, error: 'Note has no readable frontmatter; refusing to edit it.' };
       }
 
@@ -6526,10 +6541,10 @@ async function processNextInQueue() {
     }
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), processArgs, {
+      const proc = backendJobs.track(spawn(getBackendPath(), processArgs, {
         cwd: getBackendCwd(),
         env: queueEnv
-      });
+      }));
 
       let stderrBuf = '';
       // Captured from `SAVED:<path>` so processing-complete can include
@@ -6985,15 +7000,12 @@ function clearNoteProcessingFlag(summaryFile) {
   try {
     if (!summaryFile || !summaryFile.endsWith('.md') || !fs.existsSync(summaryFile)) return;
     const raw = fs.readFileSync(summaryFile, 'utf8');
-    if (!raw.startsWith('---')) return;
-    // Split with NO limit and rejoin the tail: split('---', 3) would DISCARD
-    // any '---' in the body (markdown thematic breaks in summaries, resumed-
-    // segment separators), silently truncating the note. Mirrors
-    // parseMeetingMarkdown's split/slice(2).join('---') for the same reason.
-    const parts = raw.split('---');
-    if (parts.length < 3) return;
-    const frontmatter = parts[1];
-    const body = parts.slice(2).join('---');
+    // The reader's own boundaries (app/frontmatter.js), so '---' lines in the
+    // body and in quoted values stay where they are.
+    const split = splitFrontmatter(raw);
+    if (split.frontmatter === null) return;
+    const frontmatter = split.frontmatter;
+    const body = split.body;
     // `refining` is the early-note state (summary written from the live
     // transcript, batch refine still running): clearing it leaves a valid
     // note WITH notes, so only a cleared `processing` placeholder (which has
@@ -7002,8 +7014,11 @@ function clearNoteProcessingFlag(summaryFile) {
     let removedProcessing = false;
     let sawNotesGenerated = false;
     const kept = [];
-    for (const line of frontmatter.split('\n')) {
-      const key = line.slice(0, line.indexOf(':')).trim();
+    for (const line of frontmatter ? frontmatter.split('\n') : []) {
+      const colon = line.indexOf(':');
+      // A line without a colon is no key (slice(0, -1) would read `processingX`
+      // as `processing`).
+      const key = colon === -1 ? '' : line.slice(0, colon).trim();
       if (key === 'processing') { removed = true; removedProcessing = true; continue; }
       if (key === 'refining') { removed = true; continue; }
       if (key === 'notes_generated') sawNotesGenerated = true;
@@ -7014,7 +7029,7 @@ function clearNoteProcessingFlag(summaryFile) {
       const at = kept[kept.length - 1] === '' ? kept.length - 1 : kept.length;
       kept.splice(at, 0, 'notes_generated: false');
     }
-    const out = `---${kept.join('\n')}---${body}`;
+    const out = joinFrontmatter(kept.join('\n'), body);
     const tmp = `${summaryFile}.tmp-${Date.now()}`;
     fs.writeFileSync(tmp, out, 'utf8');
     fs.renameSync(tmp, summaryFile);
@@ -7462,6 +7477,9 @@ ipcMain.handle('resume-recording-ui', async () => {
 });
 
 ipcMain.handle('stop-recording-ui', async (event) => {
+  // Every stop ends the detected meeting it belonged to, so its pause and
+  // auto-stop timers cannot act on a recording that no longer exists.
+  clearAutoStartedSession();
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
   try {
@@ -8117,10 +8135,18 @@ const micActiveApps = new Set();
 const pendingMicStarts = createMicActivity(
   ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1' ? { isAlive: () => true } : {}
 );
+// A browser that opened the mic in the minutes before its calendar event is
+// looked at again when the event starts: the mic is already open by then, so
+// no further start arrives for that meeting. Per process, like the starts.
+const BROWSER_RECHECK_MARGIN_MS = 1000;
+const browserRechecks = new Map();
+// A browser meeting that runs past its scheduled end may still resume after a
+// brief mic drop (a device switch) for this long.
+const BROWSER_RESUME_OVERRUN_MS = 15 * 60 * 1000;
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
-let autoStartedSession = null; // { pid, app_id, appName, paused, pauseTimer, autoStopTimer }
+let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, paused, pauseTimer, autoStopTimer }
 // Auto-record's unattended starts, each with an id, so a "Recording started"
 // toast belongs to exactly one recording and its Stop to that recording only.
 const autoStarts = createAutoStarts();
@@ -8192,6 +8218,7 @@ function startMicMonitor() {
       // Its open mics are unknown now: every waiting start is void.
       micActiveApps.clear();
       pendingMicStarts.reset();
+      clearBrowserRechecks();
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -8221,9 +8248,130 @@ function stopMicMonitor() {
     try { proc.kill(); } catch (_) {}
   }
   pendingMicStarts.reset();
+  clearBrowserRechecks();
   lastNotifiedAt.clear();
   micActiveApps.clear();
   clearAutoStartedSession();
+}
+
+function clearBrowserRecheck(key) {
+  const timer = browserRechecks.get(key);
+  if (timer) clearTimeout(timer);
+  browserRechecks.delete(key);
+}
+
+function clearBrowserRechecks() {
+  for (const timer of browserRechecks.values()) clearTimeout(timer);
+  browserRechecks.clear();
+}
+
+// Look at a browser's mic start again once its upcoming calendar event has
+// started, if that process still holds the mic then.
+function scheduleBrowserRecheck(evt, waitMs) {
+  const key = micSourceKey(evt);
+  clearBrowserRecheck(key);
+  const timer = setTimeout(() => {
+    browserRechecks.delete(key);
+    pendingMicStarts.prune();
+    if (!pendingMicStarts.isOpen(key)) return;
+    sendDebugLog(`[auto-detect] calendar event started; checking the open browser mic again: ${humanizeAppName(evt)}`);
+    // Its own recording's app is a resume (the next meeting in the same
+    // browser while the recording is still paused), not a new meeting.
+    if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
+      resumeAutoStartedSession(evt);
+      return;
+    }
+    evaluateMicStart(evt);
+  }, waitMs + BROWSER_RECHECK_MARGIN_MS);
+  browserRechecks.set(key, timer);
+}
+
+// Meeting briefly went silent then came back — same app resuming. Cancel any
+// pending pause AND any pending auto-stop, and auto-resume the recording so
+// the user doesn't have to do anything. Cancelling the auto-stop is the whole
+// point of the grace window: a brief mic drop (device switch) must not
+// finalize a still-live meeting.
+async function resumeAutoStartedSession(evt) {
+  // The same browser opening the mic well after its meeting ended (dictation
+  // in the grace window) must not resume the recording (#262). Resuming starts
+  // capture again without asking, so outside the event it was started in (and
+  // the overrun allowed below) it needs a calendar list fetched now.
+  // Nothing to resume or cancel while the recording runs on.
+  if (!autoStartedSession.pauseTimer && !autoStartedSession.paused) return;
+  // The event this recording was started in is known: while it runs, and for
+  // a while after its scheduled end, the browser coming back is the same
+  // meeting (a device switch, a meeting running over) and needs no lookup,
+  // which could fail or no longer list an event that has just ended.
+  const knownEndMs = autoStartedSession.calendarEndMs;
+  const inKnownEvent = Number.isFinite(knownEndMs) && Date.now() < knownEndMs + BROWSER_RESUME_OVERRUN_MS;
+  if (isBrowserApp(evt) && !inKnownEvent) {
+    const session = autoStartedSession;
+    const resumeToken = pendingMicStarts.begin(evt);
+    // The auto-stop waits for this lookup instead of finalizing under it.
+    session.resumeLookups = (session.resumeLookups || 0) + 1;
+    let resumeEvent = null;
+    let inEvent = false;
+    try {
+      resumeEvent = await getCalendarEventForNow({ fresh: true });
+      inEvent = isCalendarEventInProgress(resumeEvent);
+    } finally {
+      session.resumeLookups -= 1;
+    }
+    pendingMicStarts.prune();
+    const current = pendingMicStarts.isCurrent(resumeToken);
+    pendingMicStarts.done(resumeToken);
+    const resumes = current && autoStartedSession === session && inEvent;
+    if (!resumes) {
+      if (!current || autoStartedSession !== session) {
+        sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
+      } else {
+        sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
+        // It may be the next meeting, joined just before it starts.
+        const untilStart = msUntilEventStart(resumeEvent);
+        if (untilStart !== null) scheduleBrowserRecheck(evt, untilStart);
+      }
+      // An auto-stop that came due during the lookup goes ahead now.
+      if (autoStartedSession === session && session.autoStopDeferred && session.resumeLookups === 0) {
+        session.autoStopDeferred = false;
+        // Only the recording it was deferred for: a manual stop and a new
+        // recording during the lookup must not be stopped by it.
+        if (session.recordingAtPause === recordingStartCount
+          && (currentRecordingProcess || systemAudioRecordingActive)) {
+          sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
+          autoStopEndedMeeting();
+        } else {
+          clearAutoStartedSession();
+        }
+      }
+      return;
+    }
+    session.autoStopDeferred = false;
+    // The meeting goes on in this event (an extended or a following one).
+    session.calendarEndMs = new Date(resumeEvent.end).getTime();
+  }
+  if (autoStartedSession.pauseTimer) {
+    clearTimeout(autoStartedSession.pauseTimer);
+    autoStartedSession.pauseTimer = null;
+    sendDebugLog(`[auto-detect] meeting resumed before pause fired: ${autoStartedSession.appName}`);
+  }
+  if (autoStartedSession.paused) {
+    // Only the recording this session paused, not one started by hand since.
+    if (autoStartedSession.recordingAtPause !== recordingStartCount) {
+      clearAutoStartedSession();
+      return;
+    }
+    autoStartedSession.paused = false;
+    if (autoStartedSession.autoStopTimer) {
+      clearTimeout(autoStartedSession.autoStopTimer);
+      autoStartedSession.autoStopTimer = null;
+    }
+    // Meeting came back before the grace window elapsed — cancel the auto-stop
+    // and keep capturing.
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('auto-resume-requested');
+    }
+    sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
+  }
 }
 
 async function handleMicEvent(line) {
@@ -8249,84 +8397,15 @@ async function handleMicEvent(line) {
   if (evt.event === 'stop') {
     // A start of this process still waiting for the calendar is void (#262).
     pendingMicStarts.stop(evt);
+    clearBrowserRecheck(micSourceKey(evt));
     handleMicStop(evt);
     return;
   }
   if (evt.event !== 'start') return;
   pendingMicStarts.start(evt);
 
-  // Meeting briefly went silent then came back — same app resuming. Cancel any
-  // pending pause AND any pending auto-stop, and auto-resume the recording so
-  // the user doesn't have to do anything. Cancelling the auto-stop is the whole
-  // point of the grace window: a brief mic drop (device switch) must not
-  // finalize a still-live meeting.
   if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
-    // The same browser opening the mic after its meeting ended (dictation in
-    // the grace window) must not resume the recording (#262). Resuming starts
-    // capture again without asking, so it needs a calendar list fetched now.
-    // Nothing to resume or cancel while the recording runs on.
-    if (!autoStartedSession.pauseTimer && !autoStartedSession.paused) return;
-    if (isBrowserApp(evt)) {
-      const session = autoStartedSession;
-      const resumeToken = pendingMicStarts.begin(evt);
-      // The auto-stop waits for this lookup instead of finalizing under it.
-      session.resumeLookups = (session.resumeLookups || 0) + 1;
-      let inEvent = false;
-      try {
-        inEvent = isCalendarEventInProgress(await getCalendarEventForNow({ fresh: true }));
-      } finally {
-        session.resumeLookups -= 1;
-      }
-      pendingMicStarts.prune();
-      const current = pendingMicStarts.isCurrent(resumeToken);
-      pendingMicStarts.done(resumeToken);
-      const resumes = current && autoStartedSession === session && inEvent;
-      if (!resumes) {
-        if (!current || autoStartedSession !== session) {
-          sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
-        } else {
-          sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
-        }
-        // An auto-stop that came due during the lookup goes ahead now.
-        if (autoStartedSession === session && session.autoStopDeferred && session.resumeLookups === 0) {
-          session.autoStopDeferred = false;
-          // Only the recording it was deferred for: a manual stop and a new
-          // recording during the lookup must not be stopped by it.
-          if (session.recordingAtPause === recordingStartCount
-            && (currentRecordingProcess || systemAudioRecordingActive)) {
-            sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
-            autoStopEndedMeeting();
-          } else {
-            clearAutoStartedSession();
-          }
-        }
-        return;
-      }
-      session.autoStopDeferred = false;
-    }
-    if (autoStartedSession.pauseTimer) {
-      clearTimeout(autoStartedSession.pauseTimer);
-      autoStartedSession.pauseTimer = null;
-      sendDebugLog(`[auto-detect] meeting resumed before pause fired: ${autoStartedSession.appName}`);
-    }
-    if (autoStartedSession.paused) {
-      // Only the recording this session paused, not one started by hand since.
-      if (autoStartedSession.recordingAtPause !== recordingStartCount) {
-        clearAutoStartedSession();
-        return;
-      }
-      autoStartedSession.paused = false;
-      if (autoStartedSession.autoStopTimer) {
-        clearTimeout(autoStartedSession.autoStopTimer);
-        autoStartedSession.autoStopTimer = null;
-      }
-      // Meeting came back before the grace window elapsed — cancel the auto-stop
-      // and keep capturing.
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('auto-resume-requested');
-      }
-      sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
-    }
+    await resumeAutoStartedSession(evt);
     return;
   }
 
@@ -8335,6 +8414,12 @@ async function handleMicEvent(line) {
     return;
   }
 
+  await evaluateMicStart(evt);
+}
+
+// Decides whether a meeting app's mic start is reported (or recorded): called
+// for the start itself and again for a browser whose event has now started.
+async function evaluateMicStart(evt) {
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${evt.app_name || evt.app_id || 'unknown'}) — already recording`);
     return;
@@ -8370,7 +8455,15 @@ async function handleMicEvent(line) {
   // site too, so it counts as a meeting only while a calendar event is
   // actually running, without the early grace used to name recordings (#262).
   if (browser && !isCalendarEventInProgress(calEvent)) {
-    sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
+    // calEvent may be an event about to start (the early grace): joining a
+    // minute or two early is the usual case, so come back when it starts.
+    const untilStart = msUntilEventStart(calEvent);
+    if (untilStart !== null) {
+      scheduleBrowserRecheck(evt, untilStart);
+      sendDebugLog(`[auto-detect] browser mic before its calendar event starts; checking again then: ${appName}`);
+    } else {
+      sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
+    }
     return;
   }
   // Checked again: another process of the same app may have been reported
@@ -8412,11 +8505,12 @@ if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
 
 function handleMicStop(evt) {
   if (!autoStartedSession) return;
-  // Recording may have been stopped manually (Stop button, hotkey, shortcut)
-  // since we accepted the auto-start. The autoStartedSession isn't notified
-  // of that today, so without this guard the mic-stop event would schedule
-  // a phantom pause + auto-stop for a recording that's already gone. Drop the
-  // session here so the next start is clean.
+  // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
+  // stop-recording-ui, which already cleared the session (#652). This guard
+  // covers a recording that ended any other way (say, its recorder exited):
+  // without it the mic-stop event would schedule a phantom pause +
+  // auto-stop for a recording that's already gone. Drop the session here so
+  // the next start is clean.
   if (!currentRecordingProcess && !systemAudioRecordingActive) {
     clearAutoStartedSession();
     return;
@@ -8529,6 +8623,8 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
     pid: originatingEvt?.pid ?? null,
     app_id: originatingEvt?.app_id ?? null,
     appName,
+    // End of the calendar event it was detected in, when there was one.
+    calendarEndMs: calEvent && typeof calEvent.end === 'string' ? new Date(calEvent.end).getTime() : NaN,
     paused: false,
     pauseTimer: null,
     autoStopTimer: null,
