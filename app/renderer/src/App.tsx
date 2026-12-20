@@ -291,7 +291,10 @@ export function App() {
             route — UNLESS a new recording is active (back-to-back notes: note
             A processing while note B records); the recording's pill + Stop
             must stay reachable everywhere, so recording wins the slot. */}
-        <BottomDockSlot>
+        {/* Setup keeps its footer (debug console, report link) on the window's
+            bottom edge and never docks the Ask bar there, so the empty dock's
+            fade would wash that footer out. A recording still brings it back. */}
+        <BottomDockSlot fade={route !== '/setup' || recordingActive}>
           {isProcessingRoute && !recordingActive && <ProcessingDock />}
           <PrimaryDock showAskBar={showAskBar} />
         </BottomDockSlot>

@@ -127,6 +127,7 @@ vi.mock('@/hooks/useSettings', () => {
       }),
     useSetCallerId: m,
     useLaunchOnLoginSetting: () => q(true),
+    useLaunchOnLoginSupported: () => true,
     useSetLaunchOnLogin: m,
     useAutoInstallWhenIdleSetting: () => q(true),
     useSetAutoInstallWhenIdle: m,
