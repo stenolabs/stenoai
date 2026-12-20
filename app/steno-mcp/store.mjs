@@ -22,6 +22,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { splitFrontmatter } from './frontmatter.mjs';
+
 export const SUMMARY_MD = '_summary.md';
 export const SUMMARY_JSON = '_summary.json';
 export const TRANSCRIPT_TXT = '_transcript.txt';
@@ -177,17 +179,18 @@ function parseScalar(raw) {
 
 export function parseMarkdownNote(content) {
   let meta = {};
-  let body = content;
-  if (content.startsWith('---')) {
-    const end = content.indexOf('---', 3);
-    if (end !== -1) {
-      for (const line of content.slice(3, end).trim().split('\n')) {
-        const idx = line.indexOf(':');
-        if (idx === -1) continue;
-        meta[line.slice(0, idx).trim()] = parseScalar(line.slice(idx + 1));
-      }
-      body = content.slice(end + 3).trim();
+  // The app's own frontmatter boundaries (frontmatter.mjs mirrors
+  // app/frontmatter.js): a search for the next '---' anywhere cut a title such
+  // as "A---B" in half and dropped the rest of the frontmatter into the body.
+  const split = splitFrontmatter(content);
+  let body = split.body;
+  if (split.frontmatter !== null) {
+    for (const line of split.frontmatter.trim().split('\n')) {
+      const idx = line.indexOf(':');
+      if (idx === -1) continue;
+      meta[line.slice(0, idx).trim()] = parseScalar(line.slice(idx + 1));
     }
+    body = body.trim();
   }
   const sections = [];
   let current = null;

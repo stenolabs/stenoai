@@ -1,0 +1,165 @@
+{
+  "cases": [
+    {
+      "name": "no frontmatter",
+      "content": "# Heading\nBody",
+      "frontmatter": null,
+      "body": "# Heading\nBody",
+      "legacy": false
+    },
+    {
+      "name": "plain frontmatter",
+      "content": "---\ntitle: T\n---\n\n## Summary\nBody",
+      "frontmatter": "title: T",
+      "body": "\n## Summary\nBody",
+      "legacy": false
+    },
+    {
+      "name": "fences with trailing whitespace",
+      "content": "--- \t\ntitle: T\n---  \nBody",
+      "frontmatter": "title: T",
+      "body": "Body",
+      "legacy": false
+    },
+    {
+      "name": "CRLF",
+      "content": "---\r\ntitle: T\r\n---\r\nBody\r\n",
+      "frontmatter": "title: T",
+      "body": "Body\n",
+      "legacy": false
+    },
+    {
+      "name": "bare CR",
+      "content": "---\rtitle: T\r---\rBody",
+      "frontmatter": "title: T",
+      "body": "Body",
+      "legacy": false
+    },
+    {
+      "name": "quoted value with dashes",
+      "content": "---\ntitle: \"A---B\"\nfolders: [\"a\"]\n---\nHi",
+      "frontmatter": "title: \"A---B\"\nfolders: [\"a\"]",
+      "body": "Hi",
+      "legacy": false
+    },
+    {
+      "name": "body rules stay in the body",
+      "content": "---\ntitle: T\n---\nA\n---\nB\n--- Resumed 10:00 ---\nC",
+      "frontmatter": "title: T",
+      "body": "A\n---\nB\n--- Resumed 10:00 ---\nC",
+      "legacy": false
+    },
+    {
+      "name": "empty frontmatter",
+      "content": "---\n---\nBody",
+      "frontmatter": "",
+      "body": "Body",
+      "legacy": false
+    },
+    {
+      "name": "close at end of file",
+      "content": "---\ntitle: T\n---",
+      "frontmatter": "title: T",
+      "body": "",
+      "legacy": false
+    },
+    {
+      "name": "never closed",
+      "content": "---\ntitle: T\nBody",
+      "frontmatter": null,
+      "body": "---\ntitle: T\nBody",
+      "legacy": false
+    },
+    {
+      "name": "non-fence dash lines are skipped",
+      "content": "---\ntitle: First\n----\n---suffix\ntitle: Last\n---\nBody",
+      "frontmatter": "title: First\n----\n---suffix\ntitle: Last",
+      "body": "Body",
+      "legacy": false
+    },
+    {
+      "name": "legacy glued fence",
+      "content": "---\nfolders: [\"aaa\"]\n---# Heading\nBody",
+      "frontmatter": "folders: [\"aaa\"]",
+      "body": "# Heading\nBody",
+      "legacy": true
+    },
+    {
+      "name": "legacy fence before a body rule",
+      "content": "---\nfolders: [\"a\"]\n------\nBody\n---\nMore",
+      "frontmatter": "folders: [\"a\"]",
+      "body": "---\nBody\n---\nMore",
+      "legacy": true
+    },
+    {
+      "name": "legacy needs folders",
+      "content": "---\ntitle: T\n---# Heading",
+      "frontmatter": null,
+      "body": "---\ntitle: T\n---# Heading",
+      "legacy": false
+    },
+    {
+      "name": "legacy needs a string array",
+      "content": "---\nfolders: [1]\n---# Heading",
+      "frontmatter": null,
+      "body": "---\nfolders: [1]\n---# Heading",
+      "legacy": false
+    },
+    {
+      "name": "legacy needs key lines",
+      "content": "---\nAgenda for today: planning\nfolders: [\"a\"]\n---x",
+      "frontmatter": null,
+      "body": "---\nAgenda for today: planning\nfolders: [\"a\"]\n---x",
+      "legacy": false
+    },
+    {
+      "name": "BOM is not a fence",
+      "content": "﻿---\ntitle: T\n---\nBody",
+      "frontmatter": null,
+      "body": "﻿---\ntitle: T\n---\nBody",
+      "legacy": false
+    },
+    {
+      "name": "non-breaking space after fence is not a fence",
+      "content": "--- \ntitle: T\n---\nBody",
+      "frontmatter": null,
+      "body": "--- \ntitle: T\n---\nBody",
+      "legacy": false
+    },
+    {
+      "name": "legacy folder id with a literal line separator",
+      "content": "---\nfolders: [\"a b\", \"c d\"]\n---# Heading\nBody",
+      "frontmatter": "folders: [\"a b\", \"c d\"]",
+      "body": "# Heading\nBody",
+      "legacy": true
+    },
+    {
+      "name": "dash line inside the block is not a legacy fence",
+      "content": "---\nfolders: [\"a\"]\n----\ntitle: Important\nprocessing: true\n---\n## Summary\nBody",
+      "frontmatter": "folders: [\"a\"]\n----\ntitle: Important\nprocessing: true",
+      "body": "## Summary\nBody",
+      "legacy": false
+    },
+    {
+      "name": "legacy fence whose body is text, before a later rule",
+      "content": "---\nfolders: [\"a\"]\n---# Heading\nNotes: see below\nBody\n---\nMore",
+      "frontmatter": "folders: [\"a\"]",
+      "body": "# Heading\nNotes: see below\nBody\n---\nMore",
+      "legacy": true
+    },
+    {
+      "name": "empty folders list still marks the writer",
+      "content": "---\nfolders: []\n---# Heading",
+      "frontmatter": "folders: []",
+      "body": "# Heading",
+      "legacy": true
+    },
+    {
+      "name": "spaced folders key",
+      "content": "---\nfolders : [\"a\"]\n---# Heading",
+      "frontmatter": "folders : [\"a\"]",
+      "body": "# Heading",
+      "legacy": true
+    }
+  ]
+}

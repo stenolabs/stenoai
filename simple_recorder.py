@@ -61,6 +61,7 @@ except ImportError:
     OllamaSummarizer = None
 
 from src.language_detect import detect_transcript_language
+from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -1203,8 +1204,16 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         # 1. Frontmatter surgery: upsert notes_stale + extend duration.
         #    String-level on purpose — a parse→rebuild would lose the summary
         #    body's original LLM formatting.
-        if content.startswith('---'):
-            head, mid, rest = content.split('---', 2)
+        #    The boundaries come from src/frontmatter.py, the reader's own
+        #    helper: a split on every '---' cut quoted values such as a title
+        #    "A---B" in half and wrote the tail into the body.
+        split = split_frontmatter(content)
+        if split.frontmatter is None and opens_frontmatter(content):
+            # Opens like frontmatter but never closes: refuse, as the old
+            # split did by failing, rather than append without the metadata.
+            raise ValueError(f"{target.name}: frontmatter is never closed; not appending")
+        if split.frontmatter is not None:
+            mid = split.frontmatter
             fm_lines = [
                 ln for ln in mid.strip().split('\n')
                 if not ln.startswith('notes_stale:')
@@ -1224,7 +1233,7 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
                 fm_lines.append(
                     f'continued_recordings: {json.dumps(continued + [recording_stem])}'
                 )
-            content = f"---\n{chr(10).join(fm_lines)}\n---{rest}"
+            content = join_frontmatter('\n'.join(fm_lines), split.body)
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 
         # 2. Append to the Transcript section: insert before a trailing
@@ -3390,39 +3399,38 @@ def _parse_meeting_markdown(md_path):
     """
     content = md_path.read_text(encoding='utf-8')
 
-    # Match the exact delimiter lines used by app/meeting-markdown.js. Inline
-    # `---`, `----` and `---suffix` are content, not frontmatter boundaries.
+    # Frontmatter boundaries come from the helper the note writers use, so
+    # the list, detail and edit paths agree on where it ends (src/frontmatter.py,
+    # mirrored by app/frontmatter.js).
     meta = {}
-    body = content
-    if content.startswith('---\n'):
-        rest = content[4:]
-        close = re.search(r'^---(?:\n|\Z)', rest, re.MULTILINE)
-        if close:
-            for line in rest[:close.start()].strip().split('\n'):
-                if ':' in line:
-                    key, _, value = line.partition(':')
-                    value = value.strip()
-                    if value.startswith('"') and value.endswith('"'):
-                        import re as _re
-                        value = _re.sub(r'\\(.)', lambda m: m.group(1), value[1:-1])
-                    elif value.startswith('['):
-                        try:
-                            value = json.loads(value)
-                        except (ValueError, TypeError):
-                            value = []
-                    elif value == 'null':
-                        value = None
-                    elif value == 'true':
-                        value = True
-                    elif value == 'false':
-                        value = False
-                    else:
-                        try:
-                            value = int(value)
-                        except (ValueError, TypeError):
-                            pass
-                    meta[key.strip()] = value
-            body = rest[close.end():].strip()
+    split = split_frontmatter(content)
+    body = split.body
+    if split.frontmatter is not None:
+        body = body.strip()
+        for line in split.frontmatter.strip().split('\n'):
+            if ':' in line:
+                key, _, value = line.partition(':')
+                value = value.strip()
+                if value.startswith('"') and value.endswith('"'):
+                    import re as _re
+                    value = _re.sub(r'\\(.)', lambda m: m.group(1), value[1:-1])
+                elif value.startswith('['):
+                    try:
+                        value = json.loads(value)
+                    except (ValueError, TypeError):
+                        value = []
+                elif value == 'null':
+                    value = None
+                elif value == 'true':
+                    value = True
+                elif value == 'false':
+                    value = False
+                else:
+                    try:
+                        value = int(value)
+                    except (ValueError, TypeError):
+                        pass
+                meta[key.strip()] = value
 
     body = _normalize_markdown_for_parsing(body)
 
