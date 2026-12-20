@@ -51,7 +51,7 @@ const path = require('path');
 // Backend CLI seam (spawn wrapper, process-tree kill, bundled-backend paths,
 // runPythonScript), the debug-log sink, and the quit teardown registry are
 // carved out of this file (RFC #327, Phase 0); wired once below via factories.
-const { spawn, killProcessTree, createBackendCli, withoutOpenAiAsrKey } = require('./backend-cli');
+const { spawn, killProcessTree, killProcessTreeNow, createBackendCli, withoutOpenAiAsrKey } = require('./backend-cli');
 const {
   isEncryptedKeyCleared,
   legacyKeyMigrationAction,
@@ -693,7 +693,7 @@ const teardown = createTeardownRegistry();
 // result is lost when the app goes, and the before-quit dialog says so, so
 // quit stops them instead of leaving them to run on unseen (child-tracker.js).
 const backendJobs = createChildTracker();
-teardown.register(() => backendJobs.stopAll(killProcessTree));
+teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 

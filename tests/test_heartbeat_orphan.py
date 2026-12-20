@@ -1,5 +1,4 @@
 """A broken stdout ends a pipeline run only when its parent has gone."""
-import io
 import os
 import subprocess
 import sys
@@ -15,6 +14,17 @@ class StopIfOrphanedTests(unittest.TestCase):
         with mock.patch.object(_heartbeat.os, "getppid", return_value=1):
             with self.assertRaises(SystemExit):
                 stop_if_orphaned(4242)
+
+    def test_from_a_worker_thread_the_process_exits_at_once(self):
+        with mock.patch.object(_heartbeat.os, "getppid", return_value=1), \
+                mock.patch.object(_heartbeat.os, "_exit", side_effect=SystemExit(1)) as hard_exit:
+            with self.assertRaises(SystemExit):
+                stop_if_orphaned(4242, from_thread=True)
+        hard_exit.assert_called_once_with(1)
+
+    def test_default_parent_is_the_one_at_start(self):
+        with mock.patch.object(_heartbeat.os, "getppid", return_value=_heartbeat._START_PPID):
+            stop_if_orphaned()
 
     def test_parent_still_there_lets_the_work_go_on(self):
         # `stenoai ... | head`: the pipe is closed, but the shell that started
@@ -82,7 +92,9 @@ open(marker, "w").write("finished")
             # and exits without waiting: the child is orphaned with a dead pipe.
             middle = (
                 "import subprocess, sys\n"
-                f"p = subprocess.Popen([sys.executable, '-c', {child!r}], stdout=subprocess.PIPE)\n"
+                # stderr to DEVNULL: an inherited capture pipe would make
+                # subprocess.run below wait for the child, not the middle.
+                f"p = subprocess.Popen([sys.executable, '-c', {child!r}], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)\n"
                 "p.stdout.readline()\n"
                 "print(p.pid, flush=True)\n"
             )

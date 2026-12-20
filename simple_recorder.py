@@ -214,6 +214,9 @@ def _normalize_markdown_for_parsing(md_text: str) -> str:
 # copies live in src.config because this module already imports from src (the
 # reverse import would be circular).
 from src.config import _atomic_write_json, _atomic_write_text  # noqa: E402
+# Imported at start-up on purpose: it records the parent that started this
+# process, which a stop after a broken stdout compares against.
+from src._heartbeat import stop_if_orphaned  # noqa: E402
 
 
 def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max_beats: int = 30):
@@ -239,8 +242,14 @@ def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max
         beats = 0
         while beats < max_beats and not stop.wait(interval_s):
             beats += 1
-            sys.stdout.write(f"HEARTBEAT:{label}:{beats}\n")
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(f"HEARTBEAT:{label}:{beats}\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                # The main thread may be blocked on the summariser with no
+                # timeout; a stop here is the only one that reaches it.
+                stop_if_orphaned(from_thread=True)
+                return
 
     threading.Thread(target=_beat, daemon=True, name="summary-heartbeat").start()
     return stop
@@ -1557,9 +1566,6 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             def set_chunk_heartbeat(_cb):
                 pass
 
-        from src._heartbeat import stop_if_orphaned
-        parent_pid = os.getppid()
-
         def _heartbeat_sink(done, total):
             try:
                 sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
@@ -1568,7 +1574,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             except BrokenPipeError:
                 # The heartbeat registry swallows errors, which kept an
                 # orphaned run transcribing to the end once the app had quit.
-                stop_if_orphaned(parent_pid)
+                stop_if_orphaned()
                 raise
 
         print("HEARTBEAT:transcribe:start", flush=True)
@@ -3894,16 +3900,13 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 def set_chunk_heartbeat(_cb):
                     pass
 
-            from src._heartbeat import stop_if_orphaned
-            parent_pid = os.getppid()
-
             def _transcribe_heartbeat(done, total):
                 try:
                     sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
                     sys.stdout.flush()
                 except BrokenPipeError:
                     # As in process-streaming: stop an orphaned run.
-                    stop_if_orphaned(parent_pid)
+                    stop_if_orphaned()
                     raise
 
             results = []
@@ -4658,8 +4661,9 @@ def regen_title(summary_file):
             text = re.sub(r'^title:.*$', f'title: "{escaped}"', text, flags=re.MULTILINE)
             _atomic_write_text(summary_path, text)
         else:
-            with open(summary_path, 'w') as f:
-                json.dump(existing_data, f, indent=2)
+            # Atomic like the Markdown path: quitting the app stops this job,
+            # and a stop between truncate and dump would empty the note.
+            _atomic_write_json(summary_path, existing_data)
 
         print(f"TITLE:{generated_title}", flush=True)
         print(f"Title updated: {generated_title}")

@@ -10,12 +10,9 @@ import { writeMeetingMarkdown, writeUserConfig } from '../fixtures/user-config';
 // execFileSync, not a shell: a shell's own command line would match too.
 function processesMentioning(dir: string): string[] {
   const spellings = [...new Set([dir, realpathSync(dir)])];
-  let out = '';
-  try {
-    out = execFileSync('ps', ['-A', '-o', 'pid=,args='], { encoding: 'utf8' });
-  } catch {
-    return [];
-  }
+  // A failing ps throws: an empty list must mean "nothing left", never "could
+  // not look".
+  const out = execFileSync('ps', ['-A', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return out
     .split('\n')
     .map((line) => line.trim())
@@ -75,15 +72,24 @@ test('quitting the app stops a note rewrite that is still running', async ({ lau
     await expect.poll(() => chatCalls, { timeout: 30_000 }).toBeGreaterThan(0);
     // The job is running and mentions the test dir (its note path) - the
     // control that makes the empty list below mean something.
-    expect(processesMentioning(userDataDir).some((line) => line.includes(' reprocess'))).toBe(true);
+    const job = processesMentioning(userDataDir).find((line) => line.includes(' reprocess'));
+    expect(job, 'the reprocess job is running before quit').toBeTruthy();
+    const jobPid = Number(job!.split(/\s+/)[0]);
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
 
     const exited = new Promise<void>((resolve) => app.process().once('exit', () => resolve()));
     await app.evaluate(({ app: electronApp }) => electronApp.quit());
     await exited;
 
-    await expect
-      .poll(() => processesMentioning(userDataDir), { timeout: 10_000, message: 'a backend job outlived the app' })
-      .toEqual([]);
+    await expect.poll(() => alive(jobPid), { timeout: 10_000, message: 'the reprocess job outlived the app' }).toBe(false);
+    expect(processesMentioning(userDataDir), 'a backend process outlived the app').toEqual([]);
   } finally {
     for (const res of held) res.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));

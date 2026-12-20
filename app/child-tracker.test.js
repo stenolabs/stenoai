@@ -71,3 +71,18 @@ test('a child already gone when tracked is not kept', () => {
   tracker.track(gone);
   assert.strictEqual(tracker.size, 0);
 });
+
+test('killProcessTreeNow stops a process and the helpers it started, at once', { skip: process.platform === 'win32' }, async () => {
+  const { killProcessTreeNow } = require('./backend-cli');
+  // A parent with a helper in its own session, like the diarize sidecar.
+  const parent = require('node:child_process').spawn('sh', ['-c', 'setsid sleep 30 & sleep 30'], { stdio: 'ignore' });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const helpers = require('node:child_process')
+    .execFileSync('pgrep', ['-P', String(parent.pid)], { encoding: 'utf8' })
+    .split('\n').map(Number).filter((n) => n > 0);
+  assert.ok(helpers.length >= 1, 'the parent started its helpers');
+  killProcessTreeNow(parent.pid);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+  for (const pid of helpers) assert.strictEqual(alive(pid), false, `helper ${pid} outlived the kill`);
+});
