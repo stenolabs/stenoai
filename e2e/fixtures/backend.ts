@@ -25,6 +25,8 @@ export type RunBackendOptions = {
    * tears the test down.
    */
   timeoutMs?: number;
+  /** Written to the backend's stdin, which is then closed. */
+  stdin?: Buffer;
 };
 
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -177,6 +179,11 @@ export function runChild(
     let graceTimer: NodeJS.Timeout | undefined;
     proc.stdout.on('data', (d) => (stdout += d.toString()));
     proc.stderr.on('data', (d) => (stderr += d.toString()));
+    if (opts.stdin) {
+      // A backend that exits before reading all of it must not crash the run.
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(opts.stdin);
+    }
 
     const finish = (fn: () => void) => {
       if (settled) return;
