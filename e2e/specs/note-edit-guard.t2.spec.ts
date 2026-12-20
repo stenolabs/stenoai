@@ -334,16 +334,16 @@ test('a note with no readable frontmatter is refused, not silently accepted', as
     '## User Notes\n\nA note that really is saved\n',
   );
 
-  // A title-only rename touches no body section at all, so it stays outside the
-  // guard even on a note whose frontmatter cannot be read: there is nothing to
-  // silently drop, and the existing rewrite is a no-op either way.
-  const nofmPath = path.join(outputDir, 'nofm_summary.md');
-  writeFileSync(nofmPath, cases[0][1], 'utf-8');
+  // A title-only rename on a well-formed note still succeeds and lands. (On a
+  // note without readable frontmatter it is refused above: the title lives in
+  // the frontmatter, so "success" there reported a title that was never
+  // written.)
   const renamed = await page.evaluate(
     ([f, p]) => window.stenoai.meetings.update(f as string, p as object),
-    [nofmPath, { name: 'Renamed' }] as const,
+    [goodPath, { name: 'Renamed' }] as const,
   );
   expect(renamed.success).toBe(true);
+  expect(readFileSync(goodPath, 'utf8')).toContain('title: "Renamed"');
 });
 
 test('the heading gate does not reject legitimate text that merely contains a hash', async ({
