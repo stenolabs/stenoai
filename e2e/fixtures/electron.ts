@@ -254,6 +254,29 @@ export const test = base.extend<Fixtures>({
       // whatever is left once the app is gone.
       if (proc.exitCode !== null || proc.signalCode !== null) continue;
       const children = process.platform !== 'win32' && proc.pid ? descendantPids(proc.pid) : [];
+      // Answer the in-app quit dialog with "quit". A test that ends while a
+      // recording runs or its processing is queued gets that dialog from
+      // app.close(); unanswered, it counts as "cancel" after 5 s, the app
+      // stays open and is killed below, and the app's own quit teardown
+      // (which stops its backend jobs) never runs. Answered, every close goes
+      // the way a user's confirmed quit does, so a process still listed below
+      // is a real leak. Installed only now, so a spec about the dialog itself
+      // is unaffected.
+      for (const win of app.windows()) {
+        await win
+          .evaluate(() => {
+            const steno = (window as unknown as {
+              stenoai?: {
+                on?: { showQuitDialog?: (cb: () => void) => unknown };
+                dialog?: { respondQuit?: (confirmed: boolean) => void };
+              };
+            }).stenoai;
+            steno?.on?.showQuitDialog?.(() => steno.dialog?.respondQuit?.(true));
+          })
+          .catch(() => {
+            /* window gone or no bridge (mock IPC): nothing to answer */
+          });
+      }
       try {
         await Promise.race([
           app.close(),
