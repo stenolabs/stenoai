@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 import filelock
 
 from src.config import _atomic_write_json, _atomic_write_text
+from src.frontmatter import join_frontmatter, split_frontmatter
 
 logger = logging.getLogger(__name__)
 
@@ -243,36 +244,46 @@ class FoldersManager:
 
     def _update_md_folders(self, summary_path: Path, update_fn) -> bool:
         """Update the folders list in a .md file's YAML frontmatter."""
-        import re as _re
         try:
             content = summary_path.read_text(encoding='utf-8')
-            frontmatter = ''
-            body = content
-            if content.startswith('---'):
-                parts = content.split('---', 2)
-                if len(parts) >= 3:
-                    frontmatter = parts[1]
-                    body = parts[2]
+            # Same boundaries as the reader (src/frontmatter.py): a split on
+            # every '---' cut a quoted title such as "A---B" in half, and a
+            # note without frontmatter came back glued to the closing fence
+            # (`---# Heading`), which the readers did not take as frontmatter.
+            split = split_frontmatter(content)
+            frontmatter = split.frontmatter or ''
+            body = split.body
 
+            # The key the readers see: any line whose text before the first
+            # ':' is `folders` (so `folders :` too), and the last one where it
+            # repeats. Only that line is rewritten; nothing else is touched.
+            lines = frontmatter.split('\n') if frontmatter else []
+            keyed = [
+                i for i, ln in enumerate(lines)
+                if ':' in ln and ln.partition(':')[0].strip() == 'folders'
+            ]
             current: List[str] = []
-            m = _re.search(r'^folders:\s*(.+)$', frontmatter, _re.MULTILINE)
-            if m:
+            if keyed:
                 try:
-                    current = json.loads(m.group(1))
+                    value = json.loads(lines[keyed[-1]].partition(':')[2].strip())
                 except (ValueError, TypeError):
-                    current = []
+                    value = None
+                if isinstance(value, list):
+                    current = value
 
             updated = update_fn(current)
             folders_line = f'folders: {json.dumps(updated)}'
 
-            if m:
-                frontmatter = _re.sub(r'^folders:.*$', folders_line, frontmatter, flags=_re.MULTILINE)
+            if keyed:
+                lines[keyed[-1]] = folders_line
+                frontmatter = '\n'.join(lines)
             else:
-                frontmatter = frontmatter.rstrip('\n') + f'\n{folders_line}\n'
+                base = frontmatter.rstrip('\n')
+                frontmatter = f'{base}\n{folders_line}' if base else folders_line
 
             # Same atomic writer the summary Markdown gets everywhere else:
             # this rewrites the user's whole note to change one frontmatter line.
-            _atomic_write_text(summary_path, f'---{frontmatter}---{body}')
+            _atomic_write_text(summary_path, join_frontmatter(frontmatter, body))
             return True
         except Exception as e:
             logger.error(f"Error updating md folders: {e}")
