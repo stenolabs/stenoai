@@ -695,6 +695,12 @@ const teardown = createTeardownRegistry();
 // quit stops them instead of leaving them to run on unseen (child-tracker.js).
 const backendJobs = createChildTracker();
 teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
+// A main-process crash ends the app through process.exit(1) (the
+// uncaughtException/unhandledRejection handlers below), which skips will-quit
+// and with it the teardown above. 'exit' still runs, synchronously, so stop
+// the backend jobs there as well. A no-op after a normal quit (already
+// stopped and closed).
+process.on('exit', () => backendJobs.stopAll(killProcessTreeNow));
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -6476,6 +6482,12 @@ function thawInactivityWatchdogsAfterWake() {
 // Processing queue management
 async function processNextInQueue() {
   if (isProcessing || processingQueue.length === 0) {
+    return;
+  }
+  // The app is quitting (will-quit stopped the backend jobs): start nothing.
+  // The recording stays in recordings/, untouched, so it can be processed
+  // again after the next launch; a job started now would only be stopped.
+  if (backendJobs.closed) {
     return;
   }
 

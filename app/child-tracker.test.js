@@ -46,10 +46,44 @@ test('nothing tracked: quit does nothing, and a second quit is a no-op', () => {
   const tracker = createChildTracker();
   const killed = [];
   tracker.stopAll((pid) => killed.push(pid));
-  tracker.track(fakeProc(31));
+  assert.deepStrictEqual(killed, []);
   tracker.stopAll((pid) => killed.push(pid));
+  assert.deepStrictEqual(killed, []);
+});
+
+test('the tracker is open until quit stops its children', () => {
+  const tracker = createChildTracker();
+  assert.strictEqual(tracker.closed, false);
+  tracker.track(fakeProc(35));
+  assert.strictEqual(tracker.closed, false);
+  tracker.stopAll(() => {});
+  assert.strictEqual(tracker.closed, true);
+});
+
+test('a child spawned after quit is stopped at once, with the quit kill', () => {
+  const tracker = createChildTracker();
+  const killed = [];
   tracker.stopAll((pid) => killed.push(pid));
-  assert.deepStrictEqual(killed, [31]);
+  const late = tracker.track(fakeProc(36));
+  assert.strictEqual(late.pid, 36, 'track still returns the process');
+  assert.deepStrictEqual(killed, [36]);
+  assert.strictEqual(tracker.size, 0, 'a stopped late child is not kept');
+  tracker.stopAll((pid) => killed.push(pid));
+  assert.deepStrictEqual(killed, [36], 'and is not stopped twice');
+});
+
+test('after quit, a child already gone is left alone and a throwing kill is contained', () => {
+  const tracker = createChildTracker();
+  const killed = [];
+  tracker.stopAll((pid) => {
+    if (pid === 38) throw new Error('ESRCH');
+    killed.push(pid);
+  });
+  const gone = fakeProc(37);
+  gone.exitCode = 0;
+  tracker.track(gone);
+  assert.doesNotThrow(() => tracker.track(fakeProc(38)));
+  assert.deepStrictEqual(killed, []);
 });
 
 test('a kill that throws does not keep the other children alive', () => {
@@ -85,4 +119,16 @@ test('killProcessTreeNow stops a process and the helpers it started, at once', {
   await new Promise((resolve) => setTimeout(resolve, 300));
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
   for (const pid of helpers) assert.strictEqual(alive(pid), false, `helper ${pid} outlived the kill`);
+});
+
+test('a real process spawned after quit does not outlive it', { skip: process.platform === 'win32' }, async () => {
+  const { killProcessTreeNow } = require('./backend-cli');
+  const tracker = createChildTracker();
+  tracker.stopAll(killProcessTreeNow);
+  const late = tracker.track(require('node:child_process').spawn('sleep', ['30'], { stdio: 'ignore' }));
+  const exited = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 3000);
+    late.once('exit', (code, signal) => { clearTimeout(timer); resolve(signal); });
+  });
+  assert.strictEqual(exited, 'SIGKILL');
 });

@@ -262,6 +262,7 @@ export const test = base.extend<Fixtures>({
           ),
         ]);
       } catch {
+        console.warn('[e2e teardown] the app did not close within 10 s; killing it');
         try {
           const pid = proc?.pid;
           if (pid) {
@@ -274,6 +275,12 @@ export const test = base.extend<Fixtures>({
         } catch {
           /* already gone */
         }
+      }
+      // A non-zero exit is a quit that did not run the app's own teardown
+      // (a main-process crash ends through process.exit(1)); say so, since
+      // the leftovers below are then expected and the crash is the finding.
+      if (proc.exitCode !== null && proc.exitCode !== 0) {
+        console.warn(`[e2e teardown] the app exited with code ${proc.exitCode} instead of quitting`);
       }
       for (const child of children) killLeftover(child, 'outlived the app', queries);
     }
