@@ -65,9 +65,10 @@ test('quitting the app asks first, then stops a note rewrite that is still runni
       transcript: 'The synthetic release is scheduled for Friday.',
     });
 
-    const { app, page } = await launchApp();
+    const { app, page } = await launchApp({ releaseHighlightsSeen: true });
     // The model-free bundle's one-shot /setup redirect remounts the dialog
-    // host; let it land before the quit dialog is opened (fixtures/setup-gate.ts).
+    // host, and the What's new panel, as a modal, hides the quit dialog's
+    // buttons from the accessibility tree; keep both out of the way.
     await settleSetupGate(page);
     // Fire and forget: the reprocess only settles once the app is gone.
     await page.evaluate((summaryFile) => {
