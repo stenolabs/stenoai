@@ -11,6 +11,10 @@ import { useLanguageSetting, useSetLanguage } from '@/hooks/useSettings';
 import { PARAKEET_LANGUAGES } from '@/lib/transcription-languages';
 import { useLiveTranscriptOpen } from '@/hooks/liveTranscriptOpenStore';
 import { formatElapsed } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { LiveAsrModelProgress } from '@/components/LiveAsrModelProgress';
+import { useLiveAsrBackend, useLiveAsrBackendBusy, useSetLiveAsrBackend } from '@/hooks/useModels';
+import { t } from '@/i18n';
 
 // Format a segment's start offset (seconds since recording start): MM:SS under
 // an hour, H:MM:SS beyond it. The live pipeline already emits per-segment
@@ -293,6 +297,9 @@ function LiveTranscriptBodyState({
   partials,
   slow,
 }: BodyStateProps) {
+  if (status === 'error' && error?.stage === 'live_model_missing') {
+    return <LiveModelMissingState />;
+  }
   if (status === 'error' && error) {
     return (
       <EmptyState
@@ -446,6 +453,42 @@ const SegmentRows = React.memo(function SegmentRows({
     </>
   );
 });
+
+/**
+ * The live model is not on disk (the sidecar never downloads during a
+ * recording). The recording itself and the note produced after it are
+ * unaffected; this only offers the download so the next recording has a live
+ * transcript. Downloading re-saves the current backend, which is the same
+ * prepare-then-save path the Settings picker uses.
+ */
+function LiveModelMissingState() {
+  const backend = useLiveAsrBackend().data?.backend;
+  const download = useSetLiveAsrBackend();
+  // Also true while Settings switches backends, so the two can't overlap.
+  const busy = useLiveAsrBackendBusy();
+  const canDownload = backend !== undefined && backend !== 'off' && !download.isSuccess;
+  let subtitle = t('liveTranscript.modelMissing.description');
+  if (download.isSuccess) subtitle = t('liveTranscript.modelMissing.downloaded');
+  else if (download.isError) subtitle = t('liveTranscript.modelMissing.failed');
+  return (
+    <div
+      role="status"
+      className="flex h-full flex-col items-center justify-center gap-2 text-center"
+      style={{ color: 'var(--fg-2)' }}
+    >
+      <div className="text-[13px]" style={{ color: 'var(--fg-1)' }}>
+        {t('liveTranscript.modelMissing.title')}
+      </div>
+      <div className="max-w-[360px] text-[11.5px]">{subtitle}</div>
+      {canDownload && busy && <LiveAsrModelProgress className="w-[240px]" />}
+      {canDownload && !busy && (
+        <Button size="sm" variant="outline" onClick={() => download.mutate(backend)}>
+          {t('liveTranscript.modelMissing.download')}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function EmptyState({ title, subtitle }: { title: string; subtitle: string }) {
   return (

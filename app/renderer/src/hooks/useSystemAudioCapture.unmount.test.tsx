@@ -28,7 +28,7 @@ vi.mock('./useRecording', () => ({
   useRecording: () => ({ status: h.status, sessionName: 'Unmount note', recordingId: h.status === 'recording' ? 'test-recording' : null }),
 }));
 vi.mock('./useModels', () => ({
-  useTranscriptionEngine: () => ({ data: 'parakeet' }),
+  useLiveTranscriptAvailable: () => true,
 }));
 vi.mock('./useSettings', () => ({
   settingsKeys: { microphone: () => ['settings', 'microphone'] },

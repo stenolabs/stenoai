@@ -8,7 +8,7 @@ import { flushNotesThenProcess } from '@/lib/notesFlush';
 import { unwrap } from '@/lib/result';
 import { getLiveDraft } from './liveDraftStore';
 import { useRecording } from './useRecording';
-import { useTranscriptionEngine } from './useModels';
+import { useLiveTranscriptAvailable } from './useModels';
 import {
   settingsKeys,
   useMicrophoneSetting,
@@ -49,13 +49,12 @@ export function useSystemAudioCapture() {
   const { status, sessionName, recordingId } = useRecording();
   const systemAudio = useSystemAudioSetting();
   const systemAudioSupport = useSystemAudioSupport();
-  const engineQuery = useTranscriptionEngine();
-  // Whisper recordings have no live transcript: the transcribe-stream
-  // sidecar isn't spawned by main.js, so any chunks we'd push would be
-  // silently dropped. Skip the tap setup entirely on whisper.
-  const liveTapEnabled = (engineQuery.data ?? 'parakeet') === 'parakeet';
+  // With live transcription off, main.js doesn't spawn the transcribe-stream
+  // sidecar, so any chunks we'd push would be silently dropped. Skip the tap.
+  // Same source as the live panel's gate.
+  const liveTapEnabled = useLiveTranscriptAvailable();
   // Read into a ref so the tap callback (closed over once at startCapture)
-  // can be a no-op if the engine flips mid-recording without rebuilding
+  // can be a no-op if the setting flips mid-recording without rebuilding
   // the AudioContext graph.
   const liveTapEnabledRef = React.useRef(liveTapEnabled);
   React.useEffect(() => {

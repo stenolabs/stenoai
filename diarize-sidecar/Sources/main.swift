@@ -5,6 +5,8 @@
 //   steno-diarize diarize <audio-file>
 //   steno-diarize model-status
 //   steno-diarize prepare-models
+//   steno-diarize asr-model-status | asr-prepare-models | asr-serve
+//     (live-transcription ASR; see the "asr-*" section below)
 //
 // `steno-diarize <audio-file>` remains accepted for compatibility.
 //
@@ -183,10 +185,175 @@ func resolveDiarizerComputeUnits(
 
 let commandArguments = Array(CommandLine.arguments.dropFirst())
 
-// Engine selection must happen before every command: `model-status`,
-// `prepare-models`, and `diarize` all need to agree on which model bundles
-// are required, and an unrecognized value fails loudly here rather than
-// silently diarizing (or preparing) with the wrong backend.
+// MARK: - Live transcription ASR (asr-*)
+//
+// A separate command family from diarization: it has its own model cache
+// (AsrReadiness) and its own long-running mode. See AsrProtocol.swift for
+// the asr-serve wire format.
+//
+// Usage:
+//   steno-diarize asr-model-status  [--model parakeet-v3]
+//   steno-diarize asr-prepare-models [--model parakeet-v3]
+//   steno-diarize asr-serve          [--model parakeet-v3]
+
+let asrUsage = "usage: steno-diarize asr-model-status|asr-prepare-models|asr-serve [--model "
+    + AsrReadiness.supportedModels.joined(separator: "|") + "]"
+
+func parseAsrModel(_ arguments: [String]) -> String {
+    switch arguments.count {
+    case 0:
+        return AsrReadiness.defaultModel
+    case 2 where arguments[0] == "--model":
+        guard AsrReadiness.isSupported(arguments[1]) else {
+            fail("unsupported ASR model: \(arguments[1])")
+        }
+        return arguments[1]
+    default:
+        fail(asrUsage)
+    }
+}
+
+// STENOAI_ASR_COMPUTE_UNITS: "cpuAndGPU" | "all" | "cpuOnly". Unset keeps
+// FluidAudio's default (.cpuAndNeuralEngine), which is the point of this
+// backend: live decoding stays off the GPU that batch transcription uses.
+func resolveAsrEncoderComputeUnits() -> MLComputeUnits? {
+    switch ProcessInfo.processInfo.environment["STENOAI_ASR_COMPUTE_UNITS"] {
+    case "all": return .all
+    case "cpuAndGPU": return .cpuAndGPU
+    case "cpuOnly": return .cpuOnly
+    default: return nil
+    }
+}
+
+func emitAsrLine(_ line: String) {
+    // stdout is unbuffered (setbuf above); print adds the newline.
+    print(line)
+}
+
+func serveAsr(model: String, cacheDirectory: URL) async -> Never {
+    let status = AsrReadiness.status(cacheDirectory: cacheDirectory)
+    guard status.ready else {
+        fputs(
+            "steno-diarize error: ASR models missing: \(status.missingModels.joined(separator: ", "))\n",
+            stderr
+        )
+        exit(3)
+    }
+    // Serving must never download: a recording is in progress.
+    ModelReadiness.enableOfflineOnly()
+
+    let manager = AsrManager(config: .default)
+    let loadStarted = Date()
+    do {
+        let models = try await AsrReadiness.load(
+            cacheDirectory: cacheDirectory,
+            encoderComputeUnits: resolveAsrEncoderComputeUnits()
+        )
+        try await manager.loadModels(models)
+    } catch {
+        fail("could not load ASR models: \(error.localizedDescription)")
+    }
+    let loadMs = Int(Date().timeIntervalSince(loadStarted) * 1000)
+    emitAsrLine(asrReadyPrefix + "{\"model\":\"\(model)\",\"sample_rate\":16000,\"load_ms\":\(loadMs)}")
+
+    let minimumSamples = ASRConstants.minimumRequiredSamples(forSampleRate: 16_000)
+    let decoderLayers = await manager.decoderLayerCount
+    // POSIX read, not FileHandle.readData(ofLength:): the latter blocks until
+    // the full length arrives, which deadlocks on a request smaller than
+    // one read chunk. read(2) returns whatever is available.
+    let reader = AsrRequestReader { maxBytes in
+        var buffer = [UInt8](repeating: 0, count: maxBytes)
+        while true {
+            let count = read(STDIN_FILENO, &buffer, maxBytes)
+            if count > 0 { return Data(buffer[0..<count]) }
+            if count < 0, errno == EINTR { continue }
+            return Data()  // EOF or unrecoverable read error
+        }
+    }
+
+    while true {
+        let request: (header: AsrRequestHeader, samples: [Float])?
+        do {
+            request = try reader.next()
+        } catch {
+            // A framing error leaves the byte stream unsynchronised; there
+            // is no safe way to find the next header, so stop and let the
+            // client restart us.
+            emitAsrLine(encodeAsrLine(prefix: asrErrorPrefix, AsrError(id: nil, error: "\(error)")))
+            exit(1)
+        }
+        guard let request else {
+            exit(0)  // stdin closed: the recording ended.
+        }
+
+        let started = Date()
+        do {
+            // Each request is an independent utterance or partial window,
+            // so it gets a fresh decoder state.
+            var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
+            let language = request.header.language.flatMap { Language(rawValue: $0) }
+            let result = try await manager.transcribe(
+                padToMinimum(request.samples, minimum: minimumSamples),
+                decoderState: &decoderState,
+                language: language
+            )
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            emitAsrLine(encodeAsrLine(
+                prefix: asrResultPrefix,
+                AsrResult(id: request.header.id, text: result.text, ms: ms)
+            ))
+        } catch {
+            emitAsrLine(encodeAsrLine(
+                prefix: asrErrorPrefix,
+                AsrError(id: request.header.id, error: error.localizedDescription)
+            ))
+        }
+    }
+}
+
+if let asrCommand = commandArguments.first, asrCommand.hasPrefix("asr-") {
+    let model = parseAsrModel(Array(commandArguments.dropFirst()))
+    let cacheDirectory = AsrReadiness.cacheDirectory(model: model)
+    switch asrCommand {
+    case "asr-model-status":
+        let status = AsrReadiness.status(cacheDirectory: cacheDirectory)
+        do {
+            try printJSON(status)
+        } catch {
+            fail("could not encode ASR model status")
+        }
+        exit(status.ready ? 0 : 3)
+    case "asr-prepare-models":
+        Task {
+            do {
+                // Same STENO_PROGRESS stderr lines as prepare-models.
+                let reporter = PrepareProgressReporter()
+                let status = try await AsrReadiness.prepare(
+                    cacheDirectory: cacheDirectory,
+                    progressHandler: { reporter.report($0) }
+                )
+                try printJSON(status)
+                exit(0)
+            } catch {
+                fail("could not prepare ASR models: \(error.localizedDescription)")
+            }
+        }
+    case "asr-serve":
+        Task.detached {
+            await serveAsr(model: model, cacheDirectory: cacheDirectory)
+        }
+    default:
+        fail(asrUsage)
+    }
+    dispatchMain()
+}
+
+// Engine selection must happen before every diarization command:
+// `model-status`, `prepare-models`, and `diarize` all need to agree on which
+// model bundles are required, and an unrecognized value fails loudly here
+// rather than silently diarizing (or preparing) with the wrong backend. The
+// asr-* commands above never get here, so a bad engine value can't break
+// live transcription.
 let engine: DiarizationEngine
 if let resolved = EngineSelection.engine() {
     engine = resolved
@@ -544,10 +711,11 @@ func extractSpeakerEmbeddings(
     }
 }
 
-/// Writes prepare-models progress to stderr as `STENO_PROGRESS {json}` lines,
-/// one per whole-percent or phase change. stderr, because stdout carries the
-/// single JSON status the caller parses (and CoreML's own noise). The Python
-/// wrapper relays these to the UI; see prepare_speaker_models.
+/// Writes prepare-models and asr-prepare-models progress to stderr as
+/// `STENO_PROGRESS {json}` lines, one per whole-percent or phase change.
+/// stderr, because stdout carries the single JSON status the caller parses
+/// (and CoreML's own noise). The Python wrapper relays these to the UI; see
+/// prepare_speaker_models and prepare_live_asr_models_cmd.
 final class PrepareProgressReporter: @unchecked Sendable {
     private let lock = NSLock()
     private var lastPercent = -1

@@ -592,6 +592,14 @@ class Config:
     # default; Nemotron 3 (8 slots) is opt-in and needs its own model download.
     VALID_DIARIZATION_ENGINES = ("sortformer", "nemotron3")
 
+    # Live (during-recording) transcription, chosen independently of the
+    # batch engine above. "parakeet" is the src.parakeet path (parakeet-mlx
+    # on macOS, onnx-asr elsewhere); "fluidaudio-parakeet" is the same
+    # Parakeet TDT v3 model on CoreML/Neural Engine via the steno-diarize
+    # sidecar's asr-serve mode, macOS only.
+    VALID_LIVE_ASR_BACKENDS = ("off", "parakeet", "fluidaudio-parakeet")
+    MACOS_ONLY_LIVE_ASR_BACKENDS = ("fluidaudio-parakeet",)
+
     def __init__(self, config_path: Optional[Path] = None):
         """
         Initialize configuration manager.
@@ -640,6 +648,7 @@ class Config:
         self._migrate_whisper_model()
         self._migrate_summary_model()
         self._migrate_transcription_engine()
+        self._migrate_live_asr_backend()
         self._migrate_language_zh()
         self._migrate_privacy_notice_seen()
         self._migrate_identity_matching_privacy_default()
@@ -678,6 +687,23 @@ class Config:
         self._config["transcription_engine"] = (
             "whisper" if self._existed_at_load else "parakeet"
         )
+        self._save()
+
+    def _migrate_live_asr_backend(self) -> None:
+        """Split live transcription off the batch engine setting.
+
+        Before this key existed, live transcription ran exactly when the
+        batch engine was Parakeet. Seed the new key from that rule so an
+        upgrade changes nothing: Parakeet users keep live on the Parakeet
+        path, Whisper and cloud users keep it off. Runs after
+        _migrate_transcription_engine, so the engine value is settled.
+        """
+        if self._load_failed:
+            return  # never persist defaults over a corrupt-but-recoverable file
+        if self._config.get("live_asr_backend") in self.VALID_LIVE_ASR_BACKENDS:
+            return
+        engine = self._config.get("transcription_engine")
+        self._config["live_asr_backend"] = "parakeet" if engine == "parakeet" else "off"
         self._save()
 
     def _migrate_privacy_notice_seen(self) -> None:
@@ -1297,6 +1323,7 @@ class Config:
             # Settings -> Transcribe only persists "nemotron3" after its
             # models are prepared, because meeting processing never downloads.
             "diarization_engine": "sortformer",
+            "live_asr_backend": "parakeet",
             # OpenAI-compatible ASR endpoint settings.
             # api_url: base URL of any OpenAI Speech-to-Text compatible server
             #   (e.g. https://api.openai.com/v1 or Groq).
@@ -2625,6 +2652,38 @@ class Config:
             )
             return False
         self._config["diarization_engine"] = engine
+        return self._save()
+
+    def get_live_asr_backend(self) -> str:
+        """Return the live-transcription backend (VALID_LIVE_ASR_BACKENDS).
+
+        Independent of get_transcription_engine(): the batch engine can be
+        Whisper or a cloud endpoint while live transcription still runs on
+        Parakeet. Unknown values fall back to "off" rather than silently
+        starting a model the user never chose; a macOS-only backend read on
+        another platform falls back to the portable "parakeet" path.
+        """
+        value = self._config.get("live_asr_backend", "off")
+        if value not in self.VALID_LIVE_ASR_BACKENDS:
+            return "off"
+        if value in self.MACOS_ONLY_LIVE_ASR_BACKENDS and sys.platform != "darwin":
+            return "parakeet"
+        return value
+
+    def set_live_asr_backend(self, backend: str) -> bool:
+        """Persist the live-transcription backend. Rejects unknown values and
+        macOS-only backends on other platforms. Model readiness is checked by
+        the CLI command, not here, so config stays free of model I/O."""
+        if backend not in self.VALID_LIVE_ASR_BACKENDS:
+            logger.error(
+                f"Invalid live ASR backend: {backend}. "
+                f"Must be one of {self.VALID_LIVE_ASR_BACKENDS}"
+            )
+            return False
+        if backend in self.MACOS_ONLY_LIVE_ASR_BACKENDS and sys.platform != "darwin":
+            logger.error(f"Live ASR backend {backend} is only available on macOS")
+            return False
+        self._config["live_asr_backend"] = backend
         return self._save()
 
     def get_whisper_model(self) -> str:

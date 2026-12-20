@@ -147,6 +147,12 @@ const { parseSetupCheckOutput } = require('./setup-check-parse');
 const { parseSpeakerModelStatusOutput } = require('./speaker-model-status');
 const { createSpeakerModelPreparer } = require('./speaker-model-prepare');
 const { reprepareSpeakerModelsAfterUpgrade } = require('./speaker-model-upgrade');
+const {
+  isLiveAsrBackend,
+  resolveLiveAsrBackend,
+  parseLiveAsrStatusOutput,
+  createLiveAsrModelPreparer,
+} = require('./live-asr-backend');
 const { isDiagnosticStdoutLine, sanitizeArgsForLog } = require('./diagnostics-filter');
 const { ImcpClient, IMCP_DOWNLOAD_URL, IMCP_HOMEBREW } = require('./imcp-client');
 const { CallerId } = require('./caller-id');
@@ -6180,10 +6186,19 @@ function stopLiveTranscribe() {
   // force kill. Bind to `proc`, not the global liveTranscribeProcess: after a
   // quick stop→start the global already points at the NEW sidecar, so the old
   // hung process would never be recognized and killed (#207 review, Blocker 1).
+  const running = () => proc.exitCode === null && proc.signalCode === null;
   setTimeout(() => {
-    if (!proc.killed) {
-      try { proc.kill('SIGTERM'); } catch (_) {}
-    }
+    if (!running()) return;
+    try { proc.kill('SIGTERM'); } catch (_) {}
+    // transcribe-stream's SIGTERM handler only sets a stop flag, which a
+    // thread blocked on a hung Neural Engine request (up to its 30 s request
+    // timeout) never sees. SIGKILL can't be ignored; the asr-serve sidecar
+    // then sees its stdin close and exits too.
+    setTimeout(() => {
+      if (!running()) return;
+      sendDebugLog('Live transcription did not stop after SIGTERM, escalating to SIGKILL');
+      try { proc.kill('SIGKILL'); } catch (_) {}
+    }, SIDECAR_SIGKILL_GRACE_MS);
   }, SIDECAR_KILL_WATCHDOG_MS);
   return exited;
 }
@@ -6198,6 +6213,20 @@ function loadTranscriptionEngine() {
   const engine = readConfigFile(configJsonPath())?.transcription_engine;
   if (engine === 'whisper' || engine === 'openai-asr') return engine;
   return 'parakeet';
+}
+
+// Sync read of the live-transcription backend, which is set independently of
+// the batch engine above. Same no-subprocess approach; resolveLiveAsrBackend
+// mirrors the Python migration for a config that predates the key.
+function loadLiveAsrBackend() {
+  try {
+    const cfgPath = path.join(getUserDataDir(), 'config.json');
+    if (!fs.existsSync(cfgPath)) return resolveLiveAsrBackend(null);
+    return resolveLiveAsrBackend(JSON.parse(fs.readFileSync(cfgPath, 'utf-8')));
+  } catch (_) {
+    // Unreadable config: Python falls back to its defaults, so mirror them.
+    return resolveLiveAsrBackend(null);
+  }
 }
 
 // Sync read of the transcription engine + model + language for
@@ -6350,6 +6379,7 @@ let liveTranscriptState = {
 // before force-killing the sidecar. The fallback snapshot's drain wait is
 // aligned to the same value so the snapshot never times out ahead of the kill.
 const SIDECAR_KILL_WATCHDOG_MS = 5000;
+const SIDECAR_SIGKILL_GRACE_MS = 3000;
 let liveTranscribeProcess = null;
 let liveTranscribeSessionName = null;
 let liveTranscribeStdoutBuf = '';
@@ -7361,12 +7391,11 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
         if (fs.existsSync(staleDraft)) fs.unlinkSync(staleDraft);
       } catch (_) { /* best-effort */ }
     }
-    // Whisper recordings use the post-stop pipeline (no live drawer, no
-    // sidecar). Parakeet recordings spawn the VAD-gated live consumer
-    // so the renderer can show real-time text. Cached read — avoids a
+    // Live transcription has its own setting, independent of the batch
+    // engine: when it is on, spawn the VAD-gated live consumer so the
+    // renderer can show real-time text. Direct config read — avoids a
     // Python subprocess on every recording start.
-    const engine = loadTranscriptionEngine();
-    const liveEnabled = engine === 'parakeet';
+    const liveEnabled = loadLiveAsrBackend() !== 'off';
 
     // Renderer-driven capture (useSystemAudioCapture) is the ONLY recording
     // path: it captures the mic (+ system loopback when the Settings toggle is
@@ -7414,8 +7443,8 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
       error: null,
     };
     // Spawn the Parakeet+Silero transcribe-stream sidecar for live partials.
-    // Whisper recordings skip it — the renderer gates its live-tap IPC on the
-    // same engine, so no chunks are produced when the sidecar isn't running.
+    // With live transcription off it is skipped — the renderer gates its
+    // live-tap IPC on the same setting, so no chunks are produced then.
     if (liveEnabled) {
       try {
         spawnLiveTranscribe(actualSessionName);
@@ -7423,7 +7452,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
         sendDebugLog(`Failed to spawn live transcribe sidecar: ${e.message}`);
       }
     } else {
-      sendDebugLog(`Live transcription off — engine=${engine}`);
+      sendDebugLog('Live transcription off');
     }
     updateTrayIcon(true);
     // Fire-and-forget: the calendar lookup (network call) must never delay
@@ -9881,6 +9910,17 @@ ipcMain.handle('get-diarization-engine', async () => {
   } catch (e) { return { success: false, error: e.message }; }
 });
 
+// Live transcription backend (Settings → Transcribe → Live transcription).
+// Every value is allowlisted before it reaches the CLI argv; the CLI itself
+// refuses a backend whose model is not downloaded.
+ipcMain.handle('get-live-asr-backend', async () => {
+  try {
+    const result = await runPythonScript('simple_recorder.py', ['get-live-asr-backend'], true);
+    const jsonData = JSON.parse(result.trim());
+    return { success: true, ...jsonData };
+  } catch (e) { return { success: false, error: e.message }; }
+});
+
 // The CLI refuses to save a non-default engine whose models are not ready
 // (success: false, models_ready: false); the renderer prepares them first
 // via setup-speaker-models.
@@ -9896,6 +9936,72 @@ ipcMain.handle('set-diarization-engine', async (event, engine) => {
     }
     return { success: true, ...jsonData };
   } catch (e) { return { success: false, error: e.message }; }
+});
+
+ipcMain.handle('set-live-asr-backend', async (event, backend) => {
+  if (!isLiveAsrBackend(backend)) {
+    return { success: false, error: 'Invalid live transcription engine' };
+  }
+  try {
+    const result = await runPythonScript('simple_recorder.py', ['set-live-asr-backend', backend]);
+    const jsonData = JSON.parse(result.trim());
+    trackEvent('model_changed', { model: backend, kind: 'live_asr_backend' });
+    return { success: true, ...jsonData };
+  } catch (e) {
+    return parsePythonFailureJson(e);
+  }
+});
+
+async function runLiveAsrModelStatus(backend) {
+  if (!isLiveAsrBackend(backend)) {
+    return { success: false, ready: false, error: 'Invalid live transcription engine' };
+  }
+  let output;
+  try {
+    output = await runPythonScript('simple_recorder.py', ['live-asr-model-status', '--backend', backend], true);
+  } catch (e) {
+    // A non-zero exit can still carry a structured status; keep it rather
+    // than a generic crash message.
+    output = e.stdout;
+  }
+  return parseLiveAsrStatusOutput(output);
+}
+
+ipcMain.handle('live-asr-model-status', async (event, backend) => {
+  try {
+    return await runLiveAsrModelStatus(backend);
+  } catch {
+    sendDebugLog('Live transcription model status check failed');
+    return { success: false, ready: false, error: 'Could not check the live transcription model' };
+  }
+});
+
+// One shared download per backend for Settings and the live panel; progress
+// goes to the renderer as 'live-asr-model-progress' ({ percent, phase }).
+const prepareLiveAsrModel = createLiveAsrModelPreparer({
+  spawn,
+  getBackendPath,
+  getBackendCwd,
+  makeLineReader,
+  onLog: sendDebugLog,
+  platform: process.platform,
+  onProgress: (progress) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('live-asr-model-progress', progress);
+    }
+  },
+});
+
+ipcMain.handle('setup-live-asr-models', async (event, backend) => {
+  if (!isLiveAsrBackend(backend)) {
+    return { success: false, ready: false, error: 'Invalid live transcription engine' };
+  }
+  sendDebugLog('Preparing live transcription model...');
+  const result = await prepareLiveAsrModel(backend);
+  sendDebugLog(result.success && result.ready
+    ? 'Live transcription model ready'
+    : 'Live transcription model setup failed');
+  return result;
 });
 
 // OpenAI-compatible ASR: the NON-SECRET config (url/model) shells to the CLI

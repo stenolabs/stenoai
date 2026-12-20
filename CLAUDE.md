@@ -147,6 +147,33 @@ export reads it, the Obsidian copy included. It needs Auto-detected meetings
 on, since the mic monitor is what notices a call, so under E2E only the setting
 and status are exercised (`STENOAI_IMCP_SERVER` points at the mock bridge).
 
+### Live transcription backend (independent of batch)
+Live (during-recording) transcription has its own setting, `live_asr_backend`
+(`off` | `parakeet` | `fluidaudio-parakeet`), separate from the batch
+`transcription_engine`: a Whisper or cloud batch user can still get a live
+transcript, and a new batch engine never affects live. `parakeet` is the
+`src.parakeet` path (parakeet-mlx on macOS, onnx-asr elsewhere);
+`fluidaudio-parakeet` (macOS only) is the same Parakeet TDT v3 model on
+CoreML/Neural Engine, served by the diarization sidecar's long-running
+`asr-serve` mode (the binary name `steno-diarize` predates this) through
+`src/_parakeet_fluid.py`, a drop-in for `src.parakeet`'s live surface. The
+wire protocol is documented in
+`diarize-sidecar/Sources/DiarizationCore/AsrProtocol.swift`: a JSON header
+line plus raw float32 samples in, `ASR_RESULT:`/`ASR_ERROR:`-prefixed lines
+out (prefixed because CoreML prints to stdout). Batch transcription is
+unaffected by this setting.
+
+Its CoreML model has its own cache (`<user-data>/models/asr/parakeet-v3`,
+override `STENOAI_ASR_MODEL_DIR`), prepared via `prepare-live-asr-models` and
+checked via `live-asr-model-status`. Same rule as diarization: recording never
+downloads. Selecting a backend in Settings downloads its model first, and
+`set-live-asr-backend` refuses one whose model is missing; if the model later
+goes missing, `transcribe-stream` emits `LIVE_ERROR` stage `live_model_missing`
+and the live panel offers the download. Upgrades seed the key from the old
+rule (on exactly when the batch engine was Parakeet). The instant-stop
+placeholder note and the job summary routing in main.js still key off the
+batch engine, as a matched pair; change them together or not at all.
+
 ### End-to-end tests (Playwright)
 The e2e suite drives the **real Electron app** (real window, real clicks) to catch
 full-app regressions like the org-provider reset before they reach users. It lives
@@ -194,6 +221,10 @@ overrides an agent's own test-level defaults.
     (the live panel's rendering contract: a partial is replaced in place per speaker, a
     final retires it, a late final sorts into place, and the Resumed divider - driven
     through the real `live-transcript-chunk` channel via `e2e/fixtures/live-transcript.ts`),
+    the live-backend pair `live-asr-backend.t1` (the Live transcription picker's
+    download-then-save, independence from the batch engine, and the live panel's
+    missing-model prompt) / `live-asr-backend.t2` (upgrade migration, config.json
+    persistence, the CLI refusing a model-less backend, the main.js allowlist),
     `org-lock-lifecycle.t2`,
     `config-corruption.t2`, the core-loop trio `recording-lifecycle.t2` /
     `meetings-crud.t2` / `folders-crud.t2`, the config trio `settings-roundtrip.t2` /

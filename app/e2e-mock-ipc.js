@@ -529,6 +529,12 @@ function install({ ipcMain }) {
     speakerModelsMissing: new Set(
       process.env.STENOAI_E2E_SPEAKER_MODELS_MISSING === '1' ? ['sortformer', 'nemotron3'] : [],
     ),
+    // Live transcription backend, independent of transcriptionEngine.
+    liveAsrBackend: process.env.STENOAI_E2E_MOCK_LIVE_ASR_BACKEND || 'parakeet',
+    // Which live backends have their model on disk. The Neural Engine model
+    // starts missing so the picker's download-then-save path is exercised.
+    liveAsrModelReady: { off: true, parakeet: true, 'fluidaudio-parakeet': false },
+    liveAsrPrepareCalls: [],
     openAiAsrUrl: 'https://api.openai.com/v1',
     openAiAsrModel: 'whisper-1',
     openAiAsrKeySet: process.env.STENOAI_E2E_OAI_ASR_KEY_SET === '1',
@@ -1488,6 +1494,46 @@ function install({ ipcMain }) {
     'set-diarization-engine': async (_event, engine) => {
       state.diarizationEngine = engine;
       return { success: true, engine };
+    },
+    'get-live-asr-backend': async () => ({
+      success: true,
+      backend: state.liveAsrBackend,
+      valid_backends:
+        process.platform === 'darwin'
+          ? ['off', 'parakeet', 'fluidaudio-parakeet']
+          : ['off', 'parakeet'],
+    }),
+    'set-live-asr-backend': async (_event, backend) => {
+      // Mirrors the CLI: a backend whose model is missing is refused.
+      if (!state.liveAsrModelReady[backend]) {
+        return { success: false, error: 'Model not downloaded', code: 'model_missing' };
+      }
+      state.liveAsrBackend = backend;
+      return { success: true, backend };
+    },
+    'live-asr-model-status': async (_event, backend) => ({
+      success: true,
+      ready: Boolean(state.liveAsrModelReady[backend]),
+      backend,
+    }),
+    // STENOAI_E2E_LIVE_ASR_PREPARE_HOLD=1: emit a progress event, then wait
+    // until the spec calls global.__liveAsrModel.finish(), so it can assert
+    // the progress bar while the download runs.
+    'setup-live-asr-models': async (event, backend) => {
+      state.liveAsrPrepareCalls.push(backend);
+      if (process.env.STENOAI_E2E_LIVE_ASR_PREPARE_FAIL === '1') {
+        return { success: false, ready: false, error: 'synthetic live model setup failure' };
+      }
+      const done = () => {
+        state.liveAsrModelReady[backend] = true;
+        return { success: true, ready: true, backend };
+      };
+      if (process.env.STENOAI_E2E_LIVE_ASR_PREPARE_HOLD !== '1') return done();
+      const wc = event && event.sender;
+      if (wc && !wc.isDestroyed()) wc.send('live-asr-model-progress', { percent: 42, phase: 'downloading' });
+      return new Promise((resolve) => {
+        global.__liveAsrModel = { finish: () => resolve(done()) };
+      });
     },
 
     // OpenAI-compatible ASR config. Shape-only for first paint; the real

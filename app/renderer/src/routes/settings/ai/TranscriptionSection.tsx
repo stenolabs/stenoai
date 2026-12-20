@@ -38,6 +38,7 @@ import { formatModelSize, parsePullPercent } from '../model-card';
 import { LANGUAGES_PARAKEET, LANGUAGES_WHISPER } from '../languages';
 import { OpenAiAsrConfig } from './OpenAiAsrConfig';
 import { SpeakerIdentificationSetting, SpeakerSeparationSetting } from './SpeakerSettings';
+import { LiveTranscriptionSetting } from './LiveTranscriptionSetting';
 
 export function TranscriptionSection() {
   const language = useLanguageSetting();
@@ -92,7 +93,7 @@ export function TranscriptionSection() {
           onValueChange={(v) => setLanguage.mutate(v)}
           disabled={!language.data}
         >
-          {/* Explicit testid: the Model dropdown below is a second combobox in
+          {/* Explicit testid: the post-meeting transcription dropdown is another combobox in
               this section now, so parakeet-language-picker.t1 can no longer
               assume "the only combobox" to find this trigger. */}
           <SelectTrigger className={COMPACT_TRIGGER} data-testid="transcription-language-select">
@@ -126,6 +127,8 @@ export function TranscriptionSection() {
       {isMac && (
         <SpeakerIdentificationSetting />
       )}
+
+      <LiveTranscriptionSetting />
 
       <TranscriptionModelList />
     </div>

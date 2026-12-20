@@ -58,6 +58,9 @@ test(`live context, saved notes and general chat work during capture and persist
     writeUserConfig(userDataDir, {
       ai_provider: 'remote', remote_ollama_url: ollama.url, model: 'llama3.2:3b',
       transcription_engine: 'whisper', system_audio_enabled: false,
+      // Live transcription has its own setting; the batch engine no longer
+      // turns it on.
+      live_asr_backend: 'parakeet',
       auto_summarize_enabled: false, privacy_notice_seen: true,
     });
     writeMeetingSummary(userDataDir, 'older', { name: 'Budget Review', summary: 'Prior budget is fifty thousand dollars.' });
