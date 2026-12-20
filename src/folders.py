@@ -269,7 +269,7 @@ class FoldersManager:
                 except (ValueError, TypeError):
                     value = None
                 if isinstance(value, list):
-                    current = [v for v in value if isinstance(v, str)]
+                    current = value
 
             updated = update_fn(current)
             folders_line = f'folders: {json.dumps(updated)}'

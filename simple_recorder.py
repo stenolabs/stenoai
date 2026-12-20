@@ -1242,10 +1242,10 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
                         pass
                     break
             fm_lines.append('notes_stale: true')
-            if recording_stem:
-                fm_lines.append(
-                    f'continued_recordings: {json.dumps(continued + [recording_stem])}'
-                )
+            # Written back even without a new stem: the filter above removed it.
+            if recording_stem or continued:
+                stems = continued + [recording_stem] if recording_stem else continued
+                fm_lines.append(f'continued_recordings: {json.dumps(stems)}')
             content = join_frontmatter('\n'.join(fm_lines), split.body)
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 

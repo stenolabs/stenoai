@@ -190,6 +190,17 @@ class WriterEdgeCaseTests(unittest.TestCase):
         simple_recorder._append_segment_to_note(self.note, "More", 30, "rec2")
         self.assertEqual(_parse_meeting_markdown(self.note)["session_info"]["duration_seconds"], 90)
 
+    def test_continue_recording_without_a_stem_keeps_the_recordings(self):
+        import simple_recorder
+
+        self.note.write_text(
+            '---\ntitle: T\ncontinued_recordings : ["rec1"]\n---\n## Transcript\nHello\n',
+            encoding="utf-8",
+        )
+        simple_recorder._append_segment_to_note(self.note, "More", 30)
+        fm = split_frontmatter(self.note.read_text(encoding="utf-8")).frontmatter
+        self.assertIn('continued_recordings: ["rec1"]', fm)
+
     def test_deeply_nested_folders_value_is_not_an_error(self):
         line = "folders: " + "[" * 100000 + "]" * 100000
         self.assertIsNone(split_frontmatter("---\n" + line + "\n---x").frontmatter)
