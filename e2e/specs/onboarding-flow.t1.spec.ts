@@ -384,3 +384,50 @@ test('a Flatpak is not offered launch on login, in Setup or Settings', async ({ 
   await expect(page.getByText('Not available in the Flatpak version yet.', { exact: false })).toBeVisible();
   expect(await launchWrites(app)).toEqual([]);
 });
+
+async function continueBackContinue(page: Page) {
+  const engine = page.getByRole('heading', { name: 'How should Steno think?' });
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(engine).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Welcome to Steno' })).toBeVisible();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(engine).toBeVisible();
+}
+
+test('launch on login: Setup writes only a toggle, once, never on the way out', async ({ launchApp }) => {
+  // The switch shows what is registered, so leaving with it untouched has
+  // nothing to write, and going back and forth adds nothing.
+  const { app, page } = await launchApp({ mockIpc: true });
+  await settleSetupGate(page);
+  await openSetup(page);
+  const toggle = page.locator('[data-setup-launch]').getByRole('switch');
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toBeChecked();
+  await continueBackContinue(page);
+  expect(await launchWrites(app)).toEqual([]);
+
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await continueBackContinue(page);
+  expect(await launchWrites(app)).toEqual([false]);
+});
+
+test('launch on login: Continue before the setting loads writes nothing', async ({ launchApp }) => {
+  // Linux before an explicit choice: off, and slow to read.
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN: '0', STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_DELAY_MS: '3000' },
+  });
+  await settleSetupGate(page);
+  await openSetup(page);
+  const toggle = page.locator('[data-setup-launch]').getByRole('switch');
+  await expect(toggle).toBeDisabled();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'How should Steno think?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(toggle).toBeEnabled({ timeout: 10_000 });
+  await expect(toggle).not.toBeChecked();
+  expect(await launchWrites(app)).toEqual([]);
+});

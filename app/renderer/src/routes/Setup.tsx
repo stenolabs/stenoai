@@ -75,14 +75,13 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
-import { launchChoiceAfterFailedWrite, launchOnLoginToApplyOnLeave } from '@/lib/launchOnLoginChoice';
 import {
   checkTranscriptionReadiness,
   TranscriptionStatusError,
 } from '@/lib/transcriptionReadiness';
 import { whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
-import { cn, isLinux, isMac } from '@/lib/utils';
+import { cn, isMac } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
@@ -564,11 +563,10 @@ export function Setup() {
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
   const launchOnLoginEnabled = launchOnLogin.data ?? true;
-  // Not offered in a Flatpak (yet): no row, and nothing written on the way out.
+  // Not offered in a Flatpak (yet), so no row there. The switch shows what is
+  // registered (on Linux nothing until the user turns it on), so leaving with it
+  // untouched has nothing to write; only a toggle writes.
   const launchSupported = useLaunchOnLoginSupported();
-  // The switch's latest choice while it stands (null: untouched, or its write
-  // failed and was rolled back); see launchOnLoginToApplyOnLeave.
-  const launchSwitchChoice = React.useRef<boolean | null>(null);
 
   // Onboarding discloses telemetry + launch-on-login, so mark the one-time
   // privacy notice seen on the way out. Without this, an upgrader who had a
@@ -1021,12 +1019,6 @@ export function Setup() {
 
   const leaveWelcome = (next: Stage = 'engine') => {
     persistName();
-    const launchOnLeave = launchOnLoginToApplyOnLeave({
-      isLinux: isLinux && launchSupported,
-      touched: launchSwitchChoice.current !== null,
-      persisted: launchOnLogin.data,
-    });
-    if (launchOnLeave !== null) setLaunchOnLogin.mutate(launchOnLeave);
     startBackgroundWork();
     setStage(next);
   };
@@ -1159,17 +1151,7 @@ export function Setup() {
                     >
                       <Switch
                         checked={launchOnLoginEnabled}
-                        onCheckedChange={(v) => {
-                          launchSwitchChoice.current = v;
-                          setLaunchOnLogin.mutate(v, {
-                            onError: () => {
-                              launchSwitchChoice.current = launchChoiceAfterFailedWrite(
-                                launchSwitchChoice.current,
-                                v,
-                              );
-                            },
-                          });
-                        }}
+                        onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
                         disabled={launchOnLogin.data === undefined}
                         aria-label={t('setup.launch.title')}
                       />

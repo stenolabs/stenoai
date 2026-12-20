@@ -156,3 +156,13 @@ test('a Flatpak does not offer launch on login and never reports it on', () => {
     { supported: false, enabled: false }
   );
 });
+
+test('Linux shows on only once the user chose it there, never from the default alone', () => {
+  // An upgrade keeps launch_on_login: true from the config default, but no
+  // entry was ever written; the switch must say off until the user turns it on.
+  const state = (configured, chosenOnLinux) =>
+    launchOnLoginState({ platform: 'linux', isFlatpak: false, configured, chosenOnLinux });
+  assert.deepStrictEqual(state(true, false), { supported: true, enabled: false });
+  assert.deepStrictEqual(state(true, true), { supported: true, enabled: true });
+  assert.deepStrictEqual(state(false, true), { supported: true, enabled: false });
+});

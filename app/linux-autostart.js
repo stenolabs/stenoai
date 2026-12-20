@@ -120,7 +120,7 @@ function parseHostRegistered(stdout) {
 function launchOnLoginState({ platform, isFlatpak, configured, chosenOnLinux }) {
   if (platform !== 'linux') return { supported: true, enabled: configured };
   if (isFlatpak) return { supported: false, enabled: false };
-  return { supported: true, enabled: configured };
+  return { supported: true, enabled: configured && chosenOnLinux };
 }
 
 /**

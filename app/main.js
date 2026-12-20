@@ -1028,11 +1028,29 @@ function applyLinuxLoginItem(enabled) {
  * and whether it is offered at all here. See linux-autostart.js.
  */
 function currentLaunchOnLoginState(configured) {
+  const isLinux = process.platform === 'linux';
   return linuxAutostart.launchOnLoginState({
     platform: process.platform,
-    isFlatpak: process.platform === 'linux' && isFlatpakInstall(),
+    isFlatpak: isLinux && isFlatpakInstall(),
     configured: Boolean(configured),
+    chosenOnLinux: isLinux && fs.existsSync(linuxLaunchChoicePath()),
   });
+}
+
+// Marks that the user turned launch on login on under Linux, where the saved
+// setting defaults to true without anything ever being registered.
+function linuxLaunchChoicePath() {
+  return path.join(getUserDataDir(), 'linux-launch-on-login');
+}
+
+function recordLinuxLaunchChoice(enabled) {
+  if (process.platform !== 'linux') return;
+  try {
+    if (enabled) fs.writeFileSync(linuxLaunchChoicePath(), '');
+    else fs.rmSync(linuxLaunchChoicePath(), { force: true });
+  } catch (e) {
+    sendDebugLog(`[linux-autostart] could not record the choice: ${e?.message}`);
+  }
 }
 
 /**
@@ -1060,7 +1078,8 @@ function linuxTrayCanShowSteno() {
 // One config.json read (no extra subprocess) + a token-file existence check
 // for the identify() super-properties below. `launch_on_login` defaults ON
 // (feature ships enabled-for-everyone; users opt out in Settings), so a legacy
-// config missing the key reports true.
+// config missing the key reports true, except where launchOnLoginState says
+// nothing is registered (Linux before an explicit choice, Flatpak).
 function loadIdentitySuperProperties() {
   const cfg = readConfigFile(configJsonPath()) || {};
   let calendarConnected = false;
@@ -10877,6 +10896,7 @@ ipcMain.handle('set-launch-on-login', async (_event, enabled) => {
       // Apply the OS login item live so the user doesn't need to restart, and
       // re-identify so the launch_on_login super-property reflects the change.
       applyLoginItemSetting(enabled);
+      recordLinuxLaunchChoice(enabled);
       refreshIdentitySuperProperties();
     }
     return parsed;
