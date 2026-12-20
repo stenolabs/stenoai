@@ -71,7 +71,7 @@
     "autoprefixer": "^10.5.0",
     "cross-env": "^10.1.0",
     "electron": "^42.7.1",
-    "electron-builder": "^26.8.1",
+    "electron-builder": "^26.18.1",
     "eslint": "^9.39.4",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-i18next": "^6.1.5",
@@ -123,7 +123,7 @@
     "appId": "com.stenoai.recorder",
     "productName": "Steno",
     "toolsets": {
-      "appimage": "1.0.2"
+      "appimage": "1.0.3"
     },
     "protocols": [
       {
