@@ -30,30 +30,49 @@ assert_binary() {
     fi
 }
 
+# Extract a zip into a directory, overwriting existing files. Current
+# windows-latest images no longer ship unzip in Git Bash, so fall back to
+# Python's zipfile (every build job sets up Python), then PowerShell's
+# Expand-Archive (every Windows runner has it), then 7-Zip. zipfile drops Unix
+# exec bits, which only matters off Windows, and there unzip is present; the
+# zips extracted here are Windows-only today anyway. Callers pass paths relative
+# to the current directory, so the native Windows tools need no cygpath.
+extract_zip() {
+    local zip="$1" dest="$2" py
+    if command -v unzip > /dev/null 2>&1; then
+        unzip -o -q "$zip" -d "$dest"
+        return
+    fi
+    for py in python3 python py; do
+        # Skip the Windows Store alias: it exists but only opens the Store.
+        if command -v "$py" > /dev/null 2>&1 && "$py" -c 'import zipfile' > /dev/null 2>&1; then
+            "$py" -m zipfile -e "$zip" "$dest"
+            return
+        fi
+    done
+    if command -v powershell.exe > /dev/null 2>&1; then
+        powershell.exe -NoProfile -NonInteractive -Command \
+            "\$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '$zip' -DestinationPath '$dest' -Force"
+        return
+    fi
+    if command -v 7z > /dev/null 2>&1; then
+        7z x -y -bd "-o$dest" "$zip" > /dev/null
+        return
+    fi
+    echo "Cannot extract $zip: none of unzip, python3/python/py, PowerShell or 7z is available" >&2
+    exit 1
+}
+
 # Conservative floors: the real binaries are tens of MB, while an HTML error page
 # or a truncated transfer is orders of magnitude below these.
 MIN_FFMPEG_BYTES=5000000
-# The audio-only mac build is ~2 MB; a failed link or empty file is far below this.
-MIN_MAC_FFMPEG_BYTES=1000000
+# The audio-only source build (macOS and Linux) is a few MB; a failed link or
+# empty file is far below this.
+MIN_BUILT_FFMPEG_BYTES=1000000
 MIN_OLLAMA_BYTES=1000000
 
 # --- Download ffmpeg ---
 echo "=== Downloading ffmpeg ==="
-# Extract a zip archive into a directory. Current windows-latest images no
-# longer ship unzip in Git Bash, so fall back to PowerShell's Expand-Archive,
-# which every Windows runner has.
-extract_zip() {
-    if command -v unzip > /dev/null 2>&1; then
-        unzip -o "$1" -d "$2" > /dev/null
-    elif command -v powershell.exe > /dev/null 2>&1; then
-        powershell.exe -NoProfile -NonInteractive -Command \
-            "\$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '$1' -DestinationPath '$2' -Force"
-    else
-        echo "Error: neither unzip nor PowerShell is available to extract $1" >&2
-        exit 1
-    fi
-}
-
 case "$(uname -s)" in
     Darwin)
         # Built from ffmpeg.org source as an audio-only binary (~2 MB vs the ~48 MB
@@ -63,7 +82,7 @@ case "$(uname -s)" in
         mkdir -p "$BIN_DIR"
         "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
         cd "$BIN_DIR"
-        assert_binary ffmpeg "$MIN_MAC_FFMPEG_BYTES"
+        assert_binary ffmpeg "$MIN_BUILT_FFMPEG_BYTES"
         # Validate the binary before bundling it. Two distinct failure modes:
         #  1. Wrong architecture. An x86_64 ffmpeg runs fine HERE under Rosetta and
         #     would sail through the -version check, then crash on a Rosetta-less
@@ -86,44 +105,18 @@ case "$(uname -s)" in
         cd - > /dev/null
         ;;
     Linux)
-        # Static builds for Linux. The primary host has been unreachable from
-        # CI before (it blocked the v0.9.0 Linux build), so fall back to the
-        # BtbN builds on GitHub, which Actions can always reach. Either archive
-        # holds a single ffmpeg binary, at <dir>/ffmpeg or <dir>/bin/ffmpeg.
-        FFMPEG_URLS=(
-            "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
-        )
+        # Build the same checksum-pinned audio-only source as macOS. The Linux
+        # variant links musl statically, so the packaged binary needs no host
+        # ffmpeg or distro-specific shared libraries.
         mkdir -p "$BIN_DIR"
-        # Some upstream/proxy failures return HTTP 200 with an error page,
-        # which curl's HTTP retries cannot detect. Retry invalid archives too,
-        # and give up on a dead host quickly instead of hanging for minutes.
-        archive_ready=false
-        for FFMPEG_URL in "${FFMPEG_URLS[@]}"; do
-            for attempt in 1 2 3; do
-                if curl --fail --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_URL" -o "$BIN_DIR/ffmpeg.tar.xz" \
-                    && tar -tJf "$BIN_DIR/ffmpeg.tar.xz" > "$BIN_DIR/ffmpeg-archive-contents.txt" 2>/dev/null \
-                    && archive_member=$(grep -m 1 -E '^[^/]+(/bin)?/ffmpeg$' "$BIN_DIR/ffmpeg-archive-contents.txt"); then
-                    archive_ready=true
-                    break 2
-                fi
-                echo "Linux ffmpeg download attempt $attempt/3 from $FFMPEG_URL failed or returned an invalid archive" >&2
-                if [ "$attempt" -lt 3 ]; then sleep 2; fi
-            done
-            echo "Falling back to the next ffmpeg source" >&2
-        done
-        rm -f "$BIN_DIR/ffmpeg-archive-contents.txt"
-        if [ "$archive_ready" != true ]; then
-            echo "Could not download a valid Linux ffmpeg archive from any source" >&2
+        "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
+        cd "$BIN_DIR"
+        assert_binary ffmpeg "$MIN_BUILT_FFMPEG_BYTES"
+        if ! ( set -o pipefail; ./ffmpeg -version | grep -q "ffmpeg version 7.1.1" ); then
+            echo "Built Linux ffmpeg failed -version or is not 7.1.1" >&2
             exit 1
         fi
-        cd "$BIN_DIR"
-        tar -xJf ffmpeg.tar.xz "$archive_member"
-        mv "$archive_member" ffmpeg
-        rm -rf "${archive_member%%/*}" ffmpeg.tar.xz
-        chmod +x ffmpeg
-        assert_binary ffmpeg "$MIN_FFMPEG_BYTES"
-        echo "ffmpeg downloaded"
+        echo "ffmpeg 7.1.1 (x86_64, static, audio-only) built"
         cd - > /dev/null
         ;;
     MINGW*|MSYS*|CYGWIN*)
