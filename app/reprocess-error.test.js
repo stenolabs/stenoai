@@ -64,6 +64,7 @@ async function start(validationError) {
     activeReprocessJobs: jobs, getAiEnv: () => ({}),
     getBackendEnv: () => ({}), getTranscriptionEnv: async () => ({}),
     spawn: () => proc, getBackendPath: () => '/synthetic/backend', getBackendCwd: () => '/synthetic',
+    backendJobs: { track: (child) => child },
     TRANSCRIBE_INACTIVITY_MS: 1000,
     activeInactivityWatchdogs: new Set(), systemSuspendedForWatchdogs: false,
     setTimeout: callback => { const id = ++nextTimer; timers.set(id, callback); return id; },

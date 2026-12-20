@@ -283,7 +283,8 @@ const stenoai = {
   whisperModels: {
     list: () => invoke('list-whisper-models'),
     set: (name) => invoke('set-whisper-model', name),
-    pull: (name) => invoke('pull-whisper-model', name),
+    pull: (name, options) => invoke('pull-whisper-model', name, options),
+    join: (name) => invoke('join-whisper-pull', name),
     setLanguageModelsEnabled: (enabled) => invoke('set-language-models-enabled', enabled),
     activePulls: () => invoke('get-active-whisper-pulls'),
   },
@@ -376,6 +377,7 @@ const stenoai = {
     setObsidianVaultPath: (p) => invoke('set-obsidian-vault-path', p),
     pickObsidianVaultFolder: () => invoke('select-obsidian-vault-folder'),
     getObsidianConflicts: () => invoke('get-obsidian-conflicts'),
+    getObsidianFailures: () => invoke('get-obsidian-failures'),
     getAiPrompts: () => invoke('get-ai-prompts'),
     saveDiagnostics: (defaultFilename, content) =>
       invoke('save-diagnostics', defaultFilename, content),

@@ -37,11 +37,13 @@ import math
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Tuple
@@ -267,6 +269,63 @@ def _validate_openai_asr_api_key(api_key: str) -> str:
     ):
         raise RuntimeError("openai-asr API key has an invalid format")
     return api_key
+
+
+class _PrivateNetworkHTTPConnection(http.client.HTTPConnection):
+    """A plain-HTTP connection that can only reach loopback or private networks.
+
+    Plain HTTP is configured only for private-looking hosts (see
+    src.config._is_private_http_host), but a name's form proves nothing about
+    where it resolves: a DNS search domain, a rogue resolver or DNS rebinding
+    can point ``whisper.local`` at a public address. So the name is resolved
+    here, every address it returns must be private, and the socket connects
+    to one of exactly those checked addresses. Each connection, including a
+    retry or a same-origin redirect, resolves and checks again.
+
+    Mixed answers fail closed: a ``.local`` name that mDNS also resolves to a
+    link-local (fe80::) or global IPv6 address is refused as a whole. Use the
+    server's private IP, or make it answer with private addresses only.
+    """
+
+    def connect(self):
+        from src.config import is_private_http_address
+        infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
+        if not infos:
+            raise OSError(f"{self.host} did not resolve")
+        for *_rest, sockaddr in infos:
+            if not is_private_http_address(sockaddr[0]):
+                raise OSError(
+                    f"{self.host} resolves to {sockaddr[0]}, outside loopback and "
+                    "private networks; refusing plain HTTP"
+                )
+        last_error: Optional[OSError] = None
+        for family, socktype, proto, _canonname, sockaddr in infos:
+            sock = None
+            try:
+                # Inside the try: an IPv6 socket can fail to open on an
+                # IPv4-only host, and the next checked address should still
+                # be tried.
+                sock = socket.socket(family, socktype, proto)
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(self.timeout)
+                if self.source_address:
+                    sock.bind(self.source_address)
+                sock.connect(sockaddr)
+            except OSError as e:
+                if sock is not None:
+                    sock.close()
+                last_error = e
+                continue
+            self.sock = sock
+            return
+        raise last_error or OSError(f"could not connect to {self.host}")
+
+
+class _PrivateNetworkHTTPHandler(urllib.request.HTTPHandler):
+    """Replaces urllib's HTTPHandler for plain-HTTP ASR endpoints."""
+
+    def http_open(self, req):
+        return self.do_open(_PrivateNetworkHTTPConnection, req)
 
 
 def _openai_asr_upload_metadata(audio_path: Path) -> tuple[str, str]:
@@ -2223,17 +2282,31 @@ class WhisperTranscriber:
             )
         self._ensure_ffmpeg_in_path()
 
-    def _load_whisper_cpp(self) -> None:
+    def _load_whisper_cpp(self, already_verified: bool = False) -> None:
         """Load the whisper.cpp model lazily for the Intel-Mac fallback path.
 
-        pywhispercpp auto-downloads the ggml weight on first construction;
-        ``self.model_size`` should be one of the entries in
-        ``src/whisper_models.py`` (large-v3-turbo is the default).
+        The weight is always loaded by file path after its SHA-256 has been
+        checked. Passing a model name would let pywhispercpp download an
+        unpinned, unverified copy itself. A missing model is fetched from the
+        pinned URL in ``src/whisper_models.py`` (large-v3-turbo is the
+        default); a damaged one is replaced the same way.
         """
         import multiprocessing
+        from src import whisper_models
+        if not already_verified:
+            def _log_progress(pct, _done, _total):
+                if pct % 10 == 0:
+                    logger.info("Downloading whisper.cpp model %s: %d%%", self.model_size, pct)
+            ok, _ = whisper_models.ensure_model(self.model_size, _log_progress)
+            if not ok:
+                raise RuntimeError(
+                    f"Whisper model {self.model_size!r} is missing or failed verification"
+                )
         n_threads = max(1, multiprocessing.cpu_count() - 2)
         logger.info("Loading whisper.cpp model: %s", self.model_size)
-        self.model = WhisperCppModel(self.model_size, n_threads=n_threads)
+        self.model = WhisperCppModel(
+            str(whisper_models.model_file_path(self.model_size)), n_threads=n_threads,
+        )
         logger.info("whisper.cpp model loaded (threads=%d)", n_threads)
 
     def _whisper_decoder_for(self, language: Optional[str]):
@@ -2292,12 +2365,12 @@ class WhisperTranscriber:
         """Try to stand up whisper.cpp as a crash-recovery fallback engine.
 
         Returns True only when a retry on whisper.cpp is actually possible:
-        the active backend is Parakeet, pywhispercpp is importable, and the
-        ggml weight for ``self.model_size`` is ALREADY on disk. The
-        is_installed gate is load-bearing — constructing pywhispercpp's
-        Model for a missing weight auto-downloads ~466 MB, which must never
-        happen implicitly in a failure path (offline machines, metered
-        connections). Any error means "no fallback", never a crash.
+        the active backend is Parakeet, pywhispercpp is importable, and a
+        verified ggml weight for ``self.model_size`` is ALREADY on disk. The
+        gate is load-bearing: a missing weight would otherwise be downloaded
+        (1.6 GB), which must never happen implicitly in a failure path
+        (offline machines, metered connections), and a damaged one would
+        crash the native loader. Any error means "no fallback", never a crash.
         """
         try:
             if self.backend != "parakeet-tdt-v3" or not WHISPER_CPP_AVAILABLE:
@@ -2307,13 +2380,13 @@ class WhisperTranscriber:
                 # diarised channel) — reuse it.
                 return True
             from src import whisper_models
-            if not whisper_models.is_installed(self.model_size):
+            if not whisper_models.verify_model(self.model_size):
                 logger.info(
-                    "whisper.cpp fallback unavailable: model %r not installed",
+                    "whisper.cpp fallback unavailable: model %r not installed or damaged",
                     self.model_size,
                 )
                 return False
-            self._load_whisper_cpp()
+            self._load_whisper_cpp(already_verified=True)
             return True
         except Exception as e:
             logger.warning("whisper.cpp fallback unavailable: %s", e)
@@ -2673,13 +2746,15 @@ class WhisperTranscriber:
                 )
         endpoint_parts = urllib.parse.urlsplit(endpoint)
         opener_handlers = [NoRedirectHandler]
-        if (
-            endpoint_parts.scheme == "http"
-            and endpoint_parts.hostname in {"localhost", "127.0.0.1", "::1"}
-        ):
-            # urllib otherwise inherits HTTP_PROXY/ALL_PROXY from the parent
-            # environment. Plain HTTP has no TLS layer, so sending a loopback
-            # API key and recording through such a proxy would disclose both.
+        if endpoint_parts.scheme == "http":
+            # Plain HTTP is only accepted for loopback and private-network
+            # endpoints (see config._is_private_http_host), and every
+            # connection is pinned to a checked private address.
+            opener_handlers.insert(0, _PrivateNetworkHTTPHandler)
+            # urllib otherwise inherits HTTP_PROXY/ALL_PROXY from the
+            # parent environment, and
+            # with no TLS layer, sending the API key and recording through
+            # such a proxy would disclose both.
             # An explicit empty ProxyHandler also avoids platform-dependent
             # proxy-bypass rules on macOS and Windows.
             opener_handlers.insert(0, urllib.request.ProxyHandler({}))
@@ -2776,7 +2851,19 @@ class WhisperTranscriber:
                     raise RuntimeError(
                         "openai-asr request metadata could not be serialized"
                     ) from None
-                except (urllib.error.URLError, http.client.HTTPException):
+                except (urllib.error.URLError, http.client.HTTPException) as transport_error:
+                    from src import tls_errors
+
+                    if tls_errors.is_certificate_error(transport_error):
+                        # A certificate failure will not pass on retry. Name it
+                        # with a fixed reason only (#601): the raw text can
+                        # carry the endpoint, a proxy name or a CA path.
+                        raise RuntimeError(
+                            "openai-asr "
+                            + tls_errors.describe_certificate_failure(
+                                transport_error, "the transcription endpoint"
+                            )
+                        ) from None
                     if attempt == 0:
                         time.sleep(min(2, max(0, request_deadline - time.monotonic())))
                         continue

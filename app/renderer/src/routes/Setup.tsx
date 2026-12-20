@@ -75,6 +75,12 @@ import {
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
+import {
+  checkTranscriptionReadiness,
+  TranscriptionStatusError,
+} from '@/lib/transcriptionReadiness';
+import { whisperKeys } from '@/hooks/useModels';
+import { parsePullPercent } from '@/routes/settings/model-card';
 import { cn, isMac, isWindows } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
@@ -414,6 +420,11 @@ function EngineCard({
   );
 }
 
+/** Catalog sizes read "1.6GB"; the rest of setup writes "2.5 GB". */
+function formatModelSize(size: string): string {
+  return size.replace(/(\d)\s*([KMGT]B)$/i, '$1 $2');
+}
+
 export function Setup() {
   const navigate = useNavigate();
   const recording = useRecording();
@@ -440,6 +451,31 @@ export function Setup() {
   // Live download progress surfaced on the step cards. Parakeet only exposes a
   // measured file progress (indeterminate bar); Ollama streams byte-level percent.
   const [parakeetStage, setParakeetStage] = React.useState<ParakeetPullProgressEvent | null>(null);
+  // Whisper model download started by setup when Whisper is the selected
+  // engine and its model is missing. Percent comes from the pull's progress
+  // lines, keyed by model so an unrelated Settings download can't move it.
+  const [whisperPull, setWhisperPull] = React.useState<{
+    model: string;
+    percent: number | null;
+  } | null>(null);
+  // Size of the Whisper model setup will download for a Whisper user, so the
+  // welcome note names that download instead of Parakeet's. Null keeps the
+  // Parakeet size, which is what a new install downloads.
+  const [plannedWhisperSize, setPlannedWhisperSize] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    checkTranscriptionReadiness()
+      .then((r) => {
+        if (!cancelled && !r.ready && r.install === 'whisper' && r.size) {
+          setPlannedWhisperSize(formatModelSize(r.size));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const plannedSpeechModelSize = plannedWhisperSize ?? (isMac ? '~2.5 GB' : '~670 MB');
   const [ollamaProgress, setOllamaProgress] = React.useState<{
     status: string;
     pct: number;
@@ -490,10 +526,16 @@ export function Setup() {
     const offSpeakers = ipc().on.speakerModelsProgress((progress) => {
       setSpeakerProgress(progress);
     });
+    const offWhisper = ipc().on.whisperPullProgress(({ model, progress }) => {
+      const percent = parsePullPercent(progress);
+      if (percent === null) return;
+      setWhisperPull((prev) => (prev && prev.model === model ? { model, percent } : prev));
+    });
     return () => {
       offParakeet();
       offOllama();
       offSpeakers();
+      offWhisper();
     };
   }, []);
 
@@ -623,21 +665,39 @@ export function Setup() {
   const runTranscription = async (): Promise<boolean> => {
     setStatus('transcription', 'running', t('setup.transcription.checking'));
     try {
-      // Skip the install if any ASR engine is already on disk — covers
-      // existing Whisper users running setup again and Parakeet users
-      // rerunning to fix a different step.
-      const [parakeetStatus, whisperList] = await Promise.all([
-        ipc().parakeetModels.status(),
-        ipc().whisperModels.list(),
-      ]);
-      const parakeetInstalled =
-        parakeetStatus.success && parakeetStatus.installed === true;
-      const anyWhisperInstalled =
-        whisperList.success &&
-        Object.values(whisperList.supported_models ?? {}).some(
-          (m) => (m as { installed?: boolean }).installed === true,
+      // Skip the install when the selected engine already has its model on
+      // disk -- covers existing Whisper users running setup again and
+      // Parakeet users rerunning to fix a different step. A Whisper user
+      // without the selected Whisper model gets that model, not Parakeet.
+      const readiness = await checkTranscriptionReadiness();
+      if (readiness.ready) {
+        setStatus(
+          'transcription',
+          'done',
+          readiness.cloudKeyMissing
+            ? t('setup.transcription.cloudKeyMissing')
+            : t('setup.transcription.ready'),
         );
-      if (parakeetInstalled || anyWhisperInstalled) {
+        return true;
+      }
+      if (readiness.install === 'whisper') {
+        setStatus(
+          'transcription',
+          'running',
+          readiness.size
+            ? t('setup.transcription.downloadingWhisper', {
+                name: readiness.name ?? readiness.model,
+                size: formatModelSize(readiness.size),
+              })
+            : t('setup.transcription.downloadingWhisperNoSize', {
+                name: readiness.name ?? readiness.model,
+              }),
+        );
+        setWhisperPull({ model: readiness.model, percent: null });
+        const result = await ipc().whisperModels.pull(readiness.model);
+        if (!result.success) throw new Error(result.error);
+        setWhisperPull(null);
+        void queryClient.invalidateQueries({ queryKey: whisperKeys.all });
         setStatus('transcription', 'done', t('setup.transcription.ready'));
         return true;
       }
@@ -653,7 +713,16 @@ export function Setup() {
       return true;
     } catch (err) {
       setParakeetStage(null);
-      setStatus('transcription', 'failed', err instanceof Error ? err.message : t('setup.stepFailed'));
+      setWhisperPull(null);
+      setStatus(
+        'transcription',
+        'failed',
+        err instanceof TranscriptionStatusError
+          ? t('setup.transcription.statusUnavailable')
+          : err instanceof Error
+            ? err.message
+            : t('setup.stepFailed'),
+      );
       return false;
     }
   };
@@ -879,7 +948,14 @@ export function Setup() {
       status: statuses.transcription,
       detail: details.transcription,
       progressNode:
-        statuses.transcription === 'running' && parakeetStage !== null ? (
+        statuses.transcription === 'running' && whisperPull !== null ? (
+          <DownloadProgressBar
+            data-setup-transcription-progress
+            label=""
+            percent={whisperPull.percent}
+            aria-label={t('downloads.transcription.ariaLabel')}
+          />
+        ) : statuses.transcription === 'running' && parakeetStage !== null ? (
           parakeetProgressPercent(parakeetStage) !== null ? (
             <DownloadProgressBar
               data-setup-transcription-progress
@@ -1083,7 +1159,7 @@ export function Setup() {
                   {t('setup.you.continue')}
                 </Button>
                 <Muted className="max-w-[420px] text-center text-[12px]">
-                  {t('setup.you.backgroundNote', { size: isMac ? '~2.5 GB' : '~670 MB' })}
+                  {t('setup.you.backgroundNote', { size: plannedSpeechModelSize })}
                 </Muted>
               </div>
             </>
