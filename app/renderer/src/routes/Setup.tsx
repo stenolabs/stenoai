@@ -428,6 +428,7 @@ function formatModelSize(size: string): string {
 export function Setup() {
   const navigate = useNavigate();
   const recording = useRecording();
+  const recordingActive = recording.status === 'recording' || recording.status === 'paused';
   const [stage, setStage] = React.useState<Stage>('you');
   const [statuses, setStatuses] = React.useState<Record<StepId, StepStatus>>({
     microphone: 'waiting',
@@ -1540,7 +1541,15 @@ export function Setup() {
 
       </div>
 
-      <footer className="mx-auto w-full max-w-[640px] shrink-0 px-4 pb-3 sm:px-8">
+      {/* During a recording the bottom dock (pill on an opaque band, fade above)
+          is back on this route, so the footer keeps clear of it as the page
+          used to; otherwise it rests on the bottom edge. */}
+      <footer
+        className={cn(
+          'mx-auto w-full max-w-[640px] shrink-0 px-4 sm:px-8',
+          recordingActive ? 'pb-32' : 'pb-3',
+        )}
+      >
         <div className="border-t border-border pt-3">
           <button
             type="button"

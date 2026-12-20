@@ -431,3 +431,24 @@ test('launch on login: Continue before the setting loads writes nothing', async 
   await expect(toggle).not.toBeChecked();
   expect(await launchWrites(app)).toEqual([]);
 });
+
+test('during a recording the setup footer clears the recording dock', async ({ launchApp }) => {
+  // Setup reopened from Settings while recording: the dock (pill + opaque
+  // band) is back on the bottom edge, so the footer must end above it.
+  const { page } = await launchApp({ mockIpc: true, fakeAudio: true });
+  await settleSetupGate(page);
+  await page.evaluate(() => window.stenoai.recording.start('Test note'));
+  await expect(page.getByTestId('transcription-pill')).toBeVisible();
+  await openSetup(page);
+  await expect(page.getByTestId('transcription-pill')).toBeVisible();
+  await page.evaluate(() => {
+    const root = document.querySelector('[data-setup-stage]') as HTMLElement;
+    root.scrollTop = root.scrollHeight;
+  });
+  const gap = await page.evaluate(() => {
+    const link = [...document.querySelectorAll('a')].find((a) => a.textContent === 'Report an issue')!;
+    const dock = document.querySelector('[data-dock-fade]')!.parentElement!;
+    return dock.getBoundingClientRect().top - link.getBoundingClientRect().bottom;
+  });
+  expect(gap).toBeGreaterThanOrEqual(0);
+});
