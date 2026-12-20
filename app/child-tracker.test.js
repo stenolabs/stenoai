@@ -132,3 +132,76 @@ test('a real process spawned after quit does not outlive it', { skip: process.pl
   });
   assert.strictEqual(exited, 'SIGKILL');
 });
+
+// Live processes whose command line carries `marker`, read from ps (pid list).
+function pidsWithMarker(marker) {
+  const out = require('node:child_process').execFileSync('ps', ['-A', '-o', 'pid=,args='], { encoding: 'utf8' });
+  return out.split('\n').filter((line) => line.includes(marker) && !line.includes('ps -A'))
+    .map((line) => Number(line.trim().split(/\s+/)[0])).filter((n) => n > 0);
+}
+
+test('a helper started while the tree is being stopped does not survive it', { skip: process.platform === 'win32' }, async () => {
+  const { killProcessTreeNow } = require('./backend-cli');
+  // A parent that keeps starting helpers, like a job between two ffmpeg runs.
+  // Read the tree, then kill it, and every helper started in between is
+  // reparented and runs on. The fraction marks the helpers for the check.
+  const marker = `30.${process.pid}${Date.now() % 100000}`;
+  const parent = require('node:child_process').spawn('sh', ['-c', `while :; do sleep ${marker} & sleep 0.005; done`], { stdio: 'ignore' });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.ok(pidsWithMarker(marker).length > 5, 'the parent started its helpers');
+    killProcessTreeNow(parent.pid);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepStrictEqual(pidsWithMarker(marker), [], 'a helper outlived the kill');
+  } finally {
+    try { parent.kill('SIGKILL'); } catch (_) {}
+    for (const pid of pidsWithMarker(marker)) { try { process.kill(pid, 'SIGKILL'); } catch (_) {} }
+  }
+});
+
+test('the tree is still stopped where pgrep and ps are missing (Linux, e.g. Flatpak)', { skip: process.platform !== 'linux' }, async () => {
+  const { killProcessTreeNow } = require('./backend-cli');
+  const parent = require('node:child_process').spawn('/bin/sh', ['-c', 'setsid sleep 30 & sleep 30'], { stdio: 'ignore' });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const helpers = require('node:child_process')
+    .execFileSync('pgrep', ['-P', String(parent.pid)], { encoding: 'utf8' })
+    .split('\n').map(Number).filter((n) => n > 0);
+  assert.ok(helpers.length >= 1, 'the parent started its helpers');
+  const savedPath = process.env.PATH;
+  process.env.PATH = '/nonexistent';
+  try {
+    killProcessTreeNow(parent.pid);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+  for (const pid of helpers) {
+    try { assert.strictEqual(alive(pid), false, `helper ${pid} outlived the kill`); } finally { try { process.kill(pid, 'SIGKILL'); } catch (_) {} }
+  }
+});
+
+test('the process table read is bounded in time and says once when it cannot look', () => {
+  const { readProcessTable } = require('./backend-cli');
+  const calls = [];
+  const warnings = [];
+  const exec = (cmd, args, opts) => {
+    calls.push({ cmd, opts });
+    const err = new Error(`spawnSync ${cmd} ETIMEDOUT`);
+    err.code = 'ETIMEDOUT';
+    throw err;
+  };
+  const deps = { platform: 'darwin', exec, warn: (msg) => warnings.push(msg), state: {} };
+  assert.strictEqual(readProcessTable(deps), null, 'no table: the caller kills the root only');
+  assert.strictEqual(readProcessTable(deps), null);
+  assert.ok(calls.length >= 1);
+  for (const { opts } of calls) assert.ok(opts && opts.timeout > 0 && opts.timeout <= 5000, 'every exec has a timeout');
+  assert.strictEqual(warnings.length, 1, 'the degraded read is logged once');
+});
+
+test('the process table is read from ps output where there is no /proc', () => {
+  const { readProcessTable } = require('./backend-cli');
+  const exec = () => '  10     1\n  11    10\n  12    11\n garbage\n';
+  const table = readProcessTable({ platform: 'darwin', exec, warn() {}, state: {} });
+  assert.deepStrictEqual([...table.entries()], [[10, 1], [11, 10], [12, 11]]);
+});

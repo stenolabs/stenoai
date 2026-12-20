@@ -97,50 +97,113 @@ function killProcessTree(pid) {
   }, 1000);
 }
 
-// Every live descendant of `pid`, read with pgrep -P (macOS and Linux). A
-// child that started its own session (the diarize sidecar) is still found:
-// pgrep follows the parent pid, not the process group.
-function descendantPids(pid) {
-  const found = [];
-  const queue = [pid];
-  while (queue.length) {
-    const parent = queue.shift();
-    let out = '';
+// The process table as pid -> parent pid, or null when it cannot be read.
+// Linux reads /proc, which needs no helper binary (a Flatpak sandbox has no
+// pgrep or ps); elsewhere, or if /proc is unreadable, `ps -A -o pid=,ppid=`,
+// bounded so a hung ps cannot hold up the quit. Without a table the caller
+// can stop only the named process; that is said once, not on every quit.
+const PS_TIMEOUT_MS = 2000;
+const tableReadState = { warned: false };
+
+function readProcTable(procRoot) {
+  const fs = require('fs');
+  const table = new Map();
+  for (const entry of fs.readdirSync(procRoot)) {
+    if (!/^\d+$/.test(entry)) continue;
+    let stat;
     try {
-      out = require('child_process').execFileSync('pgrep', ['-P', String(parent)], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
+      stat = fs.readFileSync(path.join(procRoot, entry, 'stat'), 'utf8');
     } catch (_) {
-      continue; // pgrep exits 1 when there are none
+      continue; // gone since the listing
     }
-    for (const line of out.split('\n')) {
-      const child = Number(line.trim());
-      if (child > 0 && !found.includes(child)) {
-        found.push(child);
-        queue.push(child);
-      }
+    // "pid (comm) state ppid ...": comm may hold spaces and parentheses.
+    const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    if (Number.isInteger(ppid)) table.set(Number(entry), ppid);
+  }
+  return table;
+}
+
+function readProcessTable({
+  platform = process.platform,
+  procRoot = '/proc',
+  exec = (cmd, args, opts) => require('child_process').execFileSync(cmd, args, opts),
+  warn = (msg) => console.warn(msg),
+  state = tableReadState,
+} = {}) {
+  const errors = [];
+  if (platform === 'linux') {
+    try {
+      return readProcTable(procRoot);
+    } catch (err) {
+      errors.push(`${procRoot}: ${err.code || err.message}`);
     }
   }
-  return found;
+  try {
+    const out = exec('ps', ['-A', '-o', 'pid=,ppid='], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: PS_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const table = new Map();
+    for (const line of String(out).split('\n')) {
+      const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+      if (pid > 0 && Number.isInteger(ppid)) table.set(pid, ppid);
+    }
+    return table;
+  } catch (err) {
+    errors.push(`ps: ${err.code || err.message}`);
+  }
+  if (!state.warned) {
+    state.warned = true;
+    warn(`[quit] cannot read the process table (${errors.join('; ')}); stopping backend jobs without their helpers`);
+  }
+  return null;
 }
 
 // Stop a process and everything it started, synchronously, for the quit
 // path. killProcessTree's POSIX escalation (SIGTERM, SIGKILL a second later)
 // never reaches its second step once the app has exited, and it signals only
 // the named process: a backend job's own helpers (ffmpeg, the diarize
-// sidecar) would run on. Here the whole tree is read first and then killed,
-// leaves first. Windows: taskkill /T already walks the tree.
-function killProcessTreeNow(pid) {
+// sidecar) would run on. Windows: taskkill /T already walks the tree.
+//
+// The tree is frozen before it is killed: the root is stopped (SIGSTOP), then
+// each child found under a stopped parent, until a pass finds nothing new. A
+// stopped process cannot start another, so a helper started while the tree
+// is read is still found, and nothing is killed before the whole tree is
+// known (a killed parent's children would be reparented and lost to the
+// walk). Parents are found by pid, not process group, so a helper in its own
+// session (the diarize sidecar) is included. Then everything gets SIGKILL,
+// which also ends a stopped process.
+function killProcessTreeNow(pid, { readTable = readProcessTable } = {}) {
   if (!pid) return;
   if (process.platform === 'win32') {
     killProcessTree(pid);
     return;
   }
-  const tree = descendantPids(pid);
-  for (const target of [...tree.reverse(), pid]) {
-    try { process.kill(target, 'SIGKILL'); } catch (_) {}
+  const signal = (target, sig) => {
+    try { process.kill(target, sig); return true; } catch (_) { return false; }
+  };
+  const tree = [pid];
+  if (signal(pid, 'SIGSTOP')) {
+    const known = new Set(tree);
+    for (let pass = 0; pass < 50; pass++) {
+      const table = readTable();
+      if (!table) break;
+      let grew = false;
+      for (const [child, parent] of table) {
+        if (known.has(parent) && !known.has(child)) {
+          known.add(child);
+          tree.push(child);
+          signal(child, 'SIGSTOP');
+          grew = true;
+        }
+      }
+      if (!grew) break;
+    }
   }
+  for (const target of tree.reverse()) signal(target, 'SIGKILL');
 }
 
 /**
@@ -261,4 +324,4 @@ function createBackendCli({
   return { getBackendPath, getBackendCwd, runPythonScript };
 }
 
-module.exports = { spawn, killProcessTree, killProcessTreeNow, createBackendCli, withoutOpenAiAsrKey };
+module.exports = { spawn, killProcessTree, killProcessTreeNow, readProcessTable, createBackendCli, withoutOpenAiAsrKey };
