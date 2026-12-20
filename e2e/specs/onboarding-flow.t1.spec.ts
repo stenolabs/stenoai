@@ -303,6 +303,26 @@ test('setup fits the default window on every step, with no scrolling', async ({ 
   expect(await setupOverflow(page), 'step 3 (ready)').toBeLessThanOrEqual(0);
 });
 
+test('the setup footer rests on the bottom edge without the dock fade over it', async ({ launchApp }) => {
+  // The empty bottom dock paints a fade band over the window's lowest ~96px.
+  // Setup's footer (debug console, report link) sits exactly there, so the
+  // fade is off on /setup and the report link reads at full strength.
+  const { page } = await launchApp({ mockIpc: true });
+  // Control: the fade is there where the dock is used, so the check below
+  // cannot pass just because the marker went missing.
+  await page.evaluate(() => {
+    window.location.hash = '#/meetings';
+  });
+  await expect(page.locator('[data-dock-fade]')).toHaveCount(1);
+  await openSetup(page);
+  await expect(page.locator('[data-dock-fade]')).toHaveCount(0);
+  const report = page.getByRole('link', { name: 'Report an issue' });
+  await expect(report).toBeInViewport();
+  const bottomGap = await report.evaluate((el) => window.innerHeight - el.getBoundingClientRect().bottom);
+  // It really is in the band the fade used to cover.
+  expect(bottomGap).toBeLessThan(96);
+});
+
 test('a window at its minimum size still reaches everything by scrolling', async ({ launchApp }) => {
   const { app, page } = await launchApp({ mockIpc: true });
   await resizeWindow(app, page, 1000, 600);
