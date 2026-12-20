@@ -244,7 +244,6 @@ class FoldersManager:
 
     def _update_md_folders(self, summary_path: Path, update_fn) -> bool:
         """Update the folders list in a .md file's YAML frontmatter."""
-        import re as _re
         try:
             content = summary_path.read_text(encoding='utf-8')
             # Same boundaries as the reader (src/frontmatter.py): a split on
@@ -255,25 +254,29 @@ class FoldersManager:
             frontmatter = split.frontmatter or ''
             body = split.body
 
+            # The key the readers see: any line whose text before the first
+            # ':' is `folders` (so `folders :` too), and the last one where it
+            # repeats. Only that line is rewritten; nothing else is touched.
+            lines = frontmatter.split('\n') if frontmatter else []
+            keyed = [
+                i for i, ln in enumerate(lines)
+                if ':' in ln and ln.partition(':')[0].strip() == 'folders'
+            ]
             current: List[str] = []
-            # Same key syntax the readers accept (`folders :` included), and
-            # [ \t] rather than \s so the match cannot run onto the next line.
-            m = _re.search(r'^folders[ \t]*:[ \t]*(.+)$', frontmatter, _re.MULTILINE)
-            if m:
+            if keyed:
                 try:
-                    current = json.loads(m.group(1))
+                    value = json.loads(lines[keyed[-1]].partition(':')[2].strip())
                 except (ValueError, TypeError):
-                    current = []
+                    value = None
+                if isinstance(value, list):
+                    current = value
 
             updated = update_fn(current)
             folders_line = f'folders: {json.dumps(updated)}'
 
-            if m:
-                # A function, not a template: json.dumps escapes such as \u00e9
-                # are not valid re replacement syntax.
-                frontmatter = _re.sub(
-                    r'^folders[ \t]*:.*$', lambda _m: folders_line, frontmatter, flags=_re.MULTILINE
-                )
+            if keyed:
+                lines[keyed[-1]] = folders_line
+                frontmatter = '\n'.join(lines)
             else:
                 base = frontmatter.rstrip('\n')
                 frontmatter = f'{base}\n{folders_line}' if base else folders_line

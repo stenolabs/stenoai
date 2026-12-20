@@ -114,6 +114,25 @@ class WriterEdgeCaseTests(unittest.TestCase):
         self.assertTrue(text.endswith("---\n# Heading\nBody\n"))
         self.assertEqual(sorted(json.loads(text.split("folders: ", 1)[1].split("\n", 1)[0])), ["a", "b"])
 
+    def test_folder_writer_replaces_an_empty_folders_key(self):
+        from src.folders import FoldersManager
+
+        self.note.write_text('---\ntitle: T\nfolders:\n---\nBody\n', encoding="utf-8")
+        self.assertTrue(FoldersManager(self.dir).add_meeting_to_folder(self.note, "b"))
+        text = self.note.read_text(encoding="utf-8")
+        self.assertEqual(text, '---\ntitle: T\nfolders: ["b"]\n---\nBody\n')
+
+    def test_folder_writer_updates_the_key_the_readers_see(self):
+        from src.folders import FoldersManager
+        from simple_recorder import _parse_meeting_markdown
+
+        # An older writer left an empty key above the list it appended.
+        self.note.write_text('---\ntitle: T\nfolders:\nfolders: ["a"]\n---\nBody\n', encoding="utf-8")
+        self.assertTrue(FoldersManager(self.dir).add_meeting_to_folder(self.note, "b"))
+        text = self.note.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\ntitle: T\nfolders:\nfolders: "))
+        self.assertEqual(sorted(_parse_meeting_markdown(self.note)["folders"]), ["a", "b"])
+
     def test_folder_writer_handles_non_ascii_folder_ids(self):
         from src.folders import FoldersManager
 
@@ -131,6 +150,56 @@ class WriterEdgeCaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             simple_recorder._append_segment_to_note(self.note, "More", 30, "rec2")
         self.assertEqual(self.note.read_text(encoding="utf-8"), original)
+
+    def test_continue_recording_updates_spaced_keys_in_place(self):
+        import simple_recorder
+
+        self.note.write_text(
+            '---\ntitle: T\nduration_seconds : 60\nnotes_stale : false\n'
+            'continued_recordings : ["rec1"]\n---\n## Transcript\nHello\n',
+            encoding="utf-8",
+        )
+        simple_recorder._append_segment_to_note(self.note, "More", 30, "rec2")
+        fm = split_frontmatter(self.note.read_text(encoding="utf-8")).frontmatter
+        self.assertEqual(fm.count("notes_stale"), 1)
+        self.assertEqual(fm.count("continued_recordings"), 1)
+        self.assertIn('continued_recordings: ["rec1", "rec2"]', fm)
+        self.assertIn("duration_seconds: 90", fm)
+
+    def test_continue_recording_keeps_the_last_continued_recordings_key(self):
+        import simple_recorder
+
+        self.note.write_text(
+            '---\ntitle: T\ncontinued_recordings : []\nnotes_stale: true\n'
+            'continued_recordings: ["rec1"]\n---\n## Transcript\nHello\n',
+            encoding="utf-8",
+        )
+        simple_recorder._append_segment_to_note(self.note, "More", 30, "rec2")
+        fm = split_frontmatter(self.note.read_text(encoding="utf-8")).frontmatter
+        self.assertEqual(fm.count("continued_recordings"), 1)
+        self.assertIn('continued_recordings: ["rec1", "rec2"]', fm)
+
+    def test_continue_recording_extends_the_last_duration_key(self):
+        import simple_recorder
+        from simple_recorder import _parse_meeting_markdown
+
+        self.note.write_text(
+            '---\ntitle: T\nduration_seconds : 10\nduration_seconds: 60\n---\n## Transcript\nHello\n',
+            encoding="utf-8",
+        )
+        simple_recorder._append_segment_to_note(self.note, "More", 30, "rec2")
+        self.assertEqual(_parse_meeting_markdown(self.note)["session_info"]["duration_seconds"], 90)
+
+    def test_continue_recording_without_a_stem_keeps_the_recordings(self):
+        import simple_recorder
+
+        self.note.write_text(
+            '---\ntitle: T\ncontinued_recordings : ["rec1"]\n---\n## Transcript\nHello\n',
+            encoding="utf-8",
+        )
+        simple_recorder._append_segment_to_note(self.note, "More", 30)
+        fm = split_frontmatter(self.note.read_text(encoding="utf-8")).frontmatter
+        self.assertIn('continued_recordings: ["rec1"]', fm)
 
     def test_deeply_nested_folders_value_is_not_an_error(self):
         line = "folders: " + "[" * 100000 + "]" * 100000
