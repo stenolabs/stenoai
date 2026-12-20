@@ -62,10 +62,45 @@ function descendantPids(pid: number): number[] {
   return found;
 }
 
+// Backend subcommands that only read a setting or a list and exit. The app
+// fires a burst of them at startup, so a test that closes the app quickly
+// finds several still running; that is expected and is summed up in one line.
+// An explicit list, so anything else - a recording, a transcription, Ollama,
+// an unknown process - is always named in full.
+const ONE_SHOT_QUERIES = new Set([
+  'get-ai-provider',
+  'get-auto-summarize',
+  'get-launch-on-login',
+  'get-microphone',
+  'get-notifications',
+  'get-obsidian-sync',
+  'get-obsidian-vault-path',
+  'get-privacy-notice-seen',
+  'get-silence-auto-stop',
+  'get-system-audio',
+  'get-telemetry',
+  'get-transcription-engine',
+  'get-user-name',
+  'list-folders',
+  'list-meetings',
+  'list-templates',
+  'list-whisper-models',
+  'parakeet-status',
+  'speaker-model-status',
+]);
+
+// The subcommand when `cmd` is the bundled backend running a one-shot query.
+function oneShotQuery(cmd: string): string | null {
+  const [exe, sub] = cmd.split(/\s+/);
+  const name = (exe ?? '').split(/[\\/]/).pop();
+  return name === 'stenoai' && sub && ONE_SHOT_QUERIES.has(sub) ? sub : null;
+}
+
 // Kill a process the app left behind and say so, so a leak stays visible in
 // the test output instead of being cleaned up silently (#598). A process that
-// is already gone is skipped without a line.
-function killLeftover(pid: number, why: string): void {
+// is already gone is skipped without a line; a one-shot query is counted in
+// `queries` and reported by the caller in one summary line.
+function killLeftover(pid: number, why: string, queries: string[]): void {
   let cmd = '';
   try {
     cmd = execFileSync('ps', ['-o', 'args=', '-p', String(pid)], {
@@ -76,7 +111,9 @@ function killLeftover(pid: number, why: string): void {
     return; // ps exits 1 when the process no longer exists
   }
   if (!cmd) return;
-  console.warn(`[e2e teardown] killing leftover process ${pid} (${why}): ${cmd.slice(0, 200)}`);
+  const query = oneShotQuery(cmd);
+  if (query) queries.push(query);
+  else console.warn(`[e2e teardown] killing leftover process ${pid} (${why}): ${cmd.slice(0, 200)}`);
   try {
     process.kill(pid, 'SIGKILL');
   } catch {
@@ -201,6 +238,7 @@ export const test = base.extend<Fixtures>({
 
     await use(launch);
 
+    const queries: string[] = [];
     for (const { app, proc } of launched) {
       // app.close() can hang on Windows: the app spawns children (the backend
       // pipeline subprocess, a stray `ollama serve`) that keep the Electron main
@@ -237,12 +275,16 @@ export const test = base.extend<Fixtures>({
           /* already gone */
         }
       }
-      for (const child of children) killLeftover(child, 'outlived the app');
+      for (const child of children) killLeftover(child, 'outlived the app', queries);
     }
     // An app the spec closed itself (a restart spec) was skipped above, and its
     // children are already orphans. Sweep by the user-data dir to catch those.
     if (process.platform !== 'win32') {
-      for (const pid of pidsMentioning(userDataDir)) killLeftover(pid, 'still uses the test dir');
+      for (const pid of pidsMentioning(userDataDir)) killLeftover(pid, 'still uses the test dir', queries);
+    }
+    if (queries.length) {
+      const names = [...new Set(queries)].sort().join(', ');
+      console.warn(`[e2e teardown] ended ${queries.length} short backend queries still running at close: ${names}`);
     }
   },
 });
