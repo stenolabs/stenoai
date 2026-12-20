@@ -756,6 +756,36 @@ class OpenAiAsrTests(unittest.TestCase):
         self.assertTrue(response.released.is_set())
         self.assertLess(time.monotonic() - started, 1.0)
 
+    def test_certificate_failure_is_named_without_retry_or_raw_text(self):
+        # #601: a TLS-inspecting proxy used to surface as a bare transport
+        # failure. The raw SSL text can carry the endpoint and a CA path.
+        import ssl
+        import urllib.error
+
+        cert_error = ssl.SSLCertVerificationError(
+            1, "[SSL: CERTIFICATE_VERIFY_FAILED] /private/ca/path for api.example"
+        )
+        cert_error.verify_code = 20
+        transcriber = _build_transcriber()
+        opener = _FakeOpener([urllib.error.URLError(cert_error), RuntimeError("must not retry")])
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            audio = Path(tmp_dir) / "short.wav"
+            _write_pcm_wav(audio, frame_count=16000)
+            with patch("urllib.request.build_opener", return_value=opener), patch(
+                "src.transcriber._heartbeat_while_waiting",
+                return_value=contextlib.nullcontext(),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    transcriber._run_openai_asr(audio, language="en")
+        message = str(ctx.exception)
+        self.assertEqual(
+            message,
+            "openai-asr TLS certificate verification failed while contacting the "
+            "transcription endpoint (certificate issuer is not trusted)",
+        )
+        self.assertNotIn("private", message)
+        self.assertEqual(len(opener.requests), 1)
+
     def test_run_never_reads_http_error_body_and_closes_it(self):
         transcriber = _build_transcriber()
         response = _TricklingResponse()

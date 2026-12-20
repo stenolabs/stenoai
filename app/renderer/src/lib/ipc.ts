@@ -24,6 +24,10 @@ export interface SessionInfo {
   processed_at?: string;
   updated_at?: string;
   duration_seconds?: number;
+  /** Language saved with the generated summary. */
+  output_language?: string | null;
+  /** Legacy JSON notes may store the summary language here instead. */
+  language?: string | null;
   folders?: string[];
   /** Set when transcription crashed (e.g. an OOM): the recording was
    *  preserved instead of deleted and no real summary exists. The detail
@@ -788,6 +792,14 @@ export type ParakeetStatusResponse = Result<{
 
 export type TranscriptionEngine = 'parakeet' | 'whisper' | 'openai-asr';
 
+/** pull-whisper-model / join-whisper-pull. `selected` is present when the
+ * pull asked to use the model: false means the engine changed meanwhile. */
+export interface WhisperPullResult {
+  model?: string;
+  selected?: boolean;
+  skipped?: 'engine-changed';
+}
+
 export type GetTranscriptionEngineResponse = Result<{
   engine: TranscriptionEngine;
   valid_engines: TranscriptionEngine[];
@@ -1103,6 +1115,8 @@ export type GetObsidianSyncResponse = Result<{ obsidian_sync_enabled: boolean }>
 export type GetObsidianVaultPathResponse = Result<{ obsidian_vault_path: string }>;
 export type ObsidianConflict = { vaultRelPath: string; detectedAt: string; reason: string };
 export type GetObsidianConflictsResponse = Result<{ conflicts: Record<string, ObsidianConflict> }>;
+export type ObsidianFailure = { code: string; at: string };
+export type GetObsidianFailuresResponse = Result<{ failures: ObsidianFailure[] }>;
 export type GetAiPromptsResponse = Result<{ summarization: string }>;
 
 export type GetAiProviderResponse = Result<{
@@ -1614,7 +1628,16 @@ export interface StenoaiBridge {
   whisperModels: {
     list: RequestFn<[], ListWhisperModelsResponse>;
     set: RequestFn<[name: string], Result<Record<string, never>>>;
-    pull: RequestFn<[name: string], Result<Record<string, never>>>;
+    /** Download a model. With `select`, the main process then uses it as the
+     * Whisper model and switches the engine to Whisper, unless the engine was
+     * changed away from `expectEngine` meanwhile. Joins a running download. */
+    pull: RequestFn<
+      [name: string, options?: { select: true; expectEngine: TranscriptionEngine | null }],
+      Result<WhisperPullResult>
+    >;
+    /** Wait for a running download of `name`; never starts one
+     * (`error_code: 'not-running'` when none is running). */
+    join: RequestFn<[name: string], Result<WhisperPullResult>>;
     setLanguageModelsEnabled: RequestFn<
       [enabled: boolean],
       Result<{ language_models_enabled: boolean }>
@@ -1769,6 +1792,7 @@ export interface StenoaiBridge {
     setObsidianVaultPath: RequestFn<[p: string], Result<Record<string, never>>>;
     pickObsidianVaultFolder: RequestFn<[], PickStorageFolderResponse>;
     getObsidianConflicts: RequestFn<[], GetObsidianConflictsResponse>;
+    getObsidianFailures: RequestFn<[], GetObsidianFailuresResponse>;
     getAiPrompts: RequestFn<[], GetAiPromptsResponse>;
     saveDiagnostics: RequestFn<
       [defaultFilename: string, content: string],

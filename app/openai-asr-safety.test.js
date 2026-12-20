@@ -164,6 +164,19 @@ test('OpenAI ASR URL canonicalisation rejects secret-bearing URLs before a CLI a
   }
 });
 
+test('plain HTTP is accepted for private networks exactly as Python accepts it', () => {
+  // #584. tests/test_config.py reads the same table.
+  const table = JSON.parse(fs.readFileSync(
+    path.join(__dirname, '..', 'tests', 'fixtures', 'openai-asr-http-endpoints.json'), 'utf8',
+  ));
+  for (const [url, canonical] of Object.entries(table.accepted)) {
+    assert.strictEqual(normalizeOpenAiAsrApiUrl(url), canonical, url);
+  }
+  for (const url of table.rejected) {
+    assert.strictEqual(normalizeOpenAiAsrApiUrl(url), null, url);
+  }
+});
+
 test('OpenAI ASR URL canonicalisation matches Python for IPv6 default ports', () => {
   assert.strictEqual(
     normalizeOpenAiAsrApiUrl('http://[::1]:80/v1/'),
