@@ -20,9 +20,11 @@
 //     is blank or a `key: value` line and one of them is `folders:` with a JSON
 //     array of strings, which is what that writer produced, and either the
 //     glued text is a heading (`#`) or the lines after it do not run on as
-//     frontmatter (key lines, then their indented or `- ` continuation lines)
-//     into a fence (then the `---` line sits inside the block and is content).
-//     The text after the `---` is the start of the body.
+//     key lines into a fence (then the `---` line sits inside the block and
+//     is content). The text after the `---` is the start of the body.
+//     Where a note fits both readings, the legacy one wins: reading a block
+//     as legacy moves keys into the body, which a write keeps, while reading
+//     a legacy body as frontmatter lets the next write overwrite body lines.
 
 const FENCE_RE = /^---[ \t]*$/;
 const KEY_LINE_RE = /^[A-Za-z_][A-Za-z0-9_-]*[ \t]*:/;
@@ -34,21 +36,15 @@ function normalizeNewlines(text) {
   return String(text).replace(/\r\n?/g, "\n");
 }
 
-// Whether the lines after index `i` run on as frontmatter up to a fence: key
-// or blank lines, and once a key line was seen, its YAML continuation lines
-// too (indented, or `- ` list items).
+function isKeyOrBlankLine(line) {
+  return BLANK_RE.test(line) || KEY_LINE_RE.test(line);
+}
+
+// Whether the lines after index `i` are key or blank lines up to a fence.
 function keyLinesRunIntoFence(lines, i) {
-  let seenKey = false;
   for (let j = i + 1; j < lines.length; j++) {
-    const line = lines[j];
-    if (FENCE_RE.test(line)) return true;
-    if (BLANK_RE.test(line)) continue;
-    if (KEY_LINE_RE.test(line)) {
-      seenKey = true;
-      continue;
-    }
-    if (seenKey && (line[0] === " " || line[0] === "\t" || line.startsWith("- "))) continue;
-    return false;
+    if (FENCE_RE.test(lines[j])) return true;
+    if (!isKeyOrBlankLine(lines[j])) return false;
   }
   return false;
 }

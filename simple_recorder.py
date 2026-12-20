@@ -1167,19 +1167,23 @@ def _frontmatter_key(line: str) -> str:
     """The key of a frontmatter line as the readers see it ('' when none):
     the text before the first ':', trimmed, so `key :` is the same key."""
     key, colon, _ = line.partition(':')
-    return key.strip() if colon else ''
+    # Column 0 only: an indented line continues the value above it.
+    return key.rstrip() if colon and not line[:1].isspace() else ''
 
 
 def _parse_continued_recordings(frontmatter: str) -> list:
-    """The `continued_recordings` list from a .md note's raw frontmatter."""
+    """The `continued_recordings` list from a .md note's raw frontmatter.
+    The last key wins, as in the readers: an older writer could leave a
+    spaced `continued_recordings :` above the one it appended."""
+    found: list = []
     for line in frontmatter.split('\n'):
         if _frontmatter_key(line) == 'continued_recordings':
             try:
                 value = json.loads(line.partition(':')[2].strip())
             except ValueError:
-                return []
-            return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-    return []
+                value = None
+            found = [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+    return found
 
 
 def _append_segment_to_note(target: Path, new_text: str, duration_seconds,

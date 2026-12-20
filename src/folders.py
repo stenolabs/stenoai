@@ -255,24 +255,33 @@ class FoldersManager:
             frontmatter = split.frontmatter or ''
             body = split.body
 
-            current: List[str] = []
             # Same key syntax the readers accept (`folders :` included), and
             # [ \t] rather than \s so the match cannot run onto the next line.
-            m = _re.search(r'^folders[ \t]*:[ \t]*(.*)$', frontmatter, _re.MULTILINE)
-            if m:
+            # An older writer could leave two keys (an empty `folders:` and the
+            # list it appended), so keep every folder named in any of them and
+            # write one key back where the first one was.
+            folders_re = _re.compile(r'folders[ \t]*:[ \t]*(.*)')
+            current: List[str] = []
+            for line in frontmatter.split('\n'):
+                m = folders_re.fullmatch(line)
+                if not m:
+                    continue
                 try:
-                    current = json.loads(m.group(1))
+                    value = json.loads(m.group(1))
                 except (ValueError, TypeError):
-                    current = []
+                    continue
+                if isinstance(value, list):
+                    current.extend(v for v in value if isinstance(v, str) and v not in current)
 
             updated = update_fn(current)
             folders_line = f'folders: {json.dumps(updated)}'
 
-            if m:
-                # A function, not a template: json.dumps escapes such as \u00e9
-                # are not valid re replacement syntax.
-                frontmatter = _re.sub(
-                    r'^folders[ \t]*:.*$', lambda _m: folders_line, frontmatter, flags=_re.MULTILINE
+            lines = frontmatter.split('\n')
+            keyed = [i for i, ln in enumerate(lines) if folders_re.fullmatch(ln)]
+            if keyed:
+                lines[keyed[0]] = folders_line
+                frontmatter = '\n'.join(
+                    ln for i, ln in enumerate(lines) if i not in keyed[1:]
                 )
             else:
                 base = frontmatter.rstrip('\n')

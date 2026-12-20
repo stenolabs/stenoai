@@ -122,6 +122,16 @@ class WriterEdgeCaseTests(unittest.TestCase):
         text = self.note.read_text(encoding="utf-8")
         self.assertEqual(text, '---\ntitle: T\nfolders: ["b"]\n---\nBody\n')
 
+    def test_folder_writer_keeps_folders_from_every_duplicate_key(self):
+        from src.folders import FoldersManager
+
+        self.note.write_text('---\ntitle: T\nfolders:\nfolders: ["a"]\n---\nBody\n', encoding="utf-8")
+        self.assertTrue(FoldersManager(self.dir).add_meeting_to_folder(self.note, "b"))
+        text = self.note.read_text(encoding="utf-8")
+        self.assertEqual(text.count("folders"), 1)
+        self.assertTrue(text.startswith("---\ntitle: T\nfolders: ") and text.endswith("\n---\nBody\n"))
+        self.assertEqual(sorted(json.loads(text.split("folders: ", 1)[1].split("\n", 1)[0])), ["a", "b"])
+
     def test_folder_writer_handles_non_ascii_folder_ids(self):
         from src.folders import FoldersManager
 
@@ -154,6 +164,31 @@ class WriterEdgeCaseTests(unittest.TestCase):
         self.assertEqual(fm.count("continued_recordings"), 1)
         self.assertIn('continued_recordings: ["rec1", "rec2"]', fm)
         self.assertIn("duration_seconds: 90", fm)
+
+    def test_continue_recording_keeps_the_last_continued_recordings_key(self):
+        import simple_recorder
+
+        self.note.write_text(
+            '---\ntitle: T\ncontinued_recordings : []\nnotes_stale: true\n'
+            'continued_recordings: ["rec1"]\n---\n## Transcript\nHello\n',
+            encoding="utf-8",
+        )
+        simple_recorder._append_segment_to_note(self.note, "More", 30, "rec2")
+        fm = split_frontmatter(self.note.read_text(encoding="utf-8")).frontmatter
+        self.assertEqual(fm.count("continued_recordings"), 1)
+        self.assertIn('continued_recordings: ["rec1", "rec2"]', fm)
+
+    def test_continue_recording_leaves_indented_value_lines_alone(self):
+        import simple_recorder
+
+        self.note.write_text(
+            '---\ntitle: T\nmemo: |\n  notes_stale: remember this\n  duration_seconds: 5\n'
+            'duration_seconds: 60\n---\n## Transcript\nHello\n',
+            encoding="utf-8",
+        )
+        simple_recorder._append_segment_to_note(self.note, "More", 30, "rec2")
+        fm = split_frontmatter(self.note.read_text(encoding="utf-8")).frontmatter
+        self.assertIn("memo: |\n  notes_stale: remember this\n  duration_seconds: 5\nduration_seconds: 90", fm)
 
     def test_deeply_nested_folders_value_is_not_an_error(self):
         line = "folders: " + "[" * 100000 + "]" * 100000

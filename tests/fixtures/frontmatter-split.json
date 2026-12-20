@@ -162,11 +162,11 @@
       "legacy": true
     },
     {
-      "name": "dash line inside the block before YAML list lines",
+      "name": "a dash line before non-key lines reads as legacy: keys move to the body, nothing is overwritten",
       "content": "---\nfolders: [\"a\"]\n----\ntags:\n  - x\n- y\n---\n## Summary\nBody",
-      "frontmatter": "folders: [\"a\"]\n----\ntags:\n  - x\n- y",
-      "body": "## Summary\nBody",
-      "legacy": false
+      "frontmatter": "folders: [\"a\"]",
+      "body": "-\ntags:\n  - x\n- y\n---\n## Summary\nBody",
+      "legacy": true
     },
     {
       "name": "legacy glued heading before key-like body lines and a rule",
@@ -180,6 +180,13 @@
       "content": "---\nfolders: [\"a\"]\n---Notes\n- a\n- b\n---\nMore",
       "frontmatter": "folders: [\"a\"]",
       "body": "Notes\n- a\n- b\n---\nMore",
+      "legacy": true
+    },
+    {
+      "name": "legacy glued text before key and list lines and a rule",
+      "content": "---\nfolders: [\"a\"]\n---Notes\nfolders: [\"body\"]\n- x\n---\nMore",
+      "frontmatter": "folders: [\"a\"]",
+      "body": "Notes\nfolders: [\"body\"]\n- x\n---\nMore",
       "legacy": true
     }
   ]
