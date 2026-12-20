@@ -11,6 +11,7 @@ import {
 } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { DEFAULT_RECORD_ACCELERATOR } from '@/lib/accelerator';
+import { isLinux } from '@/lib/utils';
 
 export const settingsKeys = {
   all: ['settings'] as const,
@@ -27,6 +28,7 @@ export const settingsKeys = {
   premeetingNotifications: () => [...settingsKeys.all, 'premeetingNotifications'] as const,
   autoRecordMeetings: () => [...settingsKeys.all, 'autoRecordMeetings'] as const,
   launchOnLogin: () => [...settingsKeys.all, 'launchOnLogin'] as const,
+  launchOnLoginSupported: () => [...settingsKeys.all, 'launchOnLoginSupported'] as const,
   autoOpenMeetings: () => [...settingsKeys.all, 'autoOpenMeetings'] as const,
   silenceAutoStop: () => [...settingsKeys.all, 'silenceAutoStop'] as const,
   language: () => [...settingsKeys.all, 'language'] as const,
@@ -329,6 +331,21 @@ export function useLaunchOnLoginSetting() {
     queryKey: settingsKeys.launchOnLogin(),
     queryFn: async () => unwrap(await ipc().settings.getLaunchOnLogin()).launch_on_login,
   });
+}
+
+/**
+ * Whether launch on login is offered in this install: not in a Flatpak yet
+ * (main.js decides, see linux-autostart.js). Only Linux can say no, so only
+ * Linux asks, once per session. Until the answer arrives it counts as offered.
+ */
+export function useLaunchOnLoginSupported(): boolean {
+  const query = useQuery({
+    queryKey: settingsKeys.launchOnLoginSupported(),
+    queryFn: async () => unwrap(await ipc().settings.getLaunchOnLogin()).supported !== false,
+    enabled: isLinux,
+    staleTime: Infinity,
+  });
+  return query.data !== false;
 }
 
 export function useSetLaunchOnLogin() {

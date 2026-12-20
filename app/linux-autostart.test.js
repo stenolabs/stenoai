@@ -9,10 +9,9 @@ const {
   quoteExecArg,
   launchExecutable,
   buildAutostartDesktopEntry,
-  buildBackgroundPortalArgs,
-  flatpakCommandFromManifest,
   STATUS_NOTIFIER_PROBE_ARGS,
   parseHostRegistered,
+  launchOnLoginState,
   applyLinuxLoginItem,
 } = require('./linux-autostart');
 
@@ -64,39 +63,6 @@ test('the autostart entry launches hidden', () => {
   assert.match(entry, /\nType=Application\n/);
 });
 
-test('portal request enables autostart with the Flatpak launcher and --hidden', () => {
-  const args = buildBackgroundPortalArgs({ enabled: true, command: 'steno', reason: "Steno's login" });
-  assert.deepStrictEqual(args.slice(0, 8), [
-    'call',
-    '--session',
-    '--dest', 'org.freedesktop.portal.Desktop',
-    '--object-path', '/org/freedesktop/portal/desktop',
-    '--method', 'org.freedesktop.portal.Background.RequestBackground',
-  ]);
-  assert.strictEqual(args[8], '');
-  assert.strictEqual(
-    args[9],
-    "{'autostart': <true>, 'reason': <'Steno\\'s login'>, 'commandline': <['steno', '--hidden']>}"
-  );
-});
-
-test('portal request without a known command omits commandline', () => {
-  const args = buildBackgroundPortalArgs({ enabled: true, command: null, reason: 'r' });
-  assert.strictEqual(args[9], "{'autostart': <true>, 'reason': <'r'>}");
-});
-
-test('portal request disables autostart', () => {
-  const args = buildBackgroundPortalArgs({ enabled: false, command: 'steno', reason: 'r' });
-  assert.strictEqual(args[9], "{'autostart': <false>, 'reason': <'r'>}");
-});
-
-test('manifest command is read only when it is a plain command name', () => {
-  assert.strictEqual(flatpakCommandFromManifest('{"command":"steno"}'), 'steno');
-  assert.strictEqual(flatpakCommandFromManifest('{"command":"rm -rf /"}'), null);
-  assert.strictEqual(flatpakCommandFromManifest('{}'), null);
-  assert.strictEqual(flatpakCommandFromManifest('not json'), null);
-});
-
 test('the tray probe asks the watcher whether a StatusNotifier host is registered', () => {
   // A watcher can own its bus name with no host (no tray) behind it, so the
   // probe reads IsStatusNotifierHostRegistered rather than the name's owner.
@@ -128,37 +94,20 @@ function fakeFs({ manifest } = {}) {
   };
 }
 
-function fakeSpawn({ exitCode = 0, error } = {}) {
-  const calls = [];
-  const spawn = (cmd, args, opts) => {
-    calls.push({ cmd, args, opts });
-    const handlers = {};
-    const proc = { on: (ev, fn) => { handlers[ev] = fn; return proc; } };
-    setImmediate(() => {
-      if (error) handlers.error?.(error);
-      else handlers.exit?.(exitCode);
-    });
-    return proc;
-  };
-  return { spawn, calls };
-}
-
 const base = { env: {}, homedir: '/home/u', execPath: '/opt/Steno/stenoai' };
 
 test('AppImage/.deb: enabling writes the autostart entry', () => {
   const fs = fakeFs();
-  const { spawn, calls } = fakeSpawn();
-  const result = applyLinuxLoginItem({ ...base, enabled: true, isFlatpak: false, fs, spawn });
+  const result = applyLinuxLoginItem({ ...base, enabled: true, fs });
   assert.strictEqual(result, 'wrote');
   assert.deepStrictEqual(fs.calls[0], ['mkdir', '/home/u/.config/autostart', { recursive: true }]);
   assert.strictEqual(fs.calls[1][1], '/home/u/.config/autostart/stenoai.desktop');
   assert.match(fs.calls[1][2], /\nExec=\/opt\/Steno\/stenoai --hidden\n/);
-  assert.strictEqual(calls.length, 0);
 });
 
 test('AppImage/.deb: disabling removes the entry, missing or not', () => {
   const fs = fakeFs();
-  const result = applyLinuxLoginItem({ ...base, enabled: false, isFlatpak: false, fs, spawn: fakeSpawn().spawn });
+  const result = applyLinuxLoginItem({ ...base, enabled: false, fs });
   assert.strictEqual(result, 'removed');
   assert.deepStrictEqual(fs.calls, [['rm', '/home/u/.config/autostart/stenoai.desktop', { force: true }]]);
 });
@@ -170,9 +119,7 @@ test('an unwritable executable path writes nothing', () => {
     ...base,
     env: { APPIMAGE: '/tmp/a\nb.AppImage' },
     enabled: true,
-    isFlatpak: false,
     fs,
-    spawn: fakeSpawn().spawn,
     log: (m) => logs.push(m),
   });
   assert.strictEqual(result, 'skipped');
@@ -184,35 +131,28 @@ test('a filesystem error is reported, never thrown', () => {
   const fs = { ...fakeFs(), mkdirSync: () => { throw new Error('EACCES'); } };
   const logs = [];
   const result = applyLinuxLoginItem({
-    ...base, enabled: true, isFlatpak: false, fs, spawn: fakeSpawn().spawn, log: (m) => logs.push(m),
+    ...base, enabled: true, fs, log: (m) => logs.push(m),
   });
   assert.strictEqual(result, 'failed');
   assert.match(logs[0], /EACCES/);
 });
 
-test('Flatpak: asks the portal with the manifest command, writes no file', () => {
-  const fs = fakeFs({ manifest: '{"command":"steno"}' });
-  const { spawn, calls } = fakeSpawn();
-  const result = applyLinuxLoginItem({ ...base, enabled: true, isFlatpak: true, fs, spawn });
-  assert.strictEqual(result, 'portal');
-  assert.strictEqual(calls[0].cmd, 'gdbus');
-  assert.match(calls[0].args.at(-1), /'commandline': <\['steno', '--hidden'\]>/);
-  assert.deepStrictEqual(fs.calls, [['read', '/app/manifest.json']]);
+// --- launchOnLoginState ---
+
+test('macOS and Windows show the saved setting, which startup re-applies', () => {
+  for (const platform of ['darwin', 'win32']) {
+    for (const configured of [true, false]) {
+      assert.deepStrictEqual(
+        launchOnLoginState({ platform, isFlatpak: false, configured, chosenOnLinux: false }),
+        { supported: true, enabled: configured }
+      );
+    }
+  }
 });
 
-test('Flatpak without a manifest lets the portal use the default command', () => {
-  const { spawn, calls } = fakeSpawn();
-  applyLinuxLoginItem({ ...base, enabled: true, isFlatpak: true, fs: fakeFs(), spawn });
-  assert.doesNotMatch(calls[0].args.at(-1), /commandline/);
-});
-
-test('Flatpak: a missing gdbus or a failed request is logged', async () => {
-  const logs = [];
-  const missing = fakeSpawn({ error: new Error('spawn gdbus ENOENT') });
-  applyLinuxLoginItem({ ...base, enabled: true, isFlatpak: true, fs: fakeFs(), spawn: missing.spawn, log: (m) => logs.push(m) });
-  const failed = fakeSpawn({ exitCode: 1 });
-  applyLinuxLoginItem({ ...base, enabled: false, isFlatpak: true, fs: fakeFs(), spawn: failed.spawn, log: (m) => logs.push(m) });
-  await new Promise((r) => setImmediate(r));
-  assert.match(logs[0], /ENOENT/);
-  assert.match(logs[1], /code 1/);
+test('a Flatpak does not offer launch on login and never reports it on', () => {
+  assert.deepStrictEqual(
+    launchOnLoginState({ platform: 'linux', isFlatpak: true, configured: true, chosenOnLinux: true }),
+    { supported: false, enabled: false }
+  );
 });

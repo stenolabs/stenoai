@@ -3,32 +3,31 @@
 // Linux "launch on login".
 //
 // Electron's app.setLoginItemSettings is macOS and Windows only; on Linux it
-// does nothing, so the setting was silently ignored there. Linux has two
-// mechanisms, and which one applies depends on how Steno was installed:
+// does nothing, so the setting was silently ignored there. An AppImage or .deb
+// install registers an XDG autostart entry instead: a .desktop file in
+// $XDG_CONFIG_HOME/autostart (default ~/.config/autostart), which every
+// freedesktop-compliant session (GNOME, KDE, Xfce, ...) honours.
 //
-// - AppImage / .deb: an XDG autostart entry, a .desktop file in
-//   $XDG_CONFIG_HOME/autostart (default ~/.config/autostart). Every
-//   freedesktop-compliant session (GNOME, KDE, Xfce, ...) honours it.
-// - Flatpak: the sandbox's ~/.config is private to the app, so a file written
-//   there is never seen by the session. The supported path is the Background
-//   portal (org.freedesktop.portal.Background.RequestBackground with
-//   autostart=true), which writes the host-side entry for the app and lets the
-//   desktop ask the user once. We call it through gdbus, which every Flatpak
-//   runtime ships, so no D-Bus library is added to the app.
+// A Flatpak cannot do that: its ~/.config is private to the sandbox, and the
+// supported path, the Background portal, answers asynchronously and needs its
+// own D-Bus handling. Until that exists, launch on login is not offered there
+// (launchOnLoginState).
 //
-// Both register `--hidden`, which main.js already treats as a login launch on
-// non-darwin platforms. On Linux the window only stays hidden when a tray can
-// actually show Steno (a StatusNotifier host is running and the tray icon is
-// on); otherwise a login launch opens the window, so the app is never
-// unreachable on a desktop without a tray (stock GNOME).
+// The entry starts Steno with `--hidden`, which main.js already treats as a
+// login launch on non-darwin platforms. On Linux the window only stays hidden
+// when a tray can actually show Steno (a StatusNotifier host is registered and
+// the tray icon is on); otherwise a login launch opens the window, so the app
+// is never unreachable on a desktop without a tray (stock GNOME).
 //
 // Unlike macOS/Windows this is applied only on an explicit choice (the Setup
 // or Settings toggle), never re-applied on every startup: that would opt in
-// existing Linux users silently, re-trigger the portal on every launch, and
-// overwrite an entry the user disabled in their desktop's autostart settings.
+// existing Linux users silently and overwrite an entry the user disabled in
+// their desktop's autostart settings. So on Linux the saved setting alone does
+// not say whether an entry exists; launchOnLoginState combines it with a
+// marker main.js keeps for the explicit choice.
 //
-// The builders are pure; applyLinuxLoginItem takes its side effects (fs,
-// spawn, env) as arguments so it is unit-tested too.
+// The builders are pure; applyLinuxLoginItem takes its side effects (fs, env)
+// as arguments so it is unit-tested too.
 
 // POSIX paths on purpose: this only ever runs on Linux, and its unit tests run
 // on every OS (Windows CI included) and assert the Linux paths.
@@ -85,43 +84,6 @@ function buildAutostartDesktopEntry({ executable }) {
   ].join('\n');
 }
 
-// gdbus argv for the Background portal request. `commandline` runs inside the
-// sandbox, so it must name the Flatpak's own launcher (the manifest's
-// `command`, e.g. a zypak wrapper script), not process.execPath: starting the
-// Electron binary directly would bypass that wrapper. When the caller does
-// not know the command, `commandline` is left out and the portal falls back to
-// the app's default command; the login launch then simply opens the window.
-function buildBackgroundPortalArgs({ enabled, command, reason }) {
-  const str = (s) => `'${String(s).replace(/(['\\])/g, '\\$1')}'`;
-  const options = [
-    `'autostart': <${enabled ? 'true' : 'false'}>`,
-    `'reason': <${str(reason)}>`,
-  ];
-  if (enabled && command) {
-    options.push(`'commandline': <[${[command, HIDDEN_ARG].map(str).join(', ')}]>`);
-  }
-  return [
-    'call',
-    '--session',
-    '--dest', 'org.freedesktop.portal.Desktop',
-    '--object-path', '/org/freedesktop/portal/desktop',
-    '--method', 'org.freedesktop.portal.Background.RequestBackground',
-    '',
-    `{${options.join(', ')}}`,
-  ];
-}
-
-// The launcher command from the manifest flatpak-builder installs at
-// /app/manifest.json, or null. Pure: takes the file's text.
-function flatpakCommandFromManifest(text) {
-  try {
-    const cmd = JSON.parse(text)?.command;
-    return typeof cmd === 'string' && /^[A-Za-z0-9_.+-]+$/.test(cmd) ? cmd : null;
-  } catch {
-    return null;
-  }
-}
-
 // gdbus argv asking the StatusNotifierWatcher whether a host (the tray that
 // shows Electron's Tray on Linux) is registered. The watcher owning its bus
 // name is not enough: it can run with no host behind it, and then no icon
@@ -144,43 +106,38 @@ function parseHostRegistered(stdout) {
 }
 
 /**
- * Register or remove Steno's login launch on Linux. Never throws; returns what
- * it did ('portal', 'wrote', 'removed', 'skipped' or 'failed') for tests and
- * the debug log.
+ * What the launch-on-login switch shows, and whether it is offered at all.
+ * The one place that decides both, for main.js's IPC and telemetry.
+ *
+ * - macOS / Windows: main.js re-applies the saved setting at every startup,
+ *   so the saved value is the truth.
+ * - Linux (AppImage / .deb): an entry exists only after an explicit choice,
+ *   recorded by main.js's marker, so the saved value (default true) counts
+ *   only together with it. An upgrade never shows a switch that is on while
+ *   nothing is registered.
+ * - Flatpak: not supported yet (see the header), so off and not offered.
+ */
+function launchOnLoginState({ platform, isFlatpak, configured, chosenOnLinux }) {
+  if (platform !== 'linux') return { supported: true, enabled: configured };
+  if (isFlatpak) return { supported: false, enabled: false };
+  return { supported: true, enabled: configured };
+}
+
+/**
+ * Write or remove Steno's XDG autostart entry (AppImage / .deb; a Flatpak
+ * never gets here). Never throws; returns what it did ('wrote', 'removed',
+ * 'skipped' or 'failed') for tests and the debug log.
  *
  * @param {Object} o
  * @param {boolean} o.enabled
- * @param {boolean} o.isFlatpak
  * @param {Object} o.env        process.env
  * @param {string} o.homedir    os.homedir()
  * @param {string} o.execPath   process.execPath
- * @param {Object} o.fs         node:fs (readFileSync, mkdirSync, writeFileSync, rmSync)
- * @param {Function} o.spawn    child_process.spawn
+ * @param {Object} o.fs         node:fs (mkdirSync, writeFileSync, rmSync)
  * @param {Function} [o.log]    (message) => void
  */
-function applyLinuxLoginItem({ enabled, isFlatpak, env, homedir, execPath, fs, spawn, log = () => {} }) {
+function applyLinuxLoginItem({ enabled, env, homedir, execPath, fs, log = () => {} }) {
   try {
-    if (isFlatpak) {
-      let command = null;
-      try {
-        command = flatpakCommandFromManifest(fs.readFileSync('/app/manifest.json', 'utf8'));
-      } catch (_) {
-        // No manifest: the portal falls back to the app's default command.
-      }
-      const args = buildBackgroundPortalArgs({
-        enabled,
-        command,
-        reason: 'Start Steno in the background when you log in',
-      });
-      const proc = spawn('gdbus', args, { stdio: 'ignore' });
-      proc.on('error', (e) => log(`Background portal request failed: ${e?.message}`));
-      // The portal's verdict arrives later as a Response signal; a non-zero
-      // exit here means the request itself never reached it.
-      proc.on('exit', (code) => {
-        if (code !== 0) log(`Background portal request exited with code ${code}`);
-      });
-      return 'portal';
-    }
     const dir = autostartDir({ env, homedir });
     const file = path.join(dir, AUTOSTART_FILE);
     if (!enabled) {
@@ -208,9 +165,8 @@ module.exports = {
   quoteExecArg,
   launchExecutable,
   buildAutostartDesktopEntry,
-  buildBackgroundPortalArgs,
-  flatpakCommandFromManifest,
   STATUS_NOTIFIER_PROBE_ARGS,
   parseHostRegistered,
+  launchOnLoginState,
   applyLinuxLoginItem,
 };

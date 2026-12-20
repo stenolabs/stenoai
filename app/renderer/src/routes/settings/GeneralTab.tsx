@@ -31,6 +31,7 @@ import {
   useAutoOpenMeetingsSetting,
   useDockIconSetting,
   useLaunchOnLoginSetting,
+  useLaunchOnLoginSupported,
   useMicrophoneSetting,
   useNotificationsSetting,
   usePremeetingNotificationsSetting,
@@ -106,6 +107,7 @@ export function GeneralTab() {
   })();
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
+  const launchSupported = useLaunchOnLoginSupported();
   const autoInstallWhenIdle = useAutoInstallWhenIdleSetting();
   const setAutoInstallWhenIdle = useSetAutoInstallWhenIdle();
   const recordHotkey = useRecordHotkeySetting();
@@ -727,15 +729,18 @@ export function GeneralTab() {
       <SettingRow
         label={t('settings.general.launchLogin')}
         description={
-          isMac
-            ? t('settings.general.startStenoAutomatically')
-            : t('settings.general.startStenoAutomaticallyTray')
+          !launchSupported
+            ? t('settings.general.launchLoginUnsupported')
+            : isMac
+              ? t('settings.general.startStenoAutomatically')
+              : t('settings.general.startStenoAutomaticallyTray')
         }
       >
         <Switch
-          checked={launchOnLogin.data ?? true}
+          checked={launchSupported && (launchOnLogin.data ?? true)}
           onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
-          disabled={launchOnLogin.data === undefined}
+          disabled={!launchSupported || launchOnLogin.data === undefined}
+          aria-label={t('settings.general.launchLogin')}
         />
       </SettingRow>
 

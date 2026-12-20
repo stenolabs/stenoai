@@ -578,6 +578,7 @@
   "settings.general.launchLogin": "Launch on login",
   "settings.general.startStenoAutomatically": "Start Steno automatically when you log in, hidden in the menu bar. Turn off to launch it manually.",
   "settings.general.startStenoAutomaticallyTray": "Start Steno automatically when you log in, hidden in the system tray when your desktop has one. Turn off to launch it manually.",
+  "settings.general.launchLoginUnsupported": "Not available in the Flatpak version yet. To start Steno when you log in, add it in your desktop's startup settings.",
   "settings.general.installUpdatesAutomatically": "Install updates automatically",
   "settings.general.whenAppIdle": "When the app is idle and not recording, download and install updates in the background, then restart. You'll still be notified when an update is available.",
   "settings.general.showMenuBar": "Show in menu bar",

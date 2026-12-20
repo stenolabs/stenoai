@@ -358,3 +358,29 @@ test('a window at its minimum size still reaches everything by scrolling', async
   await page.getByText('Report an issue').scrollIntoViewIfNeeded();
   await expect(page.getByText('Report an issue')).toBeInViewport();
 });
+
+const launchWrites = (app: ElectronApplication) =>
+  app.evaluate(() => (globalThis as unknown as { __mockLaunchOnLoginWrites: boolean[] }).__mockLaunchOnLoginWrites);
+
+test('a Flatpak is not offered launch on login, in Setup or Settings', async ({ launchApp }) => {
+  // The mock answers like main.js under Flatpak: not supported, off.
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED: '1' },
+  });
+  await settleSetupGate(page);
+  await openSetup(page);
+  await expect(page.locator('[data-setup-telemetry]')).toBeVisible();
+  await expect(page.locator('[data-setup-launch]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'How should Steno think?' })).toBeVisible();
+
+  await page.evaluate(() => {
+    window.location.hash = '#/settings?tab=general';
+  });
+  const toggle = page.getByRole('switch', { name: 'Launch on login' });
+  await expect(toggle).toBeDisabled();
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByText('Not available in the Flatpak version yet.', { exact: false })).toBeVisible();
+  expect(await launchWrites(app)).toEqual([]);
+});

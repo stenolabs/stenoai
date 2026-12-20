@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { SettingRow } from '@/routes/settings/primitives';
 import {
   useLaunchOnLoginSetting,
+  useLaunchOnLoginSupported,
   useMarkPrivacyNoticeSeen,
   useSetLaunchOnLogin,
   useSetTelemetry,
@@ -43,6 +44,8 @@ export function PrivacyConsentModal({ open }: { open: boolean }) {
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
   const launchOnLoginEnabled = launchOnLogin.data ?? true;
+  // Not offered in a Flatpak (yet); the notice then lists analytics only.
+  const launchSupported = useLaunchOnLoginSupported();
 
   // Guard so the mark-seen write fires exactly once even if the button click
   // and the Dialog's onOpenChange(false) both resolve to acknowledge.
@@ -81,6 +84,7 @@ export function PrivacyConsentModal({ open }: { open: boolean }) {
           <SettingRow
             label={t('privacyConsent.analytics.label')}
             description={t('privacyConsent.analytics.description')}
+            noBorder={!launchSupported}
           >
             <Switch
               checked={telemetryEnabled}
@@ -90,23 +94,25 @@ export function PrivacyConsentModal({ open }: { open: boolean }) {
               data-privacy-telemetry
             />
           </SettingRow>
-          <SettingRow
-            label={t('privacyConsent.launchAtLogin.label')}
-            description={
-              isMac
-                ? t('privacyConsent.launchAtLogin.description')
-                : t('privacyConsent.launchAtLogin.descriptionTray')
-            }
-            noBorder
-          >
-            <Switch
-              checked={launchOnLoginEnabled}
-              onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
-              disabled={launchOnLogin.data === undefined}
-              aria-label={t('privacyConsent.launchAtLogin.label')}
-              data-privacy-launch
-            />
-          </SettingRow>
+          {launchSupported && (
+            <SettingRow
+              label={t('privacyConsent.launchAtLogin.label')}
+              description={
+                isMac
+                  ? t('privacyConsent.launchAtLogin.description')
+                  : t('privacyConsent.launchAtLogin.descriptionTray')
+              }
+              noBorder
+            >
+              <Switch
+                checked={launchOnLoginEnabled}
+                onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
+                disabled={launchOnLogin.data === undefined}
+                aria-label={t('privacyConsent.launchAtLogin.label')}
+                data-privacy-launch
+              />
+            </SettingRow>
+          )}
         </div>
 
         <DialogFooter>

@@ -44,6 +44,7 @@ import { useCheckMicPermission, useRequestMicPermission, useSetupStep } from '@/
 import { useRecording } from '@/hooks/useRecording';
 import {
   useLaunchOnLoginSetting,
+  useLaunchOnLoginSupported,
   useMarkPrivacyNoticeSeen,
   useSetLaunchOnLogin,
   useSetTelemetry,
@@ -563,6 +564,8 @@ export function Setup() {
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
   const launchOnLoginEnabled = launchOnLogin.data ?? true;
+  // Not offered in a Flatpak (yet): no row, and nothing written on the way out.
+  const launchSupported = useLaunchOnLoginSupported();
   // The switch's latest choice while it stands (null: untouched, or its write
   // failed and was rolled back); see launchOnLoginToApplyOnLeave.
   const launchSwitchChoice = React.useRef<boolean | null>(null);
@@ -1019,7 +1022,7 @@ export function Setup() {
   const leaveWelcome = (next: Stage = 'engine') => {
     persistName();
     const launchOnLeave = launchOnLoginToApplyOnLeave({
-      isLinux,
+      isLinux: isLinux && launchSupported,
       touched: launchSwitchChoice.current !== null,
       persisted: launchOnLogin.data,
     });
@@ -1146,29 +1149,33 @@ export function Setup() {
                     aria-label={t('setup.telemetry.title')}
                   />
                 </PrefRow>
-                <Divider />
-                <PrefRow
-                  title={t('setup.launch.title')}
-                  hint={isMac ? t('setup.launch.hint') : t('setup.launch.hintTray')}
-                  data-setup-launch
-                >
-                  <Switch
-                    checked={launchOnLoginEnabled}
-                    onCheckedChange={(v) => {
-                      launchSwitchChoice.current = v;
-                      setLaunchOnLogin.mutate(v, {
-                        onError: () => {
-                          launchSwitchChoice.current = launchChoiceAfterFailedWrite(
-                            launchSwitchChoice.current,
-                            v,
-                          );
-                        },
-                      });
-                    }}
-                    disabled={launchOnLogin.data === undefined}
-                    aria-label={t('setup.launch.title')}
-                  />
-                </PrefRow>
+                {launchSupported && (
+                  <>
+                    <Divider />
+                    <PrefRow
+                      title={t('setup.launch.title')}
+                      hint={isMac ? t('setup.launch.hint') : t('setup.launch.hintTray')}
+                      data-setup-launch
+                    >
+                      <Switch
+                        checked={launchOnLoginEnabled}
+                        onCheckedChange={(v) => {
+                          launchSwitchChoice.current = v;
+                          setLaunchOnLogin.mutate(v, {
+                            onError: () => {
+                              launchSwitchChoice.current = launchChoiceAfterFailedWrite(
+                                launchSwitchChoice.current,
+                                v,
+                              );
+                            },
+                          });
+                        }}
+                        disabled={launchOnLogin.data === undefined}
+                        aria-label={t('setup.launch.title')}
+                      />
+                    </PrefRow>
+                  </>
+                )}
               </Panel>
 
               <div className="mt-8 flex flex-col items-center gap-2">

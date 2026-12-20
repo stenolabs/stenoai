@@ -1005,22 +1005,34 @@ function applyLoginItemSetting(enabled) {
 
 /**
  * Linux half of applyLoginItemSetting: setLoginItemSettings is a no-op there.
- * A Flatpak asks the Background portal; an AppImage or .deb writes an XDG
- * autostart entry. Runs only on an explicit toggle, never at startup; see
- * linux-autostart.js for why. Silent-fail, like the macOS/Windows path.
+ * An AppImage or .deb writes an XDG autostart entry; a Flatpak is not offered
+ * launch on login (launchOnLoginState), so it writes nothing. Runs only on an
+ * explicit toggle, never at startup; see linux-autostart.js for why.
+ * Silent-fail, like the macOS/Windows path.
  */
 function applyLinuxLoginItem(enabled) {
+  if (!currentLaunchOnLoginState(enabled).supported) return;
   const result = linuxAutostart.applyLinuxLoginItem({
     enabled,
-    isFlatpak: isFlatpakInstall(),
     env: process.env,
     homedir: os.homedir(),
     execPath: process.execPath,
     fs,
-    spawn,
     log: (m) => sendDebugLog(`[linux-autostart] ${m}`),
   });
   sendDebugLog(`[linux-autostart] ${enabled ? 'enable' : 'disable'}: ${result}`);
+}
+
+/**
+ * What the launch-on-login switch shows for the saved setting `configured`,
+ * and whether it is offered at all here. See linux-autostart.js.
+ */
+function currentLaunchOnLoginState(configured) {
+  return linuxAutostart.launchOnLoginState({
+    platform: process.platform,
+    isFlatpak: process.platform === 'linux' && isFlatpakInstall(),
+    configured: Boolean(configured),
+  });
 }
 
 /**
@@ -1059,7 +1071,7 @@ function loadIdentitySuperProperties() {
     ai_provider: cfg.ai_provider || 'local',
     notifications_enabled: flagFromConfig(cfg, 'notifications_enabled'),
     calendar_connected: calendarConnected,
-    launch_on_login: flagFromConfig(cfg, 'launch_on_login'),
+    launch_on_login: currentLaunchOnLoginState(flagFromConfig(cfg, 'launch_on_login')).enabled,
   };
 }
 
@@ -10844,7 +10856,8 @@ ipcMain.handle('get-launch-on-login', async () => {
   try {
     const result = await runPythonScript('simple_recorder.py', ['get-launch-on-login'], true);
     const jsonData = JSON.parse(result);
-    return { success: true, ...jsonData };
+    const state = currentLaunchOnLoginState(jsonData.launch_on_login);
+    return { success: true, launch_on_login: state.enabled, supported: state.supported };
   } catch (error) {
     sendDebugLog(`Error getting launch-on-login setting: ${error.message}`);
     return { success: false, error: error.message };
@@ -10853,6 +10866,9 @@ ipcMain.handle('get-launch-on-login', async () => {
 
 ipcMain.handle('set-launch-on-login', async (_event, enabled) => {
   try {
+    if (!currentLaunchOnLoginState(enabled).supported) {
+      return { success: false, error: 'Launch on login is not available in this install' };
+    }
     sendDebugLog(`Setting launch-on-login to: ${enabled}`);
     const result = await runPythonScript('simple_recorder.py', ['set-launch-on-login', enabled ? 'True' : 'False']);
     const jsonMatch = result.match(/\{.*\}/s);
