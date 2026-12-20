@@ -11989,6 +11989,11 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         const draft = fs.readFileSync(notesFile, 'utf-8');
         fs.unlinkSync(notesFile);
         if (draft.trim()) {
+          // The draft is gone from its shared file now: keep it with the
+          // recording first, since the drain below can outlast a quit.
+          pendingRecordings.markPending(audioFilePath, {
+            sessionName: actualSessionName, appendTo: currentRecordingAppendTarget || null, notesText: draft,
+          });
           notesPath = path.join(
             os.tmpdir(),
             `stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
