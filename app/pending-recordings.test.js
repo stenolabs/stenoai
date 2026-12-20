@@ -54,6 +54,24 @@ test('mark and clear round-trip, and clear of a missing marker is harmless', () 
   assert.strictEqual(markPending(path.join(recordings, 'no-such-dir', 'b.webm')), false, 'a failed write says so');
 });
 
+test('a marker rewrite cut off half way keeps the marker it replaces', (t) => {
+  const { recordings } = dirs();
+  const audio = path.join(recordings, 'sysaudio-2-Weekly.webm');
+  const continued = path.join(recordings, '..', 'output', 'Weekly_summary.md');
+  assert.strictEqual(markPending(audio, { sessionName: 'Weekly', appendTo: continued }), true);
+  // A crash or a full disk in the middle of the write: half the bytes land.
+  const realWrite = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, data, ...rest) => {
+    realWrite(file, String(data).slice(0, 10), ...rest);
+    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  });
+  assert.strictEqual(markPending(audio, { sessionName: 'Weekly', appendTo: continued }), false);
+  t.mock.restoreAll();
+  const info = JSON.parse(fs.readFileSync(markerPath(audio), 'utf-8'));
+  assert.strictEqual(info.appendTo, continued, 'the note it continues is still known');
+  assert.deepStrictEqual(fs.readdirSync(recordings), [path.basename(markerPath(audio))], 'nothing left behind');
+});
+
 test('an unprocessed recording without a note gets one, named after the recording', () => {
   const { recordings, summaryFileFor } = dirs();
   const audio = path.join(recordings, 'sysaudio-1-Weekly.webm');

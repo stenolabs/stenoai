@@ -37,14 +37,20 @@ function markerPath(audioFile) {
  */
 function markPending(audioFile, { sessionName = null, appendTo = null } = {}) {
   if (!audioFile) return false;
+  // Written beside it and renamed over it, so a write cut off half way keeps
+  // the marker it replaces: a garbled one would lose the note it continues.
+  const marker = markerPath(audioFile);
+  const temp = `${marker}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(
-      markerPath(audioFile),
+      temp,
       JSON.stringify({ sessionName, appendTo, markedAt: new Date().toISOString() }),
       'utf-8',
     );
+    fs.renameSync(temp, marker);
     return true;
   } catch (_) {
+    try { fs.rmSync(temp, { force: true }); } catch (_) { /* best-effort */ }
     // Losing a marker only loses the recovery hint, never the recording.
     return false;
   }
