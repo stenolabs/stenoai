@@ -12,7 +12,7 @@ const {
   buildBackgroundPortalArgs,
   flatpakCommandFromManifest,
   STATUS_NOTIFIER_PROBE_ARGS,
-  parseNameHasOwner,
+  parseHostRegistered,
   applyLinuxLoginItem,
 } = require('./linux-autostart');
 
@@ -97,11 +97,17 @@ test('manifest command is read only when it is a plain command name', () => {
   assert.strictEqual(flatpakCommandFromManifest('not json'), null);
 });
 
-test('the tray probe asks the session bus for a StatusNotifier host', () => {
-  assert.strictEqual(STATUS_NOTIFIER_PROBE_ARGS.at(-1), 'org.kde.StatusNotifierWatcher');
-  assert.strictEqual(parseNameHasOwner('(true,)\n'), true);
-  for (const out of ['(false,)\n', '', undefined, 'Error: ...']) {
-    assert.strictEqual(parseNameHasOwner(out), false);
+test('the tray probe asks the watcher whether a StatusNotifier host is registered', () => {
+  // A watcher can own its bus name with no host (no tray) behind it, so the
+  // probe reads IsStatusNotifierHostRegistered rather than the name's owner.
+  assert.deepStrictEqual(STATUS_NOTIFIER_PROBE_ARGS.slice(-2), [
+    'org.kde.StatusNotifierWatcher',
+    'IsStatusNotifierHostRegistered',
+  ]);
+  assert.ok(STATUS_NOTIFIER_PROBE_ARGS.includes('org.freedesktop.DBus.Properties.Get'));
+  assert.strictEqual(parseHostRegistered('(<true>,)\n'), true);
+  for (const out of ['(<false>,)\n', '(true,)\n', '', undefined, 'Error: ...']) {
+    assert.strictEqual(parseHostRegistered(out), false);
   }
 });
 

@@ -1025,7 +1025,7 @@ function applyLinuxLoginItem(enabled) {
 
 /**
  * Whether a Linux desktop can show Steno's tray icon right now: the icon is
- * switched on and a StatusNotifier host is on the session bus. Stock GNOME
+ * switched on and a StatusNotifier host is registered. Stock GNOME
  * has none without an extension, and a login launch hidden there would leave
  * Steno running with no way to open it. Any doubt (no gdbus, timeout) is a no.
  */
@@ -1036,7 +1036,7 @@ function linuxTrayCanShowSteno() {
       encoding: 'utf8',
       timeout: 1500,
     });
-    return linuxAutostart.parseNameHasOwner(probe.stdout);
+    return linuxAutostart.parseHostRegistered(probe.stdout);
   } catch (_) {
     return false;
   }

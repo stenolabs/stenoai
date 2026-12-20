@@ -122,21 +122,25 @@ function flatpakCommandFromManifest(text) {
   }
 }
 
-// gdbus argv asking the session bus whether a StatusNotifier host (the tray
-// that shows Electron's Tray on Linux) is running.
+// gdbus argv asking the StatusNotifierWatcher whether a host (the tray that
+// shows Electron's Tray on Linux) is registered. The watcher owning its bus
+// name is not enough: it can run with no host behind it, and then no icon
+// shows. No watcher at all makes the call fail, which reads as "no tray".
 const STATUS_NOTIFIER_PROBE_ARGS = [
   'call',
   '--session',
-  '--dest', 'org.freedesktop.DBus',
-  '--object-path', '/org/freedesktop/DBus',
-  '--method', 'org.freedesktop.DBus.NameHasOwner',
+  '--dest', 'org.kde.StatusNotifierWatcher',
+  '--object-path', '/StatusNotifierWatcher',
+  '--method', 'org.freedesktop.DBus.Properties.Get',
   'org.kde.StatusNotifierWatcher',
+  'IsStatusNotifierHostRegistered',
 ];
 
-// gdbus prints `(true,)` / `(false,)`. Anything else (no gdbus, no bus, a
-// timeout) is treated as "no tray", so the window is shown.
-function parseNameHasOwner(stdout) {
-  return typeof stdout === 'string' && stdout.trim() === '(true,)';
+// gdbus prints the property as `(<true>,)` / `(<false>,)`. Anything else (no
+// gdbus, no bus, no watcher, a timeout) is treated as "no tray", so the
+// window is shown.
+function parseHostRegistered(stdout) {
+  return typeof stdout === 'string' && stdout.trim() === '(<true>,)';
 }
 
 /**
@@ -207,6 +211,6 @@ module.exports = {
   buildBackgroundPortalArgs,
   flatpakCommandFromManifest,
   STATUS_NOTIFIER_PROBE_ARGS,
-  parseNameHasOwner,
+  parseHostRegistered,
   applyLinuxLoginItem,
 };
