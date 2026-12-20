@@ -287,7 +287,9 @@ export const test = base.extend<Fixtures>({
         try {
           const pid = proc?.pid;
           if (pid) {
-            killedHere = true;
+            // Only a kill of a running app is this fixture's own; a death
+            // before it is still reported.
+            killedHere = proc.exitCode === null && proc.signalCode === null;
             if (process.platform === 'win32') {
               execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
             } else {
