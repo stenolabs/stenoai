@@ -55,7 +55,7 @@ function budgeted(requestedMs: number): { ms: number; capped: boolean } {
   if (!info.timeout || started === undefined) return { ms: requestedMs, capped: false };
   const left = info.timeout - (Date.now() - started) - BUDGET_MARGIN_MS;
   if (left >= requestedMs) return { ms: requestedMs, capped: false };
-  return { ms: Math.max(MIN_TIMEOUT_MS, left), capped: true };
+  return { ms: Math.max(0, left), capped: true };
 }
 
 function tail(text: string): string {
@@ -95,8 +95,10 @@ function runBounded(command: string, args: string[]): string | undefined {
 // its children are reparented and the parent-PID walk finds nothing, so on
 // POSIX every process whose command line mentions the test's user-data dir is
 // stopped too: backend helpers are handed paths below it, and the directory is
-// unique per test. Windows: see below.
-function killTree(pid: number, userDataDir: string, alive: boolean): string[] {
+// unique per test. Best effort: a helper that starts its own session and is
+// not handed a path below that dir is not found once the backend has exited.
+// Windows: see below.
+function killTree(pid: number, startedAt: number, userDataDir: string, alive: boolean): string[] {
   const problems: string[] = [];
   if (process.platform === 'win32') {
     if (alive) {
@@ -113,14 +115,21 @@ function killTree(pid: number, userDataDir: string, alive: boolean): string[] {
     }
     // Windows does not reparent: children of an exited backend still carry
     // its PID as their parent, which taskkill /T cannot start from once the
-    // backend is gone. Find them, and anything handed the user-data dir.
+    // backend is gone. Find them, and anything handed the user-data dir. Only
+    // processes created after the backend started: Windows reuses PIDs, so an
+    // older process can carry the same parent PID without being its child.
     const dir = path.basename(userDataDir).replace(/'/g, "''");
-    // Stop makes a failed query exit non-zero; a taskkill on a process that
-    // died meanwhile only writes to stderr, so the script still ends with 0.
+    // Stop turns a failed query into a non-zero exit. taskkill is native, so
+    // its exit code is checked by hand; 128 means it died in between.
     const sweep =
-      `$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ` +
+      `$ErrorActionPreference = 'Stop'; $failed = @(); ` +
+      `$since = [DateTimeOffset]::FromUnixTimeMilliseconds(${startedAt - 1_000}).LocalDateTime; ` +
+      `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CreationDate -ge $since -and ` +
       `($_.ParentProcessId -eq ${pid} -or ($_.CommandLine -and $_.CommandLine.Contains('${dir}'))) } | ` +
-      `ForEach-Object { taskkill /F /T /PID $_.ProcessId | Out-Null }; exit 0`;
+      `ForEach-Object { taskkill /F /T /PID $_.ProcessId | Out-Null; ` +
+      `if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 128) { ` +
+      `$failed += '' + $_.ProcessId + ' ' + $_.Name + ' (taskkill ' + $LASTEXITCODE + ')' } }; ` +
+      `if ($failed.Count) { [Console]::Error.WriteLine('could not stop: ' + ($failed -join ', ')); exit 1 }; exit 0`;
     const failed = runBounded('powershell', ['-NoProfile', '-NonInteractive', '-Command', sweep]);
     if (failed) problems.push(failed);
     return problems;
@@ -166,6 +175,12 @@ export function runChild(
   const { ms: timeoutMs, capped } = budgeted(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const label = `\`${path.basename(command)} ${args.join(' ')}\``;
   return new Promise((resolve, reject) => {
+    if (timeoutMs < MIN_TIMEOUT_MS) {
+      // Too little of the test is left to run it and still clean up after.
+      reject(new Error(`backend ${label} not started: the test's timeout leaves no room for it`));
+      return;
+    }
+    const startedAt = Date.now();
     const proc = spawn(command, args, {
       env: { ...process.env, STENOAI_USER_DATA_DIR: userDataDir },
       // POSIX: its own process group, so a timeout can stop the whole group.
@@ -195,12 +210,12 @@ export function runChild(
 
     // Kill the tree, stop reading, and reject with the command and its output.
     const fail = (what: string) => {
-      const problems = proc.pid ? killTree(proc.pid, userDataDir, !exited) : [];
+      const problems = proc.pid ? killTree(proc.pid, startedAt, userDataDir, !exited) : [];
       proc.stdout.destroy();
       proc.stderr.destroy();
       const cleanup = problems.length
         ? `cleanup incomplete:\n  ${problems.join('\n  ')}`
-        : 'killed its process tree.';
+        : 'killed its process tree (best effort).';
       finish(() =>
         reject(
           new Error(
