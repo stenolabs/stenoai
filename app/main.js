@@ -67,7 +67,11 @@ const OPENAI_ASR_CONFIG_SNAPSHOT_UNREADABLE = Symbol('openai-asr-config-snapshot
 const { registerOpenAiAsrIpc } = require('./openai-asr-ipc');
 const { createDebugLog } = require('./debug-log');
 const { createTeardownRegistry } = require('./teardown');
+const { createChildTracker } = require('./child-tracker');
+const { killProcessTreeNow } = require('./backend-cli');
 const { registerFoldersIpc } = require('./folders-ipc');
+const { parseMeetingMarkdown } = require('./meeting-markdown');
+const { compareVersions } = require('./version-compare');
 const { registerSettingsIpc } = require('./settings-ipc');
 const { registerMeetingTransferIpc, copyRegularFile } = require('./meeting-transfer-ipc');
 const { STORE_DOCUMENT_LIMIT } = require('./meeting-transfer-store');
@@ -85,9 +89,17 @@ const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
 const { isOSUpdateEligible, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const processingLog = require('./processing-log');
-const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { WindowsMeetingSession } = require('./windows-meeting-session');
 const { recordingStartFromStem } = require('./meeting-start');
+const {
+  createCalendarEventsSource,
+  isCalendarEventInProgress,
+  msUntilEventStart,
+  strictCalendarFailure,
+} = require('./calendar-now');
+const { createMicActivity, micSourceKey } = require('./mic-activity');
+
 const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -101,6 +113,7 @@ const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { userNotesFilePath } = require('./notes-file');
+const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const {
   setSummary,
   setKeyPoints,
@@ -179,6 +192,9 @@ const { autoUpdater } = require('electron-updater');
 //                           feeds one mic-monitor line to handleMicEvent, so a
 //                           spec can play a detected meeting (unpackaged only;
 //                           see ALLOW_E2E_PATH_SEAMS for why)
+//   STENOAI_E2E_CALENDAR_EVENTS=<path> - read the calendar for meeting detection
+//                           from a JSON file of normalised events (or null for
+//                           no calendar) instead of Google/Outlook (unpackaged only)
 //   STENOAI_E2E_TRAY=1     - give the menu bar recording indicator a stand-in
 //                           tray and expose globalThis.__stenoE2ETray() to read
 //                           its title, tooltip and whether the timer ticks
@@ -673,6 +689,11 @@ const { getBackendPath, getBackendCwd, runPythonScript } = createBackendCli({
 // register an idempotent dispose() as they move out of main.js. Drained in
 // will-quit below.
 const teardown = createTeardownRegistry();
+// The processing pipeline and the note rewrites started from a note. Their
+// result is lost when the app goes, and the before-quit dialog says so, so
+// quit stops them instead of leaving them to run on unseen (child-tracker.js).
+const backendJobs = createChildTracker();
+teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -3035,159 +3056,6 @@ async function readReportsSidecar(meetingPath, allowedOutputDirs) {
   }
 }
 
-// Mirrors simple_recorder._parse_meeting_markdown so the detail page (get-meeting)
-// can render .md meetings without a Python round-trip. The two parsers MUST stay
-// byte-for-byte equivalent on everything they surface into session_info / the
-// meeting dict — they drift silently otherwise (see #346, and #313 for a prior
-// drift). Any change here has to land in _parse_meeting_markdown too.
-function parseMeetingMarkdown(content, mdPath) {
-  // Split frontmatter
-  const meta = {};
-  let body = content;
-  if (content.startsWith('---')) {
-    const parts = content.split('---');
-    // content.split('---', 2) in Python keeps the remainder; replicate by
-    // re-joining everything after the second delimiter.
-    if (parts.length >= 3) {
-      const fmText = parts[1].trim();
-      body = parts.slice(2).join('---').trim();
-      for (const line of fmText.split('\n')) {
-        const colon = line.indexOf(':');
-        if (colon === -1) continue;
-        const key = line.slice(0, colon).trim();
-        let value = line.slice(colon + 1).trim();
-        if (value.startsWith('"') && value.endsWith('"')) {
-          value = value.slice(1, -1).replace(/\\(.)/g, '$1');
-        } else if (value.startsWith('[')) {
-          try {
-            value = JSON.parse(value);
-          } catch (_) {
-            value = [];
-          }
-        } else if (value === 'null') {
-          value = null;
-        } else if (value === 'true') {
-          value = true;
-        } else if (value === 'false') {
-          value = false;
-        } else if (/^-?\d+$/.test(value)) {
-          value = parseInt(value, 10);
-        }
-        meta[key] = value;
-      }
-    }
-  }
-
-  body = normalizeMarkdownForParsing(body);
-
-  // Parse markdown body into sections keyed by lowercased `## ` heading.
-  const sections = {};
-  let currentSection = null;
-  let currentLines = [];
-  for (const line of body.split('\n')) {
-    if (line.startsWith('## ')) {
-      if (currentSection) sections[currentSection] = currentLines.join('\n').trim();
-      currentSection = line.slice(3).trim().toLowerCase();
-      currentLines = [];
-    } else {
-      currentLines.push(line);
-    }
-  }
-  if (currentSection) sections[currentSection] = currentLines.join('\n').trim();
-
-  const participants = sections.participants
-    ? sections.participants.split(',').map((p) => p.trim()).filter(Boolean)
-    : [];
-
-  const keyPoints = [];
-  if (sections['key points']) {
-    for (let line of sections['key points'].split('\n')) {
-      line = line.trim();
-      if (line.startsWith('- ')) keyPoints.push(line.slice(2));
-    }
-  }
-
-  const actionItems = [];
-  if (sections['action items']) {
-    for (let line of sections['action items'].split('\n')) {
-      line = line.trim();
-      if (line.startsWith('- ')) actionItems.push(line.slice(2).replace('[ ] ', '').replace('[x] ', ''));
-    }
-  }
-
-  const discussionAreas = [];
-  if (sections['key topics']) {
-    let currentTopic = null;
-    let topicLines = [];
-    for (const line of sections['key topics'].split('\n')) {
-      if (line.startsWith('### ')) {
-        if (currentTopic) {
-          discussionAreas.push({ title: currentTopic, analysis: topicLines.join('\n').trim() });
-        }
-        currentTopic = line.slice(4).trim();
-        topicLines = [];
-      } else {
-        topicLines.push(line);
-      }
-    }
-    if (currentTopic) {
-      discussionAreas.push({ title: currentTopic, analysis: topicLines.join('\n').trim() });
-    }
-  }
-
-  const stem = path.basename(mdPath).replace(/\.md$/, '');
-  const sessionInfo = {
-    name: meta.title || stem,
-    processed_at: meta.date || '',
-    duration_seconds: meta.duration_seconds ?? null,
-    summary_file: mdPath,
-    output_language: meta.language ?? null,
-  };
-  if (meta.transcription_failed) {
-    sessionInfo.transcription_failed = true;
-    sessionInfo.reprocessable = Boolean(meta.reprocessable);
-    if (meta.audio_file) sessionInfo.audio_file = meta.audio_file;
-    if (meta.error) sessionInfo.error = meta.error;
-  }
-  if (meta.notes_generated === false) {
-    sessionInfo.notes_generated = false;
-  }
-  // Mirror the Python list parser (_parse_meeting_markdown): the detail page
-  // needs these markers too, or its Generate-notes CTA / processing affordance
-  // never fires. notes_stale drives the floating "Generate notes" CTA after a
-  // continue-recording append; is_live_transcript flags a live-sourced note;
-  // processing is the instant-stop "finishing up" placeholder state.
-  if (meta.notes_stale) {
-    sessionInfo.notes_stale = true;
-  }
-  if (meta.is_live_transcript) {
-    sessionInfo.is_live_transcript = true;
-  }
-  if (meta.processing) {
-    sessionInfo.processing = true;
-  }
-  // Early note (instant transcript): notes written from the live transcript
-  // while the batch pass refines the transcript and notes in the background.
-  if (meta.refining) {
-    sessionInfo.refining = true;
-  }
-
-  return {
-    session_info: sessionInfo,
-    summary: sections.summary || '',
-    participants,
-    discussion_areas: discussionAreas,
-    key_points: keyPoints,
-    action_items: actionItems,
-    transcript: sections.transcript || '',
-    is_diarised: meta.is_diarised || false,
-    diarised_text: meta.is_diarised ? sections.transcript || '' : null,
-    user_notes: sections['user notes'] ?? null,
-    folders: meta.folders || [],
-    continued_recordings: Array.isArray(meta.continued_recordings) ? meta.continued_recordings : [],
-  };
-}
-
 /**
  * Validate a renderer-supplied meeting summary path (symlink-safe containment).
  *
@@ -3385,10 +3253,10 @@ ipcMain.handle('reprocess-meeting', async (event, summaryFile, regenerateTitle, 
     const reprocessEnv = getBackendEnv(reprocessSecrets);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), args, {
+      const proc = backendJobs.track(spawn(getBackendPath(), args, {
         cwd: getBackendCwd(),
         env: reprocessEnv
-      });
+      }));
 
       let stderrBuf = '';
       // Mirrors the main pipeline: true only if summarization actually ran
@@ -3609,10 +3477,10 @@ ipcMain.handle('generate-report-meeting', async (event, summaryFile, templateId)
     const reportEnv = getBackendEnv(aiEnv);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), args, {
+      const proc = backendJobs.track(spawn(getBackendPath(), args, {
         cwd: getBackendCwd(),
         env: reportEnv
-      });
+      }));
 
       let stderrBuf = '';
 
@@ -3814,10 +3682,10 @@ ipcMain.handle('regen-meeting-title', async (event, summaryFile, sessionName) =>
     const regenEnv = getBackendEnv(aiEnv);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), ['regen-title', realPath], {
+      const proc = backendJobs.track(spawn(getBackendPath(), ['regen-title', realPath], {
         cwd: getBackendCwd(),
         env: regenEnv,
-      });
+      }));
 
       let stderrBuf = '';
       const procTimeout = setTimeout(() => { proc.kill(); }, 2 * 60 * 1000);
@@ -5183,111 +5051,110 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       // is missing or never closed leaves this false, and the guard fires.
       let frontmatterParsed = false;
 
-      if (raw.startsWith('---')) {
-        // Split with NO limit and rejoin the tail: split('---', 3) DISCARDS any
-        // '---' in the body (markdown thematic breaks in summaries, and the
-        // '--- Resumed HH:MM ---' separators continue-recording writes into
-        // every continued note), silently TRUNCATING the transcript from the
-        // first in-body '---' to EOF on the next My-notes autosave. Mirrors
-        // clearNoteProcessingFlag / parseMeetingMarkdown's split/slice(2).join.
-        const parts = raw.split('---');
-        if (parts.length >= 3) {
-          frontmatterParsed = true;
-          const fmText = parts[1];
-          body = parts.slice(2).join('---');
-          const lines = fmText.split('\n');
-          let titleSeen = false;
-          let updatedAtSeen = false;
-          const newLines = lines.map((line) => {
-            const colon = line.indexOf(':');
-            if (colon === -1) return line;
-            const key = line.slice(0, colon).trim();
-            if (key === 'title') {
-              titleSeen = true;
-              const original = line.slice(colon + 1);
-              if (updates.name !== undefined) {
-                return `title: ${yamlQuote(updates.name)}`;
-              }
-              title = readTitle(original);
-              return line;
+      // The reader's own boundaries (app/frontmatter.js): '---' lines in the
+      // body (thematic breaks, the '--- Resumed HH:MM ---' separators of
+      // continued notes) and in quoted values (a title "A---B") are content.
+      // A split on every '---' cut such a title in half and wrote the tail
+      // into the body, and a note the reader saw no frontmatter in could
+      // still be edited here. The whole body after the fence is kept as is.
+      const split = splitFrontmatter(raw);
+      if (split.frontmatter !== null) {
+        frontmatterParsed = true;
+        const fmText = split.frontmatter;
+        body = split.body;
+        // An empty block has no lines (''.split would give one blank line).
+        const lines = fmText ? fmText.split('\n') : [];
+        let titleSeen = false;
+        let updatedAtSeen = false;
+        const newLines = lines.map((line) => {
+          const colon = line.indexOf(':');
+          if (colon === -1) return line;
+          const key = line.slice(0, colon).trim();
+          if (key === 'title') {
+            titleSeen = true;
+            const original = line.slice(colon + 1);
+            if (updates.name !== undefined) {
+              return `title: ${yamlQuote(updates.name)}`;
             }
-            if (key === 'updated_at') {
-              updatedAtSeen = true;
-              return `updated_at: ${yamlQuote(updatedAt)}`;
-            }
+            title = readTitle(original);
             return line;
-          });
-          if (!titleSeen && updates.name !== undefined) {
-            // Insert before the trailing blank line (if any) for readability.
-            const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
-            newLines.splice(insertIdx, 0, `title: ${yamlQuote(updates.name)}`);
-            title = updates.name;
-          } else if (updates.name !== undefined) {
-            title = updates.name;
           }
-          if (!updatedAtSeen) {
-            const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
-            newLines.splice(insertIdx, 0, `updated_at: ${yamlQuote(updatedAt)}`);
+          if (key === 'updated_at') {
+            updatedAtSeen = true;
+            return `updated_at: ${yamlQuote(updatedAt)}`;
           }
-          // Upsert the "## User Notes" body section (My notes tab). It is
-          // always the LAST section (summary → ## Transcript → ## User Notes,
-          // matching simple_recorder.py's write order), so replacing from the
-          // header to EOF preserves the summary + transcript verbatim.
-          if (updates.user_notes !== undefined) {
-            body = upsertUserNotesSection(body, updates.user_notes);
-          }
-
-          // Snapshot BEFORE the first structural edit. For a note that predates
-          // this feature the current content is the model's own output, because
-          // the note has never been editable - so a lazy capture here is still
-          // an accurate original.
-          if (structural && !readSnapshot(realPath)) {
-            try {
-              const before = parseMeetingMarkdown(raw, realPath);
-              captureSnapshot(
-                realPath,
-                {
-                  summary: before.summary,
-                  key_points: before.key_points,
-                  action_items: before.action_items,
-                  discussion_areas: before.discussion_areas,
-                  participants: before.participants,
-                },
-                'first_edit',
-              );
-            } catch (snapshotError) {
-              // note-snapshot's writes throw by design (a path it cannot derive
-              // a sidecar from must not be written to). That contract protects
-              // the note, and it must not also cost the user their edit: the
-              // sidecar is a diff base for later learning, the edit is the
-              // product. Log it and save anyway. The cost is that this note has
-              // no original to compare against, so a later regenerate cannot
-              // warn that it is about to discard edits (see the regenerate
-              // guard) - worth surfacing in the log, not worth refusing a save
-              // that would otherwise succeed.
-              console.error('Note snapshot capture failed (saving anyway):', snapshotError);
-            }
-          }
-
-          if (updates.summary !== undefined) {
-            body = setSummary(body, updates.summary);
-            changed.push('summary');
-          }
-          if (updates.discussion_areas !== undefined) {
-            body = setDiscussionAreas(body, updates.discussion_areas);
-            changed.push('discussion_areas');
-          }
-          if (updates.key_points !== undefined) {
-            body = setKeyPoints(body, updates.key_points);
-            changed.push('key_points');
-          }
-          if (updates.action_items !== undefined) {
-            body = setActionItems(body, updates.action_items);
-            changed.push('action_items');
-          }
-
-          updatedRaw = `---${newLines.join('\n')}---${body}`;
+          return line;
+        });
+        if (!titleSeen && updates.name !== undefined) {
+          // Insert before the trailing blank line (if any) for readability.
+          const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
+          newLines.splice(insertIdx, 0, `title: ${yamlQuote(updates.name)}`);
+          title = updates.name;
+        } else if (updates.name !== undefined) {
+          title = updates.name;
         }
+        if (!updatedAtSeen) {
+          const insertIdx = newLines[newLines.length - 1] === '' ? newLines.length - 1 : newLines.length;
+          newLines.splice(insertIdx, 0, `updated_at: ${yamlQuote(updatedAt)}`);
+        }
+        // Upsert the "## User Notes" body section (My notes tab). It is
+        // always the LAST section (summary → ## Transcript → ## User Notes,
+        // matching simple_recorder.py's write order), so replacing from the
+        // header to EOF preserves the summary + transcript verbatim.
+        if (updates.user_notes !== undefined) {
+          body = upsertUserNotesSection(body, updates.user_notes);
+        }
+
+        // Snapshot BEFORE the first structural edit. For a note that predates
+        // this feature the current content is the model's own output, because
+        // the note has never been editable - so a lazy capture here is still
+        // an accurate original.
+        if (structural && !readSnapshot(realPath)) {
+          try {
+            const before = parseMeetingMarkdown(raw, realPath);
+            captureSnapshot(
+              realPath,
+              {
+                summary: before.summary,
+                key_points: before.key_points,
+                action_items: before.action_items,
+                discussion_areas: before.discussion_areas,
+                participants: before.participants,
+              },
+              'first_edit',
+            );
+          } catch (snapshotError) {
+            // note-snapshot's writes throw by design (a path it cannot derive
+            // a sidecar from must not be written to). That contract protects
+            // the note, and it must not also cost the user their edit: the
+            // sidecar is a diff base for later learning, the edit is the
+            // product. Log it and save anyway. The cost is that this note has
+            // no original to compare against, so a later regenerate cannot
+            // warn that it is about to discard edits (see the regenerate
+            // guard) - worth surfacing in the log, not worth refusing a save
+            // that would otherwise succeed.
+            console.error('Note snapshot capture failed (saving anyway):', snapshotError);
+          }
+        }
+
+        if (updates.summary !== undefined) {
+          body = setSummary(body, updates.summary);
+          changed.push('summary');
+        }
+        if (updates.discussion_areas !== undefined) {
+          body = setDiscussionAreas(body, updates.discussion_areas);
+          changed.push('discussion_areas');
+        }
+        if (updates.key_points !== undefined) {
+          body = setKeyPoints(body, updates.key_points);
+          changed.push('key_points');
+        }
+        if (updates.action_items !== undefined) {
+          body = setActionItems(body, updates.action_items);
+          changed.push('action_items');
+        }
+
+        updatedRaw = joinFrontmatter(newLines.join('\n'), body);
       }
 
       // A content edit only reaches `body` inside the frontmatter block above.
@@ -5296,7 +5163,10 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       // - report that instead of returning success over a file we did not
       // change. This covers My notes as well as the generated sections: it is
       // the autosaving editor, so it is the one that loses text unprompted.
-      if (bodyEdit && !frontmatterParsed) {
+      // A rename is stored in the frontmatter too: on a note without readable
+      // frontmatter it was skipped the same way, and the renderer showed a
+      // title that was never written and is gone on the next load.
+      if ((bodyEdit || updates.name !== undefined) && !frontmatterParsed) {
         return { success: false, error: 'Note has no readable frontmatter; refusing to edit it.' };
       }
 
@@ -5496,6 +5366,36 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
     // Deleting a person is its own explicit action in the Speakers panel.
     if (stem) {
       ancillaryCandidates.push(path.join(outputDir, `${stem}_speakers.json`));
+    }
+    // Safety copies: `reprocess --retranscribe` and `full-reprocess` copy the
+    // note, the speakers sidecar and the transcript to `<file>.bak-<stamp>`
+    // before they overwrite them (#599). Each copy holds what its original
+    // holds - the whole meeting, or its voice embeddings - and nothing lists
+    // them, so a delete that left them behind would keep the meeting readable
+    // on disk. Matched by exact prefix, timestamp and optional unique id, so only this
+    // note's own copies qualify.
+    if (stem) {
+      const backupSources = [
+        // Both summary suffixes: full-reprocess can back up a legacy .json
+        // note and then write the .md that this delete is called for.
+        path.join(outputDir, `${stem}_summary.md`),
+        path.join(outputDir, `${stem}_summary.json`),
+        path.join(outputDir, `${stem}_speakers.json`),
+        path.join(path.dirname(outputDir), 'transcripts', `${stem}_transcript.txt`),
+      ];
+      for (const source of backupSources) {
+        const dir = path.dirname(source);
+        const prefix = `${path.basename(source)}.bak-`;
+        try {
+          for (const name of fs.readdirSync(dir)) {
+            if (name.startsWith(prefix) && /^\d{14}(?:-[0-9a-f]{32})?$/.test(name.slice(prefix.length))) {
+              ancillaryCandidates.push(path.join(dir, name));
+            }
+          }
+        } catch (err) {
+          if (err.code !== 'ENOENT') throw err;
+        }
+      }
     }
     // Imported transfer audio is bound to the same immutable summary stem.
     // Enumerate only canonical track files, never paths from meeting JSON.
@@ -6284,6 +6184,9 @@ function applyRecordingBackgroundThrottling() {
 }
 let currentRecordingProcess = null;
 let currentRecordingSessionName = null;  // Surfaced in get-queue-status so renderer knows which meeting is live
+// Counts recordings started, so a deferred auto-stop can tell that the
+// recording it was meant for has been replaced (#262).
+let recordingStartCount = 0;
 let processingQueue = [];
 
 // ── End orphan-recording cleanup ────────────────────────────────────────
@@ -6636,10 +6539,10 @@ async function processNextInQueue() {
     }
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), processArgs, {
+      const proc = backendJobs.track(spawn(getBackendPath(), processArgs, {
         cwd: getBackendCwd(),
         env: queueEnv
-      });
+      }));
 
       let stderrBuf = '';
       // Captured from `SAVED:<path>` so processing-complete can include
@@ -7095,15 +6998,12 @@ function clearNoteProcessingFlag(summaryFile) {
   try {
     if (!summaryFile || !summaryFile.endsWith('.md') || !fs.existsSync(summaryFile)) return;
     const raw = fs.readFileSync(summaryFile, 'utf8');
-    if (!raw.startsWith('---')) return;
-    // Split with NO limit and rejoin the tail: split('---', 3) would DISCARD
-    // any '---' in the body (markdown thematic breaks in summaries, resumed-
-    // segment separators), silently truncating the note. Mirrors
-    // parseMeetingMarkdown's split/slice(2).join('---') for the same reason.
-    const parts = raw.split('---');
-    if (parts.length < 3) return;
-    const frontmatter = parts[1];
-    const body = parts.slice(2).join('---');
+    // The reader's own boundaries (app/frontmatter.js), so '---' lines in the
+    // body and in quoted values stay where they are.
+    const split = splitFrontmatter(raw);
+    if (split.frontmatter === null) return;
+    const frontmatter = split.frontmatter;
+    const body = split.body;
     // `refining` is the early-note state (summary written from the live
     // transcript, batch refine still running): clearing it leaves a valid
     // note WITH notes, so only a cleared `processing` placeholder (which has
@@ -7112,8 +7012,11 @@ function clearNoteProcessingFlag(summaryFile) {
     let removedProcessing = false;
     let sawNotesGenerated = false;
     const kept = [];
-    for (const line of frontmatter.split('\n')) {
-      const key = line.slice(0, line.indexOf(':')).trim();
+    for (const line of frontmatter ? frontmatter.split('\n') : []) {
+      const colon = line.indexOf(':');
+      // A line without a colon is no key (slice(0, -1) would read `processingX`
+      // as `processing`).
+      const key = colon === -1 ? '' : line.slice(0, colon).trim();
       if (key === 'processing') { removed = true; removedProcessing = true; continue; }
       if (key === 'refining') { removed = true; continue; }
       if (key === 'notes_generated') sawNotesGenerated = true;
@@ -7124,7 +7027,7 @@ function clearNoteProcessingFlag(summaryFile) {
       const at = kept[kept.length - 1] === '' ? kept.length - 1 : kept.length;
       kept.splice(at, 0, 'notes_generated: false');
     }
-    const out = `---${kept.join('\n')}---${body}`;
+    const out = joinFrontmatter(kept.join('\n'), body);
     const tmp = `${summaryFile}.tmp-${Date.now()}`;
     fs.writeFileSync(tmp, out, 'utf8');
     fs.renameSync(tmp, summaryFile);
@@ -7365,6 +7268,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo, m
     // retired, so there is no longer a mic-XOR-system fork here.
     sendDebugLog(`Starting renderer-driven recording (name ${String(actualSessionName || '').length} chars)`);
     currentRecordingSessionName = actualSessionName;
+    recordingStartCount += 1;
     autoStarts.recordingStarted(trigger);
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
@@ -7579,6 +7483,9 @@ ipcMain.handle('resume-recording-ui', async () => {
 });
 
 ipcMain.handle('stop-recording-ui', async (event) => {
+  // Every stop ends the detected meeting it belonged to, so its pause and
+  // auto-stop timers cannot act on a recording that no longer exists.
+  clearAutoStartedSession();
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
   clearWindowsMeetingRecording();
@@ -8192,8 +8099,9 @@ const APP_NAME_OVERRIDES = [
 // open the mic would all trigger "Meeting detected".
 // Browsers are included as a class because most web meetings (Meet, Teams
 // web, Whereby, Around, etc.) route mic capture through the browser bundle
-// id or a helper sub-process (see APP_NAME_OVERRIDES). Tradeoff: in-browser
-// dictation extensions also match, but browser meetings are far more common.
+// id or a helper sub-process (see APP_NAME_OVERRIDES). Dictation, voice search
+// and other WebRTC sites use the same path, so a browser only notifies while
+// a calendar event is running (handleMicEvent, #262).
 // The allowlist + isMeetingApp live in ./meeting-detect (unit-tested). Whether
 // an app_id-less device-level event is treated as a meeting is decided once at
 // startup from the OS version: macOS 12/13 emit such events legitimately;
@@ -8220,16 +8128,32 @@ const MEETING_END_DEBOUNCE_MS = 3_000;
 // mute), we finalize automatically after this rather than prompting the user.
 const MEETING_END_AUTOSTOP_GRACE_MS = 10_000;
 
+// After the monitor exits, how long its stdout may take to close.
+const MIC_MONITOR_CLOSE_WAIT_MS = 3000;
 let micMonitorProc = null;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
 // Meeting apps currently holding the mic; auto-open downgrades to Ask while non-empty.
 const micActiveApps = new Set();
+// Mic starts still waiting on the calendar lookup, per process (#262).
+// E2E plays mic events with made-up pids (STENOAI_E2E_MIC_EVENTS), which
+// would read as dead processes; pruning itself is covered by its unit test.
+const pendingMicStarts = createMicActivity(
+  ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1' ? { isAlive: () => true } : {}
+);
+// A browser that opened the mic in the minutes before its calendar event is
+// looked at again when the event starts: the mic is already open by then, so
+// no further start arrives for that meeting. Per process, like the starts.
+const BROWSER_RECHECK_MARGIN_MS = 1000;
+const browserRechecks = new Map();
+// A browser meeting that runs past its scheduled end may still resume after a
+// brief mic drop (a device switch) for this long.
+const BROWSER_RESUME_OVERRUN_MS = 15 * 60 * 1000;
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
-let autoStartedSession = null; // { pid, app_id, appName, paused, pauseTimer, autoStopTimer }
+let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, paused, pauseTimer, autoStopTimer }
 // Auto-record's unattended starts, each with an id, so a "Recording started"
 // toast belongs to exactly one recording and its Stop to that recording only.
 const autoStarts = createAutoStarts();
@@ -8293,24 +8217,45 @@ function startMicMonitor() {
     while ((nl = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
-      if (line) {
+      // A monitor that was stopped or replaced no longer speaks for the mic.
+      if (line && micMonitorProc === proc) {
         monitor?.line(line);
         void handleMicEvent(line);
       }
     }
   });
+  // A last line without its newline, e.g. a stop written just before exiting.
+  proc.stdout.on('end', () => {
+    const line = buf.trim();
+    buf = '';
+    if (line && micMonitorProc === proc) handleMicEvent(line);
+  });
   proc.stderr.on('data', (chunk) => {
     if (windowsMeetings.isWindows) sendDebugLog('[auto-detect] Windows audio monitor reported an error');
     else sendDebugLog(`[auto-detect] stderr: ${String(chunk).trim()}`);
   });
-  proc.on(windowsMeetings.exitEvent, (code, signal) => {
+  // 'close', not 'exit': it comes after stdout has been read to the end, so
+  // a stop line the monitor wrote before an unexpected exit is still handled
+  // before its state is reset.
+  // If a grandchild keeps stdout open, 'close' may never come: after the exit
+  // it is waited for a few seconds at most.
+  let finished = false;
+  let closeWait = null;
+  const finish = (code, signal) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(closeWait);
     clearTimeout(healthyTimer);
     monitor?.close();
     sendDebugLog(`[auto-detect] mic-monitor exited (code=${code}, signal=${signal})`);
-    // Windows retains established presence through an observer outage. The next
-    // healthy snapshots must prove an end; losing monitoring cannot mean idle.
-    if (!windowsMeetings.isWindows) micActiveApps.clear();
+    // An old monitor exiting must not touch its successor's state;
+    // stopMicMonitor already reset it when it let this one go.
     if (micMonitorProc === proc) {
+      // Its open mics are unknown now: every waiting start is void.
+      // Windows retains established presence until healthy snapshots prove an end.
+      if (!windowsMeetings.isWindows) micActiveApps.clear();
+      pendingMicStarts.reset();
+      clearBrowserRechecks();
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -8318,6 +8263,10 @@ function startMicMonitor() {
       }, micMonitorRespawnDelay);
       micMonitorRespawnDelay = Math.min(micMonitorRespawnDelay * 2, MIC_MONITOR_BACKOFF_MAX_MS);
     }
+  };
+  proc.on('close', finish);
+  proc.on('exit', (code, signal) => {
+    closeWait = setTimeout(() => finish(code, signal), MIC_MONITOR_CLOSE_WAIT_MS);
   });
   proc.on('error', (err) => {
     sendDebugLog(windowsMeetings.isWindows ? '[auto-detect] Windows audio monitor could not start' : `[auto-detect] spawn error: ${err.message}`);
@@ -8335,10 +8284,132 @@ function stopMicMonitor() {
     micMonitorProc = null;
     if (!windowsMeetings.stopProcess(proc)) { try { proc.kill(); } catch (_) {} }
   }
+  pendingMicStarts.reset();
+  clearBrowserRechecks();
   lastNotifiedAt.clear();
   windowsMeetings.stop();
   micActiveApps.clear();
   clearAutoStartedSession();
+}
+
+function clearBrowserRecheck(key) {
+  const timer = browserRechecks.get(key);
+  if (timer) clearTimeout(timer);
+  browserRechecks.delete(key);
+}
+
+function clearBrowserRechecks() {
+  for (const timer of browserRechecks.values()) clearTimeout(timer);
+  browserRechecks.clear();
+}
+
+// Look at a browser's mic start again once its upcoming calendar event has
+// started, if that process still holds the mic then.
+function scheduleBrowserRecheck(evt, waitMs) {
+  const key = micSourceKey(evt);
+  clearBrowserRecheck(key);
+  const timer = setTimeout(() => {
+    browserRechecks.delete(key);
+    pendingMicStarts.prune();
+    if (!pendingMicStarts.isOpen(key)) return;
+    sendDebugLog(`[auto-detect] calendar event started; checking the open browser mic again: ${humanizeAppName(evt)}`);
+    // Its own recording's app is a resume (the next meeting in the same
+    // browser while the recording is still paused), not a new meeting.
+    if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
+      resumeAutoStartedSession(evt);
+      return;
+    }
+    evaluateMicStart(evt);
+  }, waitMs + BROWSER_RECHECK_MARGIN_MS);
+  browserRechecks.set(key, timer);
+}
+
+// Meeting briefly went silent then came back — same app resuming. Cancel any
+// pending pause AND any pending auto-stop, and auto-resume the recording so
+// the user doesn't have to do anything. Cancelling the auto-stop is the whole
+// point of the grace window: a brief mic drop (device switch) must not
+// finalize a still-live meeting.
+async function resumeAutoStartedSession(evt) {
+  // The same browser opening the mic well after its meeting ended (dictation
+  // in the grace window) must not resume the recording (#262). Resuming starts
+  // capture again without asking, so outside the event it was started in (and
+  // the overrun allowed below) it needs a calendar list fetched now.
+  // Nothing to resume or cancel while the recording runs on.
+  if (!autoStartedSession.pauseTimer && !autoStartedSession.paused) return;
+  // The event this recording was started in is known: while it runs, and for
+  // a while after its scheduled end, the browser coming back is the same
+  // meeting (a device switch, a meeting running over) and needs no lookup,
+  // which could fail or no longer list an event that has just ended.
+  const knownEndMs = autoStartedSession.calendarEndMs;
+  const inKnownEvent = Number.isFinite(knownEndMs) && Date.now() < knownEndMs + BROWSER_RESUME_OVERRUN_MS;
+  if (isBrowserApp(evt) && !inKnownEvent) {
+    const session = autoStartedSession;
+    const resumeToken = pendingMicStarts.begin(evt);
+    // The auto-stop waits for this lookup instead of finalizing under it.
+    session.resumeLookups = (session.resumeLookups || 0) + 1;
+    let resumeEvent = null;
+    let inEvent = false;
+    try {
+      resumeEvent = await getCalendarEventForNow({ fresh: true });
+      inEvent = isCalendarEventInProgress(resumeEvent);
+    } finally {
+      session.resumeLookups -= 1;
+    }
+    pendingMicStarts.prune();
+    const current = pendingMicStarts.isCurrent(resumeToken);
+    pendingMicStarts.done(resumeToken);
+    const resumes = current && autoStartedSession === session && inEvent;
+    if (!resumes) {
+      if (!current || autoStartedSession !== session) {
+        sendDebugLog(`[auto-detect] browser mic start superseded during the calendar lookup: ${humanizeAppName(evt)}`);
+      } else {
+        sendDebugLog(`[auto-detect] not resuming for browser mic outside a calendar event: ${humanizeAppName(evt)}`);
+        // It may be the next meeting, joined just before it starts.
+        const untilStart = msUntilEventStart(resumeEvent);
+        if (untilStart !== null) scheduleBrowserRecheck(evt, untilStart);
+      }
+      // An auto-stop that came due during the lookup goes ahead now.
+      if (autoStartedSession === session && session.autoStopDeferred && session.resumeLookups === 0) {
+        session.autoStopDeferred = false;
+        // Only the recording it was deferred for: a manual stop and a new
+        // recording during the lookup must not be stopped by it.
+        if (session.recordingAtPause === recordingStartCount
+          && (currentRecordingProcess || systemAudioRecordingActive)) {
+          sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${session.appName}`);
+          autoStopEndedMeeting();
+        } else {
+          clearAutoStartedSession();
+        }
+      }
+      return;
+    }
+    session.autoStopDeferred = false;
+    // The meeting goes on in this event (an extended or a following one).
+    session.calendarEndMs = new Date(resumeEvent.end).getTime();
+  }
+  if (autoStartedSession.pauseTimer) {
+    clearTimeout(autoStartedSession.pauseTimer);
+    autoStartedSession.pauseTimer = null;
+    sendDebugLog(`[auto-detect] meeting resumed before pause fired: ${autoStartedSession.appName}`);
+  }
+  if (autoStartedSession.paused) {
+    // Only the recording this session paused, not one started by hand since.
+    if (autoStartedSession.recordingAtPause !== recordingStartCount) {
+      clearAutoStartedSession();
+      return;
+    }
+    autoStartedSession.paused = false;
+    if (autoStartedSession.autoStopTimer) {
+      clearTimeout(autoStartedSession.autoStopTimer);
+      autoStartedSession.autoStopTimer = null;
+    }
+    // Meeting came back before the grace window elapsed — cancel the auto-stop
+    // and keep capturing.
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('auto-resume-requested');
+    }
+    sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
+  }
 }
 
 async function handleMicEvent(line, classifiedWindows = false) {
@@ -8364,42 +8435,24 @@ async function handleMicEvent(line, classifiedWindows = false) {
   } else if (evt.event === 'stop') {
     micActiveApps.delete(micKey);
   }
+  // A start still waiting for the calendar is void once its process is gone.
+  pendingMicStarts.prune();
 
   if (evt.event === 'stop') {
     if (classifiedWindows) lastNotifiedAt.delete(micKey);
+    // A start of this process still waiting for the calendar is void (#262).
+    pendingMicStarts.stop(evt);
+    clearBrowserRecheck(micSourceKey(evt));
     handleMicStop(evt);
     return;
   }
   if (evt.event !== 'start') return;
-  // A start/resume is a decision boundary, not an audio heartbeat. Recheck
-  // persisted consent to cover a CLI change before the config watcher fires.
+  // Recheck persisted Windows consent at the start/resume decision boundary.
   if (classifiedWindows && !windowsMeetingStillActive(evt)) return;
-
-  // Meeting briefly went silent then came back — same app resuming. Cancel any
-  // pending pause AND any pending auto-stop, and auto-resume the recording so
-  // the user doesn't have to do anything. Cancelling the auto-stop is the whole
-  // point of the grace window: a brief mic drop (device switch) must not
-  // finalize a still-live meeting.
+  pendingMicStarts.start(evt);
   const windowsResumed = classifiedWindows && windowsMeetings.resume(evt);
   if (autoStartedSession && (evt.app_id === autoStartedSession.app_id || windowsResumed)) {
-    if (autoStartedSession.pauseTimer) {
-      clearTimeout(autoStartedSession.pauseTimer);
-      autoStartedSession.pauseTimer = null;
-      sendDebugLog(`[auto-detect] meeting resumed before pause fired: ${autoStartedSession.appName}`);
-    }
-    if (autoStartedSession.paused) {
-      autoStartedSession.paused = false;
-      if (autoStartedSession.autoStopTimer) {
-        clearTimeout(autoStartedSession.autoStopTimer);
-        autoStartedSession.autoStopTimer = null;
-      }
-      // Meeting came back before the grace window elapsed — cancel the auto-stop
-      // and keep capturing.
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('auto-resume-requested');
-      }
-      sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
-    }
+    await resumeAutoStartedSession(evt);
     return;
   }
 
@@ -8408,27 +8461,79 @@ async function handleMicEvent(line, classifiedWindows = false) {
     return;
   }
 
+  await evaluateMicStart(evt);
+}
+
+// Decides whether a meeting app's mic start is reported (or recorded): called
+// for the start itself and again for a browser whose event has now started.
+async function evaluateMicStart(evt) {
+  const classifiedWindows = windowsMeetings.isWindows && evt.windowsMeeting === true;
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${evt.app_name || evt.app_id || 'unknown'}) — already recording`);
     return;
   }
 
   const debounceKey = evt.app_id || `pid:${evt.pid || 'unknown'}`;
-  const lastAt = lastNotifiedAt.get(debounceKey) || 0;
-  if (Date.now() - lastAt < MIC_NOTIFICATION_DEBOUNCE_MS) return;
-  lastNotifiedAt.set(debounceKey, Date.now());
+  if (Date.now() - (lastNotifiedAt.get(debounceKey) || 0) < MIC_NOTIFICATION_DEBOUNCE_MS) return;
 
+  // The calendar lookup is awaited, so the start takes a token per process
+  // (app id + pid): a stop of that process, its process going away or the
+  // monitor stopping voids it. The debounce is claimed only once a meeting is
+  // reported, so a voided start or a browser mic outside an event blocks
+  // nothing (#262).
+  const startToken = pendingMicStarts.begin(evt);
+  const browser = isBrowserApp(evt);
   const appName = humanizeAppName(evt);
-  sendDebugLog(classifiedWindows ? `[auto-detect] meeting detected: ${appName}` : `[auto-detect] meeting detected: ${appName} (${evt.app_id || 'no-bundle-id'})`);
-  const calEvent = await getCalendarEventForNow();
+  // An unattended start from a browser rests on the calendar alone, so it
+  // needs a list fetched for this start, not one kept from a failed lookup.
+  const freshLookup = browser && loadAutoRecordMeetingsEnabled(configJsonPath());
+  const calEvent = await getCalendarEventForNow({ fresh: freshLookup });
   if (classifiedWindows && !windowsMeetingStillActive(evt)) return;
+  pendingMicStarts.prune();
+  // Windows occurrences are validated above by detector identity, rather than
+  // a raw PID that can disappear during a media-process handoff or outage.
+  const current = classifiedWindows || pendingMicStarts.isCurrent(startToken);
+  pendingMicStarts.done(startToken);
+  if (!current) {
+    sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
+    return;
+  }
+  if (currentRecordingProcess || systemAudioRecordingActive) {
+    sendDebugLog(`[auto-detect] ignoring start (${appName}): a recording began during the calendar lookup`);
+    return;
+  }
+  // A browser opens the mic for dictation, voice search, Loom and any WebRTC
+  // site too, so it counts as a meeting only while a calendar event is
+  // actually running, without the early grace used to name recordings (#262).
+  if (browser && !isCalendarEventInProgress(calEvent)) {
+    // calEvent may be an event about to start (the early grace): joining a
+    // minute or two early is the usual case, so come back when it starts.
+    const untilStart = msUntilEventStart(calEvent);
+    if (untilStart !== null) {
+      scheduleBrowserRecheck(evt, untilStart);
+      sendDebugLog(`[auto-detect] browser mic before its calendar event starts; checking again then: ${appName}`);
+    } else {
+      sendDebugLog(`[auto-detect] ignoring browser mic without a calendar event: ${appName}`);
+    }
+    return;
+  }
+  // Checked again: another process of the same app may have been reported
+  // during the lookup.
+  if (Date.now() - (lastNotifiedAt.get(debounceKey) || 0) < MIC_NOTIFICATION_DEBOUNCE_MS) {
+    sendDebugLog(`[auto-detect] meeting already reported: ${appName}`);
+    return;
+  }
+  lastNotifiedAt.set(debounceKey, Date.now());
+  sendDebugLog(classifiedWindows ? `[auto-detect] meeting detected: ${appName}` : `[auto-detect] meeting detected: ${appName} (${evt.app_id || 'no-bundle-id'})`);
   if (calEvent) {
     sendDebugLog(`[auto-detect] matched a calendar event`);
   }
   // Auto-record (#463, opt-in): start at once instead of asking. Focus stays
   // where it is, so an unattended start doesn't pull the user out of the call
   // they are joining; the toast after capture starts says what happened.
-  if ((!classifiedWindows || evt.confidence === 'high') && loadAutoRecordMeetingsEnabled(configJsonPath())) {
+  // Read again: the setting may have changed during the lookup, and a browser
+  // whose lookup was not fresh is then only reported, never recorded unasked.
+  if ((!classifiedWindows || evt.confidence === 'high') && loadAutoRecordMeetingsEnabled(configJsonPath()) && (!browser || freshLookup)) {
     // One unattended start at a time: a second detection before the first
     // recording has started would otherwise re-point auto-stop and the toast.
     if (autoStarts.begin({ appName, calendarTitle: calEvent?.title }) === null) {
@@ -8452,11 +8557,12 @@ if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
 function handleMicStop(evt) {
   if (!autoStartedSession) return;
   if (windowsMeetings.ignoreEnd(evt)) return;
-  // Recording may have been stopped manually (Stop button, hotkey, shortcut)
-  // since we accepted the auto-start. The autoStartedSession isn't notified
-  // of that today, so without this guard the mic-stop event would schedule
-  // a phantom pause + auto-stop for a recording that's already gone. Drop the
-  // session here so the next start is clean.
+  // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
+  // stop-recording-ui, which already cleared the session (#652). This guard
+  // covers a recording that ended any other way (say, its recorder exited):
+  // without it the mic-stop event would schedule a phantom pause +
+  // auto-stop for a recording that's already gone. Drop the session here so
+  // the next start is clean.
   if (!currentRecordingProcess && !systemAudioRecordingActive) {
     clearAutoStartedSession();
     return;
@@ -8467,8 +8573,20 @@ function handleMicStop(evt) {
   if (windowsMeetings.replace(evt)) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
+  // A new pause starts its own grace: an auto-stop pending or deferred for an
+  // earlier one no longer applies.
+  if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
+  autoStartedSession.autoStopTimer = null;
+  autoStartedSession.autoStopDeferred = false;
+  // The recording this pause belongs to; an auto-stop stops only that one.
+  autoStartedSession.recordingAtPause = recordingStartCount;
   autoStartedSession.pauseTimer = setTimeout(() => {
     autoStartedSession.pauseTimer = null;
+    // The recording was stopped by hand and another one started since.
+    if (autoStartedSession.recordingAtPause !== recordingStartCount) {
+      clearAutoStartedSession();
+      return;
+    }
     autoStartedSession.paused = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('auto-pause-requested');
@@ -8486,6 +8604,18 @@ function handleMicStop(evt) {
     if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
     autoStartedSession.autoStopTimer = setTimeout(() => {
       autoStartedSession.autoStopTimer = null;
+      // A browser start is being checked against the calendar right now:
+      // that lookup decides between resuming and this auto-stop.
+      if (autoStartedSession.resumeLookups > 0) {
+        autoStartedSession.autoStopDeferred = true;
+        sendDebugLog(`[auto-detect] auto-stop waits for a resume check: ${autoStartedSession.appName}`);
+        return;
+      }
+      // The recording was stopped by hand and another one started since.
+      if (autoStartedSession.recordingAtPause !== recordingStartCount) {
+        clearAutoStartedSession();
+        return;
+      }
       sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${autoStartedSession.appName}`);
       autoStopEndedMeeting();
     }, MEETING_END_AUTOSTOP_GRACE_MS);
@@ -8553,6 +8683,8 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
     pid: originatingEvt?.pid ?? null,
     app_id: originatingEvt?.app_id ?? null,
     appName,
+    // End of the calendar event it was detected in, when there was one.
+    calendarEndMs: calEvent && typeof calEvent.end === 'string' ? new Date(calEvent.end).getTime() : NaN,
     paused: false,
     pauseTimer: null,
     autoStopTimer: null,
@@ -12192,21 +12324,6 @@ async function checkForUpdates() {
   }
 }
 
-function compareVersions(current, latest) {
-  const currentParts = current.split('.').map(Number);
-  const latestParts = latest.split('.').map(Number);
-
-  for (let i = 0; i < Math.max(currentParts.length, latestParts.length); i++) {
-    const currentPart = currentParts[i] || 0;
-    const latestPart = latestParts[i] || 0;
-
-    if (currentPart < latestPart) return -1;
-    if (currentPart > latestPart) return 1;
-  }
-
-  return 0;
-}
-
 function getDownloadUrl(assets) {
   // Find the appropriate download URL based on platform/architecture
   const platform = process.platform;
@@ -12410,7 +12527,12 @@ function getOutlookTokenFilePath() {
   return path.join(getUserDataDir(), '.outlook-tokens');
 }
 
-function saveOutlookTokens(tokens) {
+// Bumped on connect and disconnect, like googleTokenGeneration: a refresh
+// that started before must not write the old account's tokens back.
+let outlookTokenGeneration = 0;
+
+function saveOutlookTokens(tokens, { refresh = false } = {}) {
+  if (!refresh) outlookTokenGeneration += 1;
   try {
     const tokenDir = path.dirname(getOutlookTokenFilePath());
     if (!fs.existsSync(tokenDir)) {
@@ -12439,6 +12561,7 @@ function loadOutlookTokens() {
 }
 
 function deleteOutlookTokens() {
+  outlookTokenGeneration += 1;
   try {
     const tokenPath = getOutlookTokenFilePath();
     if (fs.existsSync(tokenPath)) {
@@ -12691,11 +12814,14 @@ async function fetchGoogleCalendarList(accessToken, signal) {
   return mainHttp().fetchGoogleCalendarList(accessToken, signal);
 }
 
-function fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal) {
-  return mainHttp().fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal);
+// strict (meeting detection): a failed request rejects instead of reading as
+// an empty calendar, so it cannot overwrite a good cached list. An abort
+// always rejects.
+function fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal, { strict = false } = {}) {
+  return mainHttp().fetchGoogleEventsForCalendar(accessToken, calendarId, params, signal, { strict });
 }
 
-async function fetchCalendarEvents(accessToken, maxResults = 50, signal) {
+async function fetchCalendarEvents(accessToken, maxResults = 50, signal, { strict = false } = {}) {
   const now = new Date();
   const weekAhead = new Date(now);
   weekAhead.setDate(weekAhead.getDate() + 7);
@@ -12713,11 +12839,21 @@ async function fetchCalendarEvents(accessToken, maxResults = 50, signal) {
   if (selectedCalendars.length === 0) return [];
 
   const results = [];
+  const failures = [];
+  const calendarCount = selectedCalendars.length;
   const concurrency = 3;
   for (let i = 0; i < selectedCalendars.length; i += concurrency) {
+    if (strict && signal?.aborted) break;
     const chunk = selectedCalendars.slice(i, i + concurrency);
     const chunkPromises = chunk.map(async (cal) => {
-      const items = await fetchGoogleEventsForCalendar(accessToken, cal.id, params, signal);
+      let items;
+      try {
+        items = await fetchGoogleEventsForCalendar(accessToken, cal.id, params, signal, { strict });
+      } catch (error) {
+        if (!strict) throw error; // an abort, as before
+        failures.push({ error, primary: cal.primary === true });
+        return [];
+      }
       items.forEach(item => {
         item.calendarBackgroundColor = cal.backgroundColor;
         item._sourceCalendarId = cal.id;
@@ -12729,6 +12865,10 @@ async function fetchCalendarEvents(accessToken, maxResults = 50, signal) {
     });
     const chunkResults = await Promise.all(chunkPromises);
     results.push(...chunkResults);
+  }
+  if (strict) {
+    const error = strictCalendarFailure(failures, calendarCount, signal);
+    if (error) throw error;
   }
   const allEvents = results.flat();
 
@@ -12905,6 +13045,7 @@ function exchangeOutlookCodeForTokens(code, codeVerifier, port) {
 async function getValidOutlookAccessToken() {
   const tokens = loadOutlookTokens();
   if (!tokens) return null;
+  const tokenGeneration = outlookTokenGeneration;
 
   const bufferMs = 5 * 60 * 1000;
   if (tokens.expires_at && Date.now() < tokens.expires_at - bufferMs) {
@@ -12921,14 +13062,17 @@ async function getValidOutlookAccessToken() {
 
   try {
     const newTokens = await refreshOutlookAccessToken(tokens.refresh_token);
+    // Disconnected or reconnected while refreshing: drop the old account's tokens.
+    if (outlookTokenGeneration !== tokenGeneration) return null;
     newTokens.refresh_token = newTokens.refresh_token || tokens.refresh_token;
     newTokens.expires_at = Date.now() + (newTokens.expires_in * 1000);
     // See the Google counterpart — preserve the email captured at connect
     // time rather than relying on the refresh response to carry it again.
     newTokens.email = newTokens.email || tokens.email;
-    saveOutlookTokens(newTokens);
+    saveOutlookTokens(newTokens, { refresh: true });
     return newTokens.access_token;
   } catch (error) {
+    if (outlookTokenGeneration !== tokenGeneration) return null;
     console.error('Outlook token refresh failed:', error.message);
     // Only delete tokens for irrecoverable errors (revoked/expired grant)
     // Transient network errors should not force re-authentication
@@ -12952,11 +13096,14 @@ async function fetchOutlookCalendarList(accessToken, signal) {
   return mainHttp().fetchOutlookCalendarList(accessToken, signal);
 }
 
-function fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal) {
-  return mainHttp().fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal);
+// strict (meeting detection): a failed request rejects instead of reading as
+// an empty calendar, so it cannot overwrite a good cached list. An abort
+// always rejects.
+function fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal, { strict = false } = {}) {
+  return mainHttp().fetchOutlookEventsForCalendar(accessToken, calendarId, params, signal, { strict });
 }
 
-async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal) {
+async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal, { strict = false } = {}) {
   const now = new Date();
   const weekAhead = new Date(now);
   weekAhead.setDate(weekAhead.getDate() + 7);
@@ -12974,11 +13121,21 @@ async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal) 
   const accountEmail = String(loadOutlookTokens()?.email || '').toLowerCase();
 
   const results = [];
+  const failures = [];
+  const calendarCount = calendars.length;
   const concurrency = 3;
   for (let i = 0; i < calendars.length; i += concurrency) {
+    if (strict && signal?.aborted) break;
     const chunk = calendars.slice(i, i + concurrency);
     const chunkPromises = chunk.map(async (cal) => {
-      const items = await fetchOutlookEventsForCalendar(accessToken, cal.id, params, signal);
+      let items;
+      try {
+        items = await fetchOutlookEventsForCalendar(accessToken, cal.id, params, signal, { strict });
+      } catch (error) {
+        if (!strict) throw error; // an abort, as before
+        failures.push({ error, primary: cal.isDefaultCalendar === true });
+        return [];
+      }
 
       let hexColor;
       switch (cal.color) {
@@ -13004,6 +13161,10 @@ async function fetchOutlookCalendarEvents(accessToken, maxResults = 50, signal) 
     });
     const chunkResults = await Promise.all(chunkPromises);
     results.push(...chunkResults);
+  }
+  if (strict) {
+    const error = strictCalendarFailure(failures, calendarCount, signal);
+    if (error) throw error;
   }
   const allEvents = results.flat();
 
@@ -13358,35 +13519,68 @@ function pickCurrentCalendarEvent(events, now = new Date()) {
 // Fetches from whichever provider is connected, applies a hard timeout so a
 // slow API never blocks the "Meeting detected" notification. The timeout
 // aborts the in-flight request (via AbortController) so we don't leak the
-// HTTPS request after fallback. Returns the matched event or null.
-async function getCalendarEventForNow(timeoutMs = 1500) {
+// HTTPS request after fallback. The list is cached briefly and a recent one
+// covers a failed lookup (calendar-now.js). Returns the matched event or null.
+async function fetchCalendarEventsForDetection(timeoutMs) {
+  // E2E: a spec supplies the calendar as a JSON file of normalised events
+  // (auto-record.t2). Unpackaged only, like the other seams.
+  if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_CALENDAR_EVENTS) {
+    return JSON.parse(fs.readFileSync(process.env.STENOAI_E2E_CALENDAR_EVENTS, 'utf8'));
+  }
   const controller = new AbortController();
   const signal = controller.signal;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  // The token refresh takes no signal; the whole lookup still ends at the
+  // timeout (a refresh that finishes later is simply saved for next time).
+  const bounded = (promise) => new Promise((resolve, reject) => {
+    const onAbort = () => reject(new Error(`timed out after ${timeoutMs}ms`));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
   try {
-    let events = null;
-    const googleToken = await getValidAccessToken();
-    if (googleToken) {
-      const raw = await fetchCalendarEvents(googleToken, 50, signal);
-      events = raw.map(normalizeCalendarEvent).filter(Boolean);
-    } else {
-      const outlookToken = await getValidOutlookAccessToken();
-      if (outlookToken) {
-        const raw = await fetchOutlookCalendarEvents(outlookToken, 50, signal);
-        events = raw.map(normalizeCalendarEvent).filter(Boolean);
+    if (loadGoogleTokens()) {
+      const token = await bounded(getValidAccessToken());
+      // Still connected but no token: a failed refresh, not "no calendar"
+      // (a revoked grant deletes the tokens, which is).
+      if (!token) {
+        if (loadGoogleTokens()) throw new Error('Google token refresh failed');
+        return null;
       }
+      const raw = await bounded(fetchCalendarEvents(token, 50, signal, { strict: true }));
+      return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
-    if (!events) return null;
-    return pickCurrentCalendarEvent(events);
-  } catch (err) {
-    if (signal.aborted) {
-      sendDebugLog(`[auto-detect] calendar lookup timed out after ${timeoutMs}ms`);
-    } else {
-      sendDebugLog(`[auto-detect] calendar lookup failed: ${err.message}`);
+    if (loadOutlookTokens()) {
+      const token = await bounded(getValidOutlookAccessToken());
+      if (!token) {
+        if (loadOutlookTokens()) throw new Error('Outlook token refresh failed');
+        return null;
+      }
+      const raw = await bounded(fetchOutlookCalendarEvents(token, 50, signal, { strict: true }));
+      return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
     return null;
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+const detectionCalendar = createCalendarEventsSource({
+  fetchEvents: () => fetchCalendarEventsForDetection(1500),
+  log: (message) => sendDebugLog(`[auto-detect] ${message}`),
+});
+
+// fresh: a list fetched now (or by a lookup already running), never the
+// cached or stale one. For decisions that start or resume a recording without
+// asking (#262).
+async function getCalendarEventForNow({ fresh = false } = {}) {
+  try {
+    const events = await detectionCalendar.getEvents({ fresh });
+    if (!events) return null;
+    return pickCurrentCalendarEvent(events);
+  } catch (err) {
+    sendDebugLog(`[auto-detect] calendar lookup failed: ${err.message}`);
+    return null;
   }
 }
 
@@ -13445,6 +13639,8 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
 
 function invalidatePreMeetingCalendar() {
   calendarConnectionGeneration += 1;
+  // Meeting detection must not keep matching the previous account's events.
+  detectionCalendar.clear();
   clearPreMeetingTimers();
   knownEventTimes.clear();
 }

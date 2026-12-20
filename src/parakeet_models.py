@@ -448,7 +448,7 @@ def _download_snapshot(model_id: str, emit: Callable[[dict], None]) -> None:
             done_bytes += sizes[filename]
             finished["downloaded_bytes"] = done_bytes
         emit(finished)
-    if pinned:
+    if pinned and revision is not None:
         # Pinned downloads never write refs/main (see _write_main_ref). The
         # metadata's revision is what main pointed to, so record it.
         _write_main_ref(model_id, revision)

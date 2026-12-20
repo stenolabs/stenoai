@@ -11,6 +11,10 @@ function harness() {
   const context = {
     process: { platform: 'win32' }, autoStartedSession: { windowsMeeting: true, meetingToken: 'call-a', app_id: 'a', recordingId: '1' },
     recordingRuntimeState: { startedAtMs: 1 }, recordingRequestVersion: 0, pendingRecordingStarts: 0,
+    recordingStartCount: 1,
+    pendingMicStarts: require('./mic-activity').createMicActivity({ isAlive: () => true }),
+    micSourceKey: require('./mic-activity').micSourceKey,
+    browserRechecks: new Map(), isBrowserApp: require('./meeting-detect').isBrowserApp,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     currentRecordingAppendTarget: null, micActiveApps: new Set(['a']), loadAutoDetectMeetingsEnabled: () => true,
     autoStarts: { startFailed() {} }, clearTimeout() {}, setTimeout() { throw new Error('An unrelated recording must not be paused'); },
@@ -32,7 +36,7 @@ function harness() {
   vm.createContext(context);
   vm.runInContext(section('function windowsMeetingStillActive(', '\n\n\nfunction humanizeAppName') +
     section('function clearAutoStartedSession()', '// Opt-in dev tool:') +
-    section('async function handleMicEvent(', '// E2E: a spec plays') +
+    section('function clearBrowserRecheck(', '// E2E: a spec plays') +
     section('function handleMicStop(', 'function showMeetingDetectedNotification(') +
     section('function showMeetingDetectedNotification(', '// Starts a recording for a detected meeting'), context);
   // Execute the real start handler through its last awaited validation and
@@ -139,7 +143,7 @@ for (const pid of [42, 43]) test(`Windows resumes during grace with a new occurr
   h.lastNotifiedAt = new Map(); h.clearTimeout = timer => cancelled.push(timer);
   h.mainWindow = { isDestroyed: () => false, webContents: { send: channel => sent.push(channel) } };
   h.autoStartedSession = { windowsMeeting: true, app_id: 'old', meetingKey: 'ms-teams.exe:42', recordingId: '1',
-    paused: true, pauseTimer: 'pause', autoStopTimer: 'stop' };
+    recordingAtPause: 1, paused: true, pauseTimer: 'pause', autoStopTimer: 'stop' };
   if (pid !== 42) h.windowsDetector.replacementFor = () => ({ app_id: 'new' });
   await h.handleMicEvent(JSON.stringify({ event: 'start', windowsMeeting: true, detectionKind: 'native', app_id: 'new', meetingKey: `ms-teams.exe:${pid}`, pid }), true);
   assert.equal(h.autoStartedSession.app_id, 'new');
@@ -148,6 +152,28 @@ for (const pid of [42, 43]) test(`Windows resumes during grace with a new occurr
   assert.deepEqual(cancelled, ['pause', 'stop']);
   assert.deepEqual(sent, ['auto-resume-requested']);
 });
+
+for (const scenario of ['native', 'ambiguous', 'ended-during-lookup']) {
+  test(`merged calendar lookup preserves Windows ${scenario} recording policy`, async () => {
+    const h = harness(), actions = [];
+    h.lastNotifiedAt = new Map(); h.MIC_NOTIFICATION_DEBOUNCE_MS = 1000;
+    h.sendDebugLog = () => {}; h.humanizeAppName = () => 'Meeting';
+    h.configJsonPath = () => 'synthetic-config'; h.loadAutoRecordMeetingsEnabled = () => true;
+    h.autoStarts.begin = () => 'request';
+    h.requestAutoRecord = () => { actions.push('record'); return true; };
+    h.showMeetingDetectedNotification = () => actions.push('prompt');
+    h.getCalendarEventForNow = async () => {
+      // A helper outage invalidates raw mic lookups, but established Windows
+      // presence remains until healthy snapshots confirm the meeting ended.
+      h.pendingMicStarts.reset();
+      if (scenario === 'ended-during-lookup') h.micActiveApps.clear();
+      return null;
+    };
+    await h.evaluateMicStart({ app_id: 'a', windowsMeeting: true,
+      confidence: scenario === 'ambiguous' ? 'ambiguous' : 'high' });
+    assert.deepEqual(actions, scenario === 'native' ? ['record'] : scenario === 'ambiguous' ? ['prompt'] : []);
+  });
+}
 
 test('native PID handoff preserves the owned recording until the replacement also ends', async () => {
   const { WindowsMeetingDetector } = require('./windows-meeting-detect');

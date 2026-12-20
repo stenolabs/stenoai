@@ -15,6 +15,9 @@ function supervisor() {
   const context = {
     micMonitorProc: null, micMonitorRespawnTimer: null, micMonitorRespawnDelay: 1000,
     MIC_MONITOR_BACKOFF_BASE_MS: 1000, MIC_MONITOR_BACKOFF_MAX_MS: 30000, MIC_MONITOR_HEALTHY_RESET_MS: 30000,
+    MIC_MONITOR_CLOSE_WAIT_MS: 3000,
+    pendingMicStarts: require('./mic-activity').createMicActivity({ isAlive: () => true }),
+    browserRechecks: new Map(),
     process: { platform: 'win32', pid: 999 }, performance: { now: () => clock },
     windowsDetector: { suspend() { this.suspended = true; }, reset() {} },
     lastNotifiedAt: new Map(), micActiveApps: new Set(['established']),

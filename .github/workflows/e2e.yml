@@ -140,11 +140,14 @@ jobs:
           cache: 'pip'
           cache-dependency-path: requirements-lint.txt
 
-      - name: Install Ruff
+      - name: Install lint tools
         run: python -m pip install -r requirements-lint.txt
 
       - name: Check Ruff ratchet
         run: python scripts/ruff_ratchet.py
+
+      - name: Type-check allowlisted modules (mypy)
+        run: python -m mypy --config-file mypy.ini
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -277,19 +280,29 @@ jobs:
   # main-process lint and Ruff ratchet run unconditionally inside required T1.
   # ---------------------------------------------------------------------------
 
-  # Runs on macos-latest (not ubuntu) on purpose: this is the platform the
-  # maintainer runs `python -m unittest discover tests` on, and it's the only
-  # runner where `pip install -r requirements.txt` is already proven green
-  # (build-backend-macos installs the identical set, incl. the darwin-only
-  # parakeet-mlx path). Bootstrap mirrors build-backend-macos minus the
-  # PyInstaller/binary-download steps the tests don't need. Environment-gated
-  # tests (e.g. the MLX-bundle wrapper) skip loudly when their artifact is absent.
+  # Pull requests run this on ubuntu, everything else (main, nightly, release
+  # gate) on macos-latest. GitHub caps an organization at 5 concurrent macOS
+  # jobs on the Free and Team plans, and a PR run already needs 5 for the
+  # backend build, the three T2 shards and the pipeline smoke. As a sixth
+  # macOS job this one kept a single PR run from ever fitting, so runs queued
+  # behind each other and macOS jobs were cancelled before they got a runner.
+  # `pip install -r requirements.txt` is proven on ubuntu by
+  # build-backend-linux. The darwin-only paths (parakeet-mlx, the diarize
+  # sidecar) stay covered on main and nightly, on the platform the maintainer
+  # runs `python -m unittest discover tests` on. Environment-gated tests (e.g.
+  # the MLX-bundle wrapper) skip loudly when their artifact is absent.
   python-tests:
     name: Python (unittest)
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # sounddevice loads PortAudio at import time; macOS wheels bundle it,
+      # the Linux wheel expects the system library.
+      - name: Install PortAudio (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -1224,6 +1237,10 @@ jobs:
           path: build
           key: pyinstaller-${{ runner.os }}-gpupruned-${{ hashFiles('stenoai.spec', 'requirements.txt') }}
 
+      - name: Install Linux ffmpeg build and test deps
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools binutils build-essential ffmpeg
+
       - name: Install Python dependencies
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         run: |
@@ -1236,6 +1253,14 @@ jobs:
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
+
+      # The Linux ffmpeg is built from pinned source by download-ollama.sh above;
+      # only on a cache miss, since a hit restores the bundle without building.
+      - name: Verify Linux ffmpeg build and audio formats
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        env:
+          STENOAI_REF_FFMPEG: /usr/bin/ffmpeg
+        run: python -m unittest tests.test_download_ffmpeg tests.test_ffmpeg_minimal -v
 
       - name: Build backend with PyInstaller (GPU runners pruned, CI only)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
