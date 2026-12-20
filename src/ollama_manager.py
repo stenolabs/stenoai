@@ -224,19 +224,23 @@ def _pid_file_lock(timeout: float = 2.0, stale_after: float = 10.0):
     write, so it is short. A lock left behind by a crashed process is broken
     after `stale_after` seconds. The lock file carries a token unique to this
     holder and is removed on release only while it still carries that token,
-    so a holder whose lock was broken as stale never removes a newer holder's
-    lock. On timeout it yields False: the spawn path still starts Ollama, but
-    callers that only rewrite ownership (see _restore_pid) must skip it.
+    so a holder whose lock was broken as stale does not remove a newer
+    holder's lock that is already in place. This is best effort, not a hard
+    mutual exclusion: two waiters breaking the same stale lock, or a holder
+    stalled past `stale_after` between reading its token and removing the
+    file, can still overlap. On timeout it yields False: the spawn path still
+    starts Ollama, but callers that only rewrite ownership (see _restore_pid)
+    must skip it.
     """
     lock = _get_pid_file().with_name('ollama.pid.lock')
     token = f"{os.getpid()}:{uuid.uuid4().hex}"
+    data = token.encode('utf-8')
     acquired = False
     deadline = time.monotonic() + timeout
     while True:
         try:
             lock.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            data = token.encode('utf-8')
             try:
                 written = os.write(fd, data)
             except OSError:
@@ -273,7 +277,10 @@ def _pid_file_lock(timeout: float = 2.0, stale_after: float = 10.0):
     finally:
         if acquired:
             try:
-                if lock.read_text(encoding='utf-8') == token:
+                # Bytes, not text: a lock file that is not valid UTF-8 must
+                # not raise past the spawn it guarded (UnicodeDecodeError is
+                # no OSError), it is just not ours.
+                if lock.read_bytes() == data:
                     lock.unlink(missing_ok=True)
             except OSError:
                 pass

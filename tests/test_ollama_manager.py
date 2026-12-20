@@ -171,6 +171,17 @@ class StartOllamaServerPidTests(unittest.TestCase):
                 lock.write_text("other-holder", encoding="utf-8")
         self.assertEqual(lock.read_text(encoding="utf-8"), "other-holder")
 
+    def test_a_lock_that_is_not_utf8_is_left_alone_without_raising(self):
+        from src import ollama_manager
+
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
+            with ollama_manager._pid_file_lock() as acquired:
+                self.assertTrue(acquired)
+                # Replaced meanwhile by bytes that are no token of ours.
+                lock.write_bytes(b"\xff\xfe not a token")
+        self.assertEqual(lock.read_bytes(), b"\xff\xfe not a token")
+
     def test_a_failed_token_write_leaves_no_lock_behind(self):
         from src import ollama_manager
 
