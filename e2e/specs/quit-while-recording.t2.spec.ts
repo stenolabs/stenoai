@@ -26,7 +26,7 @@ type StenoWindow = Window & {
       processFile: (filePath: string, name: string) => Promise<{ success: boolean; error?: string }>;
     };
     meetings: {
-      saveNotes: (name: string, notes: string) => Promise<{ success: boolean }>;
+      saveNotes: (name: string, notes: string) => Promise<{ success: boolean; path?: string }>;
       recordingAvailable: (summaryFile: string) => Promise<{ available?: boolean }>;
       delete: (meeting: unknown) => Promise<{ success: boolean; error?: string; id?: string }>;
       undoDelete: (id: string) => Promise<{ success: boolean; error?: string }>;
@@ -75,11 +75,12 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   await first.page.waitForTimeout(2_500);
   // Notes typed during the recording: the handoff moves them from their draft
   // file into the job, as Stop does, so the draft going proves the handoff ran.
-  const draft = path.join(outputDir, 'Quit test_notes.txt');
   const saved = await first.page.evaluate(() =>
     (window as StenoWindow).stenoai.meetings.saveNotes('Quit test', 'Ask Dana about the budget'),
   );
   expect(saved.success).toBe(true);
+  const draft = saved.path!;
+  expect(existsSync(draft), 'the draft file is there before the quit').toBe(true);
   // Without a speech model the app opens on setup, which has no dialog host;
   // the quit dialog belongs to the app shell, where a user records.
   await first.page.evaluate(() => {
@@ -236,7 +237,6 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
   enableDeterministicRecording(userDataDir);
   writeUserConfig(userDataDir, { privacy_notice_seen: true });
   const recordingsDir = path.join(userDataDir, 'recordings');
-  const draft = path.join(userDataDir, 'output', 'Stop test_notes.txt');
 
   // No What's new panel over the quit dialog.
   const { app, page } = await launchApp({ fakeAudio: true, releaseHighlightsSeen: true });
@@ -259,6 +259,8 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
     (window as StenoWindow).stenoai.meetings.saveNotes('Stop test', 'Call the venue'),
   );
   expect(saved.success).toBe(true);
+  const draft = saved.path!;
+  expect(existsSync(draft), 'the draft file is there before the quit').toBe(true);
   await page.evaluate(() => {
     window.location.hash = '#/meetings';
   });
@@ -271,7 +273,7 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
       ._invokeHandlers;
     const handoff = handlers.get('process-system-audio-recording')!;
     handlers.set('process-system-audio-recording', async (...args: unknown[]) => {
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
       return handoff(...args);
     });
   });

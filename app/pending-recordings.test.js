@@ -1,7 +1,7 @@
 'use strict';
 
 const test = require('node:test');
-const { after } = require('node:test');
+const { after, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -11,6 +11,16 @@ const { markerPath, markPending, clearPending, surfaceUnprocessed } = require('.
 const roots = [];
 after(() => {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+});
+
+// writeNote for a pass that must write nothing. Recovery catches a throwing
+// writeNote (it keeps the marker), so calls are counted and checked instead.
+let unexpectedWrites = [];
+const noWrite = (file) => { unexpectedWrites.push(file); };
+afterEach(() => {
+  const writes = unexpectedWrites;
+  unexpectedWrites = [];
+  assert.deepStrictEqual(writes, [], 'no note written');
 });
 
 function dirs() {
@@ -70,7 +80,7 @@ test('a recording whose note exists (instant note) only loses its marker', () =>
   const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,
-    writeNote: () => { throw new Error('must not write'); },
+    writeNote: noWrite,
   });
   assert.strictEqual(result.alreadyVisible.length, 1);
   assert.strictEqual(fs.readFileSync(summaryFileFor(audio), 'utf-8'), 'existing');
@@ -84,7 +94,7 @@ test('a marker whose audio is gone is dropped without a note', () => {
   const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,
-    writeNote: () => { throw new Error('must not write'); },
+    writeNote: noWrite,
   });
   assert.deepStrictEqual(result.gone, [audio]);
   assert.strictEqual(fs.existsSync(markerPath(audio)), false);
@@ -124,7 +134,7 @@ test('a recording this launch already works on is left alone', () => {
   const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,
-    writeNote: () => { throw new Error('must not write'); },
+    writeNote: noWrite,
     inUse: (file) => file === audio,
   });
   assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
@@ -169,7 +179,7 @@ test('a continuation whose note cannot be read just now keeps its marker', { ski
   const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,
-    writeNote: () => { throw new Error('must not write'); },
+    writeNote: noWrite,
   });
   assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
   assert.strictEqual(fs.existsSync(markerPath(segment)), true);
@@ -183,7 +193,7 @@ test('only a missing recording drops its marker; another stat error keeps it', {
   const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,
-    writeNote: () => { throw new Error('must not write'); },
+    writeNote: noWrite,
   });
   assert.deepStrictEqual(result.gone, []);
   assert.strictEqual(fs.existsSync(markerPath(looped)), true);
@@ -197,7 +207,7 @@ test('a marker that cannot be read just now is kept', () => {
   const result = surfaceUnprocessed({
     recordingsDir: recordings,
     summaryFileFor,
-    writeNote: () => { throw new Error('must not write'); },
+    writeNote: noWrite,
   });
   assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
   assert.strictEqual(fs.existsSync(markerPath(audio)), true);

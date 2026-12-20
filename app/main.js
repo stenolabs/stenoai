@@ -2285,7 +2285,9 @@ if (!gotSingleInstanceLock) {
         // shows a recording that was never processed (pending-recordings.js).
         try {
           await Promise.race([
-            stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+            // A Stop pressed while the dialog was open is still handing over.
+            stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
+              .then(() => pendingCaptureStop?.promise),
             new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
           ]);
         } catch (err) {
@@ -2736,10 +2738,14 @@ if (!gotSingleInstanceLock) {
           });
         },
         // Defensive: nothing should record or process this early, but a
-        // recording of this launch must never get a note of its own here.
+        // recording of this launch (also one between Stop and its hand-over)
+        // must never get a note of its own here, nor a note whose delete waits
+        // for Undo get one back.
         inUse: (audioFile) => audioFile === activeSysAudioFilePath
+          || Boolean(pendingCaptureStop || sysAudioHandoff)
           || audioFile === currentProcessingJob?.audioFile
-          || processingQueue.some((job) => job.audioFile === audioFile),
+          || processingQueue.some((job) => job.audioFile === audioFile)
+          || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
         log: sendDebugLog,
       });
       // The window may already have listed the notes; show the new ones.
