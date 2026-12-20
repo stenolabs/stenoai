@@ -97,7 +97,8 @@ function killProcessTree(pid) {
   }, 1000);
 }
 
-// The process table as pid -> parent pid, or null when it cannot be read.
+// The process table as pid -> { ppid, state } (state: the first letter of
+// ps/proc's state, T = stopped), or null when it cannot be read.
 // Linux reads /proc, which needs no helper binary (a Flatpak sandbox has no
 // pgrep or ps); elsewhere, or if /proc is unreadable, `ps -A -o pid=,ppid=`,
 // bounded so a hung ps cannot hold up the quit. Without a table the caller
@@ -113,12 +114,13 @@ function readProcTable(procRoot) {
     let stat;
     try {
       stat = fs.readFileSync(path.join(procRoot, entry, 'stat'), 'utf8');
-    } catch (_) {
-      continue; // gone since the listing
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ESRCH') continue; // gone since the listing
+      throw err; // unreadable: let ps try
     }
     // "pid (comm) state ppid ...": comm may hold spaces and parentheses.
-    const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-    if (Number.isInteger(ppid)) table.set(Number(entry), ppid);
+    const [state, ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (Number.isInteger(Number(ppid))) table.set(Number(entry), { ppid: Number(ppid), state: state || '' });
   }
   return table;
 }
@@ -139,7 +141,7 @@ function readProcessTable({
     }
   }
   try {
-    const out = exec('ps', ['-A', '-o', 'pid=,ppid='], {
+    const out = exec('ps', ['-A', '-o', 'pid=,ppid=,stat='], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: PS_TIMEOUT_MS,
@@ -148,8 +150,10 @@ function readProcessTable({
     });
     const table = new Map();
     for (const line of String(out).split('\n')) {
-      const [pid, ppid] = line.trim().split(/\s+/).map(Number);
-      if (pid > 0 && Number.isInteger(ppid)) table.set(pid, ppid);
+      const [pid, ppid, state] = line.trim().split(/\s+/);
+      if (Number(pid) > 0 && Number.isInteger(Number(ppid))) {
+        table.set(Number(pid), { ppid: Number(ppid), state: (state || '').charAt(0) });
+      }
     }
     return table;
   } catch (err) {
@@ -169,21 +173,32 @@ function readProcessTable({
 // sidecar) would run on. Windows: taskkill /T already walks the tree.
 //
 // The tree is frozen before it is killed: the root is stopped (SIGSTOP), then
-// each child found under a stopped parent, until a pass finds nothing new. A
-// stopped process cannot start another, so a helper started while the tree
-// is read is still found, and nothing is killed before the whole tree is
+// each child found under a stopped parent, until a pass finds nothing new
+// and every process found has really stopped (SIGSTOP is delivered
+// asynchronously: a fork under way still completes). A stopped process
+// cannot start another, so a helper started while the tree is read is still
+// found, and nothing is killed before the whole tree is
 // known (a killed parent's children would be reparented and lost to the
 // walk). Parents are found by pid, not process group, so a helper in its own
 // session (the diarize sidecar) is included. Then everything gets SIGKILL,
-// which also ends a stopped process.
-function killProcessTreeNow(pid, { readTable = readProcessTable } = {}) {
+// which also ends a stopped process. Bounded: after ~50 passes it kills what
+// it has. A child that could not be stopped (already gone) is left out, so a
+// reused pid is never killed. Not covered: a helper whose parent exited before
+// it was found (a double fork) has left the tree for good.
+const pauseBriefly = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+
+function killProcessTreeNow(pid, {
+  readTable = readProcessTable,
+  kill = (target, sig) => process.kill(target, sig),
+  pause = pauseBriefly,
+} = {}) {
   if (!pid) return;
   if (process.platform === 'win32') {
     killProcessTree(pid);
     return;
   }
   const signal = (target, sig) => {
-    try { process.kill(target, sig); return true; } catch (_) { return false; }
+    try { kill(target, sig); return true; } catch (_) { return false; }
   };
   const tree = [pid];
   if (signal(pid, 'SIGSTOP')) {
@@ -192,15 +207,17 @@ function killProcessTreeNow(pid, { readTable = readProcessTable } = {}) {
       const table = readTable();
       if (!table) break;
       let grew = false;
-      for (const [child, parent] of table) {
-        if (known.has(parent) && !known.has(child)) {
+      for (const [child, { ppid }] of table) {
+        if (known.has(ppid) && !known.has(child) && signal(child, 'SIGSTOP')) {
           known.add(child);
           tree.push(child);
-          signal(child, 'SIGSTOP');
           grew = true;
         }
       }
-      if (!grew) break;
+      // Gone (no entry) and zombies count as stopped.
+      const running = tree.some((p) => table.has(p) && !'TtZX'.includes(table.get(p).state || 'R'));
+      if (!grew && !running) break;
+      if (!grew) pause();
     }
   }
   for (const target of tree.reverse()) signal(target, 'SIGKILL');

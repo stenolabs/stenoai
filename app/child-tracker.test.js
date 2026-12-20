@@ -122,6 +122,14 @@ async function parentWithSessionHelper() {
 }
 
 const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+// Polled: a killed helper is reparented and reaped by init a moment later,
+// and until then it is a zombie that kill(pid, 0) still reports.
+async function gone(pid, ms = 3000) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
+    if (!isAlive(pid)) return true;
+  }
+  return !isAlive(pid);
+}
 const reap = (pids) => { for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch (_) {} } };
 
 test('killProcessTreeNow stops a process and the helpers it started, at once', { skip: process.platform === 'win32' }, async () => {
@@ -130,8 +138,7 @@ test('killProcessTreeNow stops a process and the helpers it started, at once', {
   try {
     assert.ok(helper > 0 && isAlive(helper), 'the parent started its helper');
     killProcessTreeNow(parent.pid);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.strictEqual(isAlive(helper), false, `helper ${helper} outlived the kill`);
+    assert.strictEqual(await gone(helper), true, `helper ${helper} outlived the kill`);
   } finally {
     reap([helper, parent.pid]);
   }
@@ -191,8 +198,7 @@ test('the tree is still stopped where pgrep and ps are missing (Linux, e.g. Flat
     } finally {
       process.env.PATH = savedPath;
     }
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.strictEqual(isAlive(helper), false, `helper ${helper} outlived the kill`);
+    assert.strictEqual(await gone(helper), true, `helper ${helper} outlived the kill`);
   } finally {
     reap([helper, parent.pid]);
   }
@@ -218,7 +224,41 @@ test('the process table read is bounded in time and says once when it cannot loo
 
 test('the process table is read from ps output where there is no /proc', () => {
   const { readProcessTable } = require('./backend-cli');
-  const exec = () => '  10     1\n  11    10\n  12    11\n garbage\n';
+  const exec = () => '  10     1 Ss\n  11    10 T\n  12    11 R+\n garbage\n';
   const table = readProcessTable({ platform: 'darwin', exec, warn() {}, state: {} });
-  assert.deepStrictEqual([...table.entries()], [[10, 1], [11, 10], [12, 11]]);
+  assert.deepStrictEqual([...table.entries()], [[10, { ppid: 1, state: 'S' }], [11, { ppid: 10, state: 'T' }], [12, { ppid: 11, state: 'R' }]]);
+});
+
+// A scripted process table: each read returns the next snapshot (the last one
+// repeats), as pid -> { ppid, state }.
+function scriptedTable(snapshots) {
+  let i = 0;
+  return () => new Map(Object.entries(snapshots[Math.min(i++, snapshots.length - 1)]).map(([pid, v]) => [Number(pid), v]));
+}
+
+test('the tree is only complete once every process in it has stopped', () => {
+  const { killProcessTreeNow } = require('./backend-cli');
+  // SIGSTOP is asynchronous: the root may still finish a fork after it was
+  // sent. A pass that finds nothing new while the root still runs is not the
+  // last one.
+  const readTable = scriptedTable([
+    { 10: { ppid: 1, state: 'R' } },
+    { 10: { ppid: 1, state: 'T' }, 11: { ppid: 10, state: 'R' } },
+    { 10: { ppid: 1, state: 'T' }, 11: { ppid: 10, state: 'T' } },
+  ]);
+  const sent = [];
+  killProcessTreeNow(10, { readTable, kill: (pid, sig) => sent.push([pid, sig]), pause() {} });
+  assert.deepStrictEqual(sent.filter(([, sig]) => sig === 'SIGKILL').map(([pid]) => pid).sort(), [10, 11]);
+});
+
+test('a child that could not be stopped is not killed later (its pid may be reused)', () => {
+  const { killProcessTreeNow } = require('./backend-cli');
+  const readTable = scriptedTable([{ 10: { ppid: 1, state: 'T' }, 11: { ppid: 10, state: 'T' } }]);
+  const sent = [];
+  const kill = (pid, sig) => {
+    if (pid === 11) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    sent.push([pid, sig]);
+  };
+  killProcessTreeNow(10, { readTable, kill, pause() {} });
+  assert.deepStrictEqual(sent, [[10, 'SIGSTOP'], [10, 'SIGKILL']]);
 });
