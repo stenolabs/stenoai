@@ -30,6 +30,8 @@ const DEFAULT_TIMEOUT_MS = 90_000;
 // running: that is a leak, and the call fails instead of passing.
 const CLOSE_GRACE_MS = 2_000;
 const TAIL_CHARS = 4_000;
+// Each cleanup command (taskkill, the PowerShell sweep) gets at most this long.
+const CLEANUP_TIMEOUT_MS = 5_000;
 
 function tail(text: string): string {
   return text.length > TAIL_CHARS ? `…${text.slice(-TAIL_CHARS)}` : text;
@@ -37,6 +39,26 @@ function tail(text: string): string {
 
 function isGone(err: unknown): boolean {
   return (err as NodeJS.ErrnoException).code === 'ESRCH';
+}
+
+// Run a cleanup command with its own time limit, so a hung taskkill cannot
+// stall the failure it is cleaning up for. Returns the failure, if any.
+function runBounded(command: string, args: string[]): string | undefined {
+  try {
+    execFileSync(command, args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+      timeout: CLEANUP_TIMEOUT_MS,
+    });
+    return undefined;
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { stderr?: Buffer };
+    const detail =
+      e.code === 'ETIMEDOUT'
+        ? `timed out after ${CLEANUP_TIMEOUT_MS / 1000}s`
+        : e.stderr?.toString().trim() || e.message;
+    return `${command} ${args[0]}…: ${detail}`;
+  }
 }
 
 // Stop the backend and everything it started; returns what could not be done.
@@ -48,15 +70,34 @@ function isGone(err: unknown): boolean {
 // its children are reparented and the parent-PID walk finds nothing, so on
 // POSIX every process whose command line mentions the test's user-data dir is
 // stopped too: backend helpers are handed paths below it, and the directory is
-// unique per test.
-function killTree(pid: number, userDataDir: string): string[] {
+// unique per test. Windows: see below.
+function killTree(pid: number, userDataDir: string, alive: boolean): string[] {
   const problems: string[] = [];
   if (process.platform === 'win32') {
-    try {
-      execFileSync('taskkill', ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
-    } catch {
-      /* already gone */
+    if (alive) {
+      const failed = runBounded('taskkill', ['/F', '/T', '/PID', String(pid)]);
+      if (failed) {
+        problems.push(failed);
+        // At least stop the backend itself.
+        try {
+          process.kill(pid);
+        } catch (err) {
+          if (!isGone(err)) problems.push(`kill ${pid}: ${(err as Error).message}`);
+        }
+      }
     }
+    // Windows does not reparent: children of an exited backend still carry
+    // its PID as their parent, which taskkill /T cannot start from once the
+    // backend is gone. Find them, and anything handed the user-data dir.
+    const dir = path.basename(userDataDir).replace(/'/g, "''");
+    // Stop makes a failed query exit non-zero; a taskkill on a process that
+    // died meanwhile only writes to stderr, so the script still ends with 0.
+    const sweep =
+      `$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ` +
+      `($_.ParentProcessId -eq ${pid} -or ($_.CommandLine -and $_.CommandLine.Contains('${dir}'))) } | ` +
+      `ForEach-Object { taskkill /F /T /PID $_.ProcessId | Out-Null }; exit 0`;
+    const failed = runBounded('powershell', ['-NoProfile', '-NonInteractive', '-Command', sweep]);
+    if (failed) problems.push(failed);
     return problems;
   }
   const targets = new Set([pid, ...descendantPids(pid), ...pidsMentioning(userDataDir)]);
@@ -109,6 +150,7 @@ export function runChild(
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let exited = false;
     let graceTimer: NodeJS.Timeout | undefined;
     proc.stdout.on('data', (d) => (stdout += d.toString()));
     proc.stderr.on('data', (d) => (stderr += d.toString()));
@@ -123,7 +165,7 @@ export function runChild(
 
     // Kill the tree, stop reading, and reject with the command and its output.
     const fail = (what: string) => {
-      const problems = proc.pid ? killTree(proc.pid, userDataDir) : [];
+      const problems = proc.pid ? killTree(proc.pid, userDataDir, !exited) : [];
       proc.stdout.destroy();
       proc.stderr.destroy();
       const cleanup = problems.length
@@ -144,6 +186,7 @@ export function runChild(
     proc.on('error', (err) => finish(() => reject(err)));
     proc.on('close', (code) => finish(() => resolve({ code, stdout, stderr })));
     proc.on('exit', (code, signal) => {
+      exited = true;
       if (settled) return;
       // The backend is done; from here only the grace below decides how long
       // its pipes may take to drain. Left armed, the run timeout could fire
