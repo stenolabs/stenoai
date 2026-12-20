@@ -3560,6 +3560,10 @@ class WhisperTranscriber:
                     "duration_seconds": None,
                     "detected_language": None,
                     "detected_language_probability": None,
+                    # Structural flag: the text above is a message, not a
+                    # transcript. A re-run must not save it over a meeting,
+                    # and a new recording prefers its live transcript.
+                    "audio_too_small": True,
                 }
 
             transcribe_path = audio_filepath

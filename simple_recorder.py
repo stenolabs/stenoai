@@ -760,6 +760,12 @@ Summary output language: {config.get_language_name(output_language)}
             "output_language": output_language,
             "speaker_clusters": speaker_clusters,
             "turn_manifest": turn_manifest,
+            # The recording was too small to transcribe: transcript_text is
+            # the transcriber's message, not words (see _unusable_batch_reason
+            # and the re-run paths, which refuse to save it).
+            "audio_too_small": bool(
+                isinstance(transcript_result, dict) and transcript_result.get("audio_too_small")
+            ),
             # Fraction of audio read by usable transcription windows, worst
             # channel, or None where the backend does no windowing of its own.
             # None means "unknown", not "complete" -- see the live-transcript
@@ -1199,6 +1205,7 @@ def _unusable_batch_reason(
     batch_text: str,
     batch_failed: bool,
     window_coverage: Optional[float],
+    audio_too_small: bool = False,
 ) -> Optional[str]:
     """Why the batch transcript can't stand as the meeting's transcript, or
     None when it can.
@@ -1217,6 +1224,9 @@ def _unusable_batch_reason(
     """
     if batch_failed:
         return "failed"
+    if audio_too_small:
+        # The recording held (almost) no audio; the batch "text" is a message.
+        return "had no audio to read"
     if batch_text.strip() == _SILENCE_SENTINEL:
         return "returned only silence"
     if window_coverage is not None and window_coverage < _MIN_BATCH_WINDOW_COVERAGE:
@@ -1694,7 +1704,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         batch_text = transcript_data.get("transcript_text", "") or ""
         batch_failed = bool(transcript_data.get("transcription_failed"))
         reason = _unusable_batch_reason(
-            batch_text, batch_failed, transcript_data.get("window_coverage")
+            batch_text, batch_failed, transcript_data.get("window_coverage"),
+            audio_too_small=bool(transcript_data.get("audio_too_small")),
         )
         is_live_transcript = False
         if reason and live_transcript_text and live_transcript_text.strip():
@@ -1751,6 +1762,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # recording) is not silence — preserve the audio and save a marked,
         # reprocessable meeting instead of summarising a fake-empty one.
         # (Only when there's no live transcript to fall back on.)
+        if keep_existing_note and transcript_data.get("audio_too_small"):
+            print("TRANSCRIPTION_FAILED:recording is too small or empty to transcribe", flush=True)
+            raise ReprocessTranscriptionFailed("recording is too small or empty to transcribe")
         if transcript_data.get("transcription_failed"):
             if append_to:
                 # A failed CONTINUATION must never touch the existing note —
@@ -4035,6 +4049,14 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                         segment_result.get("error") or "transcription failed"
                     ).replace('\n', ' ').replace('\r', ' ')
                     print(f"STREAM_ERROR:{err_msg}", flush=True)
+                    sys.exit(1)
+                if segment_result.get("audio_too_small"):
+                    # The "transcript" would be the transcriber's message.
+                    print(
+                        f"STREAM_ERROR:recording {segment_recording.name} is too small "
+                        "or empty to transcribe",
+                        flush=True,
+                    )
                     sys.exit(1)
                 results.append(segment_result)
             transcribe_result = results[0]

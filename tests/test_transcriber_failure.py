@@ -606,6 +606,18 @@ class LiveTranscriptFallbackTests(unittest.TestCase):
         import simple_recorder
         self.assertIsNone(simple_recorder._unusable_batch_reason("Real words.", False, None))
 
+    def test_a_recording_too_small_to_transcribe_is_unusable(self):
+        """Its "text" is the transcriber's message, not words: a live
+        transcript, when there is one, is the better note."""
+        import simple_recorder
+        self.assertEqual(
+            simple_recorder._unusable_batch_reason(
+                "Audio file too small or empty", False, None, audio_too_small=True),
+            "had no audio to read",
+        )
+        self.assertIsNone(simple_recorder._unusable_batch_reason(
+            "Audio file too small or empty", False, None))
+
     def test_fallback_overwrites_transcript_file(self):
         """Fix 6: when the live fallback fires, the _transcript.txt the batch
         path already wrote (containing the silence sentinel) must be overwritten

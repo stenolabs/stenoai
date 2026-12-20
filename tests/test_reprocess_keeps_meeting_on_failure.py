@@ -41,6 +41,14 @@ class FakeTranscriber:
         return self
 
     def transcribe_diarised(self, audio_path, language="en"):
+        if Path(audio_path).stat().st_size < 1000:
+            # What the real transcriber returns for such a file (mono path).
+            from src.transcriber import WhisperTranscriber
+            real = WhisperTranscriber.__new__(WhisperTranscriber)
+            real.backend, real.model, real.model_size = "whisper.cpp", None, "large-v3-turbo"
+            result = real.transcribe_audio(Path(audio_path), language)
+            result.update(is_diarised=False, diarised_text=None)
+            return result
         if Path(audio_path).stem in self.failing:
             return {"text": None, "segments": [], "transcription_failed": True,
                     "error": "synthetic engine crash"}
@@ -76,7 +84,7 @@ def _working_summarizer():
 
 
 class _Meeting:
-    def __init__(self, tmp, continued=False):
+    def __init__(self, tmp, continued=False, tiny=()):
         self.tmp = Path(tmp)
         self.output = self.tmp / "output"
         self.transcripts = self.tmp / "transcripts"
@@ -97,10 +105,10 @@ class _Meeting:
             self.transcripts / "mtg001_transcript.txt": TRANSCRIPT,
             self.output / "mtg001_speakers.json": SIDECAR,
         }
-        (self.recordings / "mtg001.wav").write_bytes(b"\x00" * 4096)
+        (self.recordings / "mtg001.wav").write_bytes(b"\x00" * (100 if "mtg001" in tiny else 4096))
         if continued:
             self.files[self.transcripts / "mtg002_transcript.txt"] = "Session: mtg002\n\nsecond part\n"
-            (self.recordings / "mtg002.wav").write_bytes(b"\x00" * 4096)
+            (self.recordings / "mtg002.wav").write_bytes(b"\x00" * (100 if "mtg002" in tiny else 4096))
         for path, text in self.files.items():
             path.write_text(text, encoding="utf-8")
         self.config = Config(config_path=self.tmp / "config.json")
@@ -297,6 +305,66 @@ class FullReprocessStagingFailureTests(unittest.TestCase):
             data = json.loads([ln for ln in result.output.splitlines() if ln.startswith("{")][-1])
             self.assertFalse(data["success"])
             meeting.assert_untouched(self)
+
+
+class TooSmallRecordingTests(unittest.TestCase):
+    """A recording under 1 KB is no transcript: a re-run must not save one."""
+
+    def test_retranscribe_fails_and_keeps_the_meeting(self):
+        for tiny in (("mtg001",), ("mtg002",)):
+            with self.subTest(tiny=tiny), tempfile.TemporaryDirectory() as tmp:
+                meeting = _Meeting(tmp, continued=True, tiny=tiny)
+                result = meeting.run(
+                    simple_recorder.reprocess,
+                    [str(meeting.output / "mtg001_summary.md"), "--retranscribe"],
+                    FakeTranscriber(), _working_summarizer(),
+                )
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("STREAM_ERROR:", result.output)
+                self.assertNotIn("STREAM_COMPLETE", result.output)
+                meeting.assert_untouched(self)
+
+    def test_full_reprocess_fails_and_keeps_the_meeting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp, tiny=("mtg001",))
+            result = meeting.run(simple_recorder.full_reprocess, ["mtg001"],
+                                 FakeTranscriber(), _working_summarizer())
+            self.assertNotEqual(result.exit_code, 0, result.output)
+            data = json.loads([ln for ln in result.output.splitlines() if ln.startswith("{")][-1])
+            self.assertFalse(data["success"])
+            meeting.assert_untouched(self)
+
+
+class TooSmallNewRecordingTests(unittest.TestCase):
+    """A new recording under 1 KB: today's note, unless a live transcript exists."""
+
+    def _process(self, tmp, live_text=None):
+        meeting = _Meeting(tmp, tiny=("mtg001",))
+        for path in list(meeting.files):
+            path.unlink()
+        args = [str(meeting.recordings / "mtg001.wav"), "--name", "New meeting"]
+        if live_text is not None:
+            live = Path(tmp) / "live.txt"
+            live.write_text(live_text, encoding="utf-8")
+            args += ["--live-transcript", str(live)]
+        result = meeting.run(simple_recorder.process_streaming, args,
+                             FakeTranscriber(), _working_summarizer())
+        return meeting, result
+
+    def test_live_transcript_is_used_instead_of_the_too_small_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, result = self._process(tmp, live_text="We agreed to ship on Friday.")
+            self.assertEqual(result.exit_code, 0, result.output)
+            note = (meeting.output / "mtg001_summary.md").read_text()
+            self.assertIn("We agreed to ship on Friday.", note)
+            self.assertNotIn("Audio file too small", note)
+
+    def test_without_a_live_transcript_the_note_is_still_saved(self):
+        # Unchanged: the note is written (the recording held nothing to lose).
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, result = self._process(tmp)
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertTrue((meeting.output / "mtg001_summary.md").exists())
 
 
 class BackupCleanupTests(unittest.TestCase):
