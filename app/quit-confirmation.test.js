@@ -30,3 +30,10 @@ test('every job the quit would stop is counted, whichever count is larger', () =
   assert.deepEqual(quitConfirmation({ ...idle, backendJobs: 1 }), { type: 'noteJobs', jobCount: 1 });
   assert.deepEqual(quitConfirmation({ ...idle, noteJobs: 2, backendJobs: 1 }), { type: 'noteJobs', jobCount: 2 });
 });
+
+test('a note rewrite running beside the queue is named in the processing dialog too', () => {
+  assert.deepEqual(
+    quitConfirmation({ ...idle, isProcessing: true, noteJobs: 1, backendJobs: 2 }),
+    { type: 'processing', jobCount: 1, noteJobCount: 1 },
+  );
+});

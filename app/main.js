@@ -2219,10 +2219,10 @@ if (!gotSingleInstanceLock) {
   // Falls back to true (allow quit) if the window is unavailable. A 5s timeout
   // guards against a wedged React tree — on timeout we resolve false to
   // preserve any active recording rather than killing it silently.
-  async function showCustomQuitDialog(type, jobCount) {
+  async function showCustomQuitDialog(type, jobCount, noteJobCount) {
     if (!mainWindow || mainWindow.isDestroyed()) return true;
     exposeMainWindow();
-    mainWindow.webContents.send('show-quit-dialog', { type, jobCount });
+    mainWindow.webContents.send('show-quit-dialog', { type, jobCount, noteJobCount });
     return new Promise((resolve) => {
       const handler = (_event, data) => {
         clearTimeout(timer);
@@ -2270,7 +2270,7 @@ if (!gotSingleInstanceLock) {
       }
     } else if (ask) {
       event.preventDefault();
-      const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount);
+      const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
       if (confirmed) {
         isQuitting = true;
         app.quit();

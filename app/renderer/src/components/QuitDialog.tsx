@@ -7,6 +7,7 @@ import { t } from '@/i18n';
 interface DialogState {
   type: 'recording' | 'processing' | 'noteJobs';
   jobCount?: number;
+  noteJobCount?: number;
 }
 
 export function QuitDialog() {
@@ -17,7 +18,7 @@ export function QuitDialog() {
   React.useEffect(() => {
     if (typeof window === 'undefined' || !window.stenoai) return;
     return ipc().on.showQuitDialog((payload) => {
-      setState({ type: payload.type, jobCount: payload.jobCount });
+      setState({ type: payload.type, jobCount: payload.jobCount, noteJobCount: payload.noteJobCount });
       setMounted(true);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => setVisible(true));
@@ -56,15 +57,20 @@ export function QuitDialog() {
       ? t('quitDialog.noteJobs.title')
       : t('quitDialog.processing.title');
   const count = state.jobCount ?? 1;
+  const noteJobsBody = (n: number) =>
+    n !== 1 ? t('quitDialog.noteJobs.body.other', { count: n }) : t('quitDialog.noteJobs.body.one', { count: n });
+  const noteJobCount = state.noteJobCount ?? 0;
   const body = isRecording
     ? t('quitDialog.recording.body')
     : isNoteJobs
-      ? count !== 1
-        ? t('quitDialog.noteJobs.body.other', { count })
-        : t('quitDialog.noteJobs.body.one', { count })
-      : count !== 1
-        ? t('quitDialog.processing.body.other', { count })
-        : t('quitDialog.processing.body.one', { count });
+      ? noteJobsBody(count)
+      : [
+          count !== 1
+            ? t('quitDialog.processing.body.other', { count })
+            : t('quitDialog.processing.body.one', { count }),
+          // A note rewrite running beside the queue is stopped as well.
+          noteJobCount > 0 ? noteJobsBody(noteJobCount) : null,
+        ].filter(Boolean).join(' ');
   const confirmLabel = isRecording ? t('quitDialog.recording.confirm') : t('quitDialog.processing.confirm');
 
   return createPortal(
