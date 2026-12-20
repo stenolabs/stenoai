@@ -252,7 +252,18 @@ export const test = base.extend<Fixtures>({
       // Several of those stacked up across specs and starved the macOS runner
       // until most later specs timed out (#598). Snapshot the tree now and kill
       // whatever is left once the app is gone.
-      if (proc.exitCode !== null || proc.signalCode !== null) continue;
+      // A non-zero exit is an app that ended without quitting (a main-process
+      // crash ends through process.exit(1), skipping its own teardown); say
+      // so, since leftovers are then expected and the crash is the finding.
+      const reportExit = () => {
+        if (proc.exitCode !== null && proc.exitCode !== 0) {
+          console.warn(`[e2e teardown] the app exited with code ${proc.exitCode} instead of quitting`);
+        }
+      };
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        reportExit();
+        continue;
+      }
       const children = process.platform !== 'win32' && proc.pid ? descendantPids(proc.pid) : [];
       try {
         await Promise.race([
@@ -261,8 +272,12 @@ export const test = base.extend<Fixtures>({
             setTimeout(() => reject(new Error('close-timeout')), 10_000),
           ),
         ]);
-      } catch {
-        console.warn('[e2e teardown] the app did not close within 10 s; killing it');
+      } catch (err) {
+        console.warn(
+          (err as Error)?.message === 'close-timeout'
+            ? '[e2e teardown] the app did not close within 10 s; killing it'
+            : `[e2e teardown] closing the app failed (${(err as Error)?.message}); killing it`,
+        );
         try {
           const pid = proc?.pid;
           if (pid) {
@@ -276,12 +291,7 @@ export const test = base.extend<Fixtures>({
           /* already gone */
         }
       }
-      // A non-zero exit is a quit that did not run the app's own teardown
-      // (a main-process crash ends through process.exit(1)); say so, since
-      // the leftovers below are then expected and the crash is the finding.
-      if (proc.exitCode !== null && proc.exitCode !== 0) {
-        console.warn(`[e2e teardown] the app exited with code ${proc.exitCode} instead of quitting`);
-      }
+      reportExit();
       for (const child of children) killLeftover(child, 'outlived the app', queries);
     }
     // An app the spec closed itself (a restart spec) was skipped above, and its

@@ -74,16 +74,16 @@ test('a child spawned after quit is stopped at once, with the quit kill', () => 
 
 test('after quit, a child already gone is left alone and a throwing kill is contained', () => {
   const tracker = createChildTracker();
-  const killed = [];
+  const attempted = [];
   tracker.stopAll((pid) => {
+    attempted.push(pid);
     if (pid === 38) throw new Error('ESRCH');
-    killed.push(pid);
   });
   const gone = fakeProc(37);
   gone.exitCode = 0;
   tracker.track(gone);
   assert.doesNotThrow(() => tracker.track(fakeProc(38)));
-  assert.deepStrictEqual(killed, []);
+  assert.deepStrictEqual(attempted, [38], 'the late child was stopped; the one already gone was not');
 });
 
 test('a kill that throws does not keep the other children alive', () => {
