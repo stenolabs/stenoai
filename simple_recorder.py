@@ -1163,10 +1163,17 @@ def _unusable_batch_reason(
 _RESUMED_SEPARATOR_RE = re.compile(r'^--- Resumed\b.*---$', re.MULTILINE)
 
 
+def _frontmatter_key(line: str) -> str:
+    """The key of a frontmatter line as the readers see it ('' when none):
+    the text before the first ':', trimmed, so `key :` is the same key."""
+    key, colon, _ = line.partition(':')
+    return key.strip() if colon else ''
+
+
 def _parse_continued_recordings(frontmatter: str) -> list:
     """The `continued_recordings` list from a .md note's raw frontmatter."""
     for line in frontmatter.split('\n'):
-        if line.startswith('continued_recordings:'):
+        if _frontmatter_key(line) == 'continued_recordings':
             try:
                 value = json.loads(line.partition(':')[2].strip())
             except ValueError:
@@ -1216,12 +1223,11 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
             mid = split.frontmatter
             fm_lines = [
                 ln for ln in mid.strip().split('\n')
-                if not ln.startswith('notes_stale:')
-                and not ln.startswith('continued_recordings:')
+                if _frontmatter_key(ln) not in ('notes_stale', 'continued_recordings')
             ]
             continued = _parse_continued_recordings(mid)
             for i, ln in enumerate(fm_lines):
-                if ln.startswith('duration_seconds:'):
+                if _frontmatter_key(ln) == 'duration_seconds':
                     try:
                         prev = int(ln.partition(':')[2].strip())
                         fm_lines[i] = f'duration_seconds: {prev + added_seconds}'
@@ -3406,7 +3412,9 @@ def _parse_meeting_markdown(md_path):
     split = split_frontmatter(content)
     body = split.body
     if split.frontmatter is not None:
-        body = body.strip()
+        # ASCII whitespace only, as meeting-markdown.js trims it: a bare
+        # strip() also removes Unicode spaces the JS parser keeps.
+        body = body.strip(' \t\n\r\f\v')
         for line in split.frontmatter.strip().split('\n'):
             if ':' in line:
                 key, _, value = line.partition(':')

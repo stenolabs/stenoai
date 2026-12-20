@@ -304,4 +304,6 @@ test('parseMarkdownNote reads frontmatter by the app rules (dashed values, glued
   assert.deepStrictEqual(dashed.meta.folders, ['a']);
   const legacy = parse('---\nfolders: ["a"]\n---## Summary\nBody\n');
   assert.deepStrictEqual(legacy.meta.folders, ['a']);
+  assert.strictEqual(legacy.sections[0].heading, 'Summary');
+  assert.strictEqual(legacy.sections[0].text, 'Body');
 });

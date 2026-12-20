@@ -277,14 +277,16 @@ test('a note with no readable frontmatter is refused, not silently accepted', as
     ['nofm', '## Summary\n\nThe team agreed to ship on Friday.\n'],
     ['openfm', '---\ntitle: "Unclosed"\n\n## Summary\n\nThe team agreed to ship on Friday.\n'],
   ];
-  // Every patch shape that reaches the note BODY: the four generated sections
-  // and the user's own notes.
+  // Every patch shape the guard covers: the four generated sections
+  // and the user's own notes in the body, and the title in the frontmatter.
   const bodyPatches: Array<[string, Record<string, unknown>]> = [
     ['summary', { summary: 'An edit that must not be reported as saved' }],
     ['user_notes', { user_notes: 'A note that must not be reported as saved' }],
     ['key_points', { key_points: ['Never written'] }],
     ['action_items', { action_items: ['Never written'] }],
     ['discussion_areas', { discussion_areas: [{ title: 'Never', analysis: 'written' }] }],
+    // A rename lives in the frontmatter as well, so it is skipped the same way.
+    ['name', { name: 'A title that must not be reported as saved' }],
   ];
 
   const { page } = await launchApp();

@@ -27,17 +27,22 @@ def normalize_newlines(text: str) -> str:
     return re.sub(r'\r\n?', '\n', text)
 
 
-def _is_key_or_blank_line(line: str) -> bool:
-    return bool(_BLANK_RE.fullmatch(line) or _KEY_LINE_RE.match(line))
-
-
 def _key_lines_run_into_fence(lines: List[str], i: int) -> bool:
-    """Whether the lines after index `i` are key or blank lines up to a fence."""
+    """Whether the lines after index `i` run on as frontmatter up to a fence:
+    key or blank lines, and once a key line was seen, its YAML continuation
+    lines too (indented, or `- ` list items)."""
+    seen_key = False
     for line in lines[i + 1:]:
         if _FENCE_RE.fullmatch(line):
             return True
-        if not _is_key_or_blank_line(line):
-            return False
+        if _BLANK_RE.fullmatch(line):
+            continue
+        if _KEY_LINE_RE.match(line):
+            seen_key = True
+            continue
+        if seen_key and (line[:1] in (' ', '\t') or line.startswith('- ')):
+            continue
+        return False
     return False
 
 
@@ -75,7 +80,12 @@ def split_frontmatter(content: str) -> Frontmatter:
         if _FENCE_RE.fullmatch(line):
             return Frontmatter('\n'.join(lines[1:i]), '\n'.join(lines[i + 1:]), False)
         if line.startswith('---'):
-            if key_lines_only and has_folders and not _key_lines_run_into_fence(lines, i):
+            # A heading glued to the fence is the folder writer's output
+            # whatever follows it; any other text only when the lines after
+            # it do not run on as frontmatter into a fence.
+            if key_lines_only and has_folders and (
+                line[3:].startswith('#') or not _key_lines_run_into_fence(lines, i)
+            ):
                 return Frontmatter(
                     '\n'.join(lines[1:i]), '\n'.join([line[3:]] + lines[i + 1:]), True
                 )

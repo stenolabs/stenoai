@@ -190,7 +190,8 @@ export function parseMarkdownNote(content) {
       if (idx === -1) continue;
       meta[line.slice(0, idx).trim()] = parseScalar(line.slice(idx + 1));
     }
-    body = body.trim();
+    // ASCII whitespace only, like the app's parsers (app/meeting-markdown.js).
+    body = body.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '');
   }
   const sections = [];
   let current = null;

@@ -5158,7 +5158,10 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       // - report that instead of returning success over a file we did not
       // change. This covers My notes as well as the generated sections: it is
       // the autosaving editor, so it is the one that loses text unprompted.
-      if (bodyEdit && !frontmatterParsed) {
+      // A rename is stored in the frontmatter too: on a note without readable
+      // frontmatter it was skipped the same way, and the renderer showed a
+      // title that was never written and is gone on the next load.
+      if ((bodyEdit || updates.name !== undefined) && !frontmatterParsed) {
         return { success: false, error: 'Note has no readable frontmatter; refusing to edit it.' };
       }
 

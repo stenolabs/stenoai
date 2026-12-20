@@ -308,6 +308,25 @@
         ],
         "summary": "Body"
       }
+    },
+    {
+      "name": "a line separator inside a frontmatter value does not start a key",
+      "content": "---\nfolders: [\"a\"]\nnote: x title: Injected\n---\n## Summary\nBody",
+      "expected": {
+        "folders": [
+          "a"
+        ],
+        "summary": "Body"
+      }
+    },
+    {
+      "name": "a byte order mark before the first heading is body text, not whitespace",
+      "content": "---\ntitle: T\n---\n﻿## Summary\nBody",
+      "expected": {
+        "session_info": {
+          "name": "T"
+        }
+      }
     }
   ]
 }

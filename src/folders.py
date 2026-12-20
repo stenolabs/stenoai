@@ -258,7 +258,7 @@ class FoldersManager:
             current: List[str] = []
             # Same key syntax the readers accept (`folders :` included), and
             # [ \t] rather than \s so the match cannot run onto the next line.
-            m = _re.search(r'^folders[ \t]*:[ \t]*(.+)$', frontmatter, _re.MULTILINE)
+            m = _re.search(r'^folders[ \t]*:[ \t]*(.*)$', frontmatter, _re.MULTILINE)
             if m:
                 try:
                     current = json.loads(m.group(1))

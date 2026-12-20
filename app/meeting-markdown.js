@@ -10,6 +10,8 @@ const { splitFrontmatter } = require('./frontmatter');
 // byte-for-byte equivalent on everything they surface into session_info / the
 // meeting dict — they drift silently otherwise (see #346, and #313 for a prior
 // drift). Any change here has to land in _parse_meeting_markdown too.
+const trimAscii = (text) => text.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '');
+
 function parseMeetingMarkdown(content, mdPath) {
   // Python's read_text normalises CRLF and bare CR before parsing; the
   // helper does the same, and it is the one the note writers use, so list,
@@ -19,7 +21,10 @@ function parseMeetingMarkdown(content, mdPath) {
   let body = split.body;
   if (split.frontmatter !== null) {
     const fmText = split.frontmatter.trim();
-    body = body.trim();
+    // ASCII whitespace only, as Python's strip(' \t\n\r\f\v') does: String#trim
+    // also removes a BOM or NBSP, which Python keeps, and a BOM before the
+    // first heading would then be a heading here and body text there.
+    body = trimAscii(body);
     for (const line of fmText.split('\n')) {
       const colon = line.indexOf(':');
       if (colon === -1) continue;
