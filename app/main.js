@@ -5512,8 +5512,10 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
         for (const name of fs.readdirSync(recordingsDir)) {
           if (path.parse(name).name === stem) {
             ancillaryCandidates.push(path.join(recordingsDir, name));
-            // A deleted note must not come back at the next launch.
-            pendingRecordings.clearPending(path.join(recordingsDir, name));
+            // Its "waits for processing" marker goes with it at commit, so a
+            // deleted note does not come back at the next launch (an undone
+            // one keeps it).
+            ancillaryCandidates.push(pendingRecordings.markerPath(path.join(recordingsDir, name)));
           }
         }
       } catch (_) {

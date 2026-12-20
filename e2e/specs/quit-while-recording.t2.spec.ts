@@ -172,3 +172,39 @@ test('Try again on a failed recording carries its typed notes to the new run', a
   const info = JSON.parse(readFileSync(path.join(recordingsDir, markers[0]), 'utf-8'));
   expect(info.notesText).toBe('Bring the signed contract');
 });
+
+test('a deleted note keeps its recording marker until the delete is committed', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const outputDir = path.join(userDataDir, 'output');
+  const { page } = await launchApp();
+  mkdirSync(recordingsDir, { recursive: true });
+  mkdirSync(outputDir, { recursive: true });
+  const stem = 'sysaudio-1700000000001-Undo';
+  const audio = path.join(recordingsDir, `${stem}.webm`);
+  const summaryFile = path.join(outputDir, `${stem}_summary.md`);
+  writeFileSync(audio, Buffer.alloc(4096, 1));
+  writeFileSync(summaryFile, '---\ntitle: "Undo"\n---\n\n## Transcript\n\nhello\n');
+  writeMarker(audio, { sessionName: 'Undo', notesText: 'Only here' });
+  const meeting = { session_info: { name: 'Undo', summary_file: summaryFile } };
+  const del = (m: unknown) => page.evaluate((x) => (window as StenoWindow).stenoai.meetings.delete(x), m);
+
+  // Delete, then Undo: the note comes back with everything it had.
+  const first = await del(meeting);
+  expect(first.success, first.error).toBe(true);
+  expect(existsSync(markerOf(audio)), 'the undo window keeps the marker').toBe(true);
+  const undone = await page.evaluate((id) => (window as StenoWindow).stenoai.meetings.undoDelete(id), first.id!);
+  expect(undone.success, undone.error).toBe(true);
+  expect(existsSync(markerOf(audio)), 'an undone delete keeps the marker').toBe(true);
+
+  // A committed delete takes the marker with the recording, so the note does
+  // not come back at the next launch.
+  const second = await del(meeting);
+  expect(second.success, second.error).toBe(true);
+  const committed = await page.evaluate((id) => (window as StenoWindow).stenoai.meetings.commitDelete(id), second.id!);
+  expect(committed.success, committed.error).toBe(true);
+  expect(existsSync(audio)).toBe(false);
+  expect(existsSync(markerOf(audio)), 'the committed delete removed the marker').toBe(false);
+});
