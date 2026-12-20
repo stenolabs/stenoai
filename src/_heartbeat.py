@@ -20,6 +20,8 @@ any exception the callback raises.
 from __future__ import annotations
 
 import logging
+import os
+import sys
 from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -47,3 +49,22 @@ def _emit_heartbeat(done: int, total: int) -> None:
         cb(done, total)
     except Exception:
         logger.debug("chunk heartbeat callback raised; ignoring", exc_info=True)
+
+
+def stop_if_orphaned(parent_pid: int) -> None:
+    """End the process when its stdout is gone because its parent is.
+
+    Call it after writing to stdout raised ``BrokenPipeError``. The app
+    reads a pipeline's result from its stdout; once the app has quit (or
+    crashed) the pipe is closed, and on macOS and Linux the process is
+    reparented, so ``os.getppid()`` no longer returns the pid that started
+    it. The work then goes on unseen and its result is thrown away, so stop
+    it here rather than at the next ordinary print, which can be minutes of
+    transcription later. A broken pipe with the parent still there (say
+    ``stenoai ... | head``) is not that case: the note is still saved to
+    disk, so the work goes on. On Windows a process is not reparented, so
+    this never fires there; the app stops its children on quit itself.
+    """
+    if os.getppid() != parent_pid:
+        logger.warning("stdout closed and parent %s gone; stopping", parent_pid)
+        sys.exit(1)

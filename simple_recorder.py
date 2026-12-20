@@ -1557,10 +1557,19 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             def set_chunk_heartbeat(_cb):
                 pass
 
+        from src._heartbeat import stop_if_orphaned
+        parent_pid = os.getppid()
+
         def _heartbeat_sink(done, total):
-            sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
-            sys.stdout.write(f"PROGRESS:transcribe:{done}/{total}\n")
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
+                sys.stdout.write(f"PROGRESS:transcribe:{done}/{total}\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                # The heartbeat registry swallows errors, which kept an
+                # orphaned run transcribing to the end once the app had quit.
+                stop_if_orphaned(parent_pid)
+                raise
 
         print("HEARTBEAT:transcribe:start", flush=True)
         set_chunk_heartbeat(_heartbeat_sink)
@@ -3885,9 +3894,17 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 def set_chunk_heartbeat(_cb):
                     pass
 
+            from src._heartbeat import stop_if_orphaned
+            parent_pid = os.getppid()
+
             def _transcribe_heartbeat(done, total):
-                sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
-                sys.stdout.flush()
+                try:
+                    sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
+                    sys.stdout.flush()
+                except BrokenPipeError:
+                    # As in process-streaming: stop an orphaned run.
+                    stop_if_orphaned(parent_pid)
+                    raise
 
             results = []
             for segment_recording in [recording] + continued:
