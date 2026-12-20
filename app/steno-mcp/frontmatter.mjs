@@ -60,7 +60,14 @@ export function splitFrontmatter(content) {
       };
     }
     if (line.startsWith("---")) {
-      if (keyLinesOnly && hasFolders && !keyLinesRunIntoFence(lines, i)) {
+      // A heading glued to the fence is the folder writer's output whatever
+      // follows it; any other text only when the lines after it do not run
+      // on as frontmatter into a fence.
+      if (
+        keyLinesOnly &&
+        hasFolders &&
+        (line.slice(3).startsWith("#") || !keyLinesRunIntoFence(lines, i))
+      ) {
         return {
           frontmatter: lines.slice(1, i).join("\n"),
           body: [line.slice(3), ...lines.slice(i + 1)].join("\n"),

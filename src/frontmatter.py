@@ -75,7 +75,12 @@ def split_frontmatter(content: str) -> Frontmatter:
         if _FENCE_RE.fullmatch(line):
             return Frontmatter('\n'.join(lines[1:i]), '\n'.join(lines[i + 1:]), False)
         if line.startswith('---'):
-            if key_lines_only and has_folders and not _key_lines_run_into_fence(lines, i):
+            # A heading glued to the fence is the folder writer's output
+            # whatever follows it; any other text only when the lines after
+            # it do not run on as key lines into a fence.
+            if key_lines_only and has_folders and (
+                line[3:].startswith('#') or not _key_lines_run_into_fence(lines, i)
+            ):
                 return Frontmatter(
                     '\n'.join(lines[1:i]), '\n'.join([line[3:]] + lines[i + 1:]), True
                 )

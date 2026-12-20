@@ -160,6 +160,34 @@
       "frontmatter": "folders : [\"a\"]",
       "body": "# Heading",
       "legacy": true
+    },
+    {
+      "name": "a dash line before non-key lines reads as legacy: keys move to the body, nothing is overwritten",
+      "content": "---\nfolders: [\"a\"]\n----\ntags:\n  - x\n- y\n---\n## Summary\nBody",
+      "frontmatter": "folders: [\"a\"]",
+      "body": "-\ntags:\n  - x\n- y\n---\n## Summary\nBody",
+      "legacy": true
+    },
+    {
+      "name": "legacy glued heading before key-like body lines and a rule",
+      "content": "---\nfolders: [\"a\"]\n---# Heading\nfolders: [\"body\"]\n---\nActual content",
+      "frontmatter": "folders: [\"a\"]",
+      "body": "# Heading\nfolders: [\"body\"]\n---\nActual content",
+      "legacy": true
+    },
+    {
+      "name": "legacy glued text before list lines and a rule",
+      "content": "---\nfolders: [\"a\"]\n---Notes\n- a\n- b\n---\nMore",
+      "frontmatter": "folders: [\"a\"]",
+      "body": "Notes\n- a\n- b\n---\nMore",
+      "legacy": true
+    },
+    {
+      "name": "legacy glued text before key and list lines and a rule",
+      "content": "---\nfolders: [\"a\"]\n---Notes\nfolders: [\"body\"]\n- x\n---\nMore",
+      "frontmatter": "folders: [\"a\"]",
+      "body": "Notes\nfolders: [\"body\"]\n- x\n---\nMore",
+      "legacy": true
     }
   ]
 }

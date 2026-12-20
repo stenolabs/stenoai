@@ -18,10 +18,13 @@
 //     to a note that had none by gluing the note's text to the closing fence
 //     (`---# Heading`). Such a line closes the block when every line before it
 //     is blank or a `key: value` line and one of them is `folders:` with a JSON
-//     array of strings, which is what that writer produced, and the lines after
-//     it do not run on as key lines into a fence (then the `---` line sits
-//     inside the block and is content). The text after the `---` is the start
-//     of the body.
+//     array of strings, which is what that writer produced, and either the
+//     glued text is a heading (`#`) or the lines after it do not run on as
+//     key lines into a fence (then the `---` line sits inside the block and
+//     is content). The text after the `---` is the start of the body.
+//     Where a note fits both readings, the legacy one wins: reading a block
+//     as legacy moves keys into the body, which a write keeps, while reading
+//     a legacy body as frontmatter lets the next write overwrite body lines.
 
 const FENCE_RE = /^---[ \t]*$/;
 const KEY_LINE_RE = /^[A-Za-z_][A-Za-z0-9_-]*[ \t]*:/;
@@ -78,7 +81,14 @@ function splitFrontmatter(content) {
       };
     }
     if (line.startsWith("---")) {
-      if (keyLinesOnly && hasFolders && !keyLinesRunIntoFence(lines, i)) {
+      // A heading glued to the fence is the folder writer's output whatever
+      // follows it; any other text only when the lines after it do not run
+      // on as frontmatter into a fence.
+      if (
+        keyLinesOnly &&
+        hasFolders &&
+        (line.slice(3).startsWith("#") || !keyLinesRunIntoFence(lines, i))
+      ) {
         return {
           frontmatter: lines.slice(1, i).join("\n"),
           body: [line.slice(3), ...lines.slice(i + 1)].join("\n"),
