@@ -14,10 +14,10 @@
 // the quit would stop. Pure.
 function quitConfirmation({ recording, isProcessing, queueLength, noteJobs, backendJobs }) {
   const queued = queueLength + (isProcessing ? 1 : 0);
-  // With the queue busy only the registered rewrites count (backendJobs
-  // includes the pipeline); with it idle every backend job is a rewrite, so
-  // the larger count wins and none is stopped without being asked about.
-  const notes = queued > 0 ? noteJobs || 0 : Math.max(noteJobs || 0, backendJobs || 0);
+  // Every backend job but the running pipeline is a rewrite. Two rewrites of
+  // one note share its registration, so the larger count wins and none is
+  // stopped without being asked about.
+  const notes = Math.max(noteJobs || 0, (backendJobs || 0) - (isProcessing ? 1 : 0));
   if (recording) {
     const ask = { type: 'recording' };
     if (queued > 0) ask.jobCount = queued;

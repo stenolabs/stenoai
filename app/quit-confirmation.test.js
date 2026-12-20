@@ -49,3 +49,16 @@ test('a note rewrite running beside the queue is named in the processing dialog 
     { type: 'processing', jobCount: 1, noteJobCount: 1 },
   );
 });
+
+test('a second rewrite of the same note is counted while the queue runs', () => {
+  // Two rewrites of one note share its activeReprocessJobs entry; the backend
+  // jobs beside the running pipeline still show the second one.
+  assert.deepEqual(
+    quitConfirmation({ ...idle, isProcessing: true, noteJobs: 1, backendJobs: 3 }),
+    { type: 'processing', jobCount: 1, noteJobCount: 2 },
+  );
+  assert.deepEqual(
+    quitConfirmation({ ...idle, recording: true, isProcessing: true, noteJobs: 1, backendJobs: 3 }),
+    { type: 'recording', jobCount: 1, noteJobCount: 2 },
+  );
+});
