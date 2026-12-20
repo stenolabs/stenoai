@@ -31,12 +31,12 @@ function markerPath(audioFile) {
 }
 
 /** Record that `audioFile` waits for processing. Best-effort, never throws. */
-function markPending(audioFile, { sessionName = null, appendTo = null } = {}) {
+function markPending(audioFile, { sessionName = null, appendTo = null, notesText = null } = {}) {
   if (!audioFile) return;
   try {
     fs.writeFileSync(
       markerPath(audioFile),
-      JSON.stringify({ sessionName, appendTo, markedAt: new Date().toISOString() }),
+      JSON.stringify({ sessionName, appendTo, notesText, markedAt: new Date().toISOString() }),
       'utf-8',
     );
   } catch (_) {
@@ -67,7 +67,10 @@ function readMarker(file) {
  * At launch, make every recording that was saved but never processed visible.
  * For each marker in `recordingsDir`:
  *   - its audio is gone (processed and removed, or deleted): drop the marker;
- *   - its own note exists: drop the marker, the note already shows it;
+ *   - its own note exists, or `alreadyIn(audioFile, info)` (a continuation
+ *     already appended to its note): drop the marker, a note shows it; typed
+ *     notes from the marker go to the existing own note via `keepNotes`;
+ *   - its audio is empty: drop the marker, there is nothing to process;
  *   - otherwise write a note for it with `writeNote(summaryFile, name)`, then
  *     drop the marker. A failed write keeps the marker for the next launch.
  * `inUse(audioFile)` names a recording this launch already works on (being
@@ -75,9 +78,10 @@ function readMarker(file) {
  * Returns what it did, for logging and tests.
  */
 function surfaceUnprocessed({
-  recordingsDir, summaryFileFor, writeNote, inUse = () => false, log = () => {},
+  recordingsDir, summaryFileFor, writeNote, inUse = () => false,
+  alreadyIn = () => false, keepNotes = () => {}, log = () => {},
 }) {
-  const result = { surfaced: [], alreadyVisible: [], gone: [] };
+  const result = { surfaced: [], alreadyVisible: [], gone: [], empty: [] };
   let entries;
   try {
     entries = fs.readdirSync(recordingsDir);
@@ -87,25 +91,46 @@ function surfaceUnprocessed({
   for (const entry of entries) {
     if (!entry.startsWith('.') || !entry.endsWith(SUFFIX)) continue;
     const audioName = entry.slice(1, -SUFFIX.length);
-    if (!audioName || audioName.includes('/') || audioName.includes('\\')) continue;
+    if (!audioName || path.basename(audioName) !== audioName) continue;
     const marker = path.join(recordingsDir, entry);
     const audioFile = path.join(recordingsDir, audioName);
     if (inUse(audioFile)) continue;
     const drop = () => {
       try { fs.rmSync(marker, { force: true }); } catch (_) { /* */ }
     };
-    if (!fs.existsSync(audioFile)) {
+    let size = -1;
+    try {
+      const st = fs.statSync(audioFile);
+      if (st.isFile()) size = st.size;
+    } catch (_) { /* gone */ }
+    if (size < 0) {
       drop();
       result.gone.push(audioFile);
       continue;
     }
+    if (size === 0) {
+      drop();
+      result.empty.push(audioFile);
+      continue;
+    }
+    const info = readMarker(marker);
     const summaryFile = summaryFileFor(audioFile);
     if (fs.existsSync(summaryFile)) {
+      try {
+        if (info.notesText) keepNotes(summaryFile, info.notesText);
+      } catch (err) {
+        log(`[recovery] could not keep the notes of ${audioName}: ${err?.message || err}`);
+        continue; // keep the marker, try again next launch
+      }
       drop();
       result.alreadyVisible.push(audioFile);
       continue;
     }
-    const info = readMarker(marker);
+    if (alreadyIn(audioFile, info)) {
+      drop();
+      result.alreadyVisible.push(audioFile);
+      continue;
+    }
     const name = typeof info.sessionName === 'string' && info.sessionName.trim()
       ? info.sessionName.trim()
       : 'Note';

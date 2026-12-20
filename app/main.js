@@ -2220,6 +2220,7 @@ if (!gotSingleInstanceLock) {
   // Falls back to true (allow quit) if the window is unavailable. A 5s timeout
   // guards against a wedged React tree — on timeout we resolve false to
   // preserve any active recording rather than killing it silently.
+  let quitFlowActive = false;
   async function showCustomQuitDialog(type, jobCount, noteJobCount) {
     if (!mainWindow || mainWindow.isDestroyed()) return true;
     exposeMainWindow();
@@ -2239,6 +2240,12 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', async (event) => {
     if (isQuitting) return;
+    // One quit flow at a time: a second quit while the dialog is open or the
+    // recording is being stopped must neither ask again nor skip that stop.
+    if (quitFlowActive) {
+      event.preventDefault();
+      return;
+    }
 
     // Synchronous flag — systemAudioRecordingActive is updated via IPC on each
     // state change. Capture is renderer-driven on every platform now.
@@ -2253,7 +2260,9 @@ if (!gotSingleInstanceLock) {
     });
     if (ask && ask.type === 'recording') {
       event.preventDefault();
+      quitFlowActive = true;
       const confirmed = await showCustomQuitDialog('recording');
+      if (!confirmed) quitFlowActive = false;
       if (confirmed) {
         // Stop the way the Stop button does, so the renderer finalises its WebM,
         // flushes the typed notes and hands the recording over (and a Parakeet
@@ -2276,7 +2285,9 @@ if (!gotSingleInstanceLock) {
       }
     } else if (ask) {
       event.preventDefault();
+      quitFlowActive = true;
       const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
+      quitFlowActive = false;
       if (confirmed) {
         isQuitting = true;
         app.quit();
@@ -2695,21 +2706,24 @@ if (!gotSingleInstanceLock) {
     // quitting cancels processing. Same ordering reason as the sweep above
     // (custom storage path); synchronous and small (only marker files).
     try {
-      pendingRecordings.surfaceUnprocessed({
+      const recovered = pendingRecordings.surfaceUnprocessed({
         recordingsDir: resolveRecordingsDir(),
         summaryFileFor: summaryFileForAudio,
-        writeNote: (summaryFile, name) => {
+        writeNote: (summaryFile, name, info) => {
           fs.mkdirSync(path.dirname(summaryFile), { recursive: true });
           writeInstantPlaceholderNote({
             summaryFile,
             name,
             transcriptText: '',
             isDiarised: false,
-            notesText: '',
+            notesText: typeof info.notesText === 'string' ? info.notesText : '',
             processing: false,
             isLiveTranscript: false,
           });
         },
+        keepNotes: keepRecoveredNotes,
+        // A continuation that was already folded into its note is visible there.
+        alreadyIn: (audioFile, info) => continuationAppended(audioFile, info.appendTo),
         // Defensive: nothing should record or process this early, but a
         // recording of this launch must never get a note of its own here.
         inUse: (audioFile) => audioFile === activeSysAudioFilePath
@@ -2717,6 +2731,12 @@ if (!gotSingleInstanceLock) {
           || processingQueue.some((job) => job.audioFile === audioFile),
         log: sendDebugLog,
       });
+      // The window may already have listed the notes; show the new ones.
+      if (recovered.surfaced.length && mainWindow && !mainWindow.isDestroyed()) {
+        for (const { summaryFile } of recovered.surfaced) {
+          mainWindow.webContents.send('note-updated', { summaryFile });
+        }
+      }
     } catch (e) {
       sendDebugLog(`[recovery] unprocessed-recording pass failed: ${e.message}`);
     }
@@ -3027,6 +3047,12 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     // unlinks the source after a successful transcribe (keep_recordings
     // defaults off), so queueing the user's original path would delete it.
     const queuedFile = await copyImportIntoRecordings(realAudioFile);
+    // "Try again" on a failed recording re-imports it from recordings/: the
+    // copy carries the work from here on, so the original must not also come
+    // back as an unprocessed recording at the next launch.
+    if (path.dirname(realAudioFile) === path.resolve(resolveRecordingsDir())) {
+      pendingRecordings.clearPending(realAudioFile);
+    }
     addToProcessingQueue(queuedFile, sessionName, null);
     return { success: true };
   } catch (error) {
@@ -3392,6 +3418,8 @@ ipcMain.handle('reprocess-meeting', async (event, summaryFile, regenerateTitle, 
         watchdog.clear();
         if (code === 0 && !streamFailed && !watchdog.timedOut) {
           console.log(`✅ Completed reprocessing: ${sessionName}`);
+          // The note was rewritten from its recording: nothing waits any more.
+          clearPendingForNote(realPath || summaryFile);
           // Reprocess / generate-notes / re-transcribe rewrote the note — mirror
           // it into the vault (#413) if sync is on. Use the canonical realPath
           // (not the renderer alias) so it indexes under the true summary stem.
@@ -5479,6 +5507,8 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
         for (const name of fs.readdirSync(recordingsDir)) {
           if (path.parse(name).name === stem) {
             ancillaryCandidates.push(path.join(recordingsDir, name));
+            // A deleted note must not come back at the next launch.
+            pendingRecordings.clearPending(path.join(recordingsDir, name));
           }
         }
       } catch (_) {
@@ -7058,6 +7088,38 @@ function writeInstantPlaceholderNote({
   fs.renameSync(tmp, summaryFile);
 }
 
+// Recovery of a recording whose note exists (a Parakeet instant note) but whose
+// typed notes may be newer than it: add them unless the note has them already.
+function keepRecoveredNotes(summaryFile, notesText) {
+  const text = String(notesText || '').trim();
+  if (!text || !summaryFile.endsWith('.md')) return;
+  const raw = fs.readFileSync(summaryFile, 'utf-8');
+  if (raw.includes(text)) return;
+  const content = `${raw.replace(/\s*$/, '')}\n\n## User Notes\n\n${text}\n`;
+  const tmp = `${summaryFile}.tmp-${Date.now()}`;
+  fs.writeFileSync(tmp, content, 'utf-8');
+  fs.renameSync(tmp, summaryFile);
+}
+
+// Whether a continue-recording segment was already appended to its note
+// (listed in the note's `continued_recordings`).
+function continuationAppended(audioFile, appendTo) {
+  if (!appendTo || typeof appendTo !== 'string') return false;
+  try {
+    const split = splitFrontmatter(fs.readFileSync(appendTo, 'utf-8'));
+    const stem = path.basename(audioFile, path.extname(audioFile));
+    for (const line of String(split.frontmatter || '').split('\n')) {
+      const colon = line.indexOf(':');
+      if (colon === -1 || line.slice(0, colon).trim() !== 'continued_recordings') continue;
+      try {
+        const list = JSON.parse(line.slice(colon + 1).trim());
+        if (Array.isArray(list) && list.includes(stem)) return true;
+      } catch (_) { /* not a list */ }
+    }
+  } catch (_) { /* no such note */ }
+  return false;
+}
+
 // Clear a stuck `processing: true` flag (pipeline crash / app-quit sweep),
 // leaving a valid transcript-only note. Line-based frontmatter surgery — the
 // body (transcript, notes) is untouched. No-op unless a processing line is
@@ -7144,7 +7206,13 @@ function sweepStuckProcessingFlags() {
 }
 
 function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile) {
-  pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null });
+  // The typed notes ride along in the marker: the job's snapshot is a temp file
+  // a quit or crash leaves behind, and the next launch puts them in the note.
+  let notesText = null;
+  try {
+    if (notesFile && fs.existsSync(notesFile)) notesText = fs.readFileSync(notesFile, 'utf-8');
+  } catch (_) { /* best-effort */ }
+  pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null, notesText });
   processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
@@ -7546,6 +7614,21 @@ ipcMain.handle('resume-recording-ui', async () => {
 // How long quit while recording waits for that stop: the capture-stop waiter
 // in stopRecordingUi gives up after 8 s, plus room for the placeholder note.
 const QUIT_RECORDING_STOP_TIMEOUT_MS = 10_000;
+
+// Drop the "waits for processing" marker of every recording of a note (its
+// own stem), e.g. once a run rewrote the note from it. Best-effort.
+function clearPendingForNote(summaryFile) {
+  try {
+    const stem = noteStem(summaryFile);
+    if (!stem) return;
+    const dir = resolveRecordingsDir();
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith('.') && path.parse(name).name === stem) {
+        pendingRecordings.clearPending(path.join(dir, name));
+      }
+    }
+  } catch (_) { /* best-effort */ }
+}
 
 // The Stop button's path, also taken by quit while recording (before-quit):
 // the renderer finalises its WebM, flushes the typed notes and hands the file

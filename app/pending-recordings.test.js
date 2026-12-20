@@ -21,8 +21,9 @@ function dirs() {
 }
 
 test('the marker is a dotfile beside the audio, so it never matches a note stem', () => {
-  const m = markerPath('/x/recordings/sysaudio-1-Call.webm');
-  assert.strictEqual(m, '/x/recordings/.sysaudio-1-Call.webm.pending');
+  const dir = path.join(os.tmpdir(), 'recordings');
+  const m = markerPath(path.join(dir, 'sysaudio-1-Call.webm'));
+  assert.strictEqual(m, path.join(dir, '.sysaudio-1-Call.webm.pending'));
 });
 
 test('mark and clear round-trip, and clear of a missing marker is harmless', () => {
@@ -102,11 +103,11 @@ test('no recordings folder yet is not an error, and other dotfiles are ignored',
   const { recordings, summaryFileFor } = dirs();
   fs.writeFileSync(path.join(recordings, '.a.import'), '');
   const r1 = surfaceUnprocessed({ recordingsDir: recordings, summaryFileFor, writeNote: () => {} });
-  assert.deepStrictEqual(r1, { surfaced: [], alreadyVisible: [], gone: [] });
+  assert.deepStrictEqual(r1, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
   const r2 = surfaceUnprocessed({
     recordingsDir: path.join(recordings, 'missing'), summaryFileFor, writeNote: () => {},
   });
-  assert.deepStrictEqual(r2, { surfaced: [], alreadyVisible: [], gone: [] });
+  assert.deepStrictEqual(r2, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
 });
 
 test('a recording this launch already works on is left alone', () => {
@@ -120,6 +121,62 @@ test('a recording this launch already works on is left alone', () => {
     writeNote: () => { throw new Error('must not write'); },
     inUse: (file) => file === audio,
   });
-  assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [] });
+  assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
   assert.strictEqual(fs.existsSync(markerPath(audio)), true);
+});
+
+test('typed notes from the marker reach the new note, or an existing own note', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const fresh = path.join(recordings, 'fresh.webm');
+  const known = path.join(recordings, 'known.webm');
+  fs.writeFileSync(fresh, 'webm');
+  fs.writeFileSync(known, 'webm');
+  fs.writeFileSync(summaryFileFor(known), 'instant note');
+  markPending(fresh, { sessionName: 'A', notesText: 'typed A' });
+  markPending(known, { sessionName: 'B', notesText: 'typed B' });
+  const infos = [];
+  const kept = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, _name, info) => { infos.push(info.notesText); fs.writeFileSync(file, 'n'); },
+    keepNotes: (file, text) => kept.push([file, text]),
+  });
+  assert.deepStrictEqual(infos, ['typed A']);
+  assert.deepStrictEqual(kept, [[summaryFileFor(known), 'typed B']]);
+});
+
+test('a continuation already appended to its note and an empty recording get no note', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const segment = path.join(recordings, 'segment.webm');
+  const empty = path.join(recordings, 'empty.webm');
+  fs.writeFileSync(segment, 'webm');
+  fs.writeFileSync(empty, '');
+  markPending(segment, { sessionName: 'S', appendTo: '/notes/parent_summary.md' });
+  markPending(empty, { sessionName: 'E' });
+  const asked = [];
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: () => { throw new Error('must not write'); },
+    alreadyIn: (file, info) => { asked.push([file, info.appendTo]); return true; },
+  });
+  assert.deepStrictEqual(asked, [[segment, '/notes/parent_summary.md']]);
+  assert.deepStrictEqual(result.alreadyVisible, [segment]);
+  assert.deepStrictEqual(result.empty, [empty]);
+  assert.strictEqual(fs.existsSync(markerPath(segment)), false);
+  assert.strictEqual(fs.existsSync(markerPath(empty)), false);
+});
+
+test('a file name with a backslash is a name on POSIX, not a path', { skip: process.platform === 'win32' }, () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'client\\meeting.wav');
+  fs.writeFileSync(audio, 'wav');
+  markPending(audio, { sessionName: 'Client' });
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file) => fs.writeFileSync(file, 'n'),
+  });
+  assert.strictEqual(result.surfaced.length, 1);
 });

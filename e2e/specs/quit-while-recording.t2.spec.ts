@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
-import { enableDeterministicRecording } from '../fixtures/user-config';
+import { enableDeterministicRecording, writeUserConfig } from '../fixtures/user-config';
 
 /**
  * T2 - quitting while a recording runs. "Stop & quit" in the quit dialog must
@@ -24,6 +24,7 @@ type StenoWindow = Window & {
       getSystemAudioSupport: () => Promise<{ success: boolean; supported?: boolean }>;
     };
     meetings: {
+      saveNotes: (name: string, notes: string) => Promise<{ success: boolean }>;
       recordingAvailable: (summaryFile: string) => Promise<{ available?: boolean }>;
     };
     on: {
@@ -41,6 +42,8 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
 }) => {
   test.setTimeout(120_000);
   enableDeterministicRecording(userDataDir);
+  // No privacy consent modal over the quit dialog.
+  writeUserConfig(userDataDir, { privacy_notice_seen: true });
   const recordingsDir = path.join(userDataDir, 'recordings');
   const outputDir = path.join(userDataDir, 'output');
 
@@ -65,6 +68,12 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   };
   await expect.poll(firstSize, { timeout: 20_000 }).toBeGreaterThan(0);
   await first.page.waitForTimeout(2_500);
+  // Notes typed during the recording: they reach the processing handoff only
+  // when the stop really ran, so the note below proves the handoff happened.
+  const saved = await first.page.evaluate(() =>
+    (window as StenoWindow).stenoai.meetings.saveNotes('Quit test', 'Ask Dana about the budget'),
+  );
+  expect(saved.success).toBe(true);
   // Without a speech model the app opens on setup, which has no dialog host;
   // the quit dialog belongs to the app shell, where a user records.
   await first.page.evaluate(() => {
@@ -111,6 +120,7 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   const text = readFileSync(note, 'utf-8');
   expect(text).toContain('title: "Quit test"');
   expect(text).not.toContain('processing: true');
+  expect(text, 'the typed notes survived the quit').toContain('Ask Dana about the budget');
   expect(existsSync(path.join(recordingsDir, `.${files[0]}.pending`)), 'marker consumed').toBe(false);
   expect(existsSync(audio), 'the recording itself is kept').toBe(true);
   // The note offers its recording for processing (Re-transcribe).
