@@ -30,7 +30,9 @@
 // The builders are pure; applyLinuxLoginItem takes its side effects (fs,
 // spawn, env) as arguments so it is unit-tested too.
 
-const path = require('path');
+// POSIX paths on purpose: this only ever runs on Linux, and its unit tests run
+// on every OS (Windows CI included) and assert the Linux paths.
+const path = require('path').posix;
 
 const AUTOSTART_FILE = 'stenoai.desktop';
 const HIDDEN_ARG = '--hidden';
