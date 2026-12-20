@@ -244,7 +244,6 @@ class FoldersManager:
 
     def _update_md_folders(self, summary_path: Path, update_fn) -> bool:
         """Update the folders list in a .md file's YAML frontmatter."""
-        import re as _re
         try:
             content = summary_path.read_text(encoding='utf-8')
             # Same boundaries as the reader (src/frontmatter.py): a split on
@@ -255,34 +254,29 @@ class FoldersManager:
             frontmatter = split.frontmatter or ''
             body = split.body
 
-            # Same key syntax the readers accept (`folders :` included), and
-            # [ \t] rather than \s so the match cannot run onto the next line.
-            # An older writer could leave two keys (an empty `folders:` and the
-            # list it appended), so keep every folder named in any of them and
-            # write one key back where the first one was.
-            folders_re = _re.compile(r'folders[ \t]*:[ \t]*(.*)')
+            # The key the readers see: any line whose text before the first
+            # ':' is `folders` (so `folders :` too), and the last one where it
+            # repeats. Only that line is rewritten; nothing else is touched.
+            lines = frontmatter.split('\n') if frontmatter else []
+            keyed = [
+                i for i, ln in enumerate(lines)
+                if ':' in ln and ln.partition(':')[0].strip() == 'folders'
+            ]
             current: List[str] = []
-            for line in frontmatter.split('\n'):
-                m = folders_re.fullmatch(line)
-                if not m:
-                    continue
+            if keyed:
                 try:
-                    value = json.loads(m.group(1))
+                    value = json.loads(lines[keyed[-1]].partition(':')[2].strip())
                 except (ValueError, TypeError):
-                    continue
+                    value = None
                 if isinstance(value, list):
-                    current.extend(v for v in value if isinstance(v, str) and v not in current)
+                    current = [v for v in value if isinstance(v, str)]
 
             updated = update_fn(current)
             folders_line = f'folders: {json.dumps(updated)}'
 
-            lines = frontmatter.split('\n')
-            keyed = [i for i, ln in enumerate(lines) if folders_re.fullmatch(ln)]
             if keyed:
-                lines[keyed[0]] = folders_line
-                frontmatter = '\n'.join(
-                    ln for i, ln in enumerate(lines) if i not in keyed[1:]
-                )
+                lines[keyed[-1]] = folders_line
+                frontmatter = '\n'.join(lines)
             else:
                 base = frontmatter.rstrip('\n')
                 frontmatter = f'{base}\n{folders_line}' if base else folders_line

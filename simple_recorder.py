@@ -1165,10 +1165,11 @@ _RESUMED_SEPARATOR_RE = re.compile(r'^--- Resumed\b.*---$', re.MULTILINE)
 
 def _frontmatter_key(line: str) -> str:
     """The key of a frontmatter line as the readers see it ('' when none):
-    the text before the first ':', trimmed, so `key :` is the same key."""
+    the text before the first ':', trimmed, so `key :` is the same key.
+    Note frontmatter is one key per line (the readers know no YAML block
+    values), and where a key repeats the last one is the one they read."""
     key, colon, _ = line.partition(':')
-    # Column 0 only: an indented line continues the value above it.
-    return key.rstrip() if colon and not line[:1].isspace() else ''
+    return key.strip() if colon else ''
 
 
 def _parse_continued_recordings(frontmatter: str) -> list:
@@ -1230,7 +1231,9 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
                 if _frontmatter_key(ln) not in ('notes_stale', 'continued_recordings')
             ]
             continued = _parse_continued_recordings(mid)
-            for i, ln in enumerate(fm_lines):
+            # The last duration key, the one the readers see.
+            for i in reversed(range(len(fm_lines))):
+                ln = fm_lines[i]
                 if _frontmatter_key(ln) == 'duration_seconds':
                     try:
                         prev = int(ln.partition(':')[2].strip())
