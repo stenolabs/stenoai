@@ -172,19 +172,19 @@ function readProcessTable({
 // the named process: a backend job's own helpers (ffmpeg, the diarize
 // sidecar) would run on. Windows: taskkill /T already walks the tree.
 //
-// The tree is frozen before it is killed: the root is stopped (SIGSTOP), then
-// each child found under a stopped parent, until a pass finds nothing new
-// and every process found has really stopped (SIGSTOP is delivered
-// asynchronously: a fork under way still completes). A stopped process
-// cannot start another, so a helper started while the tree is read is still
-// found, and nothing is killed before the whole tree is
-// known (a killed parent's children would be reparented and lost to the
-// walk). Parents are found by pid, not process group, so a helper in its own
-// session (the diarize sidecar) is included. Then everything gets SIGKILL,
-// which also ends a stopped process. Bounded: after ~50 passes it kills what
-// it has. A child that could not be stopped (already gone) is left out, so a
-// reused pid is never killed. Not covered: a helper whose parent exited before
-// it was found (a double fork) has left the tree for good.
+// The tree is frozen before it is killed: the root is stopped (SIGSTOP),
+// then each child found under a stopped parent, until a pass finds nothing
+// new and every process found has really stopped (SIGSTOP is delivered
+// asynchronously: a fork under way still completes), confirmed by one more
+// pass. A stopped process cannot start another, so a helper started while
+// the tree is read is still found, and nothing is killed before the whole
+// tree is known (a killed parent's children would be reparented and lost to
+// the walk). Parents are found by pid, not process group, so a helper in its
+// own session (the diarize sidecar) is included. Then everything gets
+// SIGKILL, which also ends a stopped process. Bounded: after 50 passes it
+// kills what it has. A child that could not be stopped (already gone) is
+// left out, so a reused pid is never killed. Not covered: a helper whose
+// parent exited before it was found (a double fork) has left the tree.
 const pauseBriefly = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
 
 function killProcessTreeNow(pid, {
@@ -203,6 +203,7 @@ function killProcessTreeNow(pid, {
   const tree = [pid];
   if (signal(pid, 'SIGSTOP')) {
     const known = new Set(tree);
+    let settled = false;
     for (let pass = 0; pass < 50; pass++) {
       const table = readTable();
       if (!table) break;
@@ -216,7 +217,15 @@ function killProcessTreeNow(pid, {
       }
       // Gone (no entry) and zombies count as stopped.
       const running = tree.some((p) => table.has(p) && !'TtZX'.includes(table.get(p).state || 'R'));
-      if (!grew && !running) break;
+      // A table is read process by process, so a fork can land between
+      // reading a parent's children and seeing it stopped: the walk ends on
+      // the second quiet pass with everything stopped, not the first.
+      if (!grew && !running) {
+        if (settled) break;
+        settled = true;
+        continue;
+      }
+      settled = false;
       if (!grew) pause();
     }
   }

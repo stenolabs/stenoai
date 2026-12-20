@@ -236,7 +236,7 @@ function scriptedTable(snapshots) {
   return () => new Map(Object.entries(snapshots[Math.min(i++, snapshots.length - 1)]).map(([pid, v]) => [Number(pid), v]));
 }
 
-test('the tree is only complete once every process in it has stopped', () => {
+test('the tree is only complete once every process in it has stopped', { skip: process.platform === 'win32' }, () => {
   const { killProcessTreeNow } = require('./backend-cli');
   // SIGSTOP is asynchronous: the root may still finish a fork after it was
   // sent. A pass that finds nothing new while the root still runs is not the
@@ -251,7 +251,7 @@ test('the tree is only complete once every process in it has stopped', () => {
   assert.deepStrictEqual(sent.filter(([, sig]) => sig === 'SIGKILL').map(([pid]) => pid).sort(), [10, 11]);
 });
 
-test('a child that could not be stopped is not killed later (its pid may be reused)', () => {
+test('a child that could not be stopped is not killed later (its pid may be reused)', { skip: process.platform === 'win32' }, () => {
   const { killProcessTreeNow } = require('./backend-cli');
   const readTable = scriptedTable([{ 10: { ppid: 1, state: 'T' }, 11: { ppid: 10, state: 'T' } }]);
   const sent = [];
@@ -261,4 +261,17 @@ test('a child that could not be stopped is not killed later (its pid may be reus
   };
   killProcessTreeNow(10, { readTable, kill, pause() {} });
   assert.deepStrictEqual(sent, [[10, 'SIGSTOP'], [10, 'SIGKILL']]);
+});
+
+test('a fork that lands after the table read is caught by one more pass', { skip: process.platform === 'win32' }, () => {
+  const { killProcessTreeNow } = require('./backend-cli');
+  // The table is read process by process: the root can fork after its child
+  // list was read and then show as stopped in the same read.
+  const readTable = scriptedTable([
+    { 10: { ppid: 1, state: 'T' } },
+    { 10: { ppid: 1, state: 'T' }, 11: { ppid: 10, state: 'T' } },
+  ]);
+  const sent = [];
+  killProcessTreeNow(10, { readTable, kill: (pid, sig) => sent.push([pid, sig]), pause() {} });
+  assert.deepStrictEqual(sent.filter(([, sig]) => sig === 'SIGKILL').map(([pid]) => pid).sort(), [10, 11]);
 });
