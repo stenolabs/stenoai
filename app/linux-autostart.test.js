@@ -13,6 +13,7 @@ const {
   STATUS_NOTIFIER_PROBE_ARGS,
   parseHostRegistered,
   launchOnLoginState,
+  autostartEntryEnabled,
   applyLinuxLoginItem,
 } = require('./linux-autostart');
 
@@ -168,4 +169,15 @@ test('Linux shows on only while the entry exists, never from the default alone',
   assert.deepStrictEqual(state(true, false), { supported: true, enabled: false });
   assert.deepStrictEqual(state(true, true), { supported: true, enabled: true });
   assert.deepStrictEqual(state(false, true), { supported: true, enabled: false });
+});
+
+test('an entry the desktop disabled does not count as registered', () => {
+  const entry = buildAutostartDesktopEntry({ executable: '/opt/Steno/stenoai' });
+  assert.strictEqual(autostartEntryEnabled(entry), true);
+  assert.strictEqual(autostartEntryEnabled(`${entry}Hidden=true\n`), false);
+  assert.strictEqual(
+    autostartEntryEnabled(entry.replace('X-GNOME-Autostart-enabled=true', 'X-GNOME-Autostart-enabled=false')),
+    false
+  );
+  assert.strictEqual(autostartEntryEnabled(null), false);
 });

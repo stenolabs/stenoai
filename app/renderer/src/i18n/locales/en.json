@@ -244,7 +244,7 @@
   "toolbar.importAudio.hint": "Transcribe and summarise an existing recording. It will appear in the list while it processes.",
   "privacyConsent.title": "A quick note on privacy",
   "privacyConsent.body": "To help find and fix failures, Steno sends anonymous usage data — never your recordings, transcripts, or notes. Steno also starts automatically when you log in. Both are on by default and you can change either one anytime in Settings.",
-  "privacyConsent.bodyLinux": "To help find and fix failures, Steno sends anonymous usage data — never your recordings, transcripts, or notes. This is on by default and you can change it anytime in Settings. You can also have Steno start automatically when you log in.",
+  "privacyConsent.bodyLinux": "To help find and fix failures, Steno sends anonymous usage data — never your recordings, transcripts, or notes. This is on by default and you can change it anytime in Settings.",
   "privacyConsent.analytics.label": "Anonymous usage data",
   "privacyConsent.analytics.description": "Crash and usage signals only. Meeting content is never sent.",
   "privacyConsent.launchAtLogin.label": "Launch on login",

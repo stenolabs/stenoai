@@ -1050,12 +1050,16 @@ function linuxLaunchStandInPath() {
   return path.join(getUserDataDir(), 'linux-launch-on-login');
 }
 
-/** Whether Steno's login launch is registered on Linux: the entry exists. */
+/** Whether Steno's login launch is registered on Linux: the entry is there and on. */
 function linuxLaunchRegistered() {
-  const file = linuxRegistersForReal()
-    ? linuxAutostart.autostartFile({ env: process.env, homedir: os.homedir() })
-    : linuxLaunchStandInPath();
-  return fs.existsSync(file);
+  if (!linuxRegistersForReal()) return fs.existsSync(linuxLaunchStandInPath());
+  let text = null;
+  try {
+    text = fs.readFileSync(linuxAutostart.autostartFile({ env: process.env, homedir: os.homedir() }), 'utf8');
+  } catch (_) {
+    // No entry.
+  }
+  return linuxAutostart.autostartEntryEnabled(text);
 }
 
 /**
@@ -10916,6 +10920,14 @@ ipcMain.handle('set-launch-on-login', (_event, enabled) => {
 });
 
 async function setLaunchOnLogin(enabled) {
+  let linuxChanged = false;
+  // The setting was not saved after Linux registration changed: undo it, so
+  // the entry, the saved setting and the switch keep agreeing.
+  const undoLinux = () => {
+    if (!linuxChanged) return;
+    const error = setLinuxLoginItem(!enabled);
+    if (error) sendDebugLog(`[linux-autostart] could not undo: ${error}`);
+  };
   try {
     if (!currentLaunchOnLoginState(enabled).supported) {
       return { success: false, error: 'Launch on login is not available in this install' };
@@ -10929,6 +10941,7 @@ async function setLaunchOnLogin(enabled) {
         sendDebugLog(`[linux-autostart] ${error}`);
         return { success: false, error };
       }
+      linuxChanged = true;
     }
     const result = await runPythonScript('simple_recorder.py', ['set-launch-on-login', enabled ? 'True' : 'False']);
     const jsonMatch = result.match(/\{.*\}/s);
@@ -10938,9 +10951,12 @@ async function setLaunchOnLogin(enabled) {
       // re-identify so the launch_on_login super-property reflects the change.
       if (process.platform !== 'linux') applyLoginItemSetting(enabled);
       refreshIdentitySuperProperties();
+    } else {
+      undoLinux();
     }
     return parsed;
   } catch (error) {
+    undoLinux();
     sendDebugLog(`Error setting launch-on-login: ${error.message}`);
     return { success: false, error: error.message };
   }

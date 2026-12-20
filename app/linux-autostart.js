@@ -88,6 +88,16 @@ function buildAutostartDesktopEntry({ executable }) {
   ].join('\n');
 }
 
+/**
+ * Whether an autostart entry's text (null: no file) actually starts Steno. A
+ * desktop's startup settings may switch an entry off without deleting it:
+ * Hidden=true (XDG Autostart spec) or X-GNOME-Autostart-enabled=false.
+ */
+function autostartEntryEnabled(text) {
+  if (typeof text !== 'string') return false;
+  return !/^Hidden\s*=\s*true\s*$/m.test(text) && !/^X-GNOME-Autostart-enabled\s*=\s*false\s*$/m.test(text);
+}
+
 // gdbus argv asking the StatusNotifierWatcher whether a host (the tray that
 // shows Electron's Tray on Linux) is registered. The watcher owning its bus
 // name is not enough: it can run with no host behind it, and then no icon
@@ -173,5 +183,6 @@ module.exports = {
   STATUS_NOTIFIER_PROBE_ARGS,
   parseHostRegistered,
   launchOnLoginState,
+  autostartEntryEnabled,
   applyLinuxLoginItem,
 };

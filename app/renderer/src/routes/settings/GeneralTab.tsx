@@ -739,7 +739,11 @@ export function GeneralTab() {
         <Switch
           checked={launchSupported !== false && (launchOnLogin.data ?? true)}
           onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
-          disabled={launchSupported !== true || launchOnLogin.data === undefined}
+          // One write at a time: a failed write rolls the switch back to the
+          // value before it, which is only right if no other write overlapped.
+          disabled={
+            launchSupported !== true || launchOnLogin.data === undefined || setLaunchOnLogin.isPending
+          }
           aria-label={t('settings.general.launchLogin')}
         />
       </SettingRow>

@@ -1162,7 +1162,7 @@ export function Setup() {
                         <Switch
                           checked={launchOnLoginEnabled}
                           onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
-                          disabled={launchOnLogin.data === undefined}
+                          disabled={launchOnLogin.data === undefined || setLaunchOnLogin.isPending}
                           aria-label={t('setup.launch.title')}
                         />
                       </PrefRow>

@@ -108,7 +108,7 @@ export function PrivacyConsentModal({ open }: { open: boolean }) {
               <Switch
                 checked={launchOnLoginEnabled}
                 onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
-                disabled={launchOnLogin.data === undefined}
+                disabled={launchOnLogin.data === undefined || setLaunchOnLogin.isPending}
                 aria-label={t('privacyConsent.launchAtLogin.label')}
                 data-privacy-launch
               />
