@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 import filelock
 
 from src.config import _atomic_write_json, _atomic_write_text
+from src.frontmatter import join_frontmatter, split_frontmatter
 
 logger = logging.getLogger(__name__)
 
@@ -246,19 +247,18 @@ class FoldersManager:
         import re as _re
         try:
             content = summary_path.read_text(encoding='utf-8')
-            frontmatter = ''
-            body = content
-            had_frontmatter = False
-            # Fences are whole lines: a value containing '---' (a title such
-            # as 'Q3 --- Planning') must not end the block early.
-            fm = _re.match(r'---(\r?\n(?:.*?\r?\n)?)---(?=\r?\n|$)', content, _re.DOTALL)
-            if fm:
-                frontmatter = fm.group(1)
-                body = content[fm.end():]
-                had_frontmatter = True
+            # Same boundaries as the reader (src/frontmatter.py): a split on
+            # every '---' cut a quoted title such as "A---B" in half, and a
+            # note without frontmatter came back glued to the closing fence
+            # (`---# Heading`), which the readers did not take as frontmatter.
+            split = split_frontmatter(content)
+            frontmatter = split.frontmatter or ''
+            body = split.body
 
             current: List[str] = []
-            m = _re.search(r'^folders:\s*(.+)$', frontmatter, _re.MULTILINE)
+            # Same key syntax the readers accept (`folders :` included), and
+            # [ \t] rather than \s so the match cannot run onto the next line.
+            m = _re.search(r'^folders[ \t]*:[ \t]*(.+)$', frontmatter, _re.MULTILINE)
             if m:
                 try:
                     current = json.loads(m.group(1))
@@ -269,20 +269,18 @@ class FoldersManager:
             folders_line = f'folders: {json.dumps(updated)}'
 
             if m:
+                # A function, not a template: json.dumps escapes such as \u00e9
+                # are not valid re replacement syntax.
                 frontmatter = _re.sub(
-                    r'^folders:.*$', lambda _m: folders_line, frontmatter, count=1, flags=_re.MULTILINE
+                    r'^folders[ \t]*:.*$', lambda _m: folders_line, frontmatter, count=1, flags=_re.MULTILINE
                 )
             else:
-                frontmatter = frontmatter.rstrip('\n') + f'\n{folders_line}\n'
-
-            # A note without frontmatter gets a fresh block; keep its first line
-            # off the closing fence. An existing split is written back verbatim.
-            if not had_frontmatter and body and not body.startswith('\n'):
-                body = '\n' + body
+                base = frontmatter.rstrip('\n')
+                frontmatter = f'{base}\n{folders_line}' if base else folders_line
 
             # Same atomic writer the summary Markdown gets everywhere else:
             # this rewrites the user's whole note to change one frontmatter line.
-            _atomic_write_text(summary_path, f'---{frontmatter}---{body}')
+            _atomic_write_text(summary_path, join_frontmatter(frontmatter, body))
             return True
         except Exception as e:
             logger.error(f"Error updating md folders: {e}")

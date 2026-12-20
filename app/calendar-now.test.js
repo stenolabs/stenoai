@@ -1,7 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { createCalendarEventsSource, isCalendarEventInProgress, strictCalendarFailure } = require('./calendar-now');
+const {
+  createCalendarEventsSource,
+  isCalendarEventInProgress,
+  msUntilEventStart,
+  strictCalendarFailure,
+} = require('./calendar-now');
 
 function clock(start = 1_000_000) {
   let t = start;
@@ -146,11 +151,25 @@ test('clear() drops the list and a lookup that was already running', async () =>
 
 test('no connected calendar is not cached as an empty list', async () => {
   let connected = false;
-  const source = createCalendarEventsSource({ fetchEvents: async () => (connected ? ['e'] : null) });
+  let calls = 0;
+  const source = createCalendarEventsSource({
+    fetchEvents: async () => { calls += 1; return connected ? ['e'] : null; },
+  });
   assert.strictEqual(await source.getEvents(), null);
   connected = true;
-  source.clear();
+  // No clear() in between: the next lookup must ask again by itself.
   assert.deepStrictEqual(await source.getEvents(), ['e']);
+  assert.strictEqual(calls, 2);
+});
+
+test('the wait until an event starts is known only for an event still ahead', () => {
+  const event = { start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' };
+  const at = (iso) => new Date(iso).getTime();
+  assert.strictEqual(msUntilEventStart(event, at('2026-12-14T09:58:00Z')), 120_000);
+  assert.strictEqual(msUntilEventStart(event, at('2026-12-14T10:00:00Z')), null);
+  assert.strictEqual(msUntilEventStart(event, at('2026-12-14T10:30:00Z')), null);
+  assert.strictEqual(msUntilEventStart(null), null);
+  assert.strictEqual(msUntilEventStart({ start: 'x' }), null);
 });
 
 test('only a started, unfinished event is in progress', () => {

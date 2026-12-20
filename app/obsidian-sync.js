@@ -303,6 +303,10 @@ function registerObsidianSync({
 
   function recordConflict(idx, stem, vaultRelPath, reason) {
     idx.conflicts[stem] = { vaultRelPath, detectedAt: new Date().toISOString(), reason };
+    // The vault copy was read to find the conflict, so the vault is reachable
+    // again: an earlier write failure of this note is no longer its state, and
+    // no later sync would clear it while the conflict stands.
+    clearFailure(idx, stem);
   }
 
   // Last sync/remove failure per note (e.g. vault folder not writable or moved).

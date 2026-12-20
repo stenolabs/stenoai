@@ -187,9 +187,12 @@
       }
     },
     {
-      "name": "non-exact opening '--- '",
+      "name": "opening fence with trailing whitespace",
       "content": "--- \ntitle: Ignore\n---\n## Summary\nBody",
       "expected": {
+        "session_info": {
+          "name": "Ignore"
+        },
         "summary": "Body"
       }
     },
@@ -215,9 +218,12 @@
       }
     },
     {
-      "name": "non-exact closing '--- '",
+      "name": "closing fence with trailing whitespace",
       "content": "---\ntitle: Ignore\n--- \n## Summary\nBody",
       "expected": {
+        "session_info": {
+          "name": "Ignore"
+        },
         "summary": "Body"
       }
     },
@@ -225,6 +231,81 @@
       "name": "non-exact closing ' ---'",
       "content": "---\ntitle: Ignore\n ---\n## Summary\nBody",
       "expected": {
+        "summary": "Body"
+      }
+    },
+    {
+      "name": "legacy folder fence glued to the body",
+      "content": "---\nfolders: [\"aaa\"]\n---## Summary\nBody",
+      "expected": {
+        "folders": [
+          "aaa"
+        ],
+        "summary": "Body"
+      }
+    },
+    {
+      "name": "legacy folder fence after a title edit",
+      "content": "---\nfolders: [\"aaa\"]\ntitle: \"T\"\nupdated_at: \"2026-12-19T10:00:00.000Z\"\n---# Heading\n## Summary\nBody",
+      "expected": {
+        "session_info": {
+          "name": "T"
+        },
+        "folders": [
+          "aaa"
+        ],
+        "summary": "Body"
+      }
+    },
+    {
+      "name": "legacy folder fence keeps a later horizontal rule in the body",
+      "content": "---\nfolders: [\"a\"]\n---## Summary\nImportant discussion\n---\n## Transcript\nRecording",
+      "expected": {
+        "folders": [
+          "a"
+        ],
+        "summary": "Important discussion\n---",
+        "transcript": "Recording"
+      }
+    },
+    {
+      "name": "legacy folder fence before a body that opens with a rule",
+      "content": "---\nfolders: [\"a\"]\n------\n## Summary\nBody",
+      "expected": {
+        "folders": [
+          "a"
+        ],
+        "summary": "Body"
+      }
+    },
+    {
+      "name": "legacy fence needs a folders line",
+      "content": "---\ntitle: Ignore\n---# Heading\n## Summary\nBody",
+      "expected": {
+        "summary": "Body"
+      }
+    },
+    {
+      "name": "legacy fence needs folders as a JSON array",
+      "content": "---\nfolders: personal\n--- Resumed 10:00 ---\n## Summary\nDiscussion",
+      "expected": {
+        "summary": "Discussion"
+      }
+    },
+    {
+      "name": "legacy fence needs key lines only",
+      "content": "---\nAgenda for today: planning\nfolders: [\"a\"]\n--- Resumed 10:00 ---\n## Summary\nDiscussion",
+      "expected": {
+        "summary": "Discussion"
+      }
+    },
+    {
+      "name": "legacy fence followed by a Unicode line separator",
+      "content": "---\nfolders: [\"a\"]\n--- x\n## Summary\nBody",
+      "expected": {
+        "folders": [
+          "a"
+        ],
         "summary": "Body"
       }
     }

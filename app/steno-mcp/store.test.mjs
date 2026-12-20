@@ -296,3 +296,12 @@ describe('path escapes', { skip: !canSymlink && 'symlinks unavailable on this ho
     assert.match(getTranscript(s, { id: 'eng-standup' }).transcript, /from file/);
   });
 });
+
+test('parseMarkdownNote reads frontmatter by the app rules (dashed values, glued legacy fence)', async () => {
+  const { parseMarkdownNote: parse } = await import('./store.mjs');
+  const dashed = parse('---\ntitle: "A---B"\nfolders: ["a"]\n---\n\n## Summary\nFirst\n---\nSecond\n');
+  assert.strictEqual(dashed.meta.title, 'A---B');
+  assert.deepStrictEqual(dashed.meta.folders, ['a']);
+  const legacy = parse('---\nfolders: ["a"]\n---## Summary\nBody\n');
+  assert.deepStrictEqual(legacy.meta.folders, ['a']);
+});

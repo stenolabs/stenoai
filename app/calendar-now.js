@@ -110,6 +110,16 @@ function isCalendarEventInProgress(event, nowMs = Date.now()) {
   return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= nowMs && nowMs < endMs;
 }
 
+// How long until an event that has not started yet starts, or null when it
+// has no usable start or has already started. A browser that opens the mic in
+// the minutes before its meeting is looked at again at that moment.
+function msUntilEventStart(event, nowMs = Date.now()) {
+  if (!event || typeof event.start !== 'string') return null;
+  const startMs = new Date(event.start).getTime();
+  if (!Number.isFinite(startMs) || startMs <= nowMs) return null;
+  return startMs - nowMs;
+}
+
 // Strict lookups (meeting detection) of several calendars: one shared or
 // subscribed calendar answering 403/404 must not sink the lookup, but an
 // abort, a failed primary calendar or every calendar failing must, rather
@@ -129,5 +139,6 @@ module.exports = {
   CALENDAR_EVENTS_TTL_MS,
   createCalendarEventsSource,
   isCalendarEventInProgress,
+  msUntilEventStart,
   strictCalendarFailure,
 };
