@@ -530,8 +530,9 @@ Summary output language: {config.get_language_name(output_language)}
 
 {transcript_body}
 """
-        with open(transcript_path, 'w', encoding='utf-8') as f:
-            f.write(transcript_content)
+        # Atomic: quitting the app stops a re-transcription, and a stop
+        # mid-write must not leave a truncated transcript behind.
+        _atomic_write_text(transcript_path, transcript_content)
         return transcript_path
 
     @staticmethod
