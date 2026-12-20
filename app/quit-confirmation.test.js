@@ -14,7 +14,19 @@ test('nothing running: quit without asking', () => {
 });
 
 test('a recording is asked about first', () => {
-  assert.deepEqual(quitConfirmation({ ...idle, recording: true, isProcessing: true, noteJobs: 2 }), { type: 'recording' });
+  assert.deepEqual(quitConfirmation({ ...idle, recording: true }), { type: 'recording' });
+});
+
+test('the recording dialog also names the processing and note rewrites the quit would stop', () => {
+  assert.deepEqual(
+    quitConfirmation({ ...idle, recording: true, isProcessing: true, queueLength: 1, noteJobs: 2, backendJobs: 3 }),
+    { type: 'recording', jobCount: 2, noteJobCount: 2 },
+  );
+  // With the queue idle every backend job is a note rewrite.
+  assert.deepEqual(
+    quitConfirmation({ ...idle, recording: true, backendJobs: 1 }),
+    { type: 'recording', noteJobCount: 1 },
+  );
 });
 
 test('the processing queue counts the running job and the queued ones', () => {

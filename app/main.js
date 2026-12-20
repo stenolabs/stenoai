@@ -2252,7 +2252,7 @@ if (!gotSingleInstanceLock) {
     });
     if (ask && ask.type === 'recording') {
       event.preventDefault();
-      const confirmed = await showCustomQuitDialog('recording');
+      const confirmed = await showCustomQuitDialog('recording', ask.jobCount, ask.noteJobCount);
       if (confirmed) {
         // Ask the renderer to finalise its WebM (incremental file is already on
         // disk) and queue processing before we exit — best-effort.

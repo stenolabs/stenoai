@@ -64,4 +64,14 @@ describe('QuitDialog copy', () => {
     expect(text).not.toContain('being processed');
     expect(text).toContain('Stop & quit');
   });
+
+  test('a recording names the processing and note rewrites the quit would stop', () => {
+    const text = open({ type: 'recording', jobCount: 2, noteJobCount: 1 });
+    expect(text).toContain('Recording in progress');
+    expect(text).toContain(
+      'Quitting will stop and save the current recording. ' +
+        '2 recordings are still being processed. Quitting will cancel processing. ' +
+        '1 note is still being updated. Quitting will cancel the update.',
+    );
+  });
 });

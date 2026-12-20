@@ -60,17 +60,17 @@ export function QuitDialog() {
   const noteJobsBody = (n: number) =>
     n !== 1 ? t('quitDialog.noteJobs.body.other', { count: n }) : t('quitDialog.noteJobs.body.one', { count: n });
   const noteJobCount = state.noteJobCount ?? 0;
-  const body = isRecording
-    ? t('quitDialog.recording.body')
-    : isNoteJobs
-      ? noteJobsBody(count)
-      : [
-          count !== 1
-            ? t('quitDialog.processing.body.other', { count })
-            : t('quitDialog.processing.body.one', { count }),
-          // A note rewrite running beside the queue is stopped as well.
-          noteJobCount > 0 ? noteJobsBody(noteJobCount) : null,
-        ].filter(Boolean).join(' ');
+  const processingBody = (n: number) =>
+    n !== 1 ? t('quitDialog.processing.body.other', { count: n }) : t('quitDialog.processing.body.one', { count: n });
+  // Work running beside the recording or the queue is stopped as well, so
+  // each kind gets its own sentence.
+  const body = isNoteJobs
+    ? noteJobsBody(count)
+    : [
+        isRecording ? t('quitDialog.recording.body') : processingBody(count),
+        isRecording && state.jobCount ? processingBody(state.jobCount) : null,
+        noteJobCount > 0 ? noteJobsBody(noteJobCount) : null,
+      ].filter(Boolean).join(' ');
   const confirmLabel = isRecording ? t('quitDialog.recording.confirm') : t('quitDialog.processing.confirm');
 
   return createPortal(
