@@ -262,8 +262,10 @@ export const test = base.extend<Fixtures>({
       // the way a user's confirmed quit does, so a process still listed below
       // is a real leak. Installed only now, so a spec about the dialog itself
       // is unaffected.
+      // Bounded: a wedged renderer must not keep teardown from reaching the
+      // close timeout and force-kill below, so each registration gets 2 s.
       for (const win of app.windows()) {
-        await win
+        const registered = win
           .evaluate(() => {
             const steno = (window as unknown as {
               stenoai?: {
@@ -276,6 +278,7 @@ export const test = base.extend<Fixtures>({
           .catch(() => {
             /* window gone or no bridge (mock IPC): nothing to answer */
           });
+        await Promise.race([registered, new Promise((resolve) => setTimeout(resolve, 2_000))]);
       }
       try {
         await Promise.race([
