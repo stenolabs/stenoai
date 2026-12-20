@@ -106,19 +106,35 @@ test('a child already gone when tracked is not kept', () => {
   assert.strictEqual(tracker.size, 0);
 });
 
+// A parent with a helper in its own session, like the diarize sidecar:
+// `detached` starts a new session on every POSIX platform (macOS has no
+// setsid command). Returns the parent and the helper's pid.
+async function parentWithSessionHelper() {
+  const cp = require('node:child_process');
+  const script = "const c = require('child_process').spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });"
+    + " process.stdout.write(String(c.pid) + '\\n'); setInterval(() => {}, 1000);";
+  const parent = cp.spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const helper = await new Promise((resolve, reject) => {
+    parent.stdout.once('data', (d) => resolve(Number(String(d).trim())));
+    parent.once('error', reject);
+  });
+  return { parent, helper };
+}
+
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+const reap = (pids) => { for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch (_) {} } };
+
 test('killProcessTreeNow stops a process and the helpers it started, at once', { skip: process.platform === 'win32' }, async () => {
   const { killProcessTreeNow } = require('./backend-cli');
-  // A parent with a helper in its own session, like the diarize sidecar.
-  const parent = require('node:child_process').spawn('sh', ['-c', 'setsid sleep 30 & sleep 30'], { stdio: 'ignore' });
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const helpers = require('node:child_process')
-    .execFileSync('pgrep', ['-P', String(parent.pid)], { encoding: 'utf8' })
-    .split('\n').map(Number).filter((n) => n > 0);
-  assert.ok(helpers.length >= 1, 'the parent started its helpers');
-  killProcessTreeNow(parent.pid);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
-  for (const pid of helpers) assert.strictEqual(alive(pid), false, `helper ${pid} outlived the kill`);
+  const { parent, helper } = await parentWithSessionHelper();
+  try {
+    assert.ok(helper > 0 && isAlive(helper), 'the parent started its helper');
+    killProcessTreeNow(parent.pid);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.strictEqual(isAlive(helper), false, `helper ${helper} outlived the kill`);
+  } finally {
+    reap([helper, parent.pid]);
+  }
 });
 
 test('a real process spawned after quit does not outlive it', { skip: process.platform === 'win32' }, async () => {
@@ -126,11 +142,15 @@ test('a real process spawned after quit does not outlive it', { skip: process.pl
   const tracker = createChildTracker();
   tracker.stopAll(killProcessTreeNow);
   const late = tracker.track(require('node:child_process').spawn('sleep', ['30'], { stdio: 'ignore' }));
-  const exited = await new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), 3000);
-    late.once('exit', (code, signal) => { clearTimeout(timer); resolve(signal); });
-  });
-  assert.strictEqual(exited, 'SIGKILL');
+  try {
+    const exited = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 3000);
+      late.once('exit', (code, signal) => { clearTimeout(timer); resolve(signal); });
+    });
+    assert.strictEqual(exited, 'SIGKILL');
+  } finally {
+    reap([late.pid]);
+  }
 });
 
 // Live processes whose command line carries `marker`, read from ps (pid list).
@@ -161,23 +181,20 @@ test('a helper started while the tree is being stopped does not survive it', { s
 
 test('the tree is still stopped where pgrep and ps are missing (Linux, e.g. Flatpak)', { skip: process.platform !== 'linux' }, async () => {
   const { killProcessTreeNow } = require('./backend-cli');
-  const parent = require('node:child_process').spawn('/bin/sh', ['-c', 'setsid sleep 30 & sleep 30'], { stdio: 'ignore' });
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const helpers = require('node:child_process')
-    .execFileSync('pgrep', ['-P', String(parent.pid)], { encoding: 'utf8' })
-    .split('\n').map(Number).filter((n) => n > 0);
-  assert.ok(helpers.length >= 1, 'the parent started its helpers');
+  const { parent, helper } = await parentWithSessionHelper();
   const savedPath = process.env.PATH;
-  process.env.PATH = '/nonexistent';
   try {
-    killProcessTreeNow(parent.pid);
+    assert.ok(helper > 0 && isAlive(helper), 'the parent started its helper');
+    process.env.PATH = '/nonexistent';
+    try {
+      killProcessTreeNow(parent.pid);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.strictEqual(isAlive(helper), false, `helper ${helper} outlived the kill`);
   } finally {
-    process.env.PATH = savedPath;
-  }
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
-  for (const pid of helpers) {
-    try { assert.strictEqual(alive(pid), false, `helper ${pid} outlived the kill`); } finally { try { process.kill(pid, 'SIGKILL'); } catch (_) {} }
+    reap([helper, parent.pid]);
   }
 });
 

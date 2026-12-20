@@ -102,7 +102,10 @@ test('quitting the app asks first, then stops a note rewrite that is still runni
     await exited;
 
     await expect.poll(() => alive(jobPid), { timeout: 10_000, message: 'the reprocess job outlived the app' }).toBe(false);
-    expect(processesMentioning(userDataDir), 'a backend process outlived the app').toEqual([]);
+    // A helper takes a moment to be reaped after its kill; a survivor does not.
+    await expect
+      .poll(() => processesMentioning(userDataDir), { timeout: 10_000, message: 'a backend process outlived the app' })
+      .toEqual([]);
   } finally {
     for (const res of held) res.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));

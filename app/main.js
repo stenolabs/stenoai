@@ -691,9 +691,11 @@ const { getBackendPath, getBackendCwd, runPythonScript } = createBackendCli({
 // register an idempotent dispose() as they move out of main.js. Drained in
 // will-quit below.
 const teardown = createTeardownRegistry();
-// The processing pipeline and the note rewrites started from a note. Their
-// result is lost when the app goes, and the before-quit dialog says so, so
-// quit stops them instead of leaving them to run on unseen (child-tracker.js).
+// The processing pipeline and the note rewrites started from a note
+// (Re-summarize, Re-transcribe, report, title). Their result is lost when the
+// app goes; before-quit asks first for each kind (quit-confirmation.js), and
+// quit then stops them instead of leaving them to run on unseen
+// (child-tracker.js).
 const backendJobs = createChildTracker();
 teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 // A main-process crash ends the app through process.exit(1) (the
