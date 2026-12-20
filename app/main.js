@@ -67,6 +67,8 @@ const OPENAI_ASR_CONFIG_SNAPSHOT_UNREADABLE = Symbol('openai-asr-config-snapshot
 const { registerOpenAiAsrIpc } = require('./openai-asr-ipc');
 const { createDebugLog } = require('./debug-log');
 const { createTeardownRegistry } = require('./teardown');
+const { createChildTracker } = require('./child-tracker');
+const { killProcessTreeNow } = require('./backend-cli');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -688,6 +690,11 @@ const { getBackendPath, getBackendCwd, runPythonScript } = createBackendCli({
 // register an idempotent dispose() as they move out of main.js. Drained in
 // will-quit below.
 const teardown = createTeardownRegistry();
+// The processing pipeline and the note rewrites started from a note. Their
+// result is lost when the app goes, and the before-quit dialog says so, so
+// quit stops them instead of leaving them to run on unseen (child-tracker.js).
+const backendJobs = createChildTracker();
+teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -3270,10 +3277,10 @@ ipcMain.handle('reprocess-meeting', async (event, summaryFile, regenerateTitle, 
     const reprocessEnv = getBackendEnv(reprocessSecrets);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), args, {
+      const proc = backendJobs.track(spawn(getBackendPath(), args, {
         cwd: getBackendCwd(),
         env: reprocessEnv
-      });
+      }));
 
       let stderrBuf = '';
       // Mirrors the main pipeline: true only if summarization actually ran
@@ -3494,10 +3501,10 @@ ipcMain.handle('generate-report-meeting', async (event, summaryFile, templateId)
     const reportEnv = getBackendEnv(aiEnv);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), args, {
+      const proc = backendJobs.track(spawn(getBackendPath(), args, {
         cwd: getBackendCwd(),
         env: reportEnv
-      });
+      }));
 
       let stderrBuf = '';
 
@@ -3699,10 +3706,10 @@ ipcMain.handle('regen-meeting-title', async (event, summaryFile, sessionName) =>
     const regenEnv = getBackendEnv(aiEnv);
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), ['regen-title', realPath], {
+      const proc = backendJobs.track(spawn(getBackendPath(), ['regen-title', realPath], {
         cwd: getBackendCwd(),
         env: regenEnv,
-      });
+      }));
 
       let stderrBuf = '';
       const procTimeout = setTimeout(() => { proc.kill(); }, 2 * 60 * 1000);
@@ -6582,10 +6589,10 @@ async function processNextInQueue() {
     }
 
     await new Promise((resolve, reject) => {
-      const proc = spawn(getBackendPath(), processArgs, {
+      const proc = backendJobs.track(spawn(getBackendPath(), processArgs, {
         cwd: getBackendCwd(),
         env: queueEnv
-      });
+      }));
 
       let stderrBuf = '';
       // Captured from `SAVED:<path>` so processing-complete can include
@@ -8552,11 +8559,12 @@ if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
 
 function handleMicStop(evt) {
   if (!autoStartedSession) return;
-  // Recording may have been stopped manually (Stop button, hotkey, shortcut)
-  // since we accepted the auto-start. The autoStartedSession isn't notified
-  // of that today, so without this guard the mic-stop event would schedule
-  // a phantom pause + auto-stop for a recording that's already gone. Drop the
-  // session here so the next start is clean.
+  // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
+  // stop-recording-ui, which already cleared the session (#652). This guard
+  // covers a recording that ended any other way (say, its recorder exited):
+  // without it the mic-stop event would schedule a phantom pause +
+  // auto-stop for a recording that's already gone. Drop the session here so
+  // the next start is clean.
   if (!currentRecordingProcess && !systemAudioRecordingActive) {
     clearAutoStartedSession();
     return;
