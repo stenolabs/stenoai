@@ -7187,6 +7187,8 @@ function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptF
   let notesText = null;
   try {
     if (notesFile && fs.existsSync(notesFile)) notesText = fs.readFileSync(notesFile, 'utf-8');
+    // A snapshot that failed or went missing must not erase notes already kept.
+    else notesText = pendingRecordings.readPending(audioFile).notesText ?? null;
   } catch (_) { /* best-effort */ }
   pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null, notesText });
   processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
