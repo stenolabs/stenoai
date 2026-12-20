@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { test, expect } from '../fixtures/electron';
 import { writeMeetingMarkdown, writeUserConfig } from '../fixtures/user-config';
+import { settleSetupGate } from '../fixtures/setup-gate';
 
 // Live processes whose command line mentions `dir`, as "pid args" lines. The
 // backend is handed canonical paths, and on macOS the temp dir is a symlink
@@ -65,6 +66,9 @@ test('quitting the app asks first, then stops a note rewrite that is still runni
     });
 
     const { app, page } = await launchApp();
+    // The model-free bundle's one-shot /setup redirect remounts the dialog
+    // host; let it land before the quit dialog is opened (fixtures/setup-gate.ts).
+    await settleSetupGate(page);
     // Fire and forget: the reprocess only settles once the app is gone.
     await page.evaluate((summaryFile) => {
       void window.stenoai.meetings.reprocess(summaryFile, false, 'Synthetic quit').catch(() => {});
