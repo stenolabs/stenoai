@@ -2721,9 +2721,6 @@ if (!gotSingleInstanceLock) {
             isLiveTranscript: false,
           });
         },
-        keepNotes: keepRecoveredNotes,
-        // A continuation that was already folded into its note is visible there.
-        alreadyIn: (audioFile, info) => continuationAppended(audioFile, info.appendTo),
         // Defensive: nothing should record or process this early, but a
         // recording of this launch must never get a note of its own here.
         inUse: (audioFile) => audioFile === activeSysAudioFilePath
@@ -7086,38 +7083,6 @@ function writeInstantPlaceholderNote({
   const tmp = `${summaryFile}.tmp-${Date.now()}`;
   fs.writeFileSync(tmp, content, 'utf-8');
   fs.renameSync(tmp, summaryFile);
-}
-
-// Recovery of a recording whose note exists (a Parakeet instant note) but whose
-// typed notes may be newer than it: add them unless the note has them already.
-function keepRecoveredNotes(summaryFile, notesText) {
-  const text = String(notesText || '').trim();
-  if (!text || !summaryFile.endsWith('.md')) return;
-  const raw = fs.readFileSync(summaryFile, 'utf-8');
-  if (raw.includes(text)) return;
-  const content = `${raw.replace(/\s*$/, '')}\n\n## User Notes\n\n${text}\n`;
-  const tmp = `${summaryFile}.tmp-${Date.now()}`;
-  fs.writeFileSync(tmp, content, 'utf-8');
-  fs.renameSync(tmp, summaryFile);
-}
-
-// Whether a continue-recording segment was already appended to its note
-// (listed in the note's `continued_recordings`).
-function continuationAppended(audioFile, appendTo) {
-  if (!appendTo || typeof appendTo !== 'string') return false;
-  try {
-    const split = splitFrontmatter(fs.readFileSync(appendTo, 'utf-8'));
-    const stem = path.basename(audioFile, path.extname(audioFile));
-    for (const line of String(split.frontmatter || '').split('\n')) {
-      const colon = line.indexOf(':');
-      if (colon === -1 || line.slice(0, colon).trim() !== 'continued_recordings') continue;
-      try {
-        const list = JSON.parse(line.slice(colon + 1).trim());
-        if (Array.isArray(list) && list.includes(stem)) return true;
-      } catch (_) { /* not a list */ }
-    }
-  } catch (_) { /* no such note */ }
-  return false;
 }
 
 // Clear a stuck `processing: true` flag (pipeline crash / app-quit sweep),
