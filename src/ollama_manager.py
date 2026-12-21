@@ -221,6 +221,7 @@ def _process_start_time(pid: int) -> str:
                 capture_output=True,
                 text=True,
                 timeout=5,
+                env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
             ).stdout
         lines = out.splitlines()
         return lines[0].strip() if lines else ""

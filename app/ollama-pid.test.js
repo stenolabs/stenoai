@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -17,8 +18,15 @@ const {
 
 const BINARY = '/Applications/Steno.app/Contents/Resources/stenoai/ollama/ollama';
 
+const tempDirs = [];
+after(() => {
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function tempUserData() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'steno-ollama-pid-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'steno-ollama-pid-'));
+  tempDirs.push(dir);
+  return dir;
 }
 
 // A stand-in for execFileSync/procfs. Each PID maps to a command line, or to
@@ -50,6 +58,7 @@ function fakeProcesses(table) {
       const pid = args.find((a) => /^\d+$/.test(a)) || /ProcessId=(\d+)/.exec(joined)?.[1];
       if (!(pid in table)) throw new Error('no such process');
       const { cmd, start } = info(pid);
+      if (/CreationDate/.test(joined) && /CommandLine/.test(joined)) return `${start}\r\n${cmd}\r\n`;
       return /lstart|CreationDate/.test(joined) ? `${start}\n` : `${cmd}\n`;
     },
   };
@@ -140,6 +149,28 @@ test('takeOwnedOllamaPid stops nothing when the file names no binary', () => {
   fs.writeFileSync(ollamaPidFile(path, dir), '1234\n');
   const procs = fakeProcesses({ 1234: `${BINARY} serve` });
   assert.equal(takeOwnedOllamaPid({ ...procs, path, userDataDir: dir, platform: 'darwin' }), null);
+});
+
+test('takeOwnedOllamaPid stops nothing when no start time was recorded', () => {
+  const dir = tempUserData();
+  fs.writeFileSync(ollamaPidFile(path, dir), `1234\n${BINARY}\n\n`);
+  const procs = fakeProcesses({ 1234: `${BINARY} serve` });
+  assert.equal(takeOwnedOllamaPid({ ...procs, path, userDataDir: dir, platform: 'darwin' }), null);
+});
+
+test('on Windows the quit check is one powershell.exe call with UTF-8 output', () => {
+  const dir = tempUserData();
+  const win = 'C:\\Users\\Zoë\\AppData\\Local\\Programs\\Steno\\resources\\stenoai\\ollama\\ollama.exe';
+  const procs = fakeProcesses({ 1234: { cmd: `"${win}" serve`, start: '134000000000000000' } });
+  writeOllamaPid({ ...procs, path, userDataDir: dir, pid: 1234, binaryPath: win, platform: 'win32' });
+  const calls = [];
+  const execFileSync = (cmd, args, opts) => {
+    calls.push(args.join(' '));
+    return procs.execFileSync(cmd, args, opts);
+  };
+  assert.equal(takeOwnedOllamaPid({ ...procs, execFileSync, path, userDataDir: dir, platform: 'win32' }), 1234);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\[Console\]::OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\)/);
 });
 
 test('two instances with their own user-data directories never read each other\'s file', () => {

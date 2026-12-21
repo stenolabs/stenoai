@@ -2818,6 +2818,7 @@ if (!gotSingleInstanceLock) {
     // (#658), and only a PID that is still an `ollama serve` of the recorded
     // binary is stopped. killProcessTree tears down ollama's child runner
     // subprocesses too, so they don't orphan on Windows.
+    let stoppedOllamaPid = null;
     try {
       const pid = takeOwnedOllamaPid({
         fs: require('fs'),
@@ -2826,11 +2827,14 @@ if (!gotSingleInstanceLock) {
         platform: process.platform,
         execFileSync: require('child_process').execFileSync,
       });
-      if (pid) killProcessTree(pid);
+      if (pid) {
+        killProcessTree(pid);
+        stoppedOllamaPid = pid;
+      }
     } catch (_) {}
     // Also kill if Electron spawned it directly
     if (ollamaPid) {
-      killProcessTree(ollamaPid);
+      if (ollamaPid !== stoppedOllamaPid) killProcessTree(ollamaPid);
       ollamaPid = null;
     }
     // Commit every pending soft-delete synchronously (#234): the undo window ends
