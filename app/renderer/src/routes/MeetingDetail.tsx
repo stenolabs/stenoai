@@ -2158,7 +2158,7 @@ function NoteViewToggle({
             <span
               aria-hidden="true"
               className="size-1.5 rounded-full"
-              style={{ background: 'var(--accent-primary)' }}
+              style={{ background: 'hsl(var(--accent-primary))' }}
             />
           )}
         </button>
