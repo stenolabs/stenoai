@@ -183,18 +183,67 @@ def is_ollama_running() -> bool:
 
 
 def _get_pid_file() -> Path:
-    """Get the path to the Ollama PID file in the user data directory."""
+    """Get the path to the Ollama PID file.
+
+    It lives in the user-data directory, not in the bundle, so two instances
+    that run from the same bundle (an e2e run against the installed app, with
+    its own STENOAI_USER_DATA_DIR) never read each other's file.
+    """
     from src.config import get_user_data_dir
 
     return get_user_data_dir() / 'ollama.pid'
 
 
-def _write_pid(pid: int) -> None:
-    """Write Ollama's PID to a file so Electron can kill it on quit."""
+def _process_start_time(pid: int) -> str:
+    """The start time of a process as the OS reports it, or '' if unreadable.
+
+    It is only compared for equality, and app/ollama-pid.js reads the same
+    source per platform: field 22 of /proc/<pid>/stat on Linux, `ps -o lstart=`
+    on macOS, and CreationDate as a FILETIME on Windows.
+    """
+    try:
+        if sys.platform.startswith("linux"):
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            # The command name (field 2) is in parentheses and may contain spaces.
+            fields = stat[stat.rindex(")") + 2:].split(" ")
+            return fields[19] if len(fields) > 19 else ""
+        if sys.platform == "win32":
+            command = (
+                f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}")'
+                ".CreationDate.ToFileTimeUtc()"
+            )
+            out = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).stdout
+        else:
+            out = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "lstart="],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+            ).stdout
+        lines = out.splitlines()
+        return lines[0].strip() if lines else ""
+    except Exception:
+        return ""
+
+
+def _write_pid(pid: int, binary: Path) -> None:
+    """Write Ollama's PID, binary and start time so Electron can stop it on quit.
+
+    Electron stops the PID only while it is still `<binary> serve` with the same
+    start time, so a stale file whose PID was reused stops nothing.
+    """
     try:
         pid_file = _get_pid_file()
         pid_file.parent.mkdir(parents=True, exist_ok=True)
-        pid_file.write_text(str(pid), encoding='utf-8')
+        start_time = _process_start_time(pid)
+        pid_file.write_text(f"{pid}\n{binary}\n{start_time}\n", encoding="utf-8")
     except Exception as e:
         logger.debug(f"Could not write Ollama PID file: {e}")
 
@@ -302,7 +351,10 @@ def _restore_pid(previous, ours: int) -> None:
             logger.debug("Ollama PID lock busy; leaving the PID file as it is")
             return
         current = _read_pid_text()
-        if not isinstance(current, str) or current.strip() != str(ours):
+        # The file is `pid\nbinary\nstart_time\n` (see _write_pid): only
+        # the first line names the process.
+        current_pid = current.split('\n', 1)[0].strip() if isinstance(current, str) else None
+        if current_pid != str(ours):
             return
         if previous is _PID_UNREADABLE:
             return
@@ -377,7 +429,7 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
         with _pid_file_lock():
             previous_pid_text = _read_pid_text()
             proc = subprocess.Popen([str(ollama_binary), 'serve'], **popen_kwargs)
-            _write_pid(proc.pid)
+            _write_pid(proc.pid, ollama_binary)
 
         if not wait:
             return True

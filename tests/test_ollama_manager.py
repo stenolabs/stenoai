@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -90,6 +92,7 @@ class StartOllamaServerPidTests(unittest.TestCase):
              patch.object(ollama_manager, "get_ollama_binary", return_value=Path("/bin/ollama")), \
              patch.object(ollama_manager, "get_ollama_env", return_value={}), \
              patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager, "_process_start_time", return_value=""), \
              patch.object(ollama_manager.subprocess, "Popen", side_effect=popen), \
              patch.object(ollama_manager.time, "sleep"):
             ok = ollama_manager.start_ollama_server(wait=True, timeout=30)
@@ -98,14 +101,17 @@ class StartOllamaServerPidTests(unittest.TestCase):
         return ok, seen_at_first_poll
 
     def _pid(self):
-        return self.pid_file.read_text(encoding="utf-8") if self.pid_file.exists() else None
+        # Only the first line names the process (pid, binary, start time).
+        if not self.pid_file.exists():
+            return None
+        return self.pid_file.read_text(encoding="utf-8").split("\n", 1)[0]
 
     def test_pid_is_recorded_while_the_server_is_still_starting(self):
         # A quit during startup reads the PID file: it must already name our
         # process at the first readiness poll, not only once it is ready.
         ok, seen = self._start([False, False, True], lambda: None)
         self.assertTrue(ok)
-        self.assertEqual(seen[1], "4242")
+        self.assertEqual(seen[1].split("\n", 1)[0], "4242")
         self.assertEqual(self._pid(), "4242")
 
     def test_server_started_elsewhere_gets_its_pid_back(self):
@@ -251,6 +257,97 @@ class StartOllamaServerPidTests(unittest.TestCase):
             ok, _ = self._start(lambda: False, lambda: None)
         self.assertFalse(ok)
         self.assertEqual(self._pid(), "4242")
+
+
+class OllamaPidFileTests(unittest.TestCase):
+    """The PID file is per user-data directory and names the binary (#658)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.user_data = Path(self._tmp.name) / "user-data"
+        self._env = patch.dict(os.environ, {"STENOAI_USER_DATA_DIR": str(self.user_data)})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def test_pid_file_lives_in_the_user_data_directory(self):
+        from src.ollama_manager import _get_pid_file
+
+        self.assertEqual(_get_pid_file(), self.user_data / "ollama.pid")
+
+    def test_write_pid_records_pid_and_binary_and_creates_the_directory(self):
+        from src.ollama_manager import _write_pid
+
+        binary = Path("/opt/steno/ollama/ollama")
+        with patch("src.ollama_manager._process_start_time", return_value="Fri Dec 18 07:00:00 2026"):
+            _write_pid(4242, binary)
+        lines = (self.user_data / "ollama.pid").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["4242", str(binary), "Fri Dec 18 07:00:00 2026"])
+
+    def test_start_ollama_server_writes_the_started_binary(self):
+        import src.ollama_manager as om
+
+        binary = Path(self._tmp.name) / "ollama"
+
+        class FakeProc:
+            pid = 31337
+
+        with patch.object(om, "is_ollama_running", return_value=False), \
+                patch.object(om, "get_ollama_binary", return_value=binary), \
+                patch.object(om, "_process_start_time", return_value="12345"), \
+                patch.object(om.subprocess, "Popen", return_value=FakeProc()):
+            self.assertTrue(om.start_ollama_server(wait=False))
+
+        lines = (self.user_data / "ollama.pid").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["31337", str(binary), "12345"])
+
+    def test_write_pid_keeps_a_non_ascii_binary_path_as_utf8(self):
+        from src.ollama_manager import _write_pid
+
+        binary = Path("C:/Users/Zoë/AppData/Local/Programs/Steno/ollama.exe")
+        with patch("src.ollama_manager._process_start_time", return_value=""):
+            _write_pid(7, binary)
+        raw = (self.user_data / "ollama.pid").read_bytes()
+        self.assertIn(str(binary).encode("utf-8"), raw)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin", "procfs/ps")
+    def test_process_start_time_reads_the_running_process_and_is_stable(self):
+        from src.ollama_manager import _process_start_time
+
+        first = _process_start_time(os.getpid())
+        self.assertTrue(first)
+        self.assertEqual(_process_start_time(os.getpid()), first)
+        self.assertEqual(_process_start_time(2 ** 22 + 12345), "")
+
+    def test_process_start_time_on_windows_asks_powershell_for_the_filetime(self):
+        import src.ollama_manager as om
+
+        binary = Path("C:/Steno/ollama.exe")
+        done = subprocess.CompletedProcess(args=[], returncode=0, stdout="134105796001234567\r\n")
+        with patch.object(om.sys, "platform", "win32"), \
+                patch.object(om.subprocess, "run", return_value=done) as run:
+            self.assertEqual(om._process_start_time(4242), "134105796001234567")
+            om._write_pid(4242, binary)
+
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0], "powershell.exe")
+        self.assertIn('-Filter "ProcessId=4242"', argv[-1])
+        self.assertIn(".CreationDate.ToFileTimeUtc()", argv[-1])
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
+        lines = (self.user_data / "ollama.pid").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["4242", str(binary), "134105796001234567"])
+
+    def test_process_start_time_on_windows_is_empty_when_powershell_fails(self):
+        import src.ollama_manager as om
+
+        with patch.object(om.sys, "platform", "win32"), \
+                patch.object(om.subprocess, "run", side_effect=FileNotFoundError("powershell.exe")):
+            self.assertEqual(om._process_start_time(4242), "")
+        with patch.object(om.sys, "platform", "win32"), \
+                patch.object(om.subprocess, "run", side_effect=subprocess.TimeoutExpired("powershell.exe", 5)):
+            self.assertEqual(om._process_start_time(4242), "")
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@ const path = require('path');
 // runPythonScript), the debug-log sink, and the quit teardown registry are
 // carved out of this file (RFC #327, Phase 0); wired once below via factories.
 const { spawn, killProcessTree, createBackendCli, withoutOpenAiAsrKey } = require('./backend-cli');
+const { takeOwnedOllamaPid, writeOllamaPid } = require('./ollama-pid');
 const {
   isEncryptedKeyCleared,
   legacyKeyMigrationAction,
@@ -2852,18 +2853,27 @@ if (!gotSingleInstanceLock) {
     // computer): kill each process tree so none outlives the app.
     try { if (mcpActionsService) mcpActionsService.shutdown(); } catch (_) {}
     // Kill Ollama on quit. The process may have been started by Electron or
-    // the Python backend — both write the PID to ollama.pid in user data dir.
-    // killProcessTree tears down ollama's child runner subprocesses too, so
-    // they don't orphan on Windows.
-    const pidFile = path.join(getUserDataDir(), 'ollama.pid');
+    // the Python backend — both write ollama.pid in the user-data directory
+    // (#658), and only a PID that is still an `ollama serve` of the recorded
+    // binary is stopped. killProcessTree tears down ollama's child runner
+    // subprocesses too, so they don't orphan on Windows.
+    let stoppedOllamaPid = null;
     try {
-      const pid = parseInt(require('fs').readFileSync(pidFile, 'utf8').trim(), 10);
-      if (pid) killProcessTree(pid);
-      require('fs').unlinkSync(pidFile);
+      const pid = takeOwnedOllamaPid({
+        fs: require('fs'),
+        path,
+        userDataDir: getUserDataDir(),
+        platform: process.platform,
+        execFileSync: require('child_process').execFileSync,
+      });
+      if (pid) {
+        killProcessTree(pid);
+        stoppedOllamaPid = pid;
+      }
     } catch (_) {}
     // Also kill if Electron spawned it directly
     if (ollamaPid) {
-      killProcessTree(ollamaPid);
+      if (ollamaPid !== stoppedOllamaPid) killProcessTree(ollamaPid);
       ollamaPid = null;
     }
     // Commit every pending soft-delete synchronously (#234): the undo window ends
@@ -9119,12 +9129,16 @@ ipcMain.handle('setup-ollama-and-model', async () => {
       sendDebugLog(`$ ${finalOllamaPath} serve`);
       ollamaProcess = spawn(finalOllamaPath, ['serve'], { detached: true, stdio: ['ignore', 'ignore', 'pipe'], env: getOllamaEnv() });
       ollamaPid = ollamaProcess.pid;
-      // Write PID file in user data dir so quit handler can find the process
-      try {
-        const userDataDir = getUserDataDir();
-        require('fs').mkdirSync(userDataDir, { recursive: true });
-        require('fs').writeFileSync(path.join(userDataDir, 'ollama.pid'), String(ollamaPid));
-      } catch (_) {}
+      // Write PID file so quit handler can find the process
+      writeOllamaPid({
+        fs: require('fs'),
+        path,
+        userDataDir: getUserDataDir(),
+        pid: ollamaPid,
+        binaryPath: finalOllamaPath,
+        platform: process.platform,
+        execFileSync: require('child_process').execFileSync,
+      });
       ollamaProcess.stderr.on('data', (data) => {
         const msg = data.toString().trim();
         if (msg) sendDebugLog(`Ollama: ${msg}`);

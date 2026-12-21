@@ -1,10 +1,10 @@
 import { test, expect } from '../fixtures/electron';
+import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { writeUserConfig } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
-import { spawn } from 'child_process';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import path from 'path';
 
@@ -27,15 +27,6 @@ import path from 'path';
  * tests/test_live_snapshot.py (mocked ASR), as it needs speech to transcribe.
  */
 
-const BACKEND = path.resolve(
-  __dirname,
-  '..',
-  '..',
-  'dist',
-  'stenoai',
-  process.platform === 'win32' ? 'stenoai.exe' : 'stenoai',
-);
-
 const SNAPSHOT = JSON.stringify({
   format: 'stenoai-live-transcript/v1',
   segments: [
@@ -53,21 +44,6 @@ const FIXED_REPLY = [
   '- Dana drives the billing migration',
   '',
 ].join('\n');
-
-type SpawnResult = { code: number | null; stdout: string; stderr: string };
-function runBackend(args: string[], userDataDir: string): Promise<SpawnResult> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(BACKEND, args, {
-      env: { ...process.env, STENOAI_USER_DATA_DIR: userDataDir },
-    });
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => (stdout += d.toString()));
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-    proc.on('error', reject);
-    proc.on('close', (code) => resolve({ code, stdout, stderr }));
-  });
-}
 
 test('early summary is saved from the labelled live transcript before the batch pass', async ({
   userDataDir,
