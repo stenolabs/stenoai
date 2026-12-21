@@ -4402,14 +4402,34 @@ def _patch_summary_date(summary_path: Path, date_value: str) -> bool:
     except OSError as e:
         logger.warning(f"Could not read {summary_path} to patch date: {e}")
         return False
-    escaped = str(date_value).replace('\\', '\\\\').replace('"', '\\"')
-    patched, count = re.subn(
-        r'^date:.*$', lambda _m: f'date: "{escaped}"', original, count=1, flags=re.MULTILINE,
-    )
-    if count == 0:
+    patched = _set_frontmatter_string(original, 'date', str(date_value))
+    if patched is None:
         return False
     _atomic_write_text(summary_path, patched)
     return True
+
+
+def _set_frontmatter_string(text: str, key: str, value: str) -> Optional[str]:
+    """Set `key` to the quoted `value` in a note's frontmatter, or return None.
+
+    Only the frontmatter block is searched, never the body, and the last line
+    for the key is the one rewritten (the reader keeps the last). The value is
+    spliced in as text, never as a re.sub template, so it is written literally.
+    """
+    parts = split_frontmatter(text)
+    if parts.frontmatter is None:
+        return None
+    escaped = value.replace('\\', '\\\\').replace('"', '\\"')
+    matches = list(
+        re.finditer(rf'^{re.escape(key)}[ \t]*:.*$', parts.frontmatter, flags=re.MULTILINE)
+    )
+    if not matches:
+        return None
+    last = matches[-1]
+    frontmatter = (
+        parts.frontmatter[:last.start()] + f'{key}: "{escaped}"' + parts.frontmatter[last.end():]
+    )
+    return join_frontmatter(frontmatter, parts.body)
 
 
 @cli.command(name='apply-call-info')
@@ -4853,12 +4873,9 @@ def regen_title(summary_file):
         if summary_path.suffix == '.md':
             # Rewrite the title in the YAML front matter only
             text = summary_path.read_text(encoding='utf-8')
-            import re
-            escaped = generated_title.replace('\\', '\\\\').replace('"', '\\"')
-            text = re.sub(
-                r'^title:.*$', lambda _m: f'title: "{escaped}"', text, count=1, flags=re.MULTILINE
-            )
-            _atomic_write_text(summary_path, text)
+            patched = _set_frontmatter_string(text, 'title', generated_title)
+            if patched is not None:
+                _atomic_write_text(summary_path, patched)
         else:
             # Atomic like the Markdown path: quitting the app stops this job,
             # and a stop between truncate and dump would empty the note.

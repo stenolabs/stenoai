@@ -25,6 +25,14 @@ class PatchSummaryDateTests(unittest.TestCase):
                 '---\ntitle: "A"\ndate: "2026\\\\1"\n---\nBody\n',
             )
 
+    def test_date_line_in_the_body_is_not_a_frontmatter_date(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            original = '---\ntitle: "A"\n---\nBody\ndate: keep me\n'
+            note.write_text(original, encoding="utf-8")
+            self.assertFalse(simple_recorder._patch_summary_date(note, "2026-01-01"))
+            self.assertEqual(note.read_text(encoding="utf-8"), original)
+
 
 class RegenTitleTests(unittest.TestCase):
     def _run(self, note: Path, title: str):
@@ -32,7 +40,8 @@ class RegenTitleTests(unittest.TestCase):
         pipeline.summarizer.generate_title.return_value = title
         with mock.patch.object(simple_recorder, "MeetingPipeline", return_value=pipeline), \
              mock.patch.object(simple_recorder, "_set_call_context"), \
-             mock.patch.object(simple_recorder, "resolve_persisted_output_language", return_value="en"):
+             mock.patch.object(simple_recorder, "resolve_persisted_output_language", return_value="en"), \
+             mock.patch("src.config.get_config"):
             return CliRunner().invoke(simple_recorder.cli, ["regen-title", str(note)])
 
     def test_title_with_backslash_is_written_escaped(self):
@@ -58,6 +67,20 @@ class RegenTitleTests(unittest.TestCase):
             text = note.read_text(encoding="utf-8")
             self.assertTrue(text.startswith('---\ntitle: "New"\n---'), text)
             self.assertIn("\ntitle: keep me\n", text)
+
+    def test_spaced_key_in_frontmatter_is_rewritten_and_the_body_kept(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text(
+                '---\ntitle : "Old"\n---\n\n## Summary\n\ntitle: keep me\n',
+                encoding="utf-8",
+            )
+            result = self._run(note, "New")
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(
+                note.read_text(encoding="utf-8"),
+                '---\ntitle: "New"\n---\n\n## Summary\n\ntitle: keep me\n',
+            )
 
 
 if __name__ == "__main__":
