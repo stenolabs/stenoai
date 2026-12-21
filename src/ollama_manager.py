@@ -418,6 +418,13 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
             if is_ollama_running():
                 logger.info("Ollama server is already running")
                 return True
+            if wait and time.monotonic() >= deadline:
+                # The lock came free only at the deadline: the previous
+                # holder gave up, maybe with its server still coming up. A
+                # spawn now could not be waited for and would only replace
+                # that server's PID.
+                logger.error(f"Ollama server did not start within {timeout} seconds")
+                return False
             previous_pid_text = _read_pid_text()
             proc = subprocess.Popen([str(ollama_binary), 'serve'], **popen_kwargs)
             _write_pid(proc.pid, ollama_binary)

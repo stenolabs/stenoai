@@ -297,6 +297,25 @@ class StartOllamaServerPidTests(unittest.TestCase):
             self.assertEqual(spawned, [])
         self.assertFalse(self.pid_file.exists())
 
+    def test_a_starter_that_got_the_lock_too_late_does_not_spawn(self):
+        # The previous holder gave up at the deadline with its server maybe
+        # still coming up; a spawn with no time left to wait would only
+        # overwrite that server's PID with one that loses the port.
+        from src import ollama_manager
+
+        clock = iter([0.0])
+        spawned = []
+        with patch.object(ollama_manager.time, "monotonic", side_effect=lambda: next(clock, 1000.0)), \
+             patch.object(ollama_manager, "is_ollama_running", return_value=False), \
+             patch.object(ollama_manager, "get_ollama_binary", return_value=Path("/bin/ollama")), \
+             patch.object(ollama_manager, "get_ollama_env", return_value={}), \
+             patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager.subprocess, "Popen", side_effect=lambda *a, **k: spawned.append(a)):
+            ok = ollama_manager.start_ollama_server(wait=True, timeout=30)
+        self.assertFalse(ok)
+        self.assertEqual(spawned, [])
+        self.assertFalse(self.pid_file.exists())
+
     def test_restore_is_skipped_when_the_lock_cannot_be_taken(self):
         from src import ollama_manager
 
