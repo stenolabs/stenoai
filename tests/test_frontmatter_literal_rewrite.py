@@ -1,0 +1,64 @@
+"""Frontmatter rewrites write the new value literally.
+
+The date and title values go through re.sub as a function, so a backslash in
+them is neither read as a group reference nor collapsed, and only the
+frontmatter's own line is rewritten.
+"""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from click.testing import CliRunner
+
+import simple_recorder
+
+
+class PatchSummaryDateTests(unittest.TestCase):
+    def test_backslash_in_date_is_written_escaped(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text('---\ntitle: "A"\ndate: "old"\n---\nBody\n', encoding="utf-8")
+            self.assertTrue(simple_recorder._patch_summary_date(note, "2026\\1"))
+            self.assertEqual(
+                note.read_text(encoding="utf-8"),
+                '---\ntitle: "A"\ndate: "2026\\\\1"\n---\nBody\n',
+            )
+
+
+class RegenTitleTests(unittest.TestCase):
+    def _run(self, note: Path, title: str):
+        pipeline = mock.MagicMock()
+        pipeline.summarizer.generate_title.return_value = title
+        with mock.patch.object(simple_recorder, "MeetingPipeline", return_value=pipeline), \
+             mock.patch.object(simple_recorder, "_set_call_context"), \
+             mock.patch.object(simple_recorder, "resolve_persisted_output_language", return_value="en"):
+            return CliRunner().invoke(simple_recorder.cli, ["regen-title", str(note)])
+
+    def test_title_with_backslash_is_written_escaped(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text(
+                '---\ntitle: "Old"\n---\n\n## Summary\n\nWe met.\n',
+                encoding="utf-8",
+            )
+            result = self._run(note, "Q3 \\1 plan")
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn('title: "Q3 \\\\1 plan"\n', note.read_text(encoding="utf-8"))
+
+    def test_only_the_frontmatter_title_line_is_rewritten(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text(
+                '---\ntitle: "Old"\n---\n\n## Summary\n\nWe met.\n\n## My notes\n\ntitle: keep me\n',
+                encoding="utf-8",
+            )
+            result = self._run(note, "New")
+            self.assertEqual(result.exit_code, 0, result.output)
+            text = note.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith('---\ntitle: "New"\n---'), text)
+            self.assertIn("\ntitle: keep me\n", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

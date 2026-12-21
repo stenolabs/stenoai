@@ -3965,7 +3965,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         if summary_path.suffix == '.md':
             existing_data = _parse_meeting_markdown(summary_path)
         else:
-            with open(summary_path, 'r') as f:
+            with open(summary_path, 'r', encoding='utf-8') as f:
                 existing_data = json.load(f)
 
         # Re-transcribe (#266): re-run ASR on the ORIGINAL recording with the
@@ -4404,13 +4404,11 @@ def _patch_summary_date(summary_path: Path, date_value: str) -> bool:
         return False
     escaped = str(date_value).replace('\\', '\\\\').replace('"', '\\"')
     patched, count = re.subn(
-        r'^date:.*$', f'date: "{escaped}"', original, count=1, flags=re.MULTILINE,
+        r'^date:.*$', lambda _m: f'date: "{escaped}"', original, count=1, flags=re.MULTILINE,
     )
     if count == 0:
         return False
-    tmp_path = summary_path.with_name(summary_path.name + ".tmp")
-    tmp_path.write_text(patched, encoding="utf-8")
-    tmp_path.replace(summary_path)
+    _atomic_write_text(summary_path, patched)
     return True
 
 
@@ -4819,7 +4817,7 @@ def regen_title(summary_file):
         if summary_path.suffix == '.md':
             existing_data = _parse_meeting_markdown(summary_path)
         else:
-            with open(summary_path, 'r') as f:
+            with open(summary_path, 'r', encoding='utf-8') as f:
                 existing_data = json.load(f)
 
         transcript = existing_data.get('transcript', '')
@@ -4857,7 +4855,9 @@ def regen_title(summary_file):
             text = summary_path.read_text(encoding='utf-8')
             import re
             escaped = generated_title.replace('\\', '\\\\').replace('"', '\\"')
-            text = re.sub(r'^title:.*$', f'title: "{escaped}"', text, flags=re.MULTILINE)
+            text = re.sub(
+                r'^title:.*$', lambda _m: f'title: "{escaped}"', text, count=1, flags=re.MULTILINE
+            )
             _atomic_write_text(summary_path, text)
         else:
             # Atomic like the Markdown path: quitting the app stops this job,
