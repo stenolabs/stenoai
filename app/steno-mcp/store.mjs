@@ -177,6 +177,20 @@ function parseScalar(raw) {
   return value;
 }
 
+// Mirrors trimAscii in app/meeting-markdown.js (Python's strip(' \\t\\n\\r\\f\\v')).
+// ' ' or one of \t \n \v \f \r (U+0009..U+000D).
+const isAsciiSpace = (code) => code === 32 || (code >= 9 && code <= 13);
+export function trimAscii(text) {
+  // Index scan instead of /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g: that regex retried
+  // its trailing alternative at every position of an inner whitespace run,
+  // which is quadratic in the run length.
+  let start = 0;
+  let end = text.length;
+  while (start < end && isAsciiSpace(text.charCodeAt(start))) start++;
+  while (end > start && isAsciiSpace(text.charCodeAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
 export function parseMarkdownNote(content) {
   let meta = {};
   // The app's own frontmatter boundaries (frontmatter.mjs mirrors
@@ -191,7 +205,7 @@ export function parseMarkdownNote(content) {
       meta[line.slice(0, idx).trim()] = parseScalar(line.slice(idx + 1));
     }
     // ASCII whitespace only, like the app's parsers (app/meeting-markdown.js).
-    body = body.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '');
+    body = trimAscii(body);
   }
   const sections = [];
   let current = null;
