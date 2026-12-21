@@ -26,6 +26,14 @@ export function QuitDialog() {
     });
   }, []);
 
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !window.stenoai) return;
+    return ipc().on.hideQuitDialog(() => {
+      setVisible(false);
+      setTimeout(() => setMounted(false), 200);
+    });
+  }, []);
+
   const dismiss = (confirmed: boolean) => {
     setVisible(false);
     setTimeout(() => setMounted(false), 200);
@@ -46,8 +54,7 @@ export function QuitDialog() {
 
   if (!mounted) return null;
 
-  const host = document.getElementById('dialog-host');
-  if (!host) return null;
+  const host = document.getElementById('dialog-host') ?? document.body;
 
   const isRecording = state.type === 'recording';
   const isNoteJobs = state.type === 'noteJobs';

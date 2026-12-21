@@ -556,6 +556,7 @@ const stenoai = {
     trayOpenSettings: (cb) => subscribe('tray-open-settings', cb),
     meetingTransferImported: (cb) => subscribe('meeting-transfer-imported', cb),
     showQuitDialog: (cb) => subscribe('show-quit-dialog', cb),
+    hideQuitDialog: (cb) => subscribe('hide-quit-dialog', cb),
     showNotification: (cb) => subscribe('show-notification', cb),
   },
 

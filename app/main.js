@@ -2333,6 +2333,7 @@ if (!gotSingleInstanceLock) {
       };
       const timer = setTimeout(() => {
         ipcMain.removeListener('quit-dialog-response', handler);
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hide-quit-dialog');
         resolve(false);
       }, 5000);
       ipcMain.once('quit-dialog-response', handler);
