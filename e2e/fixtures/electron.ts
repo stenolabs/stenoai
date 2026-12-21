@@ -4,6 +4,7 @@ import {
   expect,
   type ElectronApplication,
   type Page,
+  type TestInfo,
 } from '@playwright/test';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -40,7 +41,7 @@ type LaunchResult = { app: ElectronApplication; page: Page };
 // Every live descendant of `pid`, children first collected breadth-first. Read
 // before the app goes away: once Electron exits its children are reparented to
 // launchd/init and can no longer be traced back to the test that started them.
-function descendantPids(pid: number): number[] {
+export function descendantPids(pid: number): number[] {
   const found: number[] = [];
   const queue = [pid];
   while (queue.length) {
@@ -127,7 +128,7 @@ function killLeftover(pid: number, why: string, queries: string[]): void {
 // finds them even after Electron has exited and they were reparented - which
 // the tree walk above cannot do for an app the spec closed itself.
 // execFileSync, not execSync: a shell's own command line would match too.
-function pidsMentioning(dir: string): number[] {
+export function pidsMentioning(dir: string): number[] {
   let out = '';
   try {
     out = execFileSync('pgrep', ['-f', path.basename(dir)], {
@@ -143,12 +144,29 @@ function pidsMentioning(dir: string): number[] {
     .filter((pid) => pid > 0 && pid !== process.pid);
 }
 
+// When each test started, for helpers that must finish inside its timeout
+// (runBackend). Playwright does not expose the start time itself.
+const testStarts = new WeakMap<TestInfo, number>();
+
+export function testStartedAt(info: TestInfo): number | undefined {
+  return testStarts.get(info);
+}
+
 type Fixtures = {
+  testClock: void;
   userDataDir: string;
   launchApp: (opts?: LaunchOptions) => Promise<LaunchResult>;
 };
 
 export const test = base.extend<Fixtures>({
+  testClock: [
+    async ({}, use, testInfo) => {
+      testStarts.set(testInfo, Date.now());
+      await use();
+    },
+    { auto: true },
+  ],
+
   // Per-test isolated user-data dir. The keystone (STENOAI_USER_DATA_DIR) routes
   // every app + backend write here instead of the real ~/Library/... dir, so a
   // test can never corrupt real user data. Removed after the test.
