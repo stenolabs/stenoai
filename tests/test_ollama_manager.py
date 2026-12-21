@@ -59,6 +59,206 @@ class GetOllamaEnvMLXMetalPathTests(unittest.TestCase):
 
 
 
+
+class StartOllamaServerPidTests(unittest.TestCase):
+    """start_ollama_server records its PID at spawn and withdraws it again
+    when its process turns out not to be the one serving."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.pid_file = Path(tmp.name) / "ollama.pid"
+
+    def _start(self, running_answers, poll_answers, previous=None, on_popen=None):
+        from unittest.mock import MagicMock
+        from src import ollama_manager
+
+        if previous is not None:
+            self.pid_file.write_text(previous, encoding="utf-8")
+        proc = MagicMock(pid=4242, returncode=1)
+        proc.poll.side_effect = poll_answers
+        seen_at_first_poll = []
+
+        def running(*_args):
+            seen_at_first_poll.append(self.pid_file.read_text(encoding="utf-8") if self.pid_file.exists() else None)
+            return running_answers() if callable(running_answers) else running_answers.pop(0)
+
+        def popen(*_args, **_kwargs):
+            if on_popen:
+                on_popen()
+            return proc
+
+        with patch.object(ollama_manager, "is_ollama_running", side_effect=running), \
+             patch.object(ollama_manager, "get_ollama_binary", return_value=Path("/bin/ollama")), \
+             patch.object(ollama_manager, "get_ollama_env", return_value={}), \
+             patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager, "_process_start_time", return_value=""), \
+             patch.object(ollama_manager.subprocess, "Popen", side_effect=popen), \
+             patch.object(ollama_manager.time, "sleep"):
+            ok = ollama_manager.start_ollama_server(wait=True, timeout=30)
+        # seen_at_first_poll[0] is the "already running?" check before spawn;
+        # [1] is the first readiness poll after spawn.
+        return ok, seen_at_first_poll
+
+    def _pid(self):
+        # Only the first line names the process (pid, binary, start time).
+        if not self.pid_file.exists():
+            return None
+        return self.pid_file.read_text(encoding="utf-8").split("\n", 1)[0]
+
+    def test_pid_is_recorded_while_the_server_is_still_starting(self):
+        # A quit during startup reads the PID file: it must already name our
+        # process at the first readiness poll, not only once it is ready.
+        ok, seen = self._start([False, False, True], lambda: None)
+        self.assertTrue(ok)
+        self.assertEqual(seen[1].split("\n", 1)[0], "4242")
+        self.assertEqual(self._pid(), "4242")
+
+    def test_server_started_elsewhere_gets_its_pid_back(self):
+        # Another starter recorded 777 and wins the port; our process exits.
+        ok, _ = self._start([False, False, True], lambda: 1, previous="777")
+        self.assertTrue(ok)
+        self.assertEqual(self._pid(), "777")
+
+    def test_ready_after_our_process_exited_gets_the_previous_pid_back(self):
+        ok, _ = self._start([False, True], lambda: 1, previous="777")
+        self.assertTrue(ok)
+        self.assertEqual(self._pid(), "777")
+
+    def test_lost_port_without_a_previous_pid_leaves_no_file(self):
+        ok, _ = self._start([False, False, True], lambda: 1)
+        self.assertTrue(ok)
+        self.assertIsNone(self._pid())
+
+    def test_a_pid_recorded_by_a_later_starter_is_kept(self):
+        # After our spawn, another starter overwrote the file with its PID;
+        # our withdrawal must not touch that record.
+        def other_starter_writes():
+            self.pid_file.write_text("999", encoding="utf-8")
+
+        answers = [False, False, True]
+
+        def running():
+            if len(answers) == 2:
+                other_starter_writes()
+            return answers.pop(0)
+
+        ok, _ = self._start(running, lambda: 1, previous="777")
+        self.assertTrue(ok)
+        self.assertEqual(self._pid(), "999")
+
+    def test_a_starter_cannot_record_its_pid_between_our_read_and_write(self):
+        # The other starter tries to take the PID lock while we spawn; it
+        # must not get in before our write, so its later record survives
+        # our withdrawal instead of being overwritten by it.
+
+        from src import ollama_manager
+
+        got_lock_during_spawn = []
+
+        def other_starter_tries_lock():
+            with ollama_manager._pid_file_lock(timeout=0.1) as acquired:
+                got_lock_during_spawn.append(acquired)
+
+        ok, _ = self._start([False, False, True], lambda: 1, previous="777", on_popen=other_starter_tries_lock)
+        self.assertTrue(ok)
+        self.assertEqual(got_lock_during_spawn, [False])
+        self.assertFalse(self.pid_file.with_name("ollama.pid.lock").exists())
+        self.assertEqual(self._pid(), "777")
+
+    def test_a_holder_whose_lock_was_broken_keeps_the_newer_lock(self):
+        from src import ollama_manager
+
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
+            with ollama_manager._pid_file_lock() as acquired:
+                self.assertTrue(acquired)
+                # Broken as stale and taken by a newer holder meanwhile.
+                lock.write_text("other-holder", encoding="utf-8")
+        self.assertEqual(lock.read_text(encoding="utf-8"), "other-holder")
+
+    def test_a_lock_that_is_not_utf8_is_left_alone_without_raising(self):
+        from src import ollama_manager
+
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
+            with ollama_manager._pid_file_lock() as acquired:
+                self.assertTrue(acquired)
+                # Replaced meanwhile by bytes that are no token of ours.
+                lock.write_bytes(b"\xff\xfe not a token")
+        self.assertEqual(lock.read_bytes(), b"\xff\xfe not a token")
+
+    def test_a_failed_token_write_leaves_no_lock_behind(self):
+        from src import ollama_manager
+
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager.os, "write", side_effect=OSError(28, "No space left on device")):
+            with ollama_manager._pid_file_lock() as acquired:
+                self.assertFalse(acquired)
+        self.assertFalse(lock.exists())
+
+    def test_a_short_token_write_leaves_no_lock_behind(self):
+        from src import ollama_manager
+
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager.os, "write", return_value=3):
+            with ollama_manager._pid_file_lock() as acquired:
+                self.assertFalse(acquired)
+        self.assertFalse(lock.exists())
+
+    def test_restore_is_skipped_when_the_lock_cannot_be_taken(self):
+        from src import ollama_manager
+
+        self.pid_file.write_text("4242", encoding="utf-8")
+        self.pid_file.with_name("ollama.pid.lock").write_text("busy", encoding="utf-8")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager.time, "sleep"):
+            real_lock = ollama_manager._pid_file_lock
+            with patch.object(ollama_manager, "_pid_file_lock", lambda: real_lock(timeout=0.05)):
+                ollama_manager._restore_pid("777", 4242)
+        self.assertEqual(self._pid(), "4242")
+
+    def test_exit_during_the_last_wait_withdraws_our_pid(self):
+        from src import ollama_manager
+
+        ticks = iter(range(0, 1000, 10))
+        # Two polls inside the loop see it running, the final one sees it gone.
+        polls = iter([None, None, 1, 1, 1])
+        with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
+            ok, _ = self._start(lambda: False, lambda: next(polls), previous="777")
+        self.assertFalse(ok)
+        self.assertEqual(self._pid(), "777")
+
+    def test_unreadable_previous_pid_file_is_left_alone(self):
+        from src import ollama_manager
+
+        with patch.object(ollama_manager, "_read_pid_text", side_effect=[ollama_manager._PID_UNREADABLE, "4242"]):
+            self.pid_file.write_text("4242", encoding="utf-8")
+            with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
+                ollama_manager._restore_pid(ollama_manager._PID_UNREADABLE, 4242)
+        self.assertEqual(self._pid(), "4242")
+
+    def test_reports_failure_when_nothing_comes_up(self):
+        from src import ollama_manager
+
+        ticks = iter(range(0, 1000))
+        with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
+            ok, _ = self._start(lambda: False, lambda: 1, previous="777")
+        self.assertFalse(ok)
+        self.assertEqual(self._pid(), "777")
+
+    def test_still_starting_at_the_deadline_stays_tracked(self):
+        from src import ollama_manager
+
+        ticks = iter(range(0, 1000, 10))
+        with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
+            ok, _ = self._start(lambda: False, lambda: None)
+        self.assertFalse(ok)
+        self.assertEqual(self._pid(), "4242")
+
+
 class OllamaPidFileTests(unittest.TestCase):
     """The PID file is per user-data directory and names the binary (#658)."""
 
