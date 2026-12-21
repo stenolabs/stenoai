@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { parseMeetingMarkdown } = require('./meeting-markdown');
+const { parseMeetingMarkdown, trimAscii } = require('./meeting-markdown');
 const fixtures = require('../tests/fixtures/meeting-markdown.json');
 
 // The Python list parser consumes the same expected meeting dicts. Compare
@@ -266,4 +266,34 @@ test('key topics: a topic without a following ### is dropped; empty analysis all
 test('bare "##" without trailing space is not a heading', () => {
   const r = parseMeetingMarkdown('## Summary\n\n##notheading\nmore', MD_PATH);
   assert.strictEqual(r.summary, '##notheading\nmore');
+});
+
+// Python's strip(' \t\n\r\f\v'): only these six characters; NBSP, BOM and
+// other Unicode spaces stay (see the comment in parseMeetingMarkdown).
+const TRIM_ASCII_CASES = [
+  ['', ''],
+  [' \t\n\r\f\v', ''],
+  ['  a  b\t\tc  ', 'a  b\t\tc'],
+  ['\t\n\r\f\v a \v\f\r\n\t', 'a'],
+  [' a ', ' a '],
+  ['　a　', '　a　'],
+  ['﻿## Summary\n', '﻿## Summary'],
+  ['  a\u0085 ', ' a\u0085'],
+];
+
+test('trimAscii strips exactly the six ASCII whitespace characters at both ends', () => {
+  for (const [input, expected] of TRIM_ASCII_CASES) {
+    assert.strictEqual(trimAscii(input), expected, JSON.stringify(input));
+  }
+});
+
+// A long whitespace run that is not at the end made the old regex retry its
+// trailing alternative at every position of the run: quadratic, about 7 s for
+// 200k spaces. The linear scan needs a few milliseconds; the bound is generous.
+test('trimAscii is linear in long inner and outer whitespace runs', () => {
+  const run = ' '.repeat(200_000);
+  const started = performance.now();
+  assert.ok(trimAscii(`${run}a${run}b${run}`) === `a${run}b`);
+  assert.strictEqual(trimAscii(`\t${run}\n`), '');
+  assert.ok(performance.now() - started < 1000, 'trimAscii took over 1 s on 600k spaces');
 });
