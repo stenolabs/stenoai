@@ -444,6 +444,14 @@ class MeetingPipeline:
         # Only initialize transcriber/summarizer when needed to save memory
         self.transcriber = None
         self.summarizer = None
+        # A re-run of an existing meeting (reprocess --retranscribe,
+        # full-reprocess) sets this: its transcript files are then held back
+        # and written by save_note_with_transcripts() together with the new
+        # note, so a run that fails before (another segment, the summary, a
+        # quit) or while writing leaves the old note and the old transcript
+        # side by side.
+        self.defer_transcript_writes = False
+        self._deferred_transcript_writes: list = []
 
         # Directories - centralised via get_data_dirs()
         from src.config import get_data_dirs
@@ -492,6 +500,47 @@ class MeetingPipeline:
         crash fallback always agree on the filename (#207).
         """
         return self.transcripts_dir / f"{audio_path.stem}_transcript.txt"
+
+    def save_note_with_transcripts(self, write_note) -> None:
+        """Write the held-back transcript files and then the note as one unit.
+
+        With ``defer_transcript_writes`` off nothing is held back and this
+        just calls ``write_note``. Otherwise each transcript file is copied
+        before it is replaced, then the note is written; if any of these
+        writes fails (a full disk, a file Windows keeps locked), every file
+        already replaced is put back and the error is raised, so the meeting
+        is left as it was rather than half old and half new. The copies use
+        the ``.bak-`` naming of ``_backup_meeting_files``, so one a hard kill
+        leaves behind is still removed with its meeting.
+        """
+        pending = getattr(self, "_deferred_transcript_writes", None) or []
+        self._deferred_transcript_writes = []
+        replaced = []  # (transcript path, copy of the old file or None)
+        try:
+            for transcript_write in pending:
+                path = self._transcript_file_path(transcript_write["audio_path"])
+                copies = _backup_meeting_files((path,))
+                replaced.append((path, Path(copies[0]) if copies else None))
+                self._write_transcript_file(**transcript_write)
+                print(f"📄 Transcript saved: {path}")
+            write_note()
+        except BaseException:
+            for path, copy in reversed(replaced):
+                try:
+                    if copy is None:
+                        if path.exists():
+                            path.unlink()
+                    else:
+                        os.replace(copy, path)
+                except OSError as e:
+                    logger.warning(f"Could not restore {path.name} (copy kept at {copy}): {e}")
+            raise
+        for _path, copy in replaced:
+            if copy is not None:
+                try:
+                    copy.unlink()
+                except OSError:
+                    pass
 
     def _write_transcript_file(
         self,
@@ -681,16 +730,22 @@ Summary output language: {config.get_language_name(output_language)}
 
         # Save transcript (use diarised text if available for the saved file)
         saved_transcript = diarised_text if diarised_text else transcript_text
-        transcript_path = self._write_transcript_file(
-            audio_path,
-            saved_transcript,
-            session_name,
-            configured_language,
+        transcript_write = dict(
+            audio_path=audio_path,
+            transcript_body=saved_transcript,
+            session_name=session_name,
+            configured_language=configured_language,
             detected_language=detected_language,
             output_language=output_language,
         )
-
-        print(f"📄 Transcript saved: {transcript_path}")
+        if getattr(self, "defer_transcript_writes", False):
+            if getattr(self, "_deferred_transcript_writes", None) is None:
+                self._deferred_transcript_writes = []
+            self._deferred_transcript_writes.append(transcript_write)
+            transcript_path = self._transcript_file_path(audio_path)
+        else:
+            transcript_path = self._write_transcript_file(**transcript_write)
+            print(f"📄 Transcript saved: {transcript_path}")
 
         return {
             "audio_file": str(audio_path),
@@ -705,6 +760,12 @@ Summary output language: {config.get_language_name(output_language)}
             "output_language": output_language,
             "speaker_clusters": speaker_clusters,
             "turn_manifest": turn_manifest,
+            # The recording was too small to transcribe: transcript_text is
+            # the transcriber's message, not words (see _unusable_batch_reason
+            # and the re-run paths, which refuse to save it).
+            "audio_too_small": bool(
+                isinstance(transcript_result, dict) and transcript_result.get("audio_too_small")
+            ),
             # Fraction of audio read by usable transcription windows, worst
             # channel, or None where the backend does no windowing of its own.
             # None means "unknown", not "complete" -- see the live-transcript
@@ -1144,6 +1205,7 @@ def _unusable_batch_reason(
     batch_text: str,
     batch_failed: bool,
     window_coverage: Optional[float],
+    audio_too_small: bool = False,
 ) -> Optional[str]:
     """Why the batch transcript can't stand as the meeting's transcript, or
     None when it can.
@@ -1162,6 +1224,9 @@ def _unusable_batch_reason(
     """
     if batch_failed:
         return "failed"
+    if audio_too_small:
+        # The recording held (almost) no audio; the batch "text" is a message.
+        return "had no audio to read"
     if batch_text.strip() == _SILENCE_SENTINEL:
         return "returned only silence"
     if window_coverage is not None and window_coverage < _MIN_BATCH_WINDOW_COVERAGE:
@@ -1475,6 +1540,11 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes):
     }
 
 
+class ReprocessTranscriptionFailed(Exception):
+    """Raised by process-streaming in keep-existing-note mode (full-reprocess)
+    when the transcription failed: the meeting being re-run is left as it was."""
+
+
 @cli.command(name='process-streaming')
 @click.argument('audio_file', default='')
 @click.option('--name', '-n', default='Recording', help='Session name')
@@ -1491,16 +1561,24 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes):
                    '(continue-recording): the new transcript is appended to the '
                    "note's Transcript section, the note is marked notes_stale, "
                    'and no summary/title generation runs.')
-def process_streaming(audio_file, name, notes, live_transcript, append_to, early_summary=False):
+def process_streaming(audio_file, name, notes, live_transcript, append_to, early_summary=False,
+                      keep_existing_note=False):
     """Process audio with streaming summary output.
 
     Transcribes audio, then streams the summary as CHUNK: prefixed lines
     to stdout for Electron to relay to the renderer in real time.
+
+    ``keep_existing_note`` is for full-reprocess, which re-runs a meeting that
+    already has a note: nothing of that meeting is written until the new note
+    is (the transcript file waits for it), and a failed transcription raises
+    ``ReprocessTranscriptionFailed`` instead of replacing the note with a
+    "Transcription failed" one. Not a CLI option.
     """
     import sys
 
     async def run():
         recorder = MeetingPipeline()
+        recorder.defer_transcript_writes = bool(keep_existing_note)
 
         # Read user notes
         notes_text = None
@@ -1626,7 +1704,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         batch_text = transcript_data.get("transcript_text", "") or ""
         batch_failed = bool(transcript_data.get("transcription_failed"))
         reason = _unusable_batch_reason(
-            batch_text, batch_failed, transcript_data.get("window_coverage")
+            batch_text, batch_failed, transcript_data.get("window_coverage"),
+            audio_too_small=bool(transcript_data.get("audio_too_small")),
         )
         is_live_transcript = False
         if reason and live_transcript_text and live_transcript_text.strip():
@@ -1683,6 +1762,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # recording) is not silence — preserve the audio and save a marked,
         # reprocessable meeting instead of summarising a fake-empty one.
         # (Only when there's no live transcript to fall back on.)
+        if keep_existing_note and transcript_data.get("audio_too_small"):
+            print("TRANSCRIPTION_FAILED:recording is too small or empty to transcribe", flush=True)
+            raise ReprocessTranscriptionFailed("recording is too small or empty to transcribe")
         if transcript_data.get("transcription_failed"):
             if append_to:
                 # A failed CONTINUATION must never touch the existing note —
@@ -1695,6 +1777,10 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                     flush=True,
                 )
                 sys.exit(1)
+            if keep_existing_note:
+                error = " ".join(str(transcript_data.get("error") or "transcription failed").split())[:200]
+                print(f"TRANSCRIPTION_FAILED:{error}", flush=True)
+                raise ReprocessTranscriptionFailed(error)
             recorder._handle_transcription_failure(Path(audio_file), name, transcript_data, notes_text)
             return
 
@@ -1787,7 +1873,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 md_lines.append('## User Notes')
                 md_lines.append('')
                 md_lines.append(notes_text)
-            _atomic_write_text(summary_path, '\n'.join(md_lines))
+            recorder.save_note_with_transcripts(
+                lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
+            )
             _add_callers_to_participants(recorder.output_dir, audio_path.stem)
 
             # Before the audio is deleted below: the sidecar is the only
@@ -1922,7 +2010,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             md_lines.append('## User Notes')
             md_lines.append('')
             md_lines.append(notes_text)
-        _atomic_write_text(summary_path, '\n'.join(md_lines))
+        recorder.save_note_with_transcripts(
+            lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
+        )
         _add_callers_to_participants(recorder.output_dir, audio_path.stem)
         _write_original_snapshot(summary_path)
 
@@ -3802,6 +3892,18 @@ def list_meetings():
     print(json.dumps(meetings, separators=(',', ':')))
 
 
+def _discard_unneeded_backup(backup_path: Path) -> None:
+    """Remove a `<name>.bak-<stamp>-<id>` copy whose original is byte-identical."""
+    # The stamp and id after the last `.bak-` contain no `.bak-` of their own;
+    # a stem may.
+    try:
+        original = backup_path.with_name(backup_path.name.rsplit('.bak-', 1)[0])
+        if original.read_bytes() == backup_path.read_bytes():
+            backup_path.unlink()
+    except (OSError, ValueError):
+        pass
+
+
 def _backup_meeting_files(paths, stamp=None):
     """Copy each EXISTING file in `paths` to `<name>.bak-<YYYYmmddHHMMSS>-<unique id>`
     next to it (shutil.copy2) and return the backup paths. Missing files are
@@ -3925,6 +4027,11 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                     stop_if_orphaned()
                     raise
 
+            # Nothing of the meeting is written until the new note is: the
+            # transcript files wait for it (see save_note_with_transcripts),
+            # so a failed segment, a failed summary or a quit leaves the old
+            # note and the old transcripts together.
+            recorder.defer_transcript_writes = True
             results = []
             for segment_recording in [recording] + continued:
                 print(f"Re-transcribing recording: {segment_recording.name}", flush=True)
@@ -3942,6 +4049,14 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                         segment_result.get("error") or "transcription failed"
                     ).replace('\n', ' ').replace('\r', ' ')
                     print(f"STREAM_ERROR:{err_msg}", flush=True)
+                    sys.exit(1)
+                if segment_result.get("audio_too_small"):
+                    # The "transcript" would be the transcriber's message.
+                    print(
+                        f"STREAM_ERROR:recording {segment_recording.name} is too small "
+                        "or empty to transcribe",
+                        flush=True,
+                    )
                     sys.exit(1)
                 results.append(segment_result)
             transcribe_result = results[0]
@@ -4014,18 +4129,23 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # #599: keep the old transcript and speaker clusters before the
             # first write. All segments transcribed fine and the gates above
             # passed, so a refused/failed run never leaves a backup behind.
-            # Never rewrite without the safety copy. (The note holds the
-            # old transcript; transcribe_audio has already refreshed the
-            # separate transcripts/*.txt, so that file is not backed up here.)
+            # Never rewrite without the safety copy. The transcript file is
+            # still the old one (its write waits for the note), so it is
+            # copied too. Only the first recording's: the meeting's delete
+            # finds copies by that stem only, and the note itself (copied
+            # here) holds every continued segment's text.
             try:
                 _backup_meeting_files(
-                    (summary_path, _output_dir / f"{stem}_speakers.json")
+                    (summary_path, _output_dir / f"{stem}_speakers.json",
+                     recorder._transcript_file_path(recording))
                 )
             except OSError as backup_err:
                 err_msg = f"could not back up the meeting before re-transcribing: {backup_err}"
                 print(f"STREAM_ERROR:{err_msg.replace(chr(10), ' ').replace(chr(13), ' ')}", flush=True)
                 sys.exit(1)
-            _persist_speaker_sidecar(_output_dir, stem, transcribe_result)
+            # Written with the note below, not now: a summary that fails after
+            # this point must not leave new clusters next to the old note.
+            _pending_sidecar = (_output_dir, stem, transcribe_result)
 
         # Get transcript from the data
         transcript = existing_data.get('transcript', '')
@@ -4216,7 +4336,9 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 md_lines.append('## User Notes')
                 md_lines.append('')
                 md_lines.append(notes_text)
-            _atomic_write_text(summary_path, '\n'.join(md_lines))
+            recorder.save_note_with_transcripts(
+                lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
+            )
             # The caller first, so the snapshot is the note as written,
             # caller included, the same order as the recording pipeline.
             _add_callers_to_participants(summary_path.parent, _summary_stem(summary_path))
@@ -4237,7 +4359,9 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             session_info = existing_data.get("session_info", {})
             session_info.pop("notes_generated", None)
             session_info.pop("notes_stale", None)
-            _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
+            recorder.save_note_with_transcripts(
+                lambda: _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
+            )
             _add_callers_to_participants(summary_path.parent, _summary_stem(summary_path))
 
         # Signal completion only AFTER the note file is fully written. The
@@ -4247,6 +4371,16 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # Windows CI — map-reduce-chunking.t2 saw the pre-reprocess summary —
         # while macOS happened to win the race. Mirrors process_streaming's
         # write-before-complete intent.
+        if retranscribe:
+            # The note and its transcript files are saved: now the speaker
+            # clusters. Optional, as everywhere: anything going wrong here
+            # (an unreadable old sidecar included) keeps the old sidecar and
+            # must not turn the saved re-transcription into a failure.
+            try:
+                _persist_speaker_sidecar(*_pending_sidecar)
+            except Exception as sidecar_err:
+                logger.warning(f"Could not update the speaker analysis: {sidecar_err}")
+
         print("STREAM_COMPLETE", flush=True)
 
         print(f"Summary reprocessed successfully: {summary_path}")
@@ -4419,7 +4553,13 @@ def full_reprocess(meeting_stem, audio_file_override):
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
     transcript_path = transcripts_dir / f"{meeting_stem}_transcript.txt"
     speakers_path = output_dir / f"{meeting_stem}_speakers.json"
-    backed_up = _backup_meeting_files((summary_path, transcript_path, speakers_path), stamp)
+    try:
+        backed_up = _backup_meeting_files((summary_path, transcript_path, speakers_path), stamp)
+    except OSError as e:
+        # All or nothing (see _backup_meeting_files): nothing was copied or written.
+        print(json.dumps({"success": False, "meeting_stem": meeting_stem,
+                          "error": f"could not back up the meeting: {e}"}))
+        sys.exit(1)
 
     # Preserve what process-streaming has no way to know about on its own.
     session_name = existing_data.get('session_info', {}).get('name') or meeting_stem
@@ -4429,16 +4569,59 @@ def full_reprocess(meeting_stem, audio_file_override):
     notes_file = None
     if notes_text:
         notes_file = str(output_dir / f".full_reprocess_notes_{meeting_stem}_{stamp}.txt")
-        Path(notes_file).write_text(notes_text, encoding='utf-8')
+        try:
+            Path(notes_file).write_text(notes_text, encoding='utf-8')
+        except OSError as e:
+            try:
+                Path(notes_file).unlink()
+            except OSError:
+                pass
+            for backup in backed_up:
+                _discard_unneeded_backup(Path(backup))
+            print(json.dumps({"success": False, "meeting_stem": meeting_stem,
+                              "error": f"could not stage the meeting's notes: {e}"}))
+            sys.exit(1)
 
+    failure = None
+    exit_code = 1
     try:
-        process_streaming.callback(str(audio_path), session_name, notes_file, None, None)
+        process_streaming.callback(
+            str(audio_path), session_name, notes_file, None, None, keep_existing_note=True,
+        )
+    except ReprocessTranscriptionFailed as e:
+        failure = f"transcription failed: {e}"
+    except SystemExit as e:
+        # process-streaming exits non-zero on a failed summary (STREAM_ERROR
+        # already printed); exit 0 is a normal end.
+        if e.code not in (0, None):
+            failure = "processing failed; see the output above"
+            exit_code = e.code if isinstance(e.code, int) else 1
+    except Exception as e:
+        # E.g. the summariser could not be started: same outcome, the meeting
+        # stays as it was.
+        failure = f"processing failed: {' '.join(str(e).split())[:200]}"
     finally:
         if notes_file:
             try:
                 Path(notes_file).unlink()
             except OSError:
                 pass
+
+    if failure is not None:
+        # Nothing of the meeting was written (the note, the transcript and the
+        # speakers sidecar are only written after the new note), so the safety
+        # copies taken above hold exactly what is still on disk: remove them
+        # rather than leave unlisted duplicates behind. A copy that no longer
+        # matches its original is kept.
+        for backup in backed_up:
+            _discard_unneeded_backup(Path(backup))
+        print(json.dumps({
+            "success": False,
+            "meeting_stem": meeting_stem,
+            "error": failure,
+            "transcription_failed": failure.startswith("transcription failed"),
+        }))
+        sys.exit(exit_code)
 
     # process-streaming always writes .md (never .json), regardless of the
     # pre-reprocess format -- the new summary lives here from now on.
