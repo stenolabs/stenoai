@@ -52,6 +52,7 @@ const path = require('path');
 // runPythonScript), the debug-log sink, and the quit teardown registry are
 // carved out of this file (RFC #327, Phase 0); wired once below via factories.
 const { spawn, killProcessTree, createBackendCli, withoutOpenAiAsrKey } = require('./backend-cli');
+const { takeOwnedOllamaPid, writeOllamaPid } = require('./ollama-pid');
 const {
   isEncryptedKeyCleared,
   legacyKeyMigrationAction,
@@ -69,6 +70,7 @@ const { createDebugLog } = require('./debug-log');
 const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
+const { quitConfirmation } = require('./quit-confirmation');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -691,11 +693,19 @@ const { getBackendPath, getBackendCwd, runPythonScript } = createBackendCli({
 // register an idempotent dispose() as they move out of main.js. Drained in
 // will-quit below.
 const teardown = createTeardownRegistry();
-// The processing pipeline and the note rewrites started from a note. Their
-// result is lost when the app goes, and the before-quit dialog says so, so
-// quit stops them instead of leaving them to run on unseen (child-tracker.js).
+// The processing pipeline and the note rewrites started from a note
+// (Re-summarize, Re-transcribe, report, title). Their result is lost when the
+// app goes; before-quit asks first for each kind (quit-confirmation.js), and
+// quit then stops them instead of leaving them to run on unseen
+// (child-tracker.js).
 const backendJobs = createChildTracker();
 teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
+// A main-process crash ends the app through process.exit(1) (the
+// uncaughtException/unhandledRejection handlers below), which skips will-quit
+// and with it the teardown above. 'exit' still runs, synchronously, so stop
+// the backend jobs there as well. A no-op after a normal quit (already
+// stopped and closed).
+process.on('exit', () => backendJobs.stopAll(killProcessTreeNow));
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -2312,10 +2322,10 @@ if (!gotSingleInstanceLock) {
   // Falls back to true (allow quit) if the window is unavailable. A 5s timeout
   // guards against a wedged React tree — on timeout we resolve false to
   // preserve any active recording rather than killing it silently.
-  async function showCustomQuitDialog(type, jobCount) {
+  async function showCustomQuitDialog(type, jobCount, noteJobCount) {
     if (!mainWindow || mainWindow.isDestroyed()) return true;
     exposeMainWindow();
-    mainWindow.webContents.send('show-quit-dialog', { type, jobCount });
+    mainWindow.webContents.send('show-quit-dialog', { type, jobCount, noteJobCount });
     return new Promise((resolve) => {
       const handler = (_event, data) => {
         clearTimeout(timer);
@@ -2334,9 +2344,18 @@ if (!gotSingleInstanceLock) {
 
     // Synchronous flag — systemAudioRecordingActive is updated via IPC on each
     // state change. Capture is renderer-driven on every platform now.
-    if (systemAudioRecordingActive) {
+    // Quit stops every backend job, so ask before throwing any of them away
+    // (quit-confirmation.js).
+    const ask = quitConfirmation({
+      recording: systemAudioRecordingActive,
+      isProcessing,
+      queueLength: processingQueue.length,
+      noteJobs: activeReprocessJobs.size,
+      backendJobs: backendJobs.size,
+    });
+    if (ask && ask.type === 'recording') {
       event.preventDefault();
-      const confirmed = await showCustomQuitDialog('recording');
+      const confirmed = await showCustomQuitDialog('recording', ask.jobCount, ask.noteJobCount);
       if (confirmed) {
         // Ask the renderer to finalise its WebM (incremental file is already on
         // disk) and queue processing before we exit — best-effort.
@@ -2352,10 +2371,9 @@ if (!gotSingleInstanceLock) {
         isQuitting = true;
         app.quit();
       }
-    } else if (isProcessing || processingQueue.length > 0) {
+    } else if (ask) {
       event.preventDefault();
-      const jobCount = processingQueue.length + (isProcessing ? 1 : 0);
-      const confirmed = await showCustomQuitDialog('processing', jobCount);
+      const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
       if (confirmed) {
         isQuitting = true;
         app.quit();
@@ -2813,18 +2831,27 @@ if (!gotSingleInstanceLock) {
     // computer): kill each process tree so none outlives the app.
     try { if (mcpActionsService) mcpActionsService.shutdown(); } catch (_) {}
     // Kill Ollama on quit. The process may have been started by Electron or
-    // the Python backend — both write the PID to ollama.pid in _internal/.
-    // killProcessTree tears down ollama's child runner subprocesses too, so
-    // they don't orphan on Windows.
-    const pidFile = path.join(getBackendCwd(), '_internal', 'ollama.pid');
+    // the Python backend — both write ollama.pid in the user-data directory
+    // (#658), and only a PID that is still an `ollama serve` of the recorded
+    // binary is stopped. killProcessTree tears down ollama's child runner
+    // subprocesses too, so they don't orphan on Windows.
+    let stoppedOllamaPid = null;
     try {
-      const pid = parseInt(require('fs').readFileSync(pidFile, 'utf8').trim(), 10);
-      if (pid) killProcessTree(pid);
-      require('fs').unlinkSync(pidFile);
+      const pid = takeOwnedOllamaPid({
+        fs: require('fs'),
+        path,
+        userDataDir: getUserDataDir(),
+        platform: process.platform,
+        execFileSync: require('child_process').execFileSync,
+      });
+      if (pid) {
+        killProcessTree(pid);
+        stoppedOllamaPid = pid;
+      }
     } catch (_) {}
     // Also kill if Electron spawned it directly
     if (ollamaPid) {
-      killProcessTree(ollamaPid);
+      if (ollamaPid !== stoppedOllamaPid) killProcessTree(ollamaPid);
       ollamaPid = null;
     }
     // Commit every pending soft-delete synchronously (#234): the undo window ends
@@ -6590,6 +6617,13 @@ async function processNextInQueue() {
   if (isProcessing || processingQueue.length === 0) {
     return;
   }
+  // The app is quitting (will-quit stopped the backend jobs): start nothing.
+  // The recording stays in recordings/, untouched; nothing requeues it on
+  // the next launch, so it is not processed automatically. A job started now
+  // would only be stopped.
+  if (backendJobs.closed) {
+    return;
+  }
 
   isProcessing = true;
   currentProcessingJob = processingQueue.shift();
@@ -9044,7 +9078,15 @@ ipcMain.handle('setup-ollama-and-model', async () => {
       ollamaProcess = spawn(finalOllamaPath, ['serve'], { detached: true, stdio: ['ignore', 'ignore', 'pipe'], env: getOllamaEnv() });
       ollamaPid = ollamaProcess.pid;
       // Write PID file so quit handler can find the process
-      try { require('fs').writeFileSync(path.join(getBackendCwd(), '_internal', 'ollama.pid'), String(ollamaPid)); } catch (_) {}
+      writeOllamaPid({
+        fs: require('fs'),
+        path,
+        userDataDir: getUserDataDir(),
+        pid: ollamaPid,
+        binaryPath: finalOllamaPath,
+        platform: process.platform,
+        execFileSync: require('child_process').execFileSync,
+      });
       ollamaProcess.stderr.on('data', (data) => {
         const msg = data.toString().trim();
         if (msg) sendDebugLog(`Ollama: ${msg}`);
