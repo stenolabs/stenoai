@@ -234,21 +234,42 @@ class StartOllamaServerPidTests(unittest.TestCase):
 
     def test_the_spawned_server_does_not_keep_the_lock(self):
         # `ollama serve` outlives the starter; if it inherited the lock, no
-        # later starter could take it again.
+        # later starter could take it again. The starter here dies holding
+        # the lock (no release, which would also free an inherited copy),
+        # while the process it spawned under the lock lives on.
         from src import ollama_manager
 
+        starter = subprocess.run(
+            [sys.executable, "-c",
+             "import os, subprocess, sys\n"
+             "from unittest.mock import patch\n"
+             "from pathlib import Path\n"
+             "from src import ollama_manager as om\n"
+             "with patch.object(om, '_get_pid_file', return_value=Path(sys.argv[1])):\n"
+             "    with om._pid_file_lock() as held:\n"
+             "        assert held is True\n"
+             "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+             "                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+             "        print(child.pid, flush=True)\n"
+             "        os._exit(0)\n",
+             str(self.pid_file)],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            stdout=subprocess.PIPE, text=True, timeout=30,
+        )
+        child_pid = int(starter.stdout.strip())
+        self.addCleanup(self._kill, child_pid)
         with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
-            with ollama_manager._pid_file_lock() as acquired:
-                self.assertTrue(acquired)
-                child = subprocess.Popen(
-                    [sys.executable, "-c", "import time; time.sleep(60)"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    start_new_session=(sys.platform != "win32"),
-                )
-            self.addCleanup(child.wait)
-            self.addCleanup(child.kill)
-            with ollama_manager._pid_file_lock(timeout=0.5) as acquired_again:
-                self.assertTrue(acquired_again)
+            with ollama_manager._pid_file_lock(timeout=0.5) as acquired:
+                self.assertIs(acquired, True)
+
+    @staticmethod
+    def _kill(pid):
+        import signal
+
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
 
     def test_an_unusable_lock_is_reported_without_raising(self):
         from src import ollama_manager
@@ -256,7 +277,25 @@ class StartOllamaServerPidTests(unittest.TestCase):
         with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
              patch("filelock.FileLock", side_effect=OSError(13, "Permission denied")):
             with ollama_manager._pid_file_lock() as acquired:
-                self.assertFalse(acquired)
+                self.assertIsNone(acquired)
+
+    def test_a_starter_that_cannot_get_the_lock_does_not_spawn(self):
+        # The holder is the one starting Ollama; spawning past it would race
+        # it for the port and overwrite its PID without the lock.
+        from src import ollama_manager
+
+        self._lock_held_by_another_process()
+        for running, expected in (([False, False], False), ([False, True], True)):
+            spawned = []
+            with patch.object(ollama_manager, "is_ollama_running", side_effect=running), \
+                 patch.object(ollama_manager, "get_ollama_binary", return_value=Path("/bin/ollama")), \
+                 patch.object(ollama_manager, "get_ollama_env", return_value={}), \
+                 patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+                 patch.object(ollama_manager.subprocess, "Popen", side_effect=lambda *a, **k: spawned.append(a)):
+                ok = ollama_manager.start_ollama_server(wait=True, timeout=0.2)
+            self.assertEqual(ok, expected)
+            self.assertEqual(spawned, [])
+        self.assertFalse(self.pid_file.exists())
 
     def test_restore_is_skipped_when_the_lock_cannot_be_taken(self):
         from src import ollama_manager
@@ -283,10 +322,15 @@ class StartOllamaServerPidTests(unittest.TestCase):
     def test_unreadable_previous_pid_file_is_left_alone(self):
         from src import ollama_manager
 
-        with patch.object(ollama_manager, "_read_pid_text", side_effect=[ollama_manager._PID_UNREADABLE, "4242"]):
-            self.pid_file.write_text("4242", encoding="utf-8")
-            with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
-                ollama_manager._restore_pid(ollama_manager._PID_UNREADABLE, 4242)
+        # The file still names our process, so only the guard on the
+        # unreadable previous record keeps it from being rewritten.
+        self.pid_file.write_text("4242", encoding="utf-8")
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager, "_clear_pid") as clear, \
+             patch.object(Path, "write_text") as write:
+            ollama_manager._restore_pid(ollama_manager._PID_UNREADABLE, 4242)
+        clear.assert_not_called()
+        write.assert_not_called()
         self.assertEqual(self._pid(), "4242")
 
     def test_reports_failure_when_nothing_comes_up(self):

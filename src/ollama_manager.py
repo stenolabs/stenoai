@@ -268,29 +268,33 @@ def _read_pid_text():
 def _pid_file_lock(timeout: float = 2.0):
     """Serialize PID-file ownership changes between concurrent starters.
 
-    Yields True when the lock was taken. A starter holds it from reading the
-    PID file until its server answers or gives up. It is an OS file lock (filelock), so the OS drops
-    it when its holder exits or crashes: there is no stale age to guess. On
-    timeout, or when the lock cannot be used at all, it yields False: the
-    spawn path still starts Ollama, but callers that only rewrite ownership
-    (see _restore_pid) must skip it.
+    A starter holds it from reading the PID file until its server answers or
+    gives up. It is an OS file lock (filelock), so the OS drops it when its
+    holder exits or crashes: there is no stale age to guess.
+
+    Yields True when the lock was taken, False when another holder kept it
+    past `timeout`, and None when the lock cannot be used at all (then the
+    spawn path still starts Ollama). Callers that only rewrite ownership
+    (see _restore_pid) must skip unless it is True.
     """
     import filelock
 
     lock = None
+    state: Optional[bool] = None
     try:
         lock_path = _get_pid_file().with_name('ollama.pid.lock')
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock = filelock.FileLock(str(lock_path), timeout=timeout)
         lock.acquire()
+        state = True
     except filelock.Timeout:
-        logger.debug("Ollama PID lock busy; continuing without it")
-        lock = None
+        logger.debug("Ollama PID lock busy")
+        lock, state = None, False
     except Exception as e:
         logger.debug(f"Could not take Ollama PID lock: {e}")
-        lock = None
+        lock, state = None, None
     try:
-        yield lock is not None
+        yield state
     finally:
         if lock is not None:
             try:
@@ -311,7 +315,7 @@ def _restore_pid(previous, ours: int, lock_held: bool = False) -> None:
         _restore_pid_locked(previous, ours)
         return
     with _pid_file_lock() as locked:
-        if not locked:
+        if locked is not True:
             # Without the lock another starter may write between our check
             # and the restore; leaving our PID is the smaller harm than
             # overwriting a newer server's record.
@@ -399,7 +403,18 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
         # up. A concurrent starter waits for it and then finds the server
         # running, instead of spawning a second `ollama serve` that would
         # only lose the port and leave its own PID in the file.
+        # One deadline covers both the wait for the lock and the wait for
+        # the server.
+        deadline = time.monotonic() + timeout
         with _pid_file_lock(timeout=timeout if wait else 2.0) as locked:
+            if locked is False:
+                # Another starter held the lock the whole time. It is the
+                # one starting Ollama; spawning past it would only race it
+                # for the port and overwrite its PID without the lock.
+                running = is_ollama_running()
+                if not running:
+                    logger.error("Ollama is still being started by another process")
+                return running
             if is_ollama_running():
                 logger.info("Ollama server is already running")
                 return True
@@ -411,11 +426,12 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
                 return True
 
             # Wait for server to be ready (bail early if ollama serve exits)
+            remaining = max(0.0, deadline - time.monotonic())
             start_time = time.time()
-            while time.time() - start_time < timeout:
+            while time.time() - start_time < remaining:
                 if is_ollama_running():
                     if proc.poll() is not None:
-                        _restore_pid(previous_pid_text, proc.pid, locked)
+                        _restore_pid(previous_pid_text, proc.pid, locked is True)
                     logger.info("Ollama server is ready")
                     return True
                 if proc.poll() is not None:
@@ -424,8 +440,8 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
                     # give that one a short grace period before reporting
                     # failure. Our PID is withdrawn so the file names the
                     # surviving server again.
-                    _restore_pid(previous_pid_text, proc.pid, locked)
-                    grace_deadline = min(start_time + timeout, time.time() + OLLAMA_EXIT_GRACE_SECONDS)
+                    _restore_pid(previous_pid_text, proc.pid, locked is True)
+                    grace_deadline = min(start_time + remaining, time.time() + OLLAMA_EXIT_GRACE_SECONDS)
                     while time.time() < grace_deadline:
                         if is_ollama_running():
                             logger.info("Ollama server is ready (started by another process)")
@@ -439,7 +455,7 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
             # quit can stop it. If it exited during the last sleep, withdraw
             # it.
             if proc.poll() is not None:
-                _restore_pid(previous_pid_text, proc.pid, locked)
+                _restore_pid(previous_pid_text, proc.pid, locked is True)
             logger.error(f"Ollama server did not start within {timeout} seconds")
             return False
 
