@@ -96,8 +96,9 @@ class StartOllamaServerPidTests(unittest.TestCase):
              patch.object(ollama_manager.subprocess, "Popen", side_effect=popen), \
              patch.object(ollama_manager.time, "sleep"):
             ok = ollama_manager.start_ollama_server(wait=True, timeout=30)
-        # seen_at_first_poll[0] is the "already running?" check before spawn;
-        # [1] is the first readiness poll after spawn.
+        # seen_at_first_poll[0] is the "already running?" check before the
+        # lock, [1] the same check under the lock, [2] the first readiness
+        # poll after spawn.
         return ok, seen_at_first_poll
 
     def _pid(self):
@@ -109,24 +110,34 @@ class StartOllamaServerPidTests(unittest.TestCase):
     def test_pid_is_recorded_while_the_server_is_still_starting(self):
         # A quit during startup reads the PID file: it must already name our
         # process at the first readiness poll, not only once it is ready.
-        ok, seen = self._start([False, False, True], lambda: None)
+        ok, seen = self._start([False, False, False, True], lambda: None)
         self.assertTrue(ok)
-        self.assertEqual(seen[1].split("\n", 1)[0], "4242")
+        self.assertEqual(seen[2].split("\n", 1)[0], "4242")
         self.assertEqual(self._pid(), "4242")
+
+    def test_a_server_that_came_up_while_we_waited_for_the_lock_is_not_spawned_again(self):
+        # Another starter's server answers once we hold the lock: spawning a
+        # second `ollama serve` would only lose the port to it.
+        spawned = []
+        ok, _ = self._start([False, True], lambda: None, previous="777",
+                            on_popen=lambda: spawned.append(True))
+        self.assertTrue(ok)
+        self.assertEqual(spawned, [])
+        self.assertEqual(self._pid(), "777")
 
     def test_server_started_elsewhere_gets_its_pid_back(self):
         # Another starter recorded 777 and wins the port; our process exits.
-        ok, _ = self._start([False, False, True], lambda: 1, previous="777")
+        ok, _ = self._start([False, False, False, True], lambda: 1, previous="777")
         self.assertTrue(ok)
         self.assertEqual(self._pid(), "777")
 
     def test_ready_after_our_process_exited_gets_the_previous_pid_back(self):
-        ok, _ = self._start([False, True], lambda: 1, previous="777")
+        ok, _ = self._start([False, False, True], lambda: 1, previous="777")
         self.assertTrue(ok)
         self.assertEqual(self._pid(), "777")
 
     def test_lost_port_without_a_previous_pid_leaves_no_file(self):
-        ok, _ = self._start([False, False, True], lambda: 1)
+        ok, _ = self._start([False, False, False, True], lambda: 1)
         self.assertTrue(ok)
         self.assertIsNone(self._pid())
 
@@ -136,7 +147,7 @@ class StartOllamaServerPidTests(unittest.TestCase):
         def other_starter_writes():
             self.pid_file.write_text("999", encoding="utf-8")
 
-        answers = [False, False, True]
+        answers = [False, False, False, True]
 
         def running():
             if len(answers) == 2:
@@ -160,7 +171,7 @@ class StartOllamaServerPidTests(unittest.TestCase):
             with ollama_manager._pid_file_lock(timeout=0.1) as acquired:
                 got_lock_during_spawn.append(acquired)
 
-        ok, _ = self._start([False, False, True], lambda: 1, previous="777", on_popen=other_starter_tries_lock)
+        ok, _ = self._start([False, False, False, True], lambda: 1, previous="777", on_popen=other_starter_tries_lock)
         self.assertTrue(ok)
         self.assertEqual(got_lock_during_spawn, [False])
         self.assertFalse(self.pid_file.with_name("ollama.pid.lock").exists())

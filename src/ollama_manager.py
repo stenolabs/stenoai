@@ -427,6 +427,12 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
         # Read, spawn and write under one lock, so a concurrent starter
         # cannot record its PID in between and have it overwritten.
         with _pid_file_lock():
+            # A concurrent starter may have brought its server up while we
+            # waited for the lock; a second `ollama serve` would only lose
+            # the port to it.
+            if is_ollama_running():
+                logger.info("Ollama server is already running")
+                return True
             previous_pid_text = _read_pid_text()
             proc = subprocess.Popen([str(ollama_binary), 'serve'], **popen_kwargs)
             _write_pid(proc.pid, ollama_binary)
