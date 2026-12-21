@@ -125,6 +125,26 @@ class StartOllamaServerPidTests(unittest.TestCase):
         self.assertEqual(spawned, [])
         self.assertEqual(self._pid(), "777")
 
+    def test_a_concurrent_starter_waits_until_our_server_answers(self):
+        # The lock stays held through the readiness wait: a starter that
+        # comes in meanwhile must not get it, or it would spawn a second
+        # `ollama serve` before ours has bound the port.
+        from src import ollama_manager
+
+        answers = [False, False, False, True]
+        got_lock_while_starting = []
+
+        def running():
+            if len(answers) == 2:
+                with ollama_manager._pid_file_lock(timeout=0.05) as acquired:
+                    got_lock_while_starting.append(acquired)
+            return answers.pop(0)
+
+        ok, _ = self._start(running, lambda: None)
+        self.assertTrue(ok)
+        self.assertEqual(got_lock_while_starting, [False])
+        self.assertEqual(self._pid(), "4242")
+
     def test_server_started_elsewhere_gets_its_pid_back(self):
         # Another starter recorded 777 and wins the port; our process exits.
         ok, _ = self._start([False, False, False, True], lambda: 1, previous="777")
