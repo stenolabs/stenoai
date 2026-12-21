@@ -225,8 +225,8 @@ overrides an agent's own test-level defaults.
     reprocess held on a summariser that never answers leaves no backend
     process behind; macOS and Linux, it reads the process table),
     `quit-dialog-setup.t1` (the quit confirmation shows on Setup, which has no
-    dialog host, and a confirmation main stopped waiting for closes and does not
-    come back on another screen),
+    dialog host, and a quit confirmation hidden after main stops waiting does
+    not reappear on another screen),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while

@@ -14,10 +14,18 @@ export function QuitDialog() {
   const [mounted, setMounted] = React.useState(false);
   const [visible, setVisible] = React.useState(false);
   const [state, setState] = React.useState<DialogState>({ type: 'recording' });
+  const unmountTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const close = () => {
+    setVisible(false);
+    clearTimeout(unmountTimer.current);
+    unmountTimer.current = setTimeout(() => setMounted(false), 200);
+  };
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || !window.stenoai) return;
     return ipc().on.showQuitDialog((payload) => {
+      clearTimeout(unmountTimer.current);
       setState({ type: payload.type, jobCount: payload.jobCount, noteJobCount: payload.noteJobCount });
       setMounted(true);
       requestAnimationFrame(() => {
@@ -28,15 +36,11 @@ export function QuitDialog() {
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || !window.stenoai) return;
-    return ipc().on.hideQuitDialog(() => {
-      setVisible(false);
-      setTimeout(() => setMounted(false), 200);
-    });
+    return ipc().on.hideQuitDialog(close);
   }, []);
 
   const dismiss = (confirmed: boolean) => {
-    setVisible(false);
-    setTimeout(() => setMounted(false), 200);
+    close();
     ipc().dialog.respondQuit(confirmed);
   };
 
