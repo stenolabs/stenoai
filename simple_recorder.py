@@ -61,6 +61,7 @@ except ImportError:
     OllamaSummarizer = None
 
 from src.language_detect import detect_transcript_language
+from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -213,6 +214,9 @@ def _normalize_markdown_for_parsing(md_text: str) -> str:
 # copies live in src.config because this module already imports from src (the
 # reverse import would be circular).
 from src.config import _atomic_write_json, _atomic_write_text  # noqa: E402
+# Imported at start-up on purpose: it records the parent that started this
+# process, which a stop after a broken stdout compares against.
+from src._heartbeat import stop_if_orphaned  # noqa: E402
 
 
 def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max_beats: int = 30):
@@ -238,8 +242,14 @@ def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max
         beats = 0
         while beats < max_beats and not stop.wait(interval_s):
             beats += 1
-            sys.stdout.write(f"HEARTBEAT:{label}:{beats}\n")
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(f"HEARTBEAT:{label}:{beats}\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                # The main thread may be blocked on the summariser with no
+                # timeout; a stop here is the only one that reaches it.
+                stop_if_orphaned(from_thread=True)
+                return
 
     threading.Thread(target=_beat, daemon=True, name="summary-heartbeat").start()
     return stop
@@ -520,8 +530,9 @@ Summary output language: {config.get_language_name(output_language)}
 
 {transcript_body}
 """
-        with open(transcript_path, 'w', encoding='utf-8') as f:
-            f.write(transcript_content)
+        # Atomic: quitting the app stops a re-transcription, and a stop
+        # mid-write must not leave a truncated transcript behind.
+        _atomic_write_text(transcript_path, transcript_content)
         return transcript_path
 
     @staticmethod
@@ -1162,16 +1173,28 @@ def _unusable_batch_reason(
 _RESUMED_SEPARATOR_RE = re.compile(r'^--- Resumed\b.*---$', re.MULTILINE)
 
 
+def _frontmatter_key(line: str) -> str:
+    """The key of a frontmatter line as the readers see it ('' when none):
+    the text before the first ':', trimmed, so `key :` is the same key.
+    Note frontmatter is one key per line (the readers know no YAML block
+    values), and where a key repeats the last one is the one they read."""
+    key, colon, _ = line.partition(':')
+    return key.strip() if colon else ''
+
+
 def _parse_continued_recordings(frontmatter: str) -> list:
-    """The `continued_recordings` list from a .md note's raw frontmatter."""
+    """The `continued_recordings` list from a .md note's raw frontmatter.
+    The last key wins, as in the readers: an older writer could leave a
+    spaced `continued_recordings :` above the one it appended."""
+    found: list = []
     for line in frontmatter.split('\n'):
-        if line.startswith('continued_recordings:'):
+        if _frontmatter_key(line) == 'continued_recordings':
             try:
                 value = json.loads(line.partition(':')[2].strip())
             except ValueError:
-                return []
-            return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-    return []
+                value = None
+            found = [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+    return found
 
 
 def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
@@ -1203,16 +1226,25 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         # 1. Frontmatter surgery: upsert notes_stale + extend duration.
         #    String-level on purpose — a parse→rebuild would lose the summary
         #    body's original LLM formatting.
-        if content.startswith('---'):
-            head, mid, rest = content.split('---', 2)
+        #    The boundaries come from src/frontmatter.py, the reader's own
+        #    helper: a split on every '---' cut quoted values such as a title
+        #    "A---B" in half and wrote the tail into the body.
+        split = split_frontmatter(content)
+        if split.frontmatter is None and opens_frontmatter(content):
+            # Opens like frontmatter but never closes: refuse, as the old
+            # split did by failing, rather than append without the metadata.
+            raise ValueError(f"{target.name}: frontmatter is never closed; not appending")
+        if split.frontmatter is not None:
+            mid = split.frontmatter
             fm_lines = [
                 ln for ln in mid.strip().split('\n')
-                if not ln.startswith('notes_stale:')
-                and not ln.startswith('continued_recordings:')
+                if _frontmatter_key(ln) not in ('notes_stale', 'continued_recordings')
             ]
             continued = _parse_continued_recordings(mid)
-            for i, ln in enumerate(fm_lines):
-                if ln.startswith('duration_seconds:'):
+            # The last duration key, the one the readers see.
+            for i in reversed(range(len(fm_lines))):
+                ln = fm_lines[i]
+                if _frontmatter_key(ln) == 'duration_seconds':
                     try:
                         prev = int(ln.partition(':')[2].strip())
                         fm_lines[i] = f'duration_seconds: {prev + added_seconds}'
@@ -1220,11 +1252,11 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
                         pass
                     break
             fm_lines.append('notes_stale: true')
-            if recording_stem:
-                fm_lines.append(
-                    f'continued_recordings: {json.dumps(continued + [recording_stem])}'
-                )
-            content = f"---\n{chr(10).join(fm_lines)}\n---{rest}"
+            # Written back even without a new stem: the filter above removed it.
+            if recording_stem or continued:
+                stems = continued + [recording_stem] if recording_stem else continued
+                fm_lines.append(f'continued_recordings: {json.dumps(stems)}')
+            content = join_frontmatter('\n'.join(fm_lines), split.body)
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 
         # 2. Append to the Transcript section: insert before a trailing
@@ -1549,9 +1581,15 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 pass
 
         def _heartbeat_sink(done, total):
-            sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
-            sys.stdout.write(f"PROGRESS:transcribe:{done}/{total}\n")
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
+                sys.stdout.write(f"PROGRESS:transcribe:{done}/{total}\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                # The heartbeat registry swallows errors, which kept an
+                # orphaned run transcribing to the end once the app had quit.
+                stop_if_orphaned()
+                raise
 
         print("HEARTBEAT:transcribe:start", flush=True)
         set_chunk_heartbeat(_heartbeat_sink)
@@ -3382,7 +3420,7 @@ def test():
 def _parse_meeting_markdown(md_path):
     """Parse a .md meeting file into the standard meeting dict.
 
-    Mirrored by parseMeetingMarkdown in app/main.js (the detail-page /
+    Mirrored by parseMeetingMarkdown in app/meeting-markdown.js (the detail-page /
     get-meeting parser, which reads the .md directly to avoid a Python
     round-trip). The two MUST surface the same session_info / meeting-dict
     contract — they drift silently otherwise (see #346, and #313 for a prior
@@ -3390,37 +3428,40 @@ def _parse_meeting_markdown(md_path):
     """
     content = md_path.read_text(encoding='utf-8')
 
-    # Split frontmatter
+    # Frontmatter boundaries come from the helper the note writers use, so
+    # the list, detail and edit paths agree on where it ends (src/frontmatter.py,
+    # mirrored by app/frontmatter.js).
     meta = {}
-    body = content
-    if content.startswith('---'):
-        parts = content.split('---', 2)
-        if len(parts) >= 3:
-            for line in parts[1].strip().split('\n'):
-                if ':' in line:
-                    key, _, value = line.partition(':')
-                    value = value.strip()
-                    if value.startswith('"') and value.endswith('"'):
-                        import re as _re
-                        value = _re.sub(r'\\(.)', lambda m: m.group(1), value[1:-1])
-                    elif value.startswith('['):
-                        try:
-                            value = json.loads(value)
-                        except (ValueError, TypeError):
-                            value = []
-                    elif value == 'null':
-                        value = None
-                    elif value == 'true':
-                        value = True
-                    elif value == 'false':
-                        value = False
-                    else:
-                        try:
-                            value = int(value)
-                        except (ValueError, TypeError):
-                            pass
-                    meta[key.strip()] = value
-            body = parts[2].strip()
+    split = split_frontmatter(content)
+    body = split.body
+    if split.frontmatter is not None:
+        # ASCII whitespace only, as meeting-markdown.js trims it: a bare
+        # strip() also removes Unicode spaces the JS parser keeps.
+        body = body.strip(' \t\n\r\f\v')
+        for line in split.frontmatter.strip().split('\n'):
+            if ':' in line:
+                key, _, value = line.partition(':')
+                value = value.strip()
+                if value.startswith('"') and value.endswith('"'):
+                    import re as _re
+                    value = _re.sub(r'\\(.)', lambda m: m.group(1), value[1:-1])
+                elif value.startswith('['):
+                    try:
+                        value = json.loads(value)
+                    except (ValueError, TypeError):
+                        value = []
+                elif value == 'null':
+                    value = None
+                elif value == 'true':
+                    value = True
+                elif value == 'false':
+                    value = False
+                else:
+                    try:
+                        value = int(value)
+                    except (ValueError, TypeError):
+                        pass
+                meta[key.strip()] = value
 
     body = _normalize_markdown_for_parsing(body)
 
@@ -3761,6 +3802,42 @@ def list_meetings():
     print(json.dumps(meetings, separators=(',', ':')))
 
 
+def _backup_meeting_files(paths, stamp=None):
+    """Copy each EXISTING file in `paths` to `<name>.bak-<YYYYmmddHHMMSS>-<unique id>`
+    next to it (shutil.copy2) and return the backup paths. Missing files are
+    skipped. The `.bak-` suffix keeps backups out of every `*_summary.md|json`
+    / `*_speakers.json` enumeration. Raises OSError if a copy fails."""
+    import shutil
+    import uuid
+
+    if stamp is None:
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    backed_up = []
+    try:
+        for existing_path in paths:
+            existing_path = Path(existing_path)
+            if existing_path.exists():
+                backup_path = existing_path.with_name(f"{existing_path.name}.bak-{stamp}-{uuid.uuid4().hex}")
+                # Reserve exclusively: neither concurrent runs nor rollback may
+                # overwrite or remove an earlier invocation's safety copy.
+                fd = os.open(backup_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                # Track the reservation before close or copy can fail, so
+                # rollback includes empty placeholders and partial copies.
+                backed_up.append(str(backup_path))
+                os.close(fd)
+                shutil.copy2(existing_path, backup_path)
+    except OSError:
+        # All or nothing: a caller that aborts on a failed backup must not be
+        # left with the copies that did succeed, nor with a truncated one.
+        for made in backed_up:
+            try:
+                os.unlink(made)
+            except OSError:
+                pass
+        raise
+    return backed_up
+
+
 @cli.command()
 @click.argument('summary_file', required=True)
 @click.option('--regenerate-title', is_flag=True, default=False, help='Also regenerate the meeting title')
@@ -3840,8 +3917,13 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                     pass
 
             def _transcribe_heartbeat(done, total):
-                sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
-                sys.stdout.flush()
+                try:
+                    sys.stdout.write(f"HEARTBEAT:transcribe:{done}/{total}\n")
+                    sys.stdout.flush()
+                except BrokenPipeError:
+                    # As in process-streaming: stop an orphaned run.
+                    stop_if_orphaned()
+                    raise
 
             results = []
             for segment_recording in [recording] + continued:
@@ -3928,7 +4010,22 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # clusters either, so the Speakers panel keeps describing the
             # same part of the meeting it did before.
             from src.config import get_data_dirs as _get_data_dirs
-            _persist_speaker_sidecar(_get_data_dirs()["output"], stem, transcribe_result)
+            _output_dir = _get_data_dirs()["output"]
+            # #599: keep the old transcript and speaker clusters before the
+            # first write. All segments transcribed fine and the gates above
+            # passed, so a refused/failed run never leaves a backup behind.
+            # Never rewrite without the safety copy. (The note holds the
+            # old transcript; transcribe_audio has already refreshed the
+            # separate transcripts/*.txt, so that file is not backed up here.)
+            try:
+                _backup_meeting_files(
+                    (summary_path, _output_dir / f"{stem}_speakers.json")
+                )
+            except OSError as backup_err:
+                err_msg = f"could not back up the meeting before re-transcribing: {backup_err}"
+                print(f"STREAM_ERROR:{err_msg.replace(chr(10), ' ').replace(chr(13), ' ')}", flush=True)
+                sys.exit(1)
+            _persist_speaker_sidecar(_output_dir, stem, transcribe_result)
 
         # Get transcript from the data
         transcript = existing_data.get('transcript', '')
@@ -4258,8 +4355,6 @@ def full_reprocess(meeting_stem, audio_file_override):
     speakers need a fresh `confirm-speaker` pass against the new
     {stem}_speakers.json sidecar to relabel the new transcript.
     """
-    import shutil
-
     from src.config import get_config, get_data_dirs
     from src.folders import get_folders_manager
     from src.speaker_suggestions import confirmed_participant_names
@@ -4317,14 +4412,9 @@ def full_reprocess(meeting_stem, audio_file_override):
     # Back up every existing file for this stem before anything is touched --
     # process-streaming itself has zero overwrite protection.
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    backed_up = []
     transcript_path = transcripts_dir / f"{meeting_stem}_transcript.txt"
     speakers_path = output_dir / f"{meeting_stem}_speakers.json"
-    for existing_path in (summary_path, transcript_path, speakers_path):
-        if existing_path.exists():
-            backup_path = existing_path.with_name(f"{existing_path.name}.bak-{stamp}")
-            shutil.copy2(existing_path, backup_path)
-            backed_up.append(str(backup_path))
+    backed_up = _backup_meeting_files((summary_path, transcript_path, speakers_path), stamp)
 
     # Preserve what process-streaming has no way to know about on its own.
     session_name = existing_data.get('session_info', {}).get('name') or meeting_stem
@@ -4587,8 +4677,9 @@ def regen_title(summary_file):
             text = re.sub(r'^title:.*$', f'title: "{escaped}"', text, flags=re.MULTILINE)
             _atomic_write_text(summary_path, text)
         else:
-            with open(summary_path, 'w') as f:
-                json.dump(existing_data, f, indent=2)
+            # Atomic like the Markdown path: quitting the app stops this job,
+            # and a stop between truncate and dump would empty the note.
+            _atomic_write_json(summary_path, existing_data)
 
         print(f"TITLE:{generated_title}", flush=True)
         print(f"Title updated: {generated_title}")

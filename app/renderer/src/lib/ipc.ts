@@ -24,6 +24,10 @@ export interface SessionInfo {
   processed_at?: string;
   updated_at?: string;
   duration_seconds?: number;
+  /** Language saved with the generated summary. */
+  output_language?: string | null;
+  /** Legacy JSON notes may store the summary language here instead. */
+  language?: string | null;
   folders?: string[];
   /** Set when transcription crashed (e.g. an OOM): the recording was
    *  preserved instead of deleted and no real summary exists. The detail
@@ -882,7 +886,9 @@ export type GetPremeetingNotificationsResponse = Result<{
   premeeting_notifications_enabled: boolean;
 }>;
 export type GetAutoRecordMeetingsResponse = Result<{ auto_record_meetings_enabled: boolean }>;
-export type GetLaunchOnLoginResponse = Result<{ launch_on_login: boolean }>;
+// `supported` is false where launch on login is not offered (a Flatpak);
+// launch_on_login is then false too.
+export type GetLaunchOnLoginResponse = Result<{ launch_on_login: boolean; supported?: boolean }>;
 export type GetWhisperModelResponse = Result<{ whisper_model: string; supported_models: string[] }>;
 export type GetKeepRecordingsResponse = Result<{ keep_recordings: boolean }>;
 
@@ -1111,6 +1117,8 @@ export type GetObsidianSyncResponse = Result<{ obsidian_sync_enabled: boolean }>
 export type GetObsidianVaultPathResponse = Result<{ obsidian_vault_path: string }>;
 export type ObsidianConflict = { vaultRelPath: string; detectedAt: string; reason: string };
 export type GetObsidianConflictsResponse = Result<{ conflicts: Record<string, ObsidianConflict> }>;
+export type ObsidianFailure = { code: string; at: string };
+export type GetObsidianFailuresResponse = Result<{ failures: ObsidianFailure[] }>;
 export type GetAiPromptsResponse = Result<{ summarization: string }>;
 
 export type GetAiProviderResponse = Result<{
@@ -1786,6 +1794,7 @@ export interface StenoaiBridge {
     setObsidianVaultPath: RequestFn<[p: string], Result<Record<string, never>>>;
     pickObsidianVaultFolder: RequestFn<[], PickStorageFolderResponse>;
     getObsidianConflicts: RequestFn<[], GetObsidianConflictsResponse>;
+    getObsidianFailures: RequestFn<[], GetObsidianFailuresResponse>;
     getAiPrompts: RequestFn<[], GetAiPromptsResponse>;
     saveDiagnostics: RequestFn<
       [defaultFilename: string, content: string],
