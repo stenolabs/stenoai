@@ -127,4 +127,27 @@ describe('usePullParakeetModel duplicate requests', () => {
     });
     expect(h.pull).toHaveBeenCalledTimes(2);
   });
+
+  test('a request from a remounted hook joins the download the first mount started', async () => {
+    const first = deferred<{ success: boolean }>();
+    h.pull.mockReturnValueOnce(first.promise);
+    const { wrapper } = setup();
+    const one = renderHook(() => usePullParakeetModel(), { wrapper });
+    let a!: Promise<void>;
+    act(() => {
+      a = one.result.current.mutateAsync(MODEL);
+    });
+    // The user leaves Settings and comes back while the download runs.
+    one.unmount();
+    const two = renderHook(() => usePullParakeetModel(), { wrapper });
+    let b!: Promise<void>;
+    act(() => {
+      b = two.result.current.mutateAsync(MODEL);
+    });
+    await act(async () => {
+      first.resolve({ success: true });
+      await Promise.all([a, b]);
+    });
+    expect(h.pull).toHaveBeenCalledTimes(1);
+  });
 });

@@ -212,7 +212,16 @@ export function usePullModel() {
     try {
       unwrap(await ipc().models.pull(pullTarget));
     } catch (err) {
-      if (!duplicate && pendingSelectRef.current?.pullTarget === pullTarget) {
+      // main's refusal of a duplicate means a pull of this tag is running,
+      // started by an earlier mount of this hook (Settings was left and
+      // reopened); that pull still completes, so keep the selection for it.
+      const refusedAsDuplicate =
+        err instanceof Error && /already in progress/i.test(err.message);
+      if (
+        !duplicate &&
+        !refusedAsDuplicate &&
+        pendingSelectRef.current?.pullTarget === pullTarget
+      ) {
         pendingSelectRef.current = null;
       }
       throw err;
@@ -724,13 +733,20 @@ export function useParakeetModels() {
   });
 }
 
+// The running Parakeet download per model, and the model to select when it
+// completes. Shared by every mount of usePullParakeetModel: main does not
+// refuse a second pull of the same model, so a per-mount record would let a
+// remounted Settings page start a second downloader.
+const parakeetPull: {
+  inFlight: Map<string, Promise<void>>;
+  pendingSelect: string | null;
+} = { inFlight: new Map(), pendingSelect: null };
+
 export function usePullParakeetModel() {
   const qc = useQueryClient();
   // Parakeet only has the one model today, but keyed-by-id state still
   // matches the Whisper hook shape so the UI doesn't fork on engine.
   const [progress, setProgress] = React.useState<Record<string, ParakeetPullProgressEvent>>({});
-  const pendingSelectRef = React.useRef<string | null>(null);
-  const inFlightPullsRef = React.useRef(new Map<string, Promise<void>>());
 
   React.useEffect(() => {
     const offProgress = ipc().on.parakeetPullProgress((event) => {
@@ -746,8 +762,8 @@ export function usePullParakeetModel() {
         const { [key]: _drop, ...rest } = prev;
         return rest;
       });
-      if (pendingSelectRef.current === key) {
-        pendingSelectRef.current = null;
+      if (parakeetPull.pendingSelect === key) {
+        parakeetPull.pendingSelect = null;
         if (success) {
           // Same coercion as an explicit switch: auto-selecting Parakeet after a
           // download must not leave a Whisper-only pin (e.g. 'ja') in config.
@@ -773,23 +789,25 @@ export function usePullParakeetModel() {
     // second downloader whose completion could clear the selection the first
     // one still owes. Join the running pull instead: a second request shares
     // its outcome, so it neither reports success early nor misses a failure.
-    const running = inFlightPullsRef.current.get(id);
+    // Module-level, so a request from a remounted hook (Settings left and
+    // reopened mid-download) joins too and its selection is still applied.
+    parakeetPull.pendingSelect = id;
+    const running = parakeetPull.inFlight.get(id);
     if (running) return running;
-    pendingSelectRef.current = id;
     const pull = (async () => {
       try {
         unwrap(await ipc().parakeetModels.pull(id));
       } catch (err) {
-        if (pendingSelectRef.current === id) pendingSelectRef.current = null;
+        if (parakeetPull.pendingSelect === id) parakeetPull.pendingSelect = null;
         throw err;
       }
     })();
-    inFlightPullsRef.current.set(id, pull);
+    parakeetPull.inFlight.set(id, pull);
     // Clean up only after registering: a synchronous IPC failure already
     // settles `pull`, and deleting inside it would run before the set above
     // and leave that rejection cached, so every retry would replay it.
     const forget = () => {
-      if (inFlightPullsRef.current.get(id) === pull) inFlightPullsRef.current.delete(id);
+      if (parakeetPull.inFlight.get(id) === pull) parakeetPull.inFlight.delete(id);
     };
     void pull.then(forget, forget);
     return pull;

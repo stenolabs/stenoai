@@ -293,7 +293,8 @@ export function useStreamingQuery() {
 
   const cancelStream = React.useCallback((id: string) => {
     const complete = completionsRef.current.get(id);
-    if (complete) { complete(); ipc().query.cancel(id); return; }
+    // finish() detaches the subscription, whose unsubscribe sends the cancel.
+    if (complete) { complete(); return; }
     const off = unsubsRef.current.get(id);
     unsubsRef.current.delete(id);
     if (off) {
@@ -320,7 +321,11 @@ export function useStreamingQuery() {
 
   React.useEffect(() => {
     return () => {
-      for (const off of unsubsRef.current.values()) off();
+      // An unsubscribe cancels its own stream; cancel only the rest.
+      for (const [id, off] of unsubsRef.current) {
+        off();
+        activeRef.current.delete(id);
+      }
       unsubsRef.current.clear();
       for (const id of activeRef.current) {
         try {
