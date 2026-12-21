@@ -174,58 +174,76 @@ class StartOllamaServerPidTests(unittest.TestCase):
         ok, _ = self._start([False, False, False, True], lambda: 1, previous="777", on_popen=other_starter_tries_lock)
         self.assertTrue(ok)
         self.assertEqual(got_lock_during_spawn, [False])
-        self.assertFalse(self.pid_file.with_name("ollama.pid.lock").exists())
         self.assertEqual(self._pid(), "777")
 
-    def test_a_holder_whose_lock_was_broken_keeps_the_newer_lock(self):
+    def _lock_held_by_another_process(self):
+        # A separate process holds the PID lock until it is killed.
+        lock = self.pid_file.with_name("ollama.pid.lock")
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import filelock, sys, time\n"
+             "lock = filelock.FileLock(sys.argv[1]); lock.acquire()\n"
+             "print('held', flush=True); time.sleep(60)",
+             str(lock)],
+            stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        holder.stdout.close()
+        return holder
+
+    def test_a_lock_held_elsewhere_is_reported_busy(self):
         from src import ollama_manager
 
-        lock = self.pid_file.with_name("ollama.pid.lock")
+        self._lock_held_by_another_process()
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
+            with ollama_manager._pid_file_lock(timeout=0.1) as acquired:
+                self.assertFalse(acquired)
+
+    def test_a_lock_whose_holder_crashed_is_free_again(self):
+        # No stale age: the OS drops the lock with its holder.
+        from src import ollama_manager
+
+        holder = self._lock_held_by_another_process()
+        holder.kill()
+        holder.wait()
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
+            with ollama_manager._pid_file_lock(timeout=0.5) as acquired:
+                self.assertTrue(acquired)
+
+    def test_the_spawned_server_does_not_keep_the_lock(self):
+        # `ollama serve` outlives the starter; if it inherited the lock, no
+        # later starter could take it again.
+        from src import ollama_manager
+
         with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
             with ollama_manager._pid_file_lock() as acquired:
                 self.assertTrue(acquired)
-                # Broken as stale and taken by a newer holder meanwhile.
-                lock.write_text("other-holder", encoding="utf-8")
-        self.assertEqual(lock.read_text(encoding="utf-8"), "other-holder")
+                child = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(60)"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    start_new_session=(sys.platform != "win32"),
+                )
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            with ollama_manager._pid_file_lock(timeout=0.5) as acquired_again:
+                self.assertTrue(acquired_again)
 
-    def test_a_lock_that_is_not_utf8_is_left_alone_without_raising(self):
+    def test_an_unusable_lock_is_reported_without_raising(self):
         from src import ollama_manager
 
-        lock = self.pid_file.with_name("ollama.pid.lock")
-        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
-            with ollama_manager._pid_file_lock() as acquired:
-                self.assertTrue(acquired)
-                # Replaced meanwhile by bytes that are no token of ours.
-                lock.write_bytes(b"\xff\xfe not a token")
-        self.assertEqual(lock.read_bytes(), b"\xff\xfe not a token")
-
-    def test_a_failed_token_write_leaves_no_lock_behind(self):
-        from src import ollama_manager
-
-        lock = self.pid_file.with_name("ollama.pid.lock")
         with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
-             patch.object(ollama_manager.os, "write", side_effect=OSError(28, "No space left on device")):
+             patch("filelock.FileLock", side_effect=OSError(13, "Permission denied")):
             with ollama_manager._pid_file_lock() as acquired:
                 self.assertFalse(acquired)
-        self.assertFalse(lock.exists())
-
-    def test_a_short_token_write_leaves_no_lock_behind(self):
-        from src import ollama_manager
-
-        lock = self.pid_file.with_name("ollama.pid.lock")
-        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
-             patch.object(ollama_manager.os, "write", return_value=3):
-            with ollama_manager._pid_file_lock() as acquired:
-                self.assertFalse(acquired)
-        self.assertFalse(lock.exists())
 
     def test_restore_is_skipped_when_the_lock_cannot_be_taken(self):
         from src import ollama_manager
 
         self.pid_file.write_text("4242", encoding="utf-8")
-        self.pid_file.with_name("ollama.pid.lock").write_text("busy", encoding="utf-8")
-        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
-             patch.object(ollama_manager.time, "sleep"):
+        self._lock_held_by_another_process()
+        with patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file):
             real_lock = ollama_manager._pid_file_lock
             with patch.object(ollama_manager, "_pid_file_lock", lambda: real_lock(timeout=0.05)):
                 ollama_manager._restore_pid("777", 4242)

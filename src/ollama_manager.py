@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import time
-import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -266,73 +265,38 @@ def _read_pid_text():
 
 
 @contextlib.contextmanager
-def _pid_file_lock(timeout: float = 2.0, stale_after: float = 10.0):
+def _pid_file_lock(timeout: float = 2.0):
     """Serialize PID-file ownership changes between concurrent starters.
 
     Yields True when the lock was taken. Held only for a read, a spawn and a
-    write, so it is short. A lock left behind by a crashed process is broken
-    after `stale_after` seconds. The lock file carries a token unique to this
-    holder and is removed on release only while it still carries that token,
-    so a holder whose lock was broken as stale does not remove a newer
-    holder's lock that is already in place. This is best effort, not a hard
-    mutual exclusion: two waiters breaking the same stale lock, or a holder
-    stalled past `stale_after` between reading its token and removing the
-    file, can still overlap. On timeout it yields False: the spawn path still
-    starts Ollama, but callers that only rewrite ownership (see _restore_pid)
-    must skip it.
+    write, so it is short. It is an OS file lock (filelock), so the OS drops
+    it when its holder exits or crashes: there is no stale age to guess. On
+    timeout, or when the lock cannot be used at all, it yields False: the
+    spawn path still starts Ollama, but callers that only rewrite ownership
+    (see _restore_pid) must skip it.
     """
-    lock = _get_pid_file().with_name('ollama.pid.lock')
-    token = f"{os.getpid()}:{uuid.uuid4().hex}"
-    data = token.encode('utf-8')
-    acquired = False
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            lock.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                written = os.write(fd, data)
-            except OSError:
-                written = -1
-            finally:
-                os.close(fd)
-            if written != len(data):
-                # A lock without our full token could never be released by
-                # us; remove it now instead of leaving it to go stale.
-                logger.debug("Could not write Ollama PID lock token; continuing without it")
-                try:
-                    lock.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                break
-            acquired = True
-            break
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > stale_after:
-                    lock.unlink(missing_ok=True)
-                    continue
-            except OSError:
-                pass
-            if time.monotonic() >= deadline:
-                logger.debug("Ollama PID lock busy; continuing without it")
-                break
-            time.sleep(0.05)
-        except OSError as e:
-            logger.debug(f"Could not take Ollama PID lock: {e}")
-            break
+    import filelock
+
+    lock = None
     try:
-        yield acquired
+        lock_path = _get_pid_file().with_name('ollama.pid.lock')
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = filelock.FileLock(str(lock_path), timeout=timeout)
+        lock.acquire()
+    except filelock.Timeout:
+        logger.debug("Ollama PID lock busy; continuing without it")
+        lock = None
+    except Exception as e:
+        logger.debug(f"Could not take Ollama PID lock: {e}")
+        lock = None
+    try:
+        yield lock is not None
     finally:
-        if acquired:
+        if lock is not None:
             try:
-                # Bytes, not text: a lock file that is not valid UTF-8 must
-                # not raise past the spawn it guarded (UnicodeDecodeError is
-                # no OSError), it is just not ours.
-                if lock.read_bytes() == data:
-                    lock.unlink(missing_ok=True)
-            except OSError:
-                pass
+                lock.release()
+            except Exception as e:
+                logger.debug(f"Could not release Ollama PID lock: {e}")
 
 
 def _restore_pid(previous, ours: int) -> None:
