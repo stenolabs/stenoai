@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { readUserConfig, writeUserConfig } from '../fixtures/user-config';
@@ -20,6 +22,9 @@ const MODAL = '[data-privacy-consent]';
 const ACK = '[data-privacy-ack]';
 const TELEMETRY_SWITCH = '[data-privacy-telemetry]';
 const LAUNCH_SWITCH = '[data-privacy-launch]';
+// On Linux launch on login reads as on only while it is registered, and an
+// upgrader never registered it there, so it starts off (linux-autostart.js).
+const LAUNCH_DEFAULT_ON = process.platform !== 'linux';
 
 /** Simulate an upgrader: a pre-existing config.json with no privacy marker. */
 function seedUpgraderConfig(userDataDir: string): void {
@@ -62,9 +67,14 @@ test('upgrader sees the consent modal; acknowledging marks it seen and it does n
   // The backend migration flipped the absent marker to false on first load.
   expect(readUserConfig(userDataDir).privacy_notice_seen).toBe(false);
 
-  // Both disclosed toggles reflect the persisted default (ON).
+  // Both disclosed toggles reflect the persisted default (ON; launch on login
+  // is off on Linux until it is chosen there).
   await expect(page.locator(TELEMETRY_SWITCH)).toHaveAttribute('data-state', 'checked');
-  await expect(page.locator(LAUNCH_SWITCH)).toHaveAttribute('data-state', 'checked');
+  await expect(page.locator(LAUNCH_SWITCH)).toBeEnabled();
+  await expect(page.locator(LAUNCH_SWITCH)).toHaveAttribute(
+    'data-state',
+    LAUNCH_DEFAULT_ON ? 'checked' : 'unchecked',
+  );
 
   // Acknowledge via the primary button.
   await page.locator(ACK).click();
@@ -155,12 +165,20 @@ test('consent modal toggles persist telemetry_enabled and launch_on_login', asyn
     })
     .toBe(false);
 
+  await expect(page.locator(LAUNCH_SWITCH)).toBeEnabled();
   await page.locator(LAUNCH_SWITCH).click();
   await expect
     .poll(() => readUserConfig(userDataDir).launch_on_login, {
       message: 'launch-on-login toggle -> config.launch_on_login',
     })
-    .toBe(false);
+    .toBe(!LAUNCH_DEFAULT_ON);
+  if (!LAUNCH_DEFAULT_ON) {
+    // The default was already true on disk; what turning it on adds on Linux
+    // is the registration (under E2E its stand-in in the user-data dir).
+    await expect
+      .poll(() => fs.existsSync(path.join(userDataDir, 'linux-launch-on-login')))
+      .toBe(true);
+  }
 
   // Keystone: the real user-data dir is byte-for-byte untouched.
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);

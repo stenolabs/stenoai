@@ -31,6 +31,7 @@ import {
   useAutoOpenMeetingsSetting,
   useDockIconSetting,
   useLaunchOnLoginSetting,
+  useLaunchOnLoginSupported,
   useMicrophoneSetting,
   useNotificationsSetting,
   usePremeetingNotificationsSetting,
@@ -102,6 +103,7 @@ export function GeneralTab() {
   })();
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
+  const launchSupported = useLaunchOnLoginSupported();
   const autoInstallWhenIdle = useAutoInstallWhenIdleSetting();
   const setAutoInstallWhenIdle = useSetAutoInstallWhenIdle();
   const recordHotkey = useRecordHotkeySetting();
@@ -722,12 +724,23 @@ export function GeneralTab() {
 
       <SettingRow
         label={t('settings.general.launchLogin')}
-        description={t('settings.general.startStenoAutomatically')}
+        description={
+          launchSupported === false
+            ? t('settings.general.launchLoginUnsupported')
+            : isMac
+              ? t('settings.general.startStenoAutomatically')
+              : t('settings.general.startStenoAutomaticallyTray')
+        }
       >
         <Switch
-          checked={launchOnLogin.data ?? true}
+          checked={launchSupported !== false && (launchOnLogin.data ?? true)}
           onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
-          disabled={launchOnLogin.data === undefined}
+          // One write at a time: a failed write rolls the switch back to the
+          // value before it, which is only right if no other write overlapped.
+          disabled={
+            launchSupported !== true || launchOnLogin.data === undefined || setLaunchOnLogin.isPending
+          }
+          aria-label={t('settings.general.launchLogin')}
         />
       </SettingRow>
 

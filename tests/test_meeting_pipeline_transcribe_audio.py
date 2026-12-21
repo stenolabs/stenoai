@@ -122,7 +122,7 @@ class PartialCoverageStreamingTests(unittest.TestCase):
                     str(audio), "--name", "Synthetic coverage", "--live-transcript", str(live),
                 ])
             self.assertEqual(result.exit_code, 0, result.output + repr(result.exception))
-            reason.assert_called_once_with("Tomorrow.", False, 16 / 61)
+            reason.assert_called_once_with("Tomorrow.", False, 16 / 61, audio_too_small=False)
             summary = (root / "meeting_summary.md").read_text(encoding="utf-8")
             transcript = (recorder.transcripts_dir / "meeting_transcript.txt").read_text(encoding="utf-8")
             self.assertIn("is_live_transcript: true", summary)
