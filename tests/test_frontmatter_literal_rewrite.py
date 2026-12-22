@@ -83,5 +83,38 @@ class RegenTitleTests(unittest.TestCase):
             )
 
 
+    def test_indented_title_key_is_rewritten_like_the_reader_sees_it(self):
+        # _parse_meeting_markdown strips keys, so "  title:" is the title.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text(
+                '---\n  title: "Old"\n---\n\n## Summary\n\nWe met.\n',
+                encoding="utf-8",
+            )
+            result = self._run(note, "New")
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(
+                note.read_text(encoding="utf-8"),
+                '---\ntitle: "New"\n---\n\n## Summary\n\nWe met.\n',
+            )
+            self.assertEqual(
+                simple_recorder._parse_meeting_markdown(note)["session_info"]["name"], "New"
+            )
+
+    def test_note_without_a_title_line_fails_and_is_left_alone(self):
+        for original in (
+            '---\ndate: "2026-01-01"\n---\n\n## Summary\n\nWe met.\n',
+            '## Summary\n\nWe met.\n',
+        ):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as tmp_dir:
+                note = Path(tmp_dir) / "a_summary.md"
+                note.write_text(original, encoding="utf-8")
+                result = self._run(note, "New")
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertNotIn("TITLE:", result.output)
+                self.assertIn("ERROR", result.output)
+                self.assertEqual(note.read_text(encoding="utf-8"), original)
+
+
 if __name__ == "__main__":
     unittest.main()

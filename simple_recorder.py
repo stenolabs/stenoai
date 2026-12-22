@@ -4413,7 +4413,8 @@ def _set_frontmatter_string(text: str, key: str, value: str) -> Optional[str]:
     """Set `key` to the quoted `value` in a note's frontmatter, or return None.
 
     Only the frontmatter block is searched, never the body, and the last line
-    for the key is the one rewritten (the reader keeps the last). The value is
+    for the key is the one rewritten (the reader keeps the last). Like the
+    reader, which strips keys, it accepts blanks around the key. The value is
     spliced in as text, never as a re.sub template, so it is written literally.
     """
     parts = split_frontmatter(text)
@@ -4421,7 +4422,9 @@ def _set_frontmatter_string(text: str, key: str, value: str) -> Optional[str]:
         return None
     escaped = value.replace('\\', '\\\\').replace('"', '\\"')
     matches = list(
-        re.finditer(rf'^{re.escape(key)}[ \t]*:.*$', parts.frontmatter, flags=re.MULTILINE)
+        re.finditer(
+            rf'^[ \t]*{re.escape(key)}[ \t]*:.*$', parts.frontmatter, flags=re.MULTILINE
+        )
     )
     if not matches:
         return None
@@ -4874,8 +4877,10 @@ def regen_title(summary_file):
             # Rewrite the title in the YAML front matter only
             text = summary_path.read_text(encoding='utf-8')
             patched = _set_frontmatter_string(text, 'title', generated_title)
-            if patched is not None:
-                _atomic_write_text(summary_path, patched)
+            if patched is None:
+                print("ERROR: Note has no frontmatter title to update")
+                sys.exit(1)
+            _atomic_write_text(summary_path, patched)
         else:
             # Atomic like the Markdown path: quitting the app stops this job,
             # and a stop between truncate and dump would empty the note.
