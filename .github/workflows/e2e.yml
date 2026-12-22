@@ -630,7 +630,9 @@ jobs:
       # racing the download inside its timeout. pull-whisper-model exits 0 even
       # on failure, so verify the model is actually installed — otherwise the
       # spec would silently skip green and we'd ship "passing" with zero pipeline
-      # coverage.
+      # coverage. The name must match WHISPER_MODEL in e2e/fixtures/engine.ts
+      # (tests/test_e2e_whisper_model.py checks it); in CI the skip guard
+      # reporter also fails a run in which every test skipped.
       - name: Ensure whisper model present
         run: |
           ./dist/stenoai/stenoai pull-whisper-model large-v3-turbo

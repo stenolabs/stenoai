@@ -1,0 +1,59 @@
+// CI-only Playwright reporter: fail a run in which every selected test skipped.
+//
+// The model-bearing lanes (@pipeline, @summarize-real, the T3 long meeting)
+// skip a test loudly when its model is missing, which is right on a dev
+// machine. In CI a lane where everything skipped has tested nothing, yet
+// Playwright exits 0 and the check reads green. The t2-pipeline-macos lane
+// did exactly that for months (its whisper model name had drifted), so the
+// required "T2 pipeline" check proved nothing on macOS.
+//
+// Only a run where every test skipped fails. A lane that runs some tests and
+// skips the rest on purpose (live-transcript-speaker is Parakeet-only, the
+// diarization spec is macOS-only) still passes. A run that executed nothing
+// at all (`--list`, or a --grep that matched no test) is left alone: the
+// "Guard — @pipeline test is selected" steps cover an empty selection.
+//
+// Wired in e2e/playwright.config.ts only when process.env.CI is set, so a
+// local run keeps its loud skip. Plain CommonJS so app/*.test.js can require
+// it under `node --test` without a TypeScript loader.
+
+'use strict';
+
+/**
+ * Decide whether a finished run skipped everything it ran.
+ * @param {Array<{ outcome: () => string, results: unknown[] }>} tests
+ * @returns {{ allSkipped: boolean, ran: number, skipped: number }}
+ */
+function summarizeSkips(tests) {
+  const ran = tests.filter((t) => t.results.length > 0);
+  const skipped = ran.filter((t) => t.outcome() === 'skipped');
+  return {
+    allSkipped: ran.length > 0 && skipped.length === ran.length,
+    ran: ran.length,
+    skipped: skipped.length,
+  };
+}
+
+class SkipGuardReporter {
+  onBegin(_config, suite) {
+    this.suite = suite;
+  }
+
+  onEnd(result) {
+    if (result.status !== 'passed' || !this.suite) return undefined;
+    const { allSkipped, skipped } = summarizeSkips(this.suite.allTests());
+    if (!allSkipped) return undefined;
+    process.stderr.write(
+      `[e2e:skip-guard] all ${skipped} selected test(s) skipped; failing the CI run ` +
+        'because a lane that skipped everything has tested nothing. See the SKIPPED lines above.\n',
+    );
+    return { status: 'failed' };
+  }
+
+  printsToStdio() {
+    return false;
+  }
+}
+
+module.exports = SkipGuardReporter;
+module.exports.summarizeSkips = summarizeSkips;

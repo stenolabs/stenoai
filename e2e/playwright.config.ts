@@ -24,7 +24,12 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   workers: 1,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  // CI adds the skip guard: a run where every selected test skipped fails
+  // instead of reading green (fixtures/skip-guard-reporter.js). Locally a
+  // missing model still only skips, loudly.
+  reporter: process.env.CI
+    ? [['list'], ['html', { open: 'never' }], ['./fixtures/skip-guard-reporter.js']]
+    : 'list',
   use: {
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
