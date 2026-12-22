@@ -78,7 +78,10 @@ async function quitWhileRecording(confirmed) {
   const sent = [];
   const mainWindow = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
-    webContents: Object.assign(new EventEmitter(), { send: (channel, payload) => sent.push([channel, payload]) }),
+    webContents: Object.assign(new EventEmitter(), {
+      isCrashed: () => false,
+      send: (channel, payload) => sent.push([channel, payload]),
+    }),
   });
   const sandbox = {
     app, quitConfirmation, coversWork,
@@ -162,7 +165,10 @@ async function stopDuringQuestion({ secondQuestion }) {
   const sent = [];
   const mainWindow = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
-    webContents: Object.assign(new EventEmitter(), { send: (channel, payload) => sent.push([channel, payload]) }),
+    webContents: Object.assign(new EventEmitter(), {
+      isCrashed: () => false,
+      send: (channel, payload) => sent.push([channel, payload]),
+    }),
   });
   const spawned = [];
   const sandbox = {

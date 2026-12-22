@@ -65,7 +65,7 @@ test('restarting into an update goes ahead at once when nothing is running', asy
   await expect(page.locator('#dialog-host')).toHaveText('');
 });
 
-test('closing the window with the restart question open quits instead of restarting', async ({ launchApp }) => {
+test('losing the window with the restart question open quits instead of restarting', async ({ launchApp }) => {
   // macOS keeps the app and hides the window; elsewhere closing it is a quit.
   test.skip(process.platform === 'darwin', 'closing the window does not quit on macOS');
   const { app, page } = await launchApp(HOME);
@@ -77,11 +77,18 @@ test('closing the window with the restart question open quits instead of restart
   });
   await page.evaluate(() => { window.stenoai.recording.reportSystemAudioState(true); });
   await page.getByRole('button', { name: 'Restart', exact: true }).click();
-  await expect(page.getByText('Recording in progress')).toBeVisible();
+  const restarting = page.getByText('Restarting will stop and save the current recording.');
+  await expect(restarting).toBeVisible();
+
+  // The X is not an answer: the question stays.
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) window.close();
+  });
+  await expect(restarting).toBeVisible();
 
   const code = new Promise((resolve) => { app.process().once('exit', resolve); });
   await app.evaluate(({ BrowserWindow }) => {
-    for (const window of BrowserWindow.getAllWindows()) window.close();
+    for (const window of BrowserWindow.getAllWindows()) window.destroy();
   });
   expect(await code).toBe(0);
 });

@@ -2225,6 +2225,8 @@ function createWindow(options = {}) {
     if (process.platform === 'darwin' && !isQuitting) {
       event.preventDefault();
       mainWindow.hide();
+    } else if (process.platform !== 'darwin') {
+      askBeforeClosing(event);
     }
   });
 
@@ -2499,7 +2501,7 @@ function workQuitWouldStop() {
   });
 }
 
-const quitDialog = registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow });
+const quitDialog = registerQuitDialog({ ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow });
 let quitFlowRunning = false;
 
 // Every way out of the app a person can take goes through here first: quitting
@@ -2579,6 +2581,17 @@ async function confirmQuit({ restart = false } = {}) {
       processNextInQueue();
     }
   }
+}
+
+// Linux and Windows: closing the window quits the app (window-all-closed), and
+// once the window is gone there is nowhere left to ask. So while there is
+// something to ask about, or a recording is still being saved, turn the close
+// into a quit with the window still open; the quit closes it once it may go.
+function askBeforeClosing(event) {
+  if (isQuitting) return;
+  if (!quitFlowRunning && !pendingCaptureStop && !workQuitWouldStop()) return;
+  event.preventDefault();
+  app.quit();
 }
 
 if (!gotSingleInstanceLock) {

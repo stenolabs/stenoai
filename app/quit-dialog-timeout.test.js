@@ -30,6 +30,7 @@ const parts = {
   quitFlowRunning: flag,
   workQuitWouldStop: functionNamed('workQuitWouldStop'),
   confirmQuit: functionNamed('confirmQuit'),
+  askBeforeClosing: functionNamed('askBeforeClosing'),
   'before-quit': handlerOf('app.on', 'before-quit'),
   'install-update': handlerOf('ipcMain.on', 'install-update'),
   installUpdateNow: functionNamed('installUpdateNow'),
@@ -39,18 +40,30 @@ for (const [name, node] of Object.entries(parts)) assert.ok(node, `${name} must 
 beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
 afterEach(() => mock.timers.reset());
 
-function load({ recording = false, jobs = 0, stopRecording = async () => {} } = {}) {
+function load({ recording = false, jobs = 0, stopRecording = async () => {}, crashed = false } = {}) {
   const sent = [];
   const quits = [];
   const stops = [];
   const installs = [];
   const app = new EventEmitter();
-  app.quit = () => quits.push(sandbox.isQuitting);
+  let closing = false;
+  app.quit = () => {
+    quits.push(sandbox.isQuitting);
+    // Electron runs before-quit for every quit; only a close relies on it here.
+    if (closing) app.emit('before-quit', { preventDefault() {} });
+  };
   const ipcMain = new EventEmitter();
+  const boxes = [];
+  const dialog = {
+    showMessageBox: (_window, options) => new Promise((resolve) => {
+      boxes.push({ options, answer: (response) => resolve({ response }) });
+    }),
+  };
   const window = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     webContents: Object.assign(new EventEmitter(), {
       send: (channel, payload) => sent.push([channel, payload]),
+      isCrashed: () => crashed,
     }),
   });
   const sandbox = {
@@ -69,7 +82,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     quitConfirmation,
     coversWork,
     quitDialog: registerQuitDialog({
-      ipcMain, getMainWindow: () => sandbox.mainWindow, exposeMainWindow() {},
+      ipcMain, dialog, getMainWindow: () => sandbox.mainWindow, exposeMainWindow() {},
     }),
     updateTrayIcon() {},
     sendDebugLog() {},
@@ -87,6 +100,14 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     app.emit('before-quit', event);
     return event.prevented;
   };
+  // The window's X. True: the window stays open.
+  const close = () => {
+    const event = { prevented: false, preventDefault() { this.prevented = true; } };
+    closing = true;
+    sandbox.askBeforeClosing(event);
+    closing = false;
+    return event.prevented;
+  };
   const restart = () => ipcMain.emit('install-update', {});
   // The dialog reports and answers the question it was last sent.
   const id = () => sent.findLast(([channel]) => channel === 'show-quit-dialog')[1].id;
@@ -98,15 +119,17 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
   // not land on the sandbox as an accidental global.
   const leaked = () => Object.keys(sandbox)
     .filter((key) => !globals.includes(key) && !(key in parts));
-  return { sandbox, window, quit, restart, shown, answer, expire, sent, channels, quits, stops, installs, leaked };
+  return { sandbox, window, quit, close, restart, shown, answer, expire, sent, channels, quits, stops, installs, leaked, boxes };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-test('when main stops waiting it hides the dialog and does not quit', async () => {
+test('when the page does not show the dialog, a native one asks and Cancel does not quit', async () => {
   const t = load({ recording: true });
   assert.equal(t.quit(), true);
   t.expire();
+  assert.deepEqual(t.quits, []);
+  t.boxes[0].answer(0);
   await settle();
   assert.deepEqual(t.channels(), ['show-quit-dialog', 'hide-quit-dialog']);
   assert.deepEqual(t.quits, []);
@@ -331,6 +354,102 @@ test('the extracted quit flow declares all the state it uses', async () => {
   assert.deepEqual(t.leaked(), []);
 });
 
+test('closing the window asks first and keeps it open while work is running', async () => {
+  for (const [work, type] of [[{ recording: true }, 'recording'], [{ jobs: 1 }, 'processing']]) {
+    const t = load(work);
+    assert.equal(t.close(), true);
+    assert.equal(t.sent[0][1].type, type);
+    t.answer(false);
+    await settle();
+    assert.equal(t.sandbox.isQuitting, false);
+
+    assert.equal(t.close(), true, 'a close after Cancel asks again');
+    t.answer(true);
+    await settle();
+    assert.equal(t.stops.length, type === 'recording' ? 1 : 0);
+    assert.equal(t.quits.at(-1), true);
+    assert.equal(t.close(), false, 'the quit may close the window');
+  }
+});
+
+test('closing the window with nothing running closes it', () => {
+  const t = load();
+  assert.equal(t.close(), false);
+  assert.deepEqual(t.sent, []);
+  assert.deepEqual(t.quits, []);
+});
+
+test('closing the window again brings back the question instead of answering it', async () => {
+  const t = load({ jobs: 1 });
+  t.close();
+  t.shown();
+  assert.equal(t.close(), true);
+  await settle();
+  assert.deepEqual(t.channels(), ['show-quit-dialog', 'show-quit-dialog']);
+  assert.equal(t.sandbox.isQuitting, false);
+});
+
+test('a page that hangs or crashed gets a native question, however X is clicked', async () => {
+  for (const state of ['never drawn', 'drawn first', 'crashed']) {
+    for (const pause of [50, 1200, 6000, 16_000]) {
+      const name = `${state}, a click every ${pause} ms`;
+      const t = load({ jobs: 1, crashed: state === 'crashed' });
+      assert.equal(t.close(), true, name);
+      if (state === 'drawn first') {
+        t.shown();
+        assert.equal(t.close(), true, name);
+      }
+      for (let clicks = 0; clicks < 5; clicks += 1) {
+        mock.timers.tick(pause);
+        assert.equal(t.close(), true, `${name}: X is no answer`);
+      }
+      mock.timers.tick(Math.max(0, 5000 - 5 * pause)); // the clicks did not put it off
+      assert.equal(t.boxes.length, 1, name);
+      assert.equal(t.sandbox.isQuitting, false, name);
+
+      t.boxes[0].answer(1);
+      await settle();
+      assert.equal(t.sandbox.isQuitting, true, name);
+      assert.equal(t.close(), false, name);
+    }
+  }
+});
+
+test('closing the window right after Stop waits for the handover, then asks about the queued work', async () => {
+  const t = load();
+  let handedOver;
+  t.sandbox.pendingCaptureStop = { promise: new Promise((resolve) => { handedOver = resolve; }) };
+  assert.equal(t.close(), true);
+  await settle();
+  assert.deepEqual(t.channels(), []);
+  t.sandbox.processingQueue.push({});
+  t.sandbox.pendingCaptureStop = null;
+  handedOver();
+  await settle();
+  assert.deepEqual(t.channels(), ['show-quit-dialog']);
+  assert.equal(t.sandbox.isQuitting, false);
+});
+
+test('closing the window while the recording is being finalised waits for it', async () => {
+  let finalised;
+  const t = load({
+    recording: true,
+    stopRecording: (sandbox) => {
+      sandbox.systemAudioRecordingActive = false;
+      return new Promise((resolve) => { finalised = resolve; });
+    },
+  });
+  t.close();
+  t.shown();
+  t.answer(true);
+  await settle();
+  assert.equal(t.close(), true);
+  assert.equal(t.sandbox.isQuitting, false);
+  finalised();
+  await settle();
+  assert.equal(t.sandbox.isQuitting, true);
+});
+
 test('restarting into an update asks first and leaves everything running on Cancel', async () => {
   for (const [work, type] of [[{ recording: true }, 'recording'], [{ jobs: 1 }, 'processing']]) {
     const t = load(work);
@@ -385,6 +504,21 @@ test('closing the window under the restart question leaves the app instead of re
   assert.equal(t.stops.length, 1, 'the recording is still stopped first');
   assert.deepEqual(t.installs, []);
   assert.deepEqual(t.quits, [true]);
+});
+
+test('closing the window under a drawn restart question keeps asking about the restart', async () => {
+  const t = load({ jobs: 1 });
+  t.restart();
+  t.shown();
+  assert.equal(t.close(), true);
+  assert.deepEqual(t.sent[1], t.sent[0]);
+  t.answer(true);
+  await settle();
+  assert.deepEqual(t.installs, [[false, true]]);
+
+  assert.equal(t.sandbox.isQuitting, false);
+  t.sandbox.isQuitting = true; // before-quit-for-update
+  assert.equal(t.close(), false, 'the updater may close the window');
 });
 
 test('a second click on Restart while it installs does nothing', async () => {
