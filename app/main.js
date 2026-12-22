@@ -2391,7 +2391,16 @@ if (!gotSingleInstanceLock) {
         if (!confirmed) return;
       }
       // Also a recording started (hotkey, tray) while another question was open.
-      if ((ask && ask.type === 'recording') || systemAudioRecordingActive) {
+      const recording = (ask && ask.type === 'recording') || systemAudioRecordingActive;
+      if (!recording && pendingCaptureStop) {
+        // ...and stopped again before the answer: its Stop is still handing
+        // it over, so wait for that as above.
+        await Promise.race([
+          pendingCaptureStop.promise,
+          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+        ]);
+      }
+      if (recording) {
         // Stop the way the Stop button does, so the renderer finalises its WebM,
         // flushes the typed notes and hands the recording over (and a Parakeet
         // recording gets its instant note) before the app goes. Bounded: a

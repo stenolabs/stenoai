@@ -191,6 +191,23 @@ test('a recording started while the processing dialog is open is stopped before 
   assert.deepEqual(t.quits, [true]);
 });
 
+test('a recording started and stopped while the processing dialog is open is handed over before the quit', async () => {
+  const t = load({ jobs: 1 });
+  t.quit();
+  // Started and stopped again while the question was on screen: no longer
+  // recording, but its Stop is still handing it over.
+  let handedOver;
+  t.sandbox.pendingCaptureStop = { promise: new Promise((resolve) => { handedOver = resolve; }) };
+  t.answer(true);
+  await settle();
+  assert.equal(t.stops.length, 0, 'nothing left to stop');
+  assert.deepEqual(t.quits, [], 'the quit waits for the handover');
+
+  handedOver();
+  await settle();
+  assert.deepEqual(t.quits, [true]);
+});
+
 test('a quit with nothing running goes through without asking', () => {
   const t = load();
   assert.equal(t.quit(), false);
