@@ -226,9 +226,9 @@ test('a saved Claude model that Anthropic retired moves to its successor', async
   );
   const { page } = await launchApp();
 
-  expect((await getProvider(page)).cloud_model).toBe('claude-opus-5-6');
+  expect((await getProvider(page)).cloud_model).toBe('claude-opus-5-5');
   expect(readUserConfig(userDataDir)).toMatchObject({
-    cloud_model: 'claude-opus-5-6',
-    cloud_models: { anthropic: 'claude-opus-5-6' },
+    cloud_model: 'claude-opus-5-5',
+    cloud_models: { anthropic: 'claude-opus-5-5' },
   });
 });

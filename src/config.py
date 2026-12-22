@@ -908,12 +908,13 @@ class Config:
 
     # Claude models Anthropic has switched off, mapped to the current model of
     # the same family. Applies to the direct Anthropic API only: Bedrock and
-    # OpenRouter use other ids and have their own retirement dates.
+    # OpenRouter use other ids and have their own retirement dates. Opus moves
+    # to 5.5, not 5.6: 5.6 refuses organisations without 30-day data retention.
     _RETIRED_ANTHROPIC_MODELS = {
         "claude-sonnet-4-5-20250929": "claude-sonnet-5-6",
         "claude-sonnet-4-5": "claude-sonnet-5-6",
-        "claude-opus-4-1-20250805": "claude-opus-5-6",
-        "claude-opus-4-1": "claude-opus-5-6",
+        "claude-opus-4-1-20250805": "claude-opus-5-5",
+        "claude-opus-4-1": "claude-opus-5-5",
     }
 
     def _migrate_retired_anthropic_model(self) -> None:

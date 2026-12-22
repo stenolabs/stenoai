@@ -159,8 +159,8 @@ class RetiredAnthropicModelTests(unittest.TestCase):
         for old, new in (
             ("claude-sonnet-4-5-20250929", "claude-sonnet-5-6"),
             ("claude-sonnet-4-5", "claude-sonnet-5-6"),
-            ("claude-opus-4-1-20250805", "claude-opus-5-6"),
-            ("claude-opus-4-1", "claude-opus-5-6"),
+            ("claude-opus-4-1-20250805", "claude-opus-5-5"),
+            ("claude-opus-4-1", "claude-opus-5-5"),
         ):
             with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp_dir:
                 config, path = self._load(tmp_dir, {
@@ -179,7 +179,7 @@ class RetiredAnthropicModelTests(unittest.TestCase):
                 "cloud_provider": "anthropic",
                 "cloud_model": "claude-opus-4-1-20250805",
             })
-            self.assertEqual(config.get_cloud_model(), "claude-opus-5-6")
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
 
     def test_inactive_provider_moves_without_touching_the_active_model(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -236,8 +236,8 @@ class RetiredAnthropicModelTests(unittest.TestCase):
             with patch.object(Config, "_save", side_effect=AssertionError("unexpected save")):
                 Config(config_path=path)
             on_disk = json.loads(path.read_text())
-            self.assertEqual(on_disk["cloud_model"], "claude-opus-5-6")
-            self.assertEqual(on_disk["cloud_models"]["anthropic"], "claude-opus-5-6")
+            self.assertEqual(on_disk["cloud_model"], "claude-opus-5-5")
+            self.assertEqual(on_disk["cloud_models"]["anthropic"], "claude-opus-5-5")
 
     def test_model_chosen_meanwhile_wins(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -266,14 +266,14 @@ class RetiredAnthropicModelTests(unittest.TestCase):
             self.assertEqual(on_disk["cloud_provider"], "openai")
             self.assertEqual(on_disk["cloud_model"], "gpt-4o")
             self.assertEqual(on_disk["cloud_models"],
-                             {"anthropic": "claude-opus-5-6", "openai": "gpt-4o"})
+                             {"anthropic": "claude-opus-5-5", "openai": "gpt-4o"})
 
     def test_file_damaged_meanwhile_is_left_alone(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = self._current_config(tmp_dir)
             config = self._load_after(path, lambda: path.write_text("{broken"))
             self.assertEqual(path.read_text(), "{broken")
-            self.assertEqual(config.get_cloud_model(), "claude-opus-5-6")
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
 
     def test_busy_lock_still_uses_the_successor_and_retries(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -282,10 +282,10 @@ class RetiredAnthropicModelTests(unittest.TestCase):
             with filelock.FileLock(str(path) + ".lock"), \
                     patch.object(Config, "_SAVE_LOCK_TIMEOUT", 0.05):
                 config = Config(config_path=path)
-            self.assertEqual(config.get_cloud_model(), "claude-opus-5-6")
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
             self.assertEqual(path.read_text(), before)
             Config(config_path=path)
-            self.assertEqual(json.loads(path.read_text())["cloud_model"], "claude-opus-5-6")
+            self.assertEqual(json.loads(path.read_text())["cloud_model"], "claude-opus-5-5")
 
 
 class LostUpdateTests(unittest.TestCase):
