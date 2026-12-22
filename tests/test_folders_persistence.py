@@ -229,6 +229,44 @@ class SummaryFileModeTests(unittest.TestCase):
             self.assertTrue(mgr.remove_meeting_from_folder(summary, "aaa"))
             self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
 
+    def test_mode_is_not_copied_where_file_modes_are_not_posix(self):
+        # On Windows the mode is only the read-only flag. Copying it onto the
+        # temp file would make a failed replace unable to delete the temp.
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "a.json"
+            target.write_text("{}", encoding="utf-8")
+            with patch.object(config_module, "_PRESERVE_FILE_MODE", False), \
+                 patch.object(config_module.os, "chmod") as chmod:
+                config_module._atomic_write_json(target, {"a": 1})
+            chmod.assert_not_called()
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"a": 1})
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_mode_is_not_copied_when_the_new_file_has_another_group(self):
+        # The same bits under a different owner or group would give access to
+        # other people, so the rewrite keeps the private temp mode instead.
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "a.json"
+            target.write_text("{}", encoding="utf-8")
+            os.chmod(target, 0o664)
+            real_stat = os.stat
+
+            def foreign_group(path, *args, **kwargs):
+                st = real_stat(path, *args, **kwargs)
+                if Path(path) == target:
+                    fields = list(st)
+                    fields[stat.ST_GID] = st.st_gid + 1
+                    return os.stat_result(fields)
+                return st
+
+            with patch.object(config_module.os, "stat", side_effect=foreign_group):
+                config_module._atomic_write_json(target, {"a": 1})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
     @unittest.skipUnless(os.name == "posix", "POSIX file modes")
     def test_markdown_note_keeps_its_mode(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

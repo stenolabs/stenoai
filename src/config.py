@@ -316,6 +316,29 @@ def _openai_asr_api_origin(value: object) -> Optional[str]:
     return f"{parsed.scheme}://{host}:{port}"
 
 
+# On Windows a file mode is only the read-only flag. Copying that onto the temp
+# file would leave it undeletable when the replace fails, so POSIX only.
+_PRESERVE_FILE_MODE = os.name == 'posix'
+
+
+def _copy_mode_from_destination(path: Path, tmp_name: str) -> None:
+    """Give the 0600 temp file the mode of the file it replaces.
+
+    Rewriting a note in place then keeps the access the user gave it. Only
+    when the temp file has the same owner and group as the destination: the
+    same bits under another owner or group would grant access to other
+    people, so in that case it stays private. A missing destination (a new
+    file) or any stat/chmod failure also leaves it 0600.
+    """
+    try:
+        old = os.stat(path)
+        new = os.stat(tmp_name)
+        if (old.st_uid, old.st_gid) == (new.st_uid, new.st_gid):
+            os.chmod(tmp_name, stat.S_IMODE(old.st_mode))
+    except OSError:
+        pass
+
+
 def _atomic_write(path: Path, render, encoding: str = 'utf-8') -> None:
     """Durably replace `path` with whatever `render(fh)` writes.
 
@@ -347,12 +370,8 @@ def _atomic_write(path: Path, render, encoding: str = 'utf-8') -> None:
         tmp.flush()
         os.fsync(tmp.fileno())
         tmp.close()
-        # The temp file is created 0600. Give it the destination's mode, so
-        # rewriting a note in place does not drop the access the user gave it.
-        try:
-            os.chmod(tmp.name, stat.S_IMODE(os.stat(path).st_mode))
-        except OSError:
-            pass
+        if _PRESERVE_FILE_MODE:
+            _copy_mode_from_destination(path, tmp.name)
         # Windows can transiently refuse the replace while another
         # process holds the destination open for read; a couple of
         # short retries cover that without a platform gate.
