@@ -4417,12 +4417,15 @@ def _set_frontmatter_string(text: str, key: str, value: str) -> Optional[str]:
     colon, stripped), and the last such line is rewritten, since the reader
     keeps the last. The text before the colon is kept as it is, so the
     rewrite cannot change where split_frontmatter ends the block. The value
-    is written literally.
+    is written literally, with line breaks folded into spaces.
     """
     parts = split_frontmatter(text)
     if parts.frontmatter is None:
         return None
-    escaped = value.replace('\\', '\\\\').replace('"', '\\"')
+    # One line per key: a line break in the value would end the quoted
+    # string early, and a '---' after it could end the frontmatter itself.
+    flat = re.sub(r'[\r\n]+', ' ', value)
+    escaped = flat.replace('\\', '\\\\').replace('"', '\\"')
     lines = parts.frontmatter.split('\n')
     for index in range(len(lines) - 1, -1, -1):
         name, colon, _ = lines[index].partition(':')

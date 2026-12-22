@@ -25,6 +25,21 @@ class PatchSummaryDateTests(unittest.TestCase):
                 '---\ntitle: "A"\ndate: "2026\\\\1"\n---\nBody\n',
             )
 
+    def test_line_breaks_in_the_value_cannot_end_the_frontmatter(self):
+        from src.frontmatter import split_frontmatter
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text(
+                '---\ndate: "old"\nduration_seconds: 5\n---\nBody\n', encoding="utf-8"
+            )
+            self.assertTrue(simple_recorder._patch_summary_date(note, "2026-01-01\r\n---\nx"))
+            parts = split_frontmatter(note.read_text(encoding="utf-8"))
+        self.assertEqual(parts.body, "Body\n")
+        self.assertEqual(
+            parts.frontmatter, 'date: "2026-01-01 --- x"\nduration_seconds: 5'
+        )
+
     def test_date_line_in_the_body_is_not_a_frontmatter_date(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             note = Path(tmp_dir) / "a_summary.md"
