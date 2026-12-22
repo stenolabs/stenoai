@@ -2392,9 +2392,9 @@ if (!gotSingleInstanceLock) {
       }
       // Also a recording started (hotkey, tray) while another question was open.
       const recording = (ask && ask.type === 'recording') || systemAudioRecordingActive;
-      if (!recording && pendingCaptureStop) {
+      if (!recording && pendingCaptureStop && pendingCaptureStop !== stopping) {
         // ...and stopped again before the answer: its Stop is still handing
-        // it over, so wait for that as above.
+        // it over, so wait for that as above (not again for one waited for).
         await Promise.race([
           pendingCaptureStop.promise,
           new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
@@ -2871,9 +2871,11 @@ if (!gotSingleInstanceLock) {
           || processingQueue.some((job) => job.audioFile === audioFile)
           || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
         log: sendDebugLog,
-        // A recording that never reached Stop left its typed notes here.
+        // A recording that never reached Stop left its typed notes here. Not
+        // once a recording of this launch started: the draft may be its own.
         draft: {
           read: (name) => {
+            if (recordingStartCount > 0) return null;
             const file = userNotesFilePath(getOutputDir(), name);
             return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
           },
@@ -7364,7 +7366,9 @@ function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptF
   try {
     if (notesFile) notesText = fs.readFileSync(notesFile, 'utf-8');
   } catch (_) { /* keep what the marker has */ }
-  const marked = pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null, notesText });
+  const marked = pendingRecordings.markPending(audioFile, {
+    sessionName, appendTo: appendTo || null, notesText, queued: true,
+  });
   processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();

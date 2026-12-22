@@ -40,8 +40,10 @@ function markerPath(audioFile) {
  * false when the marker could not be written. `notesText` is the typed notes
  * the recording took from their draft file at Stop, kept here until a run
  * wrote its note; left out, the marker keeps the notes it already has.
+ * `queued` says the recording reached the processing queue (Stop handed it
+ * over, or an import or Try again queued it), so its draft is gone.
  */
-function markPending(audioFile, { sessionName = null, appendTo = null, notesText } = {}) {
+function markPending(audioFile, { sessionName = null, appendTo = null, notesText, queued = false } = {}) {
   if (!audioFile) return false;
   let notes = notesText;
   if (notes === undefined) {
@@ -61,7 +63,9 @@ function markPending(audioFile, { sessionName = null, appendTo = null, notesText
   try {
     fs.writeFileSync(
       temp,
-      JSON.stringify({ sessionName, appendTo, notesText: notes, markedAt: new Date().toISOString() }),
+      JSON.stringify({
+        sessionName, appendTo, notesText: notes, ...(queued ? { queued: true } : {}), markedAt: new Date().toISOString(),
+      }),
       'utf-8',
     );
     fs.renameSync(temp, marker);
@@ -153,8 +157,9 @@ function continuationAppended(audioFile, appendTo) {
  * start deletes the draft of its name, so a draft belongs to the recording
  * started last under that name: it goes only to that recording, as its file
  * name (`sysaudio-<start>-<name>.webm`) tells, and only when its marker has no
- * notes and it continues no note. Imports and Try again copies never get a
- * draft. A draft that cannot be read just now keeps the marker.
+ * notes, it continues no note and it never reached the queue (Stop took the
+ * draft then). Imports and Try again copies never get a draft. A draft that
+ * cannot be read just now keeps the marker.
  * Returns what it did, for logging and tests.
  */
 function surfaceUnprocessed({
@@ -225,7 +230,7 @@ function surfaceUnprocessed({
     const startName = typeof info.sessionName === 'string' && info.sessionName ? info.sessionName : 'Note';
     let notesText = typeof info.notesText === 'string' ? info.notesText : '';
     let fromDraft = false;
-    if (draft && typeof info.notesText !== 'string' && !info.appendTo
+    if (draft && typeof info.notesText !== 'string' && !info.appendTo && !info.queued
       && latest.get(fileStem(startName)) === entry) {
       let text;
       try {

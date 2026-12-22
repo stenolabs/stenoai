@@ -437,3 +437,22 @@ test('a draft that cannot be read just now keeps the marker', () => {
   });
   assert.strictEqual(fs.existsSync(markerPath(audio)), true);
 });
+
+test('a recording that reached the queue does not get a later draft of its name', () => {
+  const { recordings, summaryFileFor } = dirs();
+  // Stop handed it over without notes, and its run failed. A later recording
+  // of the name typed notes, then never wrote a byte (its marker went).
+  const audio = path.join(recordings, 'sysaudio-1-Note.webm');
+  fs.writeFileSync(audio, 'webm');
+  markPending(audio, { sessionName: 'Note', queued: true });
+  const store = draftStore({ Note: 'typed in the later one' });
+  const written = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name, notes) => { written.push(notes); fs.writeFileSync(file, 'note'); },
+    draft: store.draft,
+  });
+  assert.deepStrictEqual(written, ['']);
+  assert.deepStrictEqual(store.dropped, []);
+});

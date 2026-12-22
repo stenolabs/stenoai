@@ -231,6 +231,16 @@ test('a handover that never finishes does not keep the app from quitting', async
   assert.deepEqual(t.channels(), ['show-quit-dialog'], 'then it asks about the queued work');
   t.answer(true);
   await settle();
+  assert.deepEqual(t.quits, [true], 'without waiting for the same handover again');
+});
+
+test('a handover started while the processing dialog is open and never finishing does not keep the app', async () => {
+  const t = load({ jobs: 1 });
+  t.quit();
+  t.sandbox.pendingCaptureStop = { promise: new Promise(() => {}) };
+  t.answer(true);
+  await settle();
+  assert.deepEqual(t.quits, [], 'it waits for the handover');
   t.expire();
   await settle();
   assert.deepEqual(t.quits, [true]);
