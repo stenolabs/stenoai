@@ -321,20 +321,24 @@ def _openai_asr_api_origin(value: object) -> Optional[str]:
 _PRESERVE_FILE_MODE = os.name == 'posix'
 
 
-def _copy_mode_from_destination(path: Path, tmp_name: str) -> None:
-    """Give the 0600 temp file the mode of the file it replaces.
+def _copy_mode_from_destination(path: Path, fd: int) -> None:
+    """Give the open 0600 temp file the permission bits of the file it replaces.
 
     Rewriting a note in place then keeps the access the user gave it. Only
-    when the temp file has the same owner and group as the destination: the
-    same bits under another owner or group would grant access to other
-    people, so in that case it stays private. A missing destination (a new
-    file) or any stat/chmod failure also leaves it 0600.
+    for a regular file (os.replace swaps a symlink for a new file, so the
+    link target's mode says nothing about it), only the rwx bits (never
+    setuid, setgid or sticky), and only when the temp file has the same owner
+    and group: the same bits under another owner or group would grant access
+    to other people. In every other case, a new file included, it stays 0600.
+    Works on the open file so the change is covered by the following fsync.
     """
     try:
-        old = os.stat(path)
-        new = os.stat(tmp_name)
+        old = os.lstat(path)
+        if not stat.S_ISREG(old.st_mode):
+            return
+        new = os.fstat(fd)
         if (old.st_uid, old.st_gid) == (new.st_uid, new.st_gid):
-            os.chmod(tmp_name, stat.S_IMODE(old.st_mode))
+            os.fchmod(fd, stat.S_IMODE(old.st_mode) & 0o777)
     except OSError:
         pass
 
@@ -368,10 +372,10 @@ def _atomic_write(path: Path, render, encoding: str = 'utf-8') -> None:
     try:
         render(tmp)
         tmp.flush()
+        if _PRESERVE_FILE_MODE:
+            _copy_mode_from_destination(path, tmp.fileno())
         os.fsync(tmp.fileno())
         tmp.close()
-        if _PRESERVE_FILE_MODE:
-            _copy_mode_from_destination(path, tmp.name)
         # Windows can transiently refuse the replace while another
         # process holds the destination open for read; a couple of
         # short retries cover that without a platform gate.

@@ -238,9 +238,11 @@ class SummaryFileModeTests(unittest.TestCase):
             target = Path(tmp_dir) / "a.json"
             target.write_text("{}", encoding="utf-8")
             with patch.object(config_module, "_PRESERVE_FILE_MODE", False), \
-                 patch.object(config_module.os, "chmod") as chmod:
+                 patch.object(config_module.os, "chmod") as chmod, \
+                 patch.object(config_module.os, "fchmod", create=True) as fchmod:
                 config_module._atomic_write_json(target, {"a": 1})
             chmod.assert_not_called()
+            fchmod.assert_not_called()
             self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"a": 1})
 
     @unittest.skipUnless(os.name == "posix", "POSIX file modes")
@@ -253,19 +255,78 @@ class SummaryFileModeTests(unittest.TestCase):
             target = Path(tmp_dir) / "a.json"
             target.write_text("{}", encoding="utf-8")
             os.chmod(target, 0o664)
-            real_stat = os.stat
+            real_lstat = os.lstat
 
             def foreign_group(path, *args, **kwargs):
-                st = real_stat(path, *args, **kwargs)
+                st = real_lstat(path, *args, **kwargs)
                 if Path(path) == target:
                     fields = list(st)
                     fields[stat.ST_GID] = st.st_gid + 1
                     return os.stat_result(fields)
                 return st
 
-            with patch.object(config_module.os, "stat", side_effect=foreign_group):
+            with patch.object(config_module.os, "lstat", side_effect=foreign_group):
                 config_module._atomic_write_json(target, {"a": 1})
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_new_file_stays_private(self):
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "new.json"
+            config_module._atomic_write_json(target, {"a": 1})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_symlink_destination_does_not_lend_its_target_mode(self):
+        # os.replace swaps the link for a regular file, so the target's mode
+        # says nothing about who should read the new file.
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            real = Path(tmp_dir) / "real.json"
+            real.write_text("{}", encoding="utf-8")
+            os.chmod(real, 0o644)
+            link = Path(tmp_dir) / "link.json"
+            link.symlink_to(real)
+            config_module._atomic_write_json(link, {"a": 1})
+            self.assertFalse(link.is_symlink())
+            self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_special_mode_bits_are_not_copied(self):
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "a.json"
+            target.write_text("{}", encoding="utf-8")
+            os.chmod(target, 0o2644)
+            if stat.S_IMODE(target.stat().st_mode) != 0o2644:
+                self.skipTest("cannot set the setgid bit here")
+            config_module._atomic_write_json(target, {"a": 1})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_mode_is_set_before_the_fsync(self):
+        # Set on the open file before fsync, so a crash right after the
+        # replace cannot bring the note back as 0600.
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "a.json"
+            target.write_text("{}", encoding="utf-8")
+            os.chmod(target, 0o644)
+            seen = []
+            real_fsync = os.fsync
+
+            def record(fd):
+                seen.append(stat.S_IMODE(os.fstat(fd).st_mode))
+                return real_fsync(fd)
+
+            with patch.object(config_module.os, "fsync", side_effect=record):
+                config_module._atomic_write_json(target, {"a": 1})
+            self.assertEqual(seen, [0o644])
 
     @unittest.skipUnless(os.name == "posix", "POSIX file modes")
     def test_markdown_note_keeps_its_mode(self):
