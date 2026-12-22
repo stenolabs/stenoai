@@ -491,6 +491,7 @@ test('sanitizeModelForAnalytics keeps known public model ids but collapses custo
     'claude-haiku-4-5-20251001',
     'claude-sonnet-5-6',
     'claude-opus-5-6',
+    'claude-opus-5-5',
     'anthropic.claude-sonnet-4-5-20250929-v2:0',
     'anthropic.claude-haiku-4-5-20251001-v1:0',
     'anthropic.claude-opus-4-1-20250805-v1:0',
