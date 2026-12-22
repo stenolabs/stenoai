@@ -227,10 +227,10 @@ overrides an agent's own test-level defaults.
     also closing the window under that dialog still quits and stops the job),
     `quit-while-recording.t2` (Stop & quit in the quit dialog stops the recording
     the way the Stop button does, and the next launch gives the recording that
-    was never processed a note that offers it for Re-transcribe, without
-    processing anything on its own; skips where renderer-driven capture is
+    was never processed a note that offers it for Re-transcribe, with the notes
+    typed during it, without processing anything on its own; skips where renderer-driven capture is
     unsupported, on Linux it needs PipeWire's pw-record; also quit right after
-    Stop waits for that handoff, Try again on a failed recording moves the
+    Stop waits for that handoff and keeps the typed notes too, Try again on a failed recording moves the
     marker to the copy, and a deleted note's marker goes only when the delete
     commits),
     `quit-dialog-setup.t1` (the quit confirmation shows on Setup, which has no

@@ -140,9 +140,10 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   const text = readFileSync(note, 'utf-8');
   expect(text).toContain('title: "Quit test"');
   expect(text).not.toContain('processing: true');
-  // Typed notes behave as on main: they went with the job the quit stopped,
-  // the marker does not keep them.
-  expect(text).not.toContain('Ask Dana about the budget');
+  // The typed notes left their draft file with the job the quit stopped; the
+  // marker kept them, so the note has them (main left the draft file behind).
+  expect(text).toContain('## User Notes');
+  expect(text).toContain('Ask Dana about the budget');
   expect(existsSync(path.join(recordingsDir, `.${files[0]}.pending`)), 'marker consumed').toBe(false);
   expect(existsSync(audio), 'the recording itself is kept').toBe(true);
   // The note offers its recording for processing (Re-transcribe).
@@ -306,5 +307,14 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
   await page.getByRole('button', { name: 'Quit anyway' }).click({ timeout: 15_000 });
   expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
   expect(existsSync(draft), 'the handoff ran: the typed notes went to the job').toBe(false);
-  expect(recordingsOf(recordingsDir)).toHaveLength(1);
+  const files = recordingsOf(recordingsDir);
+  expect(files).toHaveLength(1);
+
+  // Whether the quit stopped that job before it wrote a note or not (without a
+  // model it can fail fast and write one), the next launch shows the recording
+  // with the notes typed during it.
+  await launchApp();
+  const note = path.join(userDataDir, 'output', `${files[0].replace(/\.webm$/, '')}_summary.md`);
+  await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
+  expect(readFileSync(note, 'utf-8')).toContain('Call the venue');
 });

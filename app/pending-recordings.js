@@ -11,11 +11,14 @@
 //
 // A small marker beside the audio, `.<audio file name>.pending`, says that the
 // recording still waits for processing. It is written when the recording
-// starts (or the file is queued) and removed when a run wrote its note. At the
-// next launch, surfaceUnprocessed turns every marker whose audio is still there
-// into something the user can see: the recording's own note if it has one
-// (the instant note of a Parakeet recording), or else a new note for it, which
-// offers Re-transcribe because its recording is on disk.
+// starts (or the file is queued) and removed when a run wrote its note. Stop
+// moves the typed notes out of their shared draft file into the job, so they
+// are kept in the marker too until then. At the next launch,
+// surfaceUnprocessed turns every marker whose audio is still there into
+// something the user can see: the recording's own note if it has one (the
+// instant note of a Parakeet recording, which has the notes already), or else
+// a new note for it with those notes, which offers Re-transcribe because its
+// recording is on disk.
 //
 // Nothing is processed automatically at launch: the quit dialog tells the user
 // that quitting cancels processing, and a recording that crashed the backend
@@ -34,10 +37,16 @@ function markerPath(audioFile) {
 
 /**
  * Record that `audioFile` waits for processing. Best-effort, never throws;
- * false when the marker could not be written.
+ * false when the marker could not be written. `notesText` is the typed notes
+ * the recording took from their draft file at Stop, kept here until a run
+ * wrote its note; left out, the marker keeps the notes it already has.
  */
-function markPending(audioFile, { sessionName = null, appendTo = null } = {}) {
+function markPending(audioFile, { sessionName = null, appendTo = null, notesText } = {}) {
   if (!audioFile) return false;
+  let notes = notesText;
+  if (notes === undefined) {
+    try { notes = readMarker(markerPath(audioFile)).notesText; } catch (_) { /* none to keep */ }
+  }
   // Written beside it and renamed over it, so a write cut off half way keeps
   // the marker it replaces: a garbled one would lose the note it continues.
   // The temporary name is short and not derived from the recording's, so it
@@ -48,7 +57,7 @@ function markPending(audioFile, { sessionName = null, appendTo = null } = {}) {
   try {
     fs.writeFileSync(
       temp,
-      JSON.stringify({ sessionName, appendTo, markedAt: new Date().toISOString() }),
+      JSON.stringify({ sessionName, appendTo, notesText: notes, markedAt: new Date().toISOString() }),
       'utf-8',
     );
     fs.renameSync(temp, marker);
@@ -114,8 +123,9 @@ function continuationAppended(audioFile, appendTo) {
  *   - its own note exists, or it is a continuation already appended to its
  *     note: drop the marker, a note shows it;
  *   - its audio is empty: drop the marker, there is nothing to process;
- *   - otherwise write a note for it with `writeNote(summaryFile, name)`, then
- *     drop the marker. A failed write keeps the marker for the next launch.
+ *   - otherwise write a note for it with `writeNote(summaryFile, name,
+ *     notesText)` (the typed notes kept in the marker, else ''), then drop the
+ *     marker. A failed write keeps the marker for the next launch.
  * A marker, or the note it continues, that cannot be read just now is kept.
  * `inUse(audioFile)` names a recording this launch already works on (being
  * recorded or queued); it is left alone.
@@ -185,7 +195,7 @@ function surfaceUnprocessed({
       ? info.sessionName.trim()
       : 'Note';
     try {
-      writeNote(summaryFile, name);
+      writeNote(summaryFile, name, typeof info.notesText === 'string' ? info.notesText : '');
       drop();
       result.surfaced.push({ audioFile, summaryFile, name });
       log(`[recovery] unprocessed recording ${audioName} now has a note`);

@@ -98,6 +98,34 @@ test('an unprocessed recording without a note gets one, named after the recordin
   assert.strictEqual(fs.existsSync(audio), true, 'the recording itself is never touched');
 });
 
+test('typed notes kept with the marker reach the new note, and a re-mark without them keeps them', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-5-Standup.webm');
+  fs.writeFileSync(audio, 'webm');
+  // Stop hands the draft over (it leaves its shared file), then the queue
+  // marks the recording again without it, as addToProcessingQueue does.
+  markPending(audio, { sessionName: 'Standup', notesText: 'Ask Dana about the budget' });
+  markPending(audio, { sessionName: 'Standup' });
+  const written = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name, notesText) => { written.push({ name, notesText }); fs.writeFileSync(file, 'note'); },
+  });
+  assert.deepStrictEqual(written, [{ name: 'Standup', notesText: 'Ask Dana about the budget' }]);
+  // Without typed notes the note gets none.
+  const other = path.join(recordings, 'sysaudio-6-Quiet.webm');
+  fs.writeFileSync(other, 'webm');
+  markPending(other, { sessionName: 'Quiet' });
+  const plain = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, _name, notesText) => { plain.push(notesText); fs.writeFileSync(file, 'note'); },
+  });
+  assert.deepStrictEqual(plain, ['']);
+});
+
 test('a recording whose note exists (instant note) only loses its marker', () => {
   const { recordings, summaryFileFor } = dirs();
   const audio = path.join(recordings, 'sysaudio-2-Call.webm');

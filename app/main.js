@@ -2840,14 +2840,14 @@ if (!gotSingleInstanceLock) {
       const recovered = pendingRecordings.surfaceUnprocessed({
         recordingsDir: resolveRecordingsDir(),
         summaryFileFor: summaryFileForAudio,
-        writeNote: (summaryFile, name) => {
+        writeNote: (summaryFile, name, notesText) => {
           fs.mkdirSync(path.dirname(summaryFile), { recursive: true });
           writeInstantPlaceholderNote({
             summaryFile,
             name,
             transcriptText: '',
             isDiarised: false,
-            notesText: '',
+            notesText,
             processing: false,
             isLiveTranscript: false,
           });
@@ -12160,6 +12160,13 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     if (fs.existsSync(notesFile)) {
       try {
         const draft = fs.readFileSync(notesFile, 'utf-8');
+        // Kept with the recording before the draft goes: a quit stops the job
+        // below, and the next launch puts them in the note it shows for it.
+        if (draft.trim()) {
+          pendingRecordings.markPending(audioFilePath, {
+            sessionName: actualSessionName, appendTo: currentRecordingAppendTarget || null, notesText: draft,
+          });
+        }
         fs.unlinkSync(notesFile);
         if (draft.trim()) {
           notesPath = path.join(
