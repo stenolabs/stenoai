@@ -18,9 +18,11 @@ function find(node, match) {
 
 const showCustomQuitDialog = find(file, (node) =>
   ts.isFunctionDeclaration(node) && node.name?.text === 'showCustomQuitDialog');
-const flag = find(file, (node) =>
+const variable = (name) => find(file, (node) =>
   ts.isVariableStatement(node) &&
-  node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === 'quitFlowRunning'));
+  node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name));
+const flag = variable('quitFlowRunning');
+const openDialog = variable('answerQuitDialog');
 const beforeQuit = find(file, (node) =>
   ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
   node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation('));
@@ -57,7 +59,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: (id) => { timers[id - 1] = null; },
   };
-  vm.runInNewContext(`${flag.getText(file)}\n${showCustomQuitDialog.getText(file)}\n${beforeQuit.getText(file)};`, sandbox);
+  vm.runInNewContext(`${openDialog?.getText(file) ?? ''}\n${flag.getText(file)}\n${showCustomQuitDialog.getText(file)}\n${beforeQuit.getText(file)};`, sandbox);
   const quit = () => {
     const event = { prevented: false, preventDefault() { this.prevented = true; } };
     app.emit('before-quit', event);
@@ -85,6 +87,8 @@ test('a second quit while the confirmation is open asks nothing more', async () 
   assert.equal(t.quit(), true);
   assert.equal(t.quit(), true);
   assert.deepEqual(t.channels(), ['show-quit-dialog']);
+  await settle();
+  assert.deepEqual(t.quits, [], 'and quits nothing');
 
   t.answer(false);
   await settle();
@@ -123,6 +127,42 @@ test('a quit while the recording is being finalised neither asks again nor cuts 
   assert.equal(t.stops.length, 1);
   assert.deepEqual(t.quits, [true]);
   assert.equal(t.quit(), false, 'the final quit goes through');
+});
+
+for (const [name, options] of [['processing', { jobs: 1 }], ['recording', { recording: true }]]) {
+  for (const gone of ['null', 'destroyed']) {
+    test(`closing the window under the ${name} dialog quits (window ${gone})`, async () => {
+      const t = load(options);
+      t.quit();
+      if (gone === 'null') t.sandbox.mainWindow = null;
+      else t.sandbox.mainWindow.isDestroyed = () => true;
+      assert.equal(t.quit(), true, 'the waiting quit carries on, not this one');
+      await settle();
+      assert.deepEqual(t.quits, [true]);
+      assert.equal(t.quit(), false, 'the final quit goes through');
+      assert.deepEqual(t.channels(), ['show-quit-dialog']);
+      assert.equal(t.sandbox.ipcMain.listenerCount('quit-dialog-response'), 0);
+    });
+  }
+}
+
+test('closing the window while the recording is being finalised still waits for it', async () => {
+  let finalised;
+  const t = load({
+    recording: true,
+    stopRecording: () => new Promise((resolve) => { finalised = resolve; }),
+  });
+  t.quit();
+  t.answer(true);
+  await settle();
+  t.sandbox.mainWindow = null;
+  assert.equal(t.quit(), true);
+  await settle();
+  assert.deepEqual(t.quits, []);
+
+  finalised();
+  await settle();
+  assert.deepEqual(t.quits, [true]);
 });
 
 test('a quit with nothing running goes through without asking', () => {

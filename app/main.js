@@ -2318,6 +2318,7 @@ if (!gotSingleInstanceLock) {
     exposeMainWindow();
   });
 
+  let answerQuitDialog = null;
   // Sends the custom in-app quit dialog to the renderer and waits for a response.
   // Falls back to true (allow quit) if the window is unavailable. A 5s timeout
   // guards against a wedged React tree — on timeout we resolve false to
@@ -2327,15 +2328,17 @@ if (!gotSingleInstanceLock) {
     exposeMainWindow();
     mainWindow.webContents.send('show-quit-dialog', { type, jobCount, noteJobCount });
     return new Promise((resolve) => {
-      const handler = (_event, data) => {
-        clearTimeout(timer);
-        resolve(data && data.confirmed === true);
-      };
+      const handler = (_event, data) => answerQuitDialog(data?.confirmed === true);
       const timer = setTimeout(() => {
-        ipcMain.removeListener('quit-dialog-response', handler);
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hide-quit-dialog');
-        resolve(false);
+        answerQuitDialog(false);
       }, 5000);
+      answerQuitDialog = (confirmed) => {
+        answerQuitDialog = null;
+        clearTimeout(timer);
+        ipcMain.removeListener('quit-dialog-response', handler);
+        resolve(confirmed);
+      };
       ipcMain.once('quit-dialog-response', handler);
     });
   }
@@ -2345,6 +2348,7 @@ if (!gotSingleInstanceLock) {
     if (isQuitting) return;
     if (quitFlowRunning) {
       event.preventDefault();
+      if (answerQuitDialog && (!mainWindow || mainWindow.isDestroyed())) answerQuitDialog(true);
       return;
     }
 
