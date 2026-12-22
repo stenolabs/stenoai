@@ -34,3 +34,13 @@ test('doctype match is case-insensitive and tolerates leading whitespace', () =>
 test('non-string input becomes an empty policy-only document', () => {
   assert.strictEqual(withPdfRenderCsp(undefined), META);
 });
+
+test('comments before the doctype stay in front of the policy', () => {
+  const html = '<!-- generated -->\n<!doctype html><p>x</p>';
+  assert.strictEqual(withPdfRenderCsp(html), `<!-- generated -->\n<!doctype html>${META}<p>x</p>`);
+});
+
+test('markup hidden behind an early comment close is not skipped', () => {
+  const html = '<!-- a --!><script>x()</script><!-- -->\n<!doctype html><p>x</p>';
+  assert.strictEqual(withPdfRenderCsp(html), META + html);
+});
