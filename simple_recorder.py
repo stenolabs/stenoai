@@ -1805,13 +1805,15 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # handled above) but it must not pollute the note with the
             # silence sentinel or mark it stale for nothing. Exit non-zero so
             # the renderer surfaces the failure notification; the target note
-            # is untouched.
+            # is untouched. CONTINUATION_SILENT tells the app this run is
+            # done with the recording (nothing to recover at the next launch).
             if not segment_text.strip() or segment_text.strip() == _SILENCE_SENTINEL:
                 print(
                     "No speech detected in continuation; nothing appended "
                     f"to {append_to}",
                     flush=True,
                 )
+                print("CONTINUATION_SILENT", flush=True)
                 sys.exit(1)
             _append_segment_to_note(
                 Path(append_to),
