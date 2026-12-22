@@ -3206,21 +3206,24 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     const inRecordings = path.dirname(realAudioFile)
       === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir));
     const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
-    // The original keeps its marker unless its notes went along for sure.
-    let notesCarried = notesText === null;
     let notesFile = null;
     if (typeof notesText === 'string') {
       try {
         notesFile = path.join(os.tmpdir(), `stenoai-notes-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`);
         fs.writeFileSync(notesFile, notesText, 'utf-8');
-        notesCarried = true;
       } catch (e) {
         notesFile = null;
         sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
       }
     }
     const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile);
-    if (copyMarked && notesCarried && inRecordings) pendingRecordings.clearPending(realAudioFile);
+    // The original keeps its marker unless the copy's marker holds its notes
+    // (none, or the same text): a marker or snapshot that could not be read or
+    // written keeps them with the original.
+    if (copyMarked && inRecordings && notesText !== undefined
+      && pendingRecordings.pendingNotes(queuedFile) === notesText) {
+      pendingRecordings.clearPending(realAudioFile);
+    }
     return { success: true };
   } catch (error) {
     trackEvent('error_occurred', { error_type: 'process_recording', reason: classifyErrorReason(error) });
