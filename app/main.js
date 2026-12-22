@@ -2737,8 +2737,8 @@ if (!gotSingleInstanceLock) {
     try {
       const keepPaths = new Set(
         processingQueue
-          .map((job) => job && job.liveTranscriptFile)
-          .concat(currentProcessingJob && currentProcessingJob.liveTranscriptFile)
+          .flatMap((job) => [job?.liveTranscriptFile, job?.notesFile])
+          .concat(currentProcessingJob?.liveTranscriptFile, currentProcessingJob?.notesFile)
           .filter(Boolean),
       );
       const { deleted } = sweepOrphanedLiveSnapshots({
@@ -3188,15 +3188,30 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     // unlinks the source after a successful transcribe (keep_recordings
     // defaults off), so queueing the user's original path would delete it.
     const queuedFile = await copyImportIntoRecordings(realAudioFile);
-    const copyMarked = addToProcessingQueue(queuedFile, sessionName, null);
     // "Try again" on a failed recording re-imports it from recordings/: the
-    // copy carries the work from here on, so once the copy is marked, the
-    // original must not also come back as unprocessed at the next launch.
+    // copy carries the work from here on, the typed notes its marker kept
+    // included (the failed run's notes snapshot is gone), so once the copy is
+    // marked, the original must not also come back as unprocessed at the next
+    // launch.
     const recordingsDir = resolveRecordingsDir();
-    if (copyMarked && path.dirname(realAudioFile)
-      === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir))) {
-      pendingRecordings.clearPending(realAudioFile);
+    const inRecordings = path.dirname(realAudioFile)
+      === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir));
+    const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
+    // The original keeps its marker unless its notes went along for sure.
+    let notesCarried = notesText === null;
+    let notesFile = null;
+    if (typeof notesText === 'string') {
+      try {
+        notesFile = path.join(os.tmpdir(), `stenoai-notes-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`);
+        fs.writeFileSync(notesFile, notesText, 'utf-8');
+        notesCarried = true;
+      } catch (e) {
+        notesFile = null;
+        sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
+      }
     }
+    const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile);
+    if (copyMarked && notesCarried && inRecordings) pendingRecordings.clearPending(realAudioFile);
     return { success: true };
   } catch (error) {
     trackEvent('error_occurred', { error_type: 'process_recording', reason: classifyErrorReason(error) });
@@ -7322,8 +7337,13 @@ function sweepStuckProcessingFlags() {
 }
 
 function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile) {
-  // Until a run writes its note, the recording waits (pending-recordings.js).
-  const marked = pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null });
+  // Until a run writes its note, the recording waits (pending-recordings.js),
+  // and its marker keeps the job's typed notes (else the ones it has).
+  let notesText;
+  try {
+    if (notesFile) notesText = fs.readFileSync(notesFile, 'utf-8');
+  } catch (_) { /* keep what the marker has */ }
+  const marked = pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null, notesText });
   processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();

@@ -45,7 +45,11 @@ function markPending(audioFile, { sessionName = null, appendTo = null, notesText
   if (!audioFile) return false;
   let notes = notesText;
   if (notes === undefined) {
-    try { notes = readMarker(markerPath(audioFile)).notesText; } catch (_) { /* none to keep */ }
+    try {
+      notes = readMarker(markerPath(audioFile)).notesText;
+    } catch (_) {
+      return false; // cannot read it just now: keep it as it is, notes and all
+    }
   }
   // Written beside it and renamed over it, so a write cut off half way keeps
   // the marker it replaces: a garbled one would lose the note it continues.
@@ -66,6 +70,19 @@ function markPending(audioFile, { sessionName = null, appendTo = null, notesText
     try { fs.rmSync(temp, { force: true }); } catch (_) { /* best-effort */ }
     // Losing a marker only loses the recovery hint, never the recording.
     return false;
+  }
+}
+
+/**
+ * The typed notes the marker of `audioFile` keeps, null without any, and
+ * undefined when the marker cannot be read just now. Never throws.
+ */
+function pendingNotes(audioFile) {
+  try {
+    const { notesText } = readMarker(markerPath(audioFile));
+    return typeof notesText === 'string' ? notesText : null;
+  } catch (_) {
+    return undefined;
   }
 }
 
@@ -206,4 +223,4 @@ function surfaceUnprocessed({
   return result;
 }
 
-module.exports = { markerPath, markPending, clearPending, surfaceUnprocessed };
+module.exports = { markerPath, markPending, clearPending, pendingNotes, surfaceUnprocessed };

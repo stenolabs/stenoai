@@ -32,7 +32,10 @@ const path = require('path');
 //   is {0,8}: 0 sweeps that empty-suffix leak, 8 gives a little headroom. The
 //   anchored 10-17 digit block + literal `-` + `.txt` still prevent
 //   over-matching a hand-crafted name like `stenoai-live-foo.txt`.
-const LIVE_SNAPSHOT_NAME = /^stenoai-live-\d{10,17}-[a-z0-9]{0,8}\.txt$/;
+// The per-job notes snapshot (`stenoai-notes-...`, same shape) is left behind
+// the same way when a quit stops its job; its notes are kept in the
+// recording's marker (pending-recordings.js).
+const LIVE_SNAPSHOT_NAME = /^stenoai-(?:live|notes)-\d{10,17}-[a-z0-9]{0,8}\.txt$/;
 
 // Snapshots younger than this are kept even when not in the keep-set: they may
 // belong to a job that startup is still wiring up. One minute is far longer than

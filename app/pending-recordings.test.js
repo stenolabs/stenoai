@@ -126,6 +126,21 @@ test('typed notes kept with the marker reach the new note, and a re-mark without
   assert.deepStrictEqual(plain, ['']);
 });
 
+test('a re-mark that cannot read the marker just now leaves it, typed notes and all', (t) => {
+  const { recordings } = dirs();
+  const audio = path.join(recordings, 'sysaudio-7-Standup.webm');
+  markPending(audio, { sessionName: 'Standup', notesText: 'Ask Dana about the budget' });
+  const before = fs.readFileSync(markerPath(audio), 'utf-8');
+  const realRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (file === markerPath(audio)) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+    return realRead(file, ...rest);
+  });
+  assert.strictEqual(markPending(audio, { sessionName: 'Standup' }), false);
+  t.mock.restoreAll();
+  assert.strictEqual(fs.readFileSync(markerPath(audio), 'utf-8'), before);
+});
+
 test('a recording whose note exists (instant note) only loses its marker', () => {
   const { recordings, summaryFileFor } = dirs();
   const audio = path.join(recordings, 'sysaudio-2-Call.webm');

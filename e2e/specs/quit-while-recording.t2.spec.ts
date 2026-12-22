@@ -189,7 +189,8 @@ test('Try again on a failed recording moves its marker to the new run', async ({
   // A recording whose run failed: it has no note, its marker is still there.
   const audio = path.join(recordingsDir, 'sysaudio-1700000000000-Retry.webm');
   writeFileSync(audio, Buffer.alloc(4096, 1));
-  writeMarker(audio, { sessionName: 'Retry' });
+  // Its job's notes snapshot went with the failed run; the marker kept them.
+  writeMarker(audio, { sessionName: 'Retry', notesText: 'Bring the slides' });
 
   const res = await page.evaluate(
     (file) => (window as StenoWindow).stenoai.recording.processFile(file, 'Retry'),
@@ -203,7 +204,7 @@ test('Try again on a failed recording moves its marker to the new run', async ({
   expect(markers[0]).not.toBe(path.basename(markerOf(audio)));
   const info = JSON.parse(readFileSync(path.join(recordingsDir, markers[0]), 'utf-8'));
   expect(info.sessionName).toBe('Retry');
-  expect(info).not.toHaveProperty('notesText');
+  expect(info.notesText, 'the copy keeps the typed notes').toBe('Bring the slides');
 });
 
 test('a deleted note keeps its recording marker until the delete is committed', async ({

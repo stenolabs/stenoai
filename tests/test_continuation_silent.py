@@ -65,6 +65,7 @@ class SilentContinuationTests(unittest.TestCase):
         # Its recording is still worth another try, so its marker stays.
         result = self._run({"transcription_failed": True, "error": "boom"})
         self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("Transcription failed (audio preserved)", result.output)
         self.assertNotIn("CONTINUATION_SILENT", result.output)
 
 
