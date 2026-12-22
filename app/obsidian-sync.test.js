@@ -1052,3 +1052,99 @@ test('a partial scan preserves failures and indexed files from an unreadable bas
   assert.equal(fs.readFileSync(vaultFile, 'utf8'), contents);
   assert.ok(restarted.loadIndex().notes.n2, 'readable notes still sync');
 });
+
+// Notes in the default folder and in a chosen storage folder on a drive, all
+// exported. `launch` is a start of the app that scans the given base folders.
+async function twoStorageFolders(t) {
+  const h = harness();
+  t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+  const drive = path.join(h.root, 'drive');
+  const driveOutput = path.join(drive, 'output');
+  fs.mkdirSync(driveOutput, { recursive: true });
+  h.writeNote('n1', NOTE);
+  for (const stem of ['d1', 'd2']) {
+    fs.writeFileSync(path.join(driveOutput, `${stem}_summary.md`),
+      NOTE.replace('Acme Q3 Planning', `Drive ${stem}`));
+  }
+  const launch = async (bases = [h.dataDir, drive]) => {
+    const engine = h.createEngine(h.vault, { getAllowedBaseDirs: () => bases });
+    await engine.reconcileOnLaunch();
+    return engine;
+  };
+  const copies = () => fs.readdirSync(path.join(h.vault, 'Sales')).sort();
+  const all = [
+    '2026-07-15 Acme Q3 Planning.md', '2026-07-15 Drive d1.md', '2026-07-15 Drive d2.md',
+  ];
+  await launch();
+  assert.deepEqual(copies(), all);
+  return { ...h, drive, driveOutput, launch, copies, all };
+}
+
+test('a launch without the drive the notes are on keeps their vault copies', async (t) => {
+  const s = await twoStorageFolders(t);
+  const away = path.join(s.root, 'away');
+  fs.renameSync(s.drive, away);
+  await s.launch();
+  assert.deepEqual(s.copies(), s.all, 'folder missing');
+  // A mount point that stays, or folders the backend created there again.
+  fs.mkdirSync(s.driveOutput, { recursive: true });
+  await s.launch();
+  assert.deepEqual(s.copies(), s.all, 'folder empty');
+  await s.launch([s.dataDir]);
+  assert.deepEqual(s.copies(), s.all, 'storage folder not known');
+
+  fs.rmSync(s.drive, { recursive: true });
+  fs.renameSync(away, s.drive);
+  fs.unlinkSync(path.join(s.driveOutput, 'd1_summary.md'));
+  await s.launch();
+  assert.deepEqual(s.copies(), [s.all[0], s.all[2]], 'a note deleted from the drive still goes');
+});
+
+test('a note that moved to another storage folder is looked for there', async (t) => {
+  const s = await twoStorageFolders(t);
+  fs.renameSync(path.join(s.driveOutput, 'd1_summary.md'), path.join(s.output, 'd1_summary.md'));
+  await s.launch();
+  assert.deepEqual(s.copies(), s.all);
+  fs.renameSync(s.drive, path.join(s.root, 'away'));
+  fs.unlinkSync(path.join(s.output, 'd1_summary.md'));
+  await s.launch();
+  assert.deepEqual(s.copies(), [s.all[0], s.all[2]]);
+});
+
+test('a move is noticed at launch even if the note cannot be synced then', async (t) => {
+  const s = await twoStorageFolders(t);
+  fs.renameSync(path.join(s.output, 'n1_summary.md'), path.join(s.driveOutput, 'n1_summary.md'));
+  fs.writeFileSync(path.join(s.output, 'n2_summary.md'), NOTE.replace('Acme Q3 Planning', 'Other'));
+  const vaultAway = path.join(s.root, 'vault-away');
+  fs.renameSync(s.vault, vaultAway);
+  fs.writeFileSync(s.vault, 'not a folder');
+  await s.launch();
+  fs.unlinkSync(s.vault);
+  fs.renameSync(vaultAway, s.vault);
+  fs.renameSync(s.drive, path.join(s.root, 'away'));
+  await s.launch();
+  assert.deepEqual(s.copies(), [...s.all, '2026-07-15 Other.md']);
+});
+
+test('a note reached through a link to its folder is cleaned up like any other', async (t) => {
+  const s = await twoStorageFolders(t);
+  const link = path.join(s.root, 'link');
+  fs.symlinkSync(s.drive, link, 'junction');
+  await s.launch([s.dataDir, link]);
+  fs.unlinkSync(link);
+  fs.unlinkSync(path.join(s.driveOutput, 'd1_summary.md'));
+  await s.launch();
+  assert.deepEqual(s.copies(), [s.all[0], s.all[2]]);
+});
+
+test('an index entry that does not name the folder of its note yet deletes nothing', async (t) => {
+  const s = await twoStorageFolders(t);
+  const idx = s.eng.loadIndex();
+  for (const entry of Object.values(idx.notes)) delete entry.sourceDir;
+  s.eng.saveIndex(idx);
+  fs.unlinkSync(path.join(s.driveOutput, 'd1_summary.md'));
+  const { notes } = (await s.launch()).loadIndex();
+  assert.deepEqual(s.copies(), s.all);
+  assert.equal(notes.d1.sourceDir, undefined);
+  assert.equal(notes.d2.sourceDir, fs.realpathSync.native(s.driveOutput), 'added for a note that is still there');
+});
