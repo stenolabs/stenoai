@@ -425,6 +425,54 @@ test('names that share a draft file share it by start time, and an unreadable ne
   assert.deepStrictEqual(store.dropped, [], 'the older recording does not take it');
 });
 
+test('names whose file names differ but share a draft file share it by start time', () => {
+  const { safeSessionStem } = require('./notes-file');
+  const { recordings, summaryFileFor } = dirs();
+  // "A😀B" (file name part A__B) and "A B" (A_B) both keep their draft in
+  // A_B_notes.txt; "A B" was started last, so the draft is its own.
+  marker(path.join(recordings, 'sysaudio-1-A__B.webm'), { sessionName: 'A\u{1F600}B', appendTo: null });
+  marker(path.join(recordings, 'sysaudio-2-A_B.webm'), { sessionName: 'A B', appendTo: null });
+  const texts = { A_B: 'typed in A B' };
+  const read = [];
+  const written = {};
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name, notes) => { written[path.basename(file)] = notes; fs.writeFileSync(file, 'note'); },
+    draft: {
+      read: (name) => { read.push(name); return texts[safeSessionStem(name)] ?? null; },
+      drop: (name) => { delete texts[safeSessionStem(name)]; },
+    },
+  });
+  assert.deepStrictEqual(read, ['A B'], 'only the recording started last reads it');
+  assert.deepStrictEqual(written, {
+    'sysaudio-1-A__B_summary.md': '',
+    'sysaudio-2-A_B_summary.md': 'typed in A B',
+  });
+});
+
+test('a Try again copy does not count as the newest recording of its file name', () => {
+  const { recordings, summaryFileFor } = dirs();
+  // A recording named "Weekly-1" that never reached Stop, then a Try again
+  // copy of a later failed "Weekly" recording, named ...-Weekly-1.webm too.
+  marker(path.join(recordings, 'sysaudio-1-Weekly-1.webm'), { sessionName: 'Weekly-1', appendTo: null });
+  const copy = path.join(recordings, 'sysaudio-2-Weekly-1.webm');
+  fs.writeFileSync(copy, 'webm');
+  markPending(copy, { sessionName: 'Weekly', queued: true });
+  const store = draftStore({ 'Weekly-1': 'typed in Weekly-1' });
+  const written = {};
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name, notes) => { written[path.basename(file)] = notes; fs.writeFileSync(file, 'note'); },
+    draft: store.draft,
+  });
+  assert.deepStrictEqual(written, {
+    'sysaudio-1-Weekly-1_summary.md': 'typed in Weekly-1',
+    'sysaudio-2-Weekly-1_summary.md': '',
+  });
+});
+
 test('a draft that cannot be read just now keeps the marker', () => {
   const { recordings, summaryFileFor } = dirs();
   const audio = path.join(recordings, 'sysaudio-1-Weekly.webm');

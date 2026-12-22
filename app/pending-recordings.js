@@ -27,6 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
+const { safeSessionStem } = require('./notes-file');
 
 const SUFFIX = '.pending';
 let tempCount = 0;
@@ -172,7 +173,7 @@ function surfaceUnprocessed({
   } catch (_) {
     return result; // no recordings/ yet
   }
-  const latest = latestRecordings(entries);
+  const latest = latestRecordings(recordingsDir, entries);
   for (const entry of entries) {
     if (!entry.startsWith('.') || !entry.endsWith(SUFFIX)) continue;
     const audioName = entry.slice(1, -SUFFIX.length);
@@ -231,7 +232,8 @@ function surfaceUnprocessed({
     let notesText = typeof info.notesText === 'string' ? info.notesText : '';
     let fromDraft = false;
     if (draft && typeof info.notesText !== 'string' && !info.appendTo && !info.queued
-      && latest.get(fileStem(startName)) === entry) {
+      && latest.byStem.get(fileStem(startName)) === entry
+      && latest.byDraft.get(safeSessionStem(startName)) === entry) {
       let text;
       try {
         text = draft.read(startName);
@@ -266,26 +268,49 @@ function fileStem(sessionName) {
 
 const RECORDING = /^\.sysaudio-(\d+)-(.+)\.webm\.pending$/;
 
-// For each name part, the marker of the recording started last with it, from
-// the file names alone (an unreadable marker still counts). Continuations count
-// too: one may have typed into the draft of its name last. A Try again copy
-// (`...-<name>-1.webm`) and an import never match a session's name part.
-function latestRecordings(entries) {
-  const latest = new Map();
-  const at = new Map();
+// The marker of the recording started last, by the start time in its file
+// name, for each name part of a file name (`byStem`) and for each draft file
+// (`byDraft`): names whose file names differ (an emoji, or a name cut at 64
+// characters) can share a draft. A marker that cannot be read, or tells no
+// name, still counts by its file name; only a readable one tells its draft.
+// Continuations count too: one may have typed into the draft of its name last.
+// An import never matches, and a Try again copy (`...-<name>-1.webm`, whose
+// marker keeps the original's name) counts for neither: it started nothing.
+function latestRecordings(recordingsDir, entries) {
+  const byStem = newest();
+  const byDraft = newest();
   for (const entry of entries) {
     const m = RECORDING.exec(entry);
     if (!m) continue;
     const [, start, stem] = m;
     const time = Number(start);
-    if (!latest.has(stem) || time > at.get(stem)) {
-      latest.set(stem, entry);
-      at.set(stem, time);
-    } else if (time === at.get(stem)) {
-      latest.set(stem, null); // a tie: nobody can say whose draft it is
-    }
+    let info = {};
+    try {
+      info = readMarker(path.join(recordingsDir, entry));
+    } catch (_) { /* counts by its file name */ }
+    const named = typeof info.sessionName === 'string';
+    const startName = named && info.sessionName ? info.sessionName : 'Note';
+    if (named && fileStem(startName) !== stem) continue;
+    byStem.add(stem, entry, time);
+    if (named) byDraft.add(safeSessionStem(startName), entry, time);
   }
-  return latest;
+  return { byStem: byStem.map, byDraft: byDraft.map };
+}
+
+function newest() {
+  const map = new Map();
+  const at = new Map();
+  return {
+    map,
+    add(key, entry, time) {
+      if (!map.has(key) || time > at.get(key)) {
+        map.set(key, entry);
+        at.set(key, time);
+      } else if (time === at.get(key)) {
+        map.set(key, null); // a tie: nobody can say whose draft it is
+      }
+    },
+  };
 }
 
 module.exports = { markerPath, markPending, clearPending, pendingNotes, surfaceUnprocessed };
