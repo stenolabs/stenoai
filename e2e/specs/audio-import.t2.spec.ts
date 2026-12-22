@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/electron';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { selectEngine, isEngineModelReady, E2E_ENGINE } from '../fixtures/engine';
+import { selectEngine, isEngineModelReady, E2E_ENGINE, ENGINE_TIME_FACTOR } from '../fixtures/engine';
 import { killOllama } from '../fixtures/kill-ollama';
 import { mkdirSync, existsSync, rmSync } from 'fs';
 import path from 'path';
@@ -43,7 +43,7 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
 }) => {
   // Model load + transcribe + summarise can outlast Playwright's 30 s default
   // on a cold CI runner; give the file-poll below room.
-  test.setTimeout(180_000);
+  test.setTimeout(180_000 * ENGINE_TIME_FACTOR);
 
   // Mock Ollama on 11434 so summarisation never reaches a real LLM (kill any
   // stray real one first so the successful bind proves the port is ours).
@@ -98,7 +98,7 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
     // pipeline and a note was created.
     const summaryPath = path.join(userDataDir, 'output', 'imported_summary.md');
     await expect
-      .poll(() => existsSync(summaryPath), { timeout: 120_000, intervals: [1000] })
+      .poll(() => existsSync(summaryPath), { timeout: 120_000 * ENGINE_TIME_FACTOR, intervals: [1000] })
       .toBe(true);
 
     // The regression guard: the summary exists, so transcription succeeded and

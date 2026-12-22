@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/electron';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { selectEngine, isEngineModelReady, E2E_ENGINE } from '../fixtures/engine';
+import { selectEngine, isEngineModelReady, E2E_ENGINE, ENGINE_TIME_FACTOR } from '../fixtures/engine';
 import { killOllama } from '../fixtures/kill-ollama';
 import { mkdirSync, existsSync } from 'fs';
 import path from 'path';
@@ -38,7 +38,7 @@ test('@pipeline synthetic WAV runs the full pipeline: HEARTBEAT + summary, real 
   // The pipeline (model load + transcribe + summarise) can outlast Playwright's
   // 30 s default, especially on a cold CI runner — give it room above the
   // file-poll timeout below.
-  test.setTimeout(180_000);
+  test.setTimeout(180_000 * ENGINE_TIME_FACTOR);
 
   // Mock Ollama on the hardcoded 11434 so summarisation never reaches a real
   // LLM. Kill any stray real Ollama first; the successful bind then proves the
@@ -90,7 +90,7 @@ test('@pipeline synthetic WAV runs the full pipeline: HEARTBEAT + summary, real 
     // Completion: the summary .md lands in the temp output dir.
     const summaryPath = path.join(userDataDir, 'output', 'pipeline_summary.md');
     await expect
-      .poll(() => existsSync(summaryPath), { timeout: 120_000, intervals: [1000] })
+      .poll(() => existsSync(summaryPath), { timeout: 120_000 * ENGINE_TIME_FACTOR, intervals: [1000] })
       .toBe(true);
 
     // HEARTBEAT markers were observed during the run.

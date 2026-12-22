@@ -23,8 +23,12 @@ def _fixture_model() -> str:
     return m.group(1)
 
 
+def _workflow_text() -> str:
+    return (ROOT / ".github" / "workflows" / "e2e.yml").read_text(encoding="utf-8")
+
+
 def _workflow_job(name: str) -> str:
-    text = (ROOT / ".github" / "workflows" / "e2e.yml").read_text(encoding="utf-8")
+    text = _workflow_text()
     m = re.search(rf"\n  {re.escape(name)}:\n(.*?)(?=\n  [A-Za-z0-9_-]+:\n|\Z)", text, re.S)
     if m is None:
         raise AssertionError(f"{name} job not found in e2e.yml")
@@ -37,6 +41,25 @@ def _pipeline_macos_job() -> str:
 
 def _active_lines(job: str) -> list[str]:
     return [ln.strip() for ln in job.splitlines() if not ln.strip().startswith("#")]
+
+
+def _steps(job: str) -> list[str]:
+    """Split a job's text into its steps (each starts at a `      - name:` line)."""
+    return re.split(r"\n(?=      - name:)", job)[1:]
+
+
+def _pipeline_run_step(job: str) -> str:
+    """The step that runs the @pipeline specs, not the `--list` guard."""
+    runs = [
+        st for st in _steps(job)
+        if any("test:e2e" in ln and "@pipeline" in ln and "--list" not in ln for ln in _active_lines(st))
+    ]
+    if len(runs) != 1:
+        raise AssertionError(f"expected one @pipeline run step, found {len(runs)}")
+    return runs[0]
+
+
+GUARD_ON = re.compile(r"""^STENOAI_E2E_FAIL_ON_ALL_SKIPPED:\s*(['"]?)1\1\s*(#.*)?$""")
 
 
 # The @pipeline lanes. Only these set STENOAI_E2E_FAIL_ON_ALL_SKIPPED, so the
@@ -54,29 +77,26 @@ class E2EWhisperModelTests(unittest.TestCase):
         lines = _active_lines(_pipeline_macos_job())
         self.assertIn(f"key: whisper-{model}-ggml", lines)
         self.assertIn(f"./dist/stenoai/stenoai pull-whisper-model {model}", lines)
-        self.assertTrue(
-            any(f"['supported_models']['{model}']['installed']" in ln for ln in lines),
-            f"t2-pipeline-macos does not verify that {model} is installed",
+        self.assertIn(
+            "| python3 -c \"import sys,json; sys.exit(0 if json.load(sys.stdin)"
+            f"['supported_models']['{model}']['installed'] else 1)\"",
+            lines,
         )
 
     def test_pipeline_jobs_turn_on_the_skip_guard(self):
         for name in PIPELINE_JOBS:
             with self.subTest(job=name):
-                lines = _active_lines(_workflow_job(name))
-                self.assertIn("STENOAI_E2E_FAIL_ON_ALL_SKIPPED: '1'", lines)
+                # On the step that runs the specs; a flag on the --list guard
+                # step would leave the real run unguarded.
+                lines = _active_lines(_pipeline_run_step(_workflow_job(name)))
+                self.assertTrue(any(GUARD_ON.match(ln) for ln in lines), f"{name} run step lacks the flag")
 
     def test_no_other_e2e_job_turns_on_the_skip_guard(self):
-        text = (ROOT / ".github" / "workflows" / "e2e.yml").read_text(encoding="utf-8")
-        jobs = re.findall(r"\n  ([A-Za-z0-9_-]+):\n", text.split("\njobs:\n", 1)[1])
-        for name in jobs:
-            if name in PIPELINE_JOBS:
-                continue
-            with self.subTest(job=name):
-                self.assertNotIn(
-                    "STENOAI_E2E_FAIL_ON_ALL_SKIPPED",
-                    "\n".join(_active_lines(_workflow_job(name))),
-                )
-
+        # The flag appears exactly once per pipeline run step and nowhere else:
+        # not in the workflow-level env, not in any other job, however its
+        # header is written.
+        flagged = [ln for ln in _active_lines(_workflow_text()) if "STENOAI_E2E_FAIL_ON_ALL_SKIPPED" in ln]
+        self.assertEqual(len(flagged), len(PIPELINE_JOBS), flagged)
 
 if __name__ == "__main__":
     unittest.main()

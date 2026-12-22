@@ -27,8 +27,9 @@
 
 /**
  * Decide whether a finished run skipped everything it ran. A test counts by
- * its last attempt: Playwright calls "failed, then skipped on retry" flaky,
- * which passes the run although no attempt tested anything.
+ * its last attempt: a runtime test.skip() on the retry sets the test's
+ * expectedStatus to 'skipped', so Playwright 1.59 calls "failed, then skipped"
+ * flaky and passes the run, although no attempt tested anything.
  * @param {Array<{ results: Array<{ status: string }> }>} tests
  * @returns {{ allSkipped: boolean, ran: number, skipped: number }}
  */
