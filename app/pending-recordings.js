@@ -149,10 +149,12 @@ function continuationAppended(audioFile, appendTo) {
  * A recording that never got to Stop (a crash, or a quit whose Stop did not
  * finish) has no notes in its marker; its typed notes are still in the shared
  * draft of its session name. `draft.read(name)` gives that draft (null without
- * one) and `draft.drop(name)` removes it once a note has it. A recording start
- * deletes the draft of its name, so a draft belongs to the latest recording of
- * that name: it goes only to the newest marker of the name (continuations
- * included), and only when that marker has no notes and continues no note.
+ * one) and `draft.drop(name)` removes it once a note has it. Every recording
+ * start deletes the draft of its name, so a draft belongs to the recording
+ * started last under that name: it goes only to that recording, as its file
+ * name (`sysaudio-<start>-<name>.webm`) tells, and only when its marker has no
+ * notes and it continues no note. Imports and Try again copies never get a
+ * draft. A draft that cannot be read just now keeps the marker.
  * Returns what it did, for logging and tests.
  */
 function surfaceUnprocessed({
@@ -165,7 +167,7 @@ function surfaceUnprocessed({
   } catch (_) {
     return result; // no recordings/ yet
   }
-  const newestOfName = newestMarkers(recordingsDir, entries);
+  const latest = latestRecordings(entries);
   for (const entry of entries) {
     if (!entry.startsWith('.') || !entry.endsWith(SUFFIX)) continue;
     const audioName = entry.slice(1, -SUFFIX.length);
@@ -216,23 +218,32 @@ function surfaceUnprocessed({
       result.alreadyVisible.push(audioFile);
       continue;
     }
-    const name = markerName(info);
+    const name = typeof info.sessionName === 'string' && info.sessionName.trim()
+      ? info.sessionName.trim()
+      : 'Note';
+    // The name the recording was started with: its draft and file are keyed on it.
+    const startName = typeof info.sessionName === 'string' && info.sessionName ? info.sessionName : 'Note';
     let notesText = typeof info.notesText === 'string' ? info.notesText : '';
     let fromDraft = false;
-    if (draft && typeof info.notesText !== 'string' && !info.appendTo && newestOfName.get(name) === entry) {
+    if (draft && typeof info.notesText !== 'string' && !info.appendTo
+      && latest.get(fileStem(startName)) === entry) {
+      let text;
       try {
-        const text = draft.read(name);
-        if (typeof text === 'string' && text.trim()) {
-          notesText = text;
-          fromDraft = true;
-        }
-      } catch (_) { /* no draft to read: the note goes without */ }
+        text = draft.read(startName);
+      } catch (err) {
+        log(`[recovery] could not read the notes draft of ${audioName}: ${err?.message || err}`);
+        continue; // keep the marker, and the draft, for the next launch
+      }
+      if (typeof text === 'string' && text.trim()) {
+        notesText = text;
+        fromDraft = true;
+      }
     }
     try {
       writeNote(summaryFile, name, notesText);
       drop();
       if (fromDraft) {
-        try { draft.drop(name); } catch (_) { /* best-effort */ }
+        try { draft.drop(startName); } catch (_) { /* best-effort */ }
       }
       result.surfaced.push({ audioFile, summaryFile, name });
       log(`[recovery] unprocessed recording ${audioName} now has a note`);
@@ -243,34 +254,33 @@ function surfaceUnprocessed({
   return result;
 }
 
-function markerName(info) {
-  return typeof info.sessionName === 'string' && info.sessionName.trim() ? info.sessionName.trim() : 'Note';
+// The name part of a recording's file name, as main.js builds it.
+function fileStem(sessionName) {
+  return String(sessionName).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
 }
 
-// For each session name, the marker (entry name) of the recording made last
-// with that name, by markedAt. A continuation counts too: it may have typed
-// into the draft of its name last, so an older marker does not get it.
-function newestMarkers(recordingsDir, entries) {
-  const newest = new Map();
+const RECORDING = /^\.sysaudio-(\d+)-(.+)\.webm\.pending$/;
+
+// For each name part, the marker of the recording started last with it, from
+// the file names alone (an unreadable marker still counts). Continuations count
+// too: one may have typed into the draft of its name last. A Try again copy
+// (`...-<name>-1.webm`) and an import never match a session's name part.
+function latestRecordings(entries) {
+  const latest = new Map();
   const at = new Map();
   for (const entry of entries) {
-    if (!entry.startsWith('.') || !entry.endsWith(SUFFIX)) continue;
-    let info;
-    try {
-      info = readMarker(path.join(recordingsDir, entry));
-    } catch (_) {
-      info = {};
-    }
-    const name = markerName(info);
-    const time = Date.parse(info.markedAt) || 0;
-    if (!newest.has(name) || time > at.get(name)) {
-      newest.set(name, entry);
-      at.set(name, time);
-    } else if (time === at.get(name)) {
-      newest.set(name, null); // a tie: nobody can say whose draft it is
+    const m = RECORDING.exec(entry);
+    if (!m) continue;
+    const [, start, stem] = m;
+    const time = Number(start);
+    if (!latest.has(stem) || time > at.get(stem)) {
+      latest.set(stem, entry);
+      at.set(stem, time);
+    } else if (time === at.get(stem)) {
+      latest.set(stem, null); // a tie: nobody can say whose draft it is
     }
   }
-  return newest;
+  return latest;
 }
 
 module.exports = { markerPath, markPending, clearPending, pendingNotes, surfaceUnprocessed };
