@@ -11,6 +11,7 @@ import {
   realpathSync,
 } from 'fs';
 import path from 'path';
+import { createHash } from 'crypto';
 
 /**
  * T2 — Obsidian vault sync (#413). Model-free: seeds a note file directly in
@@ -198,6 +199,48 @@ test('a vault changed while closed drops persisted failures for a same-name targ
   await page.evaluate(() => (window as StenoWin).stenoai.settings.setObsidianSync(true));
   expect(await page.evaluate(() => (window as StenoWin).stenoai.settings.getObsidianFailures()))
     .toEqual({ success: true, failures: [] });
+});
+
+test('a delete still pending from another vault never removes a file in the current one', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.skip(!existsSync(BACKEND), 'backend bundle not built');
+  // Long form on Windows, as in the tests around this one.
+  const dataDir = process.platform === 'win32' ? realpathSync.native(userDataDir) : userDataDir;
+  const oldVault = path.join(dataDir, 'old-vault');
+  const newVault = path.join(dataDir, 'new-vault');
+  mkdirSync(oldVault, { recursive: true });
+  mkdirSync(newVault, { recursive: true });
+  writeFileSync(path.join(newVault, 'Shared name.md'), 'my own note', 'utf8');
+  writeFileSync(path.join(newVault, 'Legacy name.md'), 'my own note too', 'utf8');
+  writeFileSync(path.join(newVault, 'Leftover.md'), 'written by Steno', 'utf8');
+  writeUserConfig(dataDir, {
+    obsidian_sync_enabled: true,
+    obsidian_vault_path: newVault,
+  });
+  const pending = (vaultPath: string, vaultRelPath: string, content: string) => ({
+    vaultPath,
+    vaultRelPath,
+    lastWrittenHash: createHash('sha256').update(content).digest('hex'),
+  });
+  const statePath = path.join(dataDir, '.obsidian-sync-state.json');
+  writeFileSync(statePath, JSON.stringify({
+    version: 1, notes: {}, conflicts: {}, failures: {}, failureVaultPath: newVault,
+    // What builds before this format wrote: a path without its vault.
+    stale: ['Legacy name.md'],
+    pendingDeletes: [
+      pending(oldVault, 'Shared name.md', 'my own note'),
+      pending(newVault, 'Leftover.md', 'written by Steno'),
+    ],
+  }));
+
+  await launchApp({ env: { STENOAI_USER_DATA_DIR: dataDir } });
+  // The leftover of this vault going away proves that the launch reconcile ran.
+  await expect.poll(() => vaultFiles(newVault).sort()).toEqual(['Legacy name.md', 'Shared name.md']);
+  await expect
+    .poll(() => JSON.parse(readFileSync(statePath, 'utf8')).pendingDeletes)
+    .toEqual([pending(oldVault, 'Shared name.md', 'my own note')]);
 });
 
 test("a call recording's caller reaches the vault copy by name, its number nowhere", async ({
