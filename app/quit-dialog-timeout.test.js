@@ -180,6 +180,17 @@ test('closing the window while the recording is being finalised still waits for 
   assert.deepEqual(t.quits, [true]);
 });
 
+test('a recording started while the processing dialog is open is stopped before the quit', async () => {
+  const t = load({ jobs: 1 });
+  t.quit();
+  // Started from the hotkey or the tray while the question was on screen.
+  t.sandbox.systemAudioRecordingActive = true;
+  t.answer(true);
+  await settle();
+  assert.equal(t.stops.length, 1, 'stopped the way Stop & quit stops it');
+  assert.deepEqual(t.quits, [true]);
+});
+
 test('a quit with nothing running goes through without asking', () => {
   const t = load();
   assert.equal(t.quit(), false);

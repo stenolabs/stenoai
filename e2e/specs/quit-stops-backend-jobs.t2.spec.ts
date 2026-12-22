@@ -158,8 +158,9 @@ test('closing the window under the quit dialog still quits, and stops the job', 
       return all.length;
     });
     expect(windows, 'the main window is the only one').toBe(1);
-    // Well inside the dialog's own 5 s timeout, after which it would read the
-    // silence as Cancel and the app would stay.
+    // It quits at once (about 2 s here). Without main answering the dialog,
+    // its 5 s timeout would read the silence as Cancel and the app would stay,
+    // so 15 s is only a bound, not a deadline the fix has to meet.
     const outcome = await Promise.race([
       exited,
       new Promise((resolve) => setTimeout(() => resolve('still running'), 15_000)),

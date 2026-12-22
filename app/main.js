@@ -2390,7 +2390,8 @@ if (!gotSingleInstanceLock) {
         const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
         if (!confirmed) return;
       }
-      if (ask && ask.type === 'recording') {
+      // Also a recording started (hotkey, tray) while another question was open.
+      if ((ask && ask.type === 'recording') || systemAudioRecordingActive) {
         // Stop the way the Stop button does, so the renderer finalises its WebM,
         // flushes the typed notes and hands the recording over (and a Parakeet
         // recording gets its instant note) before the app goes. Bounded: a
