@@ -79,7 +79,7 @@ class RegenTitleTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(
                 note.read_text(encoding="utf-8"),
-                '---\ntitle: "New"\n---\n\n## Summary\n\ntitle: keep me\n',
+                '---\ntitle : "New"\n---\n\n## Summary\n\ntitle: keep me\n',
             )
 
 
@@ -95,11 +95,46 @@ class RegenTitleTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(
                 note.read_text(encoding="utf-8"),
-                '---\ntitle: "New"\n---\n\n## Summary\n\nWe met.\n',
+                '---\n  title: "New"\n---\n\n## Summary\n\nWe met.\n',
             )
             self.assertEqual(
                 simple_recorder._parse_meeting_markdown(note)["session_info"]["name"], "New"
             )
+
+    def test_key_padded_with_unicode_space_is_the_one_rewritten(self):
+        # The reader keeps the last key after str.strip(), which also strips
+        # a no-break space, so that line is the title it shows.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text(
+                '---\ntitle: "First"\n\u00a0title: "Last"\n---\n\n## Summary\n\nWe met.\n',
+                encoding="utf-8",
+            )
+            result = self._run(note, "New")
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(
+                simple_recorder._parse_meeting_markdown(note)["session_info"]["name"], "New"
+            )
+            self.assertIn('title: "First"\n', note.read_text(encoding="utf-8"))
+
+    def test_rewrite_keeps_where_the_frontmatter_ends(self):
+        # An indented key line stops a "---" glued to text from closing the
+        # frontmatter early. Dropping the indent on rewrite would move the
+        # boundary and push the remaining keys into the body.
+        from src.frontmatter import split_frontmatter
+
+        original = (
+            '---\n  title: "Old"\nfolders: []\n---# snip\nother: value\n---\n'
+            '\n## Summary\n\nWe met.\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text(original, encoding="utf-8")
+            result = self._run(note, "New")
+            self.assertEqual(result.exit_code, 0, result.output)
+            after = note.read_text(encoding="utf-8")
+        self.assertEqual(split_frontmatter(after).body, split_frontmatter(original).body)
+        self.assertEqual(after, original.replace('  title: "Old"', '  title: "New"'))
 
     def test_note_without_a_title_line_fails_and_is_left_alone(self):
         for original in (

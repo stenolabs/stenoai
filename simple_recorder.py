@@ -4412,27 +4412,24 @@ def _patch_summary_date(summary_path: Path, date_value: str) -> bool:
 def _set_frontmatter_string(text: str, key: str, value: str) -> Optional[str]:
     """Set `key` to the quoted `value` in a note's frontmatter, or return None.
 
-    Only the frontmatter block is searched, never the body, and the last line
-    for the key is the one rewritten (the reader keeps the last). Like the
-    reader, which strips keys, it accepts blanks around the key. The value is
-    spliced in as text, never as a re.sub template, so it is written literally.
+    Only the frontmatter block is searched, never the body. A line counts as
+    the key the way _parse_meeting_markdown reads it (text before the first
+    colon, stripped), and the last such line is rewritten, since the reader
+    keeps the last. The text before the colon is kept as it is, so the
+    rewrite cannot change where split_frontmatter ends the block. The value
+    is written literally.
     """
     parts = split_frontmatter(text)
     if parts.frontmatter is None:
         return None
     escaped = value.replace('\\', '\\\\').replace('"', '\\"')
-    matches = list(
-        re.finditer(
-            rf'^[ \t]*{re.escape(key)}[ \t]*:.*$', parts.frontmatter, flags=re.MULTILINE
-        )
-    )
-    if not matches:
-        return None
-    last = matches[-1]
-    frontmatter = (
-        parts.frontmatter[:last.start()] + f'{key}: "{escaped}"' + parts.frontmatter[last.end():]
-    )
-    return join_frontmatter(frontmatter, parts.body)
+    lines = parts.frontmatter.split('\n')
+    for index in range(len(lines) - 1, -1, -1):
+        name, colon, _ = lines[index].partition(':')
+        if colon and name.strip() == key:
+            lines[index] = f'{name}: "{escaped}"'
+            return join_frontmatter('\n'.join(lines), parts.body)
+    return None
 
 
 @cli.command(name='apply-call-info')
