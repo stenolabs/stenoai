@@ -1,3 +1,4 @@
+import contextlib
 import os
 import subprocess
 import sys
@@ -60,6 +61,20 @@ class GetOllamaEnvMLXMetalPathTests(unittest.TestCase):
 
 
 
+class FakeClock:
+    """A monotonic clock that only moves when the code under test sleeps, so
+    a wait runs to its deadline at once and the tests see where it ended."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class StartOllamaServerPidTests(unittest.TestCase):
     """start_ollama_server records its PID at spawn and withdraws it again
     when its process turns out not to be the one serving."""
@@ -69,7 +84,7 @@ class StartOllamaServerPidTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.pid_file = Path(tmp.name) / "ollama.pid"
 
-    def _start(self, running_answers, poll_answers, previous=None, on_popen=None):
+    def _start(self, running_answers, poll_answers, previous=None, on_popen=None, clock=None):
         from unittest.mock import MagicMock
         from src import ollama_manager
 
@@ -94,7 +109,8 @@ class StartOllamaServerPidTests(unittest.TestCase):
              patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
              patch.object(ollama_manager, "_process_start_time", return_value=""), \
              patch.object(ollama_manager.subprocess, "Popen", side_effect=popen), \
-             patch.object(ollama_manager.time, "sleep"):
+             patch.object(ollama_manager.time, "sleep", side_effect=clock.sleep if clock else None), \
+             (patch.object(ollama_manager.time, "monotonic", clock.monotonic) if clock else contextlib.nullcontext()):
             ok = ollama_manager.start_ollama_server(wait=True, timeout=30)
         # seen_at_first_poll[0] is the "already running?" check before the
         # lock, [1] the same check under the lock, [2] the first readiness
@@ -353,14 +369,12 @@ class StartOllamaServerPidTests(unittest.TestCase):
         self.assertEqual(self._pid(), "4242")
 
     def test_exit_during_the_last_wait_withdraws_our_pid(self):
-        from src import ollama_manager
-
-        ticks = iter(range(0, 1000, 10))
-        # Two polls inside the loop see it running, the final one sees it gone.
-        polls = iter([None, None, 1, 1, 1])
-        with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
-            ok, _ = self._start(lambda: False, lambda: next(polls), previous="777")
+        # Every poll inside the wait sees our process running; it exits during
+        # the last sleep, so only the check after the deadline sees it gone.
+        clock = FakeClock()
+        ok, _ = self._start(lambda: False, lambda: None if clock.now < 30 else 1, previous="777", clock=clock)
         self.assertFalse(ok)
+        self.assertEqual(clock.now, 30, "the wait ran to its deadline, no grace period after an exit")
         self.assertEqual(self._pid(), "777")
 
     def test_unreadable_previous_pid_file_is_left_alone(self):
@@ -380,19 +394,19 @@ class StartOllamaServerPidTests(unittest.TestCase):
     def test_reports_failure_when_nothing_comes_up(self):
         from src import ollama_manager
 
-        ticks = iter(range(0, 1000))
-        with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
-            ok, _ = self._start(lambda: False, lambda: 1, previous="777")
+        # Our process exits at once and no other server comes up in the grace
+        # period: failure, and the file names the previous server again.
+        clock = FakeClock()
+        ok, _ = self._start(lambda: False, lambda: 1, previous="777", clock=clock)
         self.assertFalse(ok)
+        self.assertEqual(clock.now, ollama_manager.OLLAMA_EXIT_GRACE_SECONDS, "only the grace period was waited")
         self.assertEqual(self._pid(), "777")
 
     def test_still_starting_at_the_deadline_stays_tracked(self):
-        from src import ollama_manager
-
-        ticks = iter(range(0, 1000, 10))
-        with patch.object(ollama_manager.time, "time", side_effect=lambda: next(ticks)):
-            ok, _ = self._start(lambda: False, lambda: None)
+        clock = FakeClock()
+        ok, _ = self._start(lambda: False, lambda: None, clock=clock)
         self.assertFalse(ok)
+        self.assertEqual(clock.now, 30, "the wait ran to its deadline")
         self.assertEqual(self._pid(), "4242")
 
 
