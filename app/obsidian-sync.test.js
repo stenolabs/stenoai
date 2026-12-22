@@ -240,18 +240,99 @@ test('reconcile does NOT mass-delete when the source scan comes back empty (H2)'
   fs.rmSync(h.root, { recursive: true, force: true });
 });
 
-test('a stale (blocked-unlink) path is drained on the next sync', () => {
-  const h = harness();
-  // Simulate a leftover orphan that a prior Windows-locked unlink couldn't
-  // remove, recorded in the index's stale list.
-  const orphan = path.join(h.vault, 'orphan.md');
-  fs.writeFileSync(orphan, 'left-behind');
-  h.eng.saveIndex({ version: 1, notes: {}, conflicts: {}, stale: ['orphan.md'] });
+// Rename n1 while its old vault copy cannot be unlinked (a Windows lock, here a
+// failing unlink), so the engine has to queue that copy for a later delete.
+function renameWithBlockedUnlink(t, h) {
+  const summaryPath = path.join(h.output, 'n1_summary.md');
   h.writeNote('n1', NOTE);
-  h.eng.syncNoteBySummaryPath(path.join(h.output, 'n1_summary.md'));
-  assert.ok(!fs.existsSync(orphan), 'stale orphan removed on the next sync');
-  assert.deepEqual(h.eng.loadIndex().stale, [], 'stale list cleared');
-  fs.rmSync(h.root, { recursive: true, force: true });
+  assert.equal(h.eng.syncNoteBySummaryPath(summaryPath).status, 'synced');
+  const rel = path.join('Sales', '2026-07-15 Acme Q3 Planning.md');
+  const blocked = path.join(h.vault, rel);
+  const unlink = t.mock.method(fs, 'unlinkSync', () => {
+    // Not one of the retried codes, so the test does not sit out the backoff.
+    throw Object.assign(new Error('locked'), { code: 'ETXTBSY' });
+  });
+  h.writeNote('n1', NOTE.replace('Acme Q3 Planning', 'Acme Renamed'));
+  assert.equal(h.eng.syncNoteBySummaryPath(summaryPath).status, 'synced');
+  unlink.mock.restore();
+  assert.ok(fs.existsSync(blocked), 'the blocked copy is still there');
+  return { summaryPath, rel, blocked };
+}
+
+test('a blocked unlink is retried on the next sync', (t) => {
+  const h = harness();
+  t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+  const { summaryPath, blocked } = renameWithBlockedUnlink(t, h);
+  h.eng.syncNoteBySummaryPath(summaryPath);
+  assert.ok(!fs.existsSync(blocked), 'leftover copy removed on the next sync');
+  assert.deepEqual(h.eng.loadIndex().pendingDeletes, [], 'nothing left to delete');
+});
+
+test('a pending delete never reaches into another vault', async (t) => {
+  const h = harness();
+  t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+  const { rel, blocked } = renameWithBlockedUnlink(t, h);
+
+  // The user moves on to a vault that has a file of their own at that path.
+  const otherVault = path.join(h.root, 'other-vault');
+  const own = path.join(otherVault, rel);
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  // Same bytes as the queued copy: only the vault tells the two apart.
+  fs.copyFileSync(blocked, own);
+  h.eng.setCachedConfig({ enabled: true, vaultPath: otherVault });
+  await h.eng.backfillAll();
+  await h.eng.reconcileOnLaunch();
+  assert.ok(fs.existsSync(own), "the other vault's file is untouched");
+  assert.ok(fs.existsSync(blocked), 'the old vault is not touched while another one is selected');
+
+  h.eng.setCachedConfig({ enabled: true, vaultPath: h.vault });
+  await h.eng.backfillAll();
+  assert.ok(!fs.existsSync(blocked), 'the leftover goes once its vault is selected again');
+  assert.ok(fs.existsSync(own));
+});
+
+test('a pending delete spares a file that was edited in the meantime', (t) => {
+  const h = harness();
+  t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+  const { summaryPath, blocked } = renameWithBlockedUnlink(t, h);
+  fs.writeFileSync(blocked, 'MY OWN OBSIDIAN EDIT');
+  h.eng.syncNoteBySummaryPath(summaryPath);
+  assert.equal(fs.readFileSync(blocked, 'utf8'), 'MY OWN OBSIDIAN EDIT');
+  assert.deepEqual(h.eng.loadIndex().pendingDeletes, [], 'the file is the user\'s now');
+});
+
+test('a note that owns the path again is not removed by its older pending delete', (t) => {
+  const h = harness();
+  t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+  const { summaryPath, blocked } = renameWithBlockedUnlink(t, h);
+  // In another vault the note gets its old title back, so the index names the
+  // blocked path again by the time the first vault is selected.
+  h.eng.setCachedConfig({ enabled: true, vaultPath: path.join(h.root, 'other-vault') });
+  h.writeNote('n1', NOTE);
+  h.eng.syncNoteBySummaryPath(summaryPath);
+  h.eng.setCachedConfig({ enabled: true, vaultPath: h.vault });
+  const unlink = t.mock.method(fs, 'unlinkSync', () => {
+    throw Object.assign(new Error('locked'), { code: 'ETXTBSY' });
+  });
+  assert.equal(h.eng.syncNoteBySummaryPath(summaryPath).status, 'synced');
+  unlink.mock.restore();
+
+  h.writeNote('n2', NOTE.replace('Acme Q3 Planning', 'Second Note'));
+  h.eng.syncNoteBySummaryPath(path.join(h.output, 'n2_summary.md'));
+  assert.ok(fs.existsSync(blocked), 'the live copy of the note survives');
+});
+
+test('the earlier stale list, which names no vault, deletes nothing', (t) => {
+  const h = harness();
+  t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+  const own = path.join(h.vault, 'own.md');
+  fs.writeFileSync(own, 'mine');
+  fs.writeFileSync(path.join(h.dataDir, '.obsidian-sync-state.json'), JSON.stringify({
+    version: 1, notes: {}, conflicts: {}, failures: {}, failureVaultPath: h.vault, stale: ['own.md'],
+  }));
+  h.writeNote('n1', NOTE);
+  h.createEngine().syncNoteBySummaryPath(path.join(h.output, 'n1_summary.md'));
+  assert.equal(fs.readFileSync(own, 'utf8'), 'mine');
 });
 
 test('first sync never clobbers a pre-existing untracked vault file (H1)', () => {
