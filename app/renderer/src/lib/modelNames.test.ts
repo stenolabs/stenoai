@@ -20,4 +20,11 @@ describe('describeModel', () => {
     const ids = [...Object.values(RECOMMENDED_CLOUD_MODELS).flat(), ...Object.values(DEFAULT_CLOUD_MODEL)];
     for (const id of ids) expect(modelTier(id), id).toBeDefined();
   });
+
+  it('does not suggest Claude models that Anthropic has retired', () => {
+    expect(RECOMMENDED_CLOUD_MODELS.anthropic).toContain(DEFAULT_CLOUD_MODEL.anthropic);
+    for (const id of ['claude-sonnet-4-5-20250929', 'claude-opus-4-1-20250805']) {
+      expect(RECOMMENDED_CLOUD_MODELS.anthropic).not.toContain(id);
+    }
+  });
 });
