@@ -24,9 +24,10 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   workers: 1,
-  // CI adds the skip guard: a run where every selected test skipped fails
-  // instead of reading green (fixtures/skip-guard-reporter.js). Locally a
-  // missing model still only skips, loudly.
+  // CI adds the skip guard: in a lane that sets STENOAI_E2E_FAIL_ON_ALL_SKIPPED=1
+  // (the @pipeline jobs), a run where every selected test skipped fails instead
+  // of reading green (fixtures/skip-guard-reporter.js). Locally a missing model
+  // still only skips, loudly.
   reporter: process.env.CI
     ? [['list'], ['html', { open: 'never' }], ['./fixtures/skip-guard-reporter.js']]
     : 'list',
