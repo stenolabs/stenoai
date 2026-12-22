@@ -59,7 +59,7 @@ class FullReprocessStemTests(unittest.TestCase):
 
 class CheckAdapterUrlTests(unittest.TestCase):
     def test_non_http_url_is_refused_without_a_request(self):
-        for url in ("file:///etc/passwd", "ftp://example.com", "example.com", "https://"):
+        for url in ("file:///etc/passwd", "ftp://example.com", "example.com", "https://", "http://:80"):
             with self.subTest(url=url), mock.patch("urllib.request.urlopen") as urlopen:
                 result = CliRunner().invoke(simple_recorder.cli, ["check-adapter", url])
                 self.assertEqual(result.exit_code, 1, result.output)

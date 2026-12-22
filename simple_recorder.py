@@ -10996,7 +10996,7 @@ def check_adapter_cmd(url: str):
         parsed = urllib.parse.urlparse(url)
     except ValueError:
         parsed = None
-    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.hostname:
         print(f"FAIL {url}")
         print("Invalid URL: only http and https URLs are supported")
         sys.exit(1)
