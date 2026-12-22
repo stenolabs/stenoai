@@ -316,6 +316,31 @@ class StartOllamaServerPidTests(unittest.TestCase):
         self.assertEqual(spawned, [])
         self.assertFalse(self.pid_file.exists())
 
+    def test_a_wall_clock_jump_does_not_end_the_wait_early(self):
+        # Every elapsed-time check uses the monotonic clock: a system clock
+        # set forward while Ollama starts must not cut the wait short.
+        from src import ollama_manager
+
+        wall = iter([0.0])
+
+        class Proc:
+            pid = 4242
+            returncode = None
+
+            def poll(self):
+                return None
+
+        with patch.object(ollama_manager.time, "time", side_effect=lambda: next(wall, 10_000.0)), \
+             patch.object(ollama_manager.time, "sleep"), \
+             patch.object(ollama_manager, "is_ollama_running", side_effect=[False, False, False, True]), \
+             patch.object(ollama_manager, "get_ollama_binary", return_value=Path("/bin/ollama")), \
+             patch.object(ollama_manager, "get_ollama_env", return_value={}), \
+             patch.object(ollama_manager, "_get_pid_file", return_value=self.pid_file), \
+             patch.object(ollama_manager, "_process_start_time", return_value=""), \
+             patch.object(ollama_manager.subprocess, "Popen", return_value=Proc()):
+            ok = ollama_manager.start_ollama_server(wait=True, timeout=30)
+        self.assertTrue(ok)
+
     def test_restore_is_skipped_when_the_lock_cannot_be_taken(self):
         from src import ollama_manager
 

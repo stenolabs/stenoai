@@ -360,7 +360,9 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
     Start the Ollama server if not already running.
 
     Args:
-        wait: If True, wait for server to be ready
+        wait: If True, wait for server to be ready. With False the lock is
+            released right after the spawn, so a concurrent starter can still
+            spawn a second server; only use it where nothing else starts Ollama.
         timeout: Maximum seconds to wait for server
 
     Returns:
@@ -433,9 +435,7 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
                 return True
 
             # Wait for server to be ready (bail early if ollama serve exits)
-            remaining = max(0.0, deadline - time.monotonic())
-            start_time = time.time()
-            while time.time() - start_time < remaining:
+            while time.monotonic() < deadline:
                 if is_ollama_running():
                     if proc.poll() is not None:
                         _restore_pid(previous_pid_text, proc.pid, locked is True)
@@ -448,8 +448,8 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
                     # failure. Our PID is withdrawn so the file names the
                     # surviving server again.
                     _restore_pid(previous_pid_text, proc.pid, locked is True)
-                    grace_deadline = min(start_time + remaining, time.time() + OLLAMA_EXIT_GRACE_SECONDS)
-                    while time.time() < grace_deadline:
+                    grace_deadline = min(deadline, time.monotonic() + OLLAMA_EXIT_GRACE_SECONDS)
+                    while time.monotonic() < grace_deadline:
                         if is_ollama_running():
                             logger.info("Ollama server is ready (started by another process)")
                             return True
