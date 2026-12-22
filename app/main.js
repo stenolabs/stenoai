@@ -113,6 +113,7 @@ const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOv
 const { isLinuxLoopbackSupported, startLoopbackCapture, createFrameAligner, createSerialQueue } = require('./linux-loopback');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
+const { withPdfRenderCsp } = require('./pdf-render-csp');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { userNotesFilePath } = require('./notes-file');
@@ -190,6 +191,7 @@ const { autoUpdater } = require('electron-updater');
 //                           the post-upgrade speaker-model re-download unless
 //                           STENOAI_E2E_SPEAKER_UPGRADE=1 opts a spec into it
 //   STENOAI_E2E_MOCK_IPC=1 — install deterministic mock IPC handlers
+//                           (unpackaged only)
 //   STENOAI_E2E_HEADLESS=1 - keep the main window rendered but never visible/focused
 //   STENOAI_E2E_MIC_EVENTS=1 - expose globalThis.__stenoE2EMicEvent(evt), which
 //                           feeds one mic-monitor line to handleMicEvent, so a
@@ -4721,18 +4723,11 @@ function getHardenedPdfSession() {
   const pdfSession = session.fromPartition(PDF_RENDER_PARTITION, { cache: false });
   if (!pdfRenderSessionHardened) {
     pdfRenderSessionHardened = true;
+    // Only data: loads get through. The content policy itself is injected
+    // into the document (withPdfRenderCsp), since header hooks never see a
+    // data: URL.
     pdfSession.webRequest.onBeforeRequest((details, callback) => {
       callback({ cancel: !details.url.startsWith('data:') });
-    });
-    pdfSession.webRequest.onHeadersReceived((details, callback) => {
-      callback({
-        responseHeaders: {
-          ...details.responseHeaders,
-          'Content-Security-Policy': [
-            "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'",
-          ],
-        },
-      });
     });
   }
   return pdfSession;
@@ -4758,13 +4753,13 @@ async function renderHtmlToPdf(html) {
     const render = (async () => {
       // Load the HTML directly as a data URL (self-contained: CSS, font, and
       // logo are inlined), so there is no temp .html file to manage or clean up.
-      await win.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(html));
+      await win.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(withPdfRenderCsp(html)));
       // loadURL resolves on did-finish-load, but @font-face decoding (the
       // embedded Ovo woff2) is async and may not be done yet — printing now can
       // rasterise with the Georgia fallback, defeating the branded look. Wait
       // for the fonts to settle first. executeJavaScript runs in the render
       // window out-of-band (not subject to the document CSP), so this is safe
-      // even with scripts disabled by the page's own CSP.
+      // even with scripts disabled by the injected CSP (withPdfRenderCsp).
       await win.webContents.executeJavaScript('document.fonts.ready.then(() => true)');
       return win.webContents.printToPDF({
         printBackground: true,
