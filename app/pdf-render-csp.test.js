@@ -44,3 +44,22 @@ test('markup hidden behind an early comment close is not skipped', () => {
   const html = '<!-- a --!><script>x()</script><!-- -->\n<!doctype html><p>x</p>';
   assert.strictEqual(withPdfRenderCsp(html), META + html);
 });
+
+test('text that would open the body before the doctype gets the policy in front', () => {
+  // HTML closes a comment early at '--!>' or '<!-->', and treats a
+  // no-break space as text. Either puts what follows in <body>, where a CSP
+  // meta tag is ignored, so the policy has to come first instead.
+  for (const html of [
+    '<!-- --!>x--><!doctype html><script>1</script>',
+    '<!-->x--><!doctype html><script>1</script>',
+    '\u00a0<!doctype html><script>1</script>',
+    '\u000b<!doctype html><script>1</script>',
+  ]) {
+    assert.strictEqual(withPdfRenderCsp(html), META + html, JSON.stringify(html));
+  }
+});
+
+test('a leading byte order mark still counts as before the doctype', () => {
+  const html = '\uFEFF<!doctype html><p>x</p>';
+  assert.strictEqual(withPdfRenderCsp(html), `\uFEFF<!doctype html>${META}<p>x</p>`);
+});
