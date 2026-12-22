@@ -17,6 +17,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import filelock
+
 from src.config import Config
 
 
@@ -207,6 +209,83 @@ class RetiredAnthropicModelTests(unittest.TestCase):
             on_disk = json.loads(path.read_text())
             self.assertEqual(on_disk["cloud_models"], models)
             self.assertEqual(on_disk["cloud_model"], "claude-sonnet-4-5-20250929")
+
+    def _current_config(self, tmp_dir):
+        """An up-to-date config with a retired model: no other migration saves."""
+        path = Path(tmp_dir) / "config.json"
+        config = Config(config_path=path)
+        config.set_cloud_provider("anthropic")
+        config.set_cloud_model("claude-opus-4-1-20250805")
+        return path
+
+    def _load_after(self, path, change):
+        """Load while `change` runs between our read and our locked write."""
+        persist = Config._persist_retired_anthropic_migration
+
+        def racing(config):
+            with patch.object(Config, "_persist_retired_anthropic_migration", persist):
+                change()
+            return persist(config)
+
+        with patch.object(Config, "_persist_retired_anthropic_migration", racing):
+            return Config(config_path=path)
+
+    def test_migration_saves_on_its_own(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+            with patch.object(Config, "_save", side_effect=AssertionError("unexpected save")):
+                Config(config_path=path)
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "claude-opus-5-6")
+            self.assertEqual(on_disk["cloud_models"]["anthropic"], "claude-opus-5-6")
+
+    def test_model_chosen_meanwhile_wins(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+            config = self._load_after(
+                path, lambda: Config(config_path=path).set_cloud_model("claude-haiku-4-5-20251001"))
+            self.assertEqual(config.get_cloud_model(), "claude-haiku-4-5-20251001")
+            self.assertTrue(config.set_language("de"))
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "claude-haiku-4-5-20251001")
+            self.assertEqual(on_disk["cloud_models"]["anthropic"], "claude-haiku-4-5-20251001")
+
+    def test_provider_switched_meanwhile_keeps_its_model(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+
+            def switch():
+                data = json.loads(path.read_text())
+                data["cloud_provider"] = "openai"
+                data["cloud_model"] = data["cloud_models"]["openai"] = "gpt-4o"
+                path.write_text(json.dumps(data))
+
+            config = self._load_after(path, switch)
+            self.assertTrue(config.set_language("de"))
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_provider"], "openai")
+            self.assertEqual(on_disk["cloud_model"], "gpt-4o")
+            self.assertEqual(on_disk["cloud_models"],
+                             {"anthropic": "claude-opus-5-6", "openai": "gpt-4o"})
+
+    def test_file_damaged_meanwhile_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+            config = self._load_after(path, lambda: path.write_text("{broken"))
+            self.assertEqual(path.read_text(), "{broken")
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-6")
+
+    def test_busy_lock_still_uses_the_successor_and_retries(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+            before = path.read_text()
+            with filelock.FileLock(str(path) + ".lock"), \
+                    patch.object(Config, "_SAVE_LOCK_TIMEOUT", 0.05):
+                config = Config(config_path=path)
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-6")
+            self.assertEqual(path.read_text(), before)
+            Config(config_path=path)
+            self.assertEqual(json.loads(path.read_text())["cloud_model"], "claude-opus-5-6")
 
 
 class LostUpdateTests(unittest.TestCase):

@@ -925,18 +925,67 @@ class Config:
         """
         if self._load_failed:
             return  # never persist defaults over a corrupt-but-recoverable file
-        models = self._get_cloud_models_map()
-        current = models.get("anthropic")
+        if self._retired_anthropic_successor(self._config) is None:
+            return
+        on_disk = self._persist_retired_anthropic_migration()
+        if on_disk is not None:
+            # The file is authoritative: a choice saved since our load wins.
+            model = on_disk["cloud_models"].get("anthropic")
+            mirror = on_disk.get("cloud_model")
+        else:
+            # Not saved (lock busy, file unreadable). Use the successor in this
+            # process anyway; the next load tries to save it again.
+            model = self._retired_anthropic_successor(self._config)
+            mirror = self._config.get("cloud_model")
+            if self.get_cloud_provider() == "anthropic":
+                mirror = model
+        for state in (self._config, self._snapshot):
+            # Updating the snapshot too keeps an ordinary later _save() from
+            # writing these values without the check made under the lock.
+            models = state.get("cloud_models")
+            if not isinstance(models, dict):
+                continue
+            if model is None:
+                models.pop("anthropic", None)
+            else:
+                models["anthropic"] = model
+            state["cloud_model"] = mirror
+
+    @classmethod
+    def _retired_anthropic_successor(cls, config: Dict[str, Any]) -> Optional[str]:
+        """The successor of the Claude model saved in `config`, if it retired."""
+        models = config.get("cloud_models")
+        current = models.get("anthropic") if isinstance(models, dict) else None
         if not isinstance(current, str):
-            return
-        successor = self._RETIRED_ANTHROPIC_MODELS.get(current.strip())
-        if successor is None:
-            return
-        models["anthropic"] = successor
-        # set_cloud_model mirrors the active provider's model to this field.
-        if self.get_cloud_provider() == "anthropic":
-            self._config["cloud_model"] = successor
-        self._save()
+            return None
+        return cls._RETIRED_ANTHROPIC_MODELS.get(current.strip())
+
+    def _persist_retired_anthropic_migration(self) -> Optional[Dict[str, Any]]:
+        """Locked compare-and-set write. Returns the config now on disk, or
+        None when nothing could be read or written."""
+        lock_path = str(self.config_path) + ".lock"
+        try:
+            with filelock.FileLock(lock_path, timeout=self._SAVE_LOCK_TIMEOUT):
+                base = self._read_disk_for_merge()
+                if base is None or not isinstance(base.get("cloud_models"), dict):
+                    return None
+                successor = self._retired_anthropic_successor(base)
+                if successor is None:
+                    return base  # another process changed the model first
+                base["cloud_models"]["anthropic"] = successor
+                # set_cloud_model mirrors the active provider's model here.
+                if base.get("cloud_provider") == "anthropic":
+                    base["cloud_model"] = successor
+                _atomic_write_json(self.config_path, base)
+                return base
+        except filelock.Timeout:
+            logger.warning(
+                "Timed out acquiring config lock for the retired Claude model "
+                "migration; will retry on next load"
+            )
+        except Exception as e:
+            logger.error(f"Error persisting retired Claude model migration: {e}")
+        return None
 
     def _load(self) -> Dict[str, Any]:
         """Load configuration from file.

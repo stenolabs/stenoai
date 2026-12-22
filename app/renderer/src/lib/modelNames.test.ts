@@ -21,7 +21,10 @@ describe('describeModel', () => {
     for (const id of ids) expect(modelTier(id), id).toBeDefined();
   });
 
-  it('does not suggest Claude models that Anthropic has retired', () => {
+  it('suggests current Claude models, not the ones Anthropic has retired', () => {
+    expect(RECOMMENDED_CLOUD_MODELS.anthropic).toEqual(
+      expect.arrayContaining(['claude-sonnet-5-6', 'claude-opus-5-6']),
+    );
     expect(RECOMMENDED_CLOUD_MODELS.anthropic).toContain(DEFAULT_CLOUD_MODEL.anthropic);
     for (const id of ['claude-sonnet-4-5-20250929', 'claude-opus-4-1-20250805']) {
       expect(RECOMMENDED_CLOUD_MODELS.anthropic).not.toContain(id);
