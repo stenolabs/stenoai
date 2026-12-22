@@ -6905,7 +6905,8 @@ async function processNextInQueue() {
           } else if (line === 'CONTINUATION_SILENT') {
             // Nobody spoke in this continued recording: the run is done with
             // it, so the next launch must not show it as a note of its own.
-            pendingRecordings.clearPending(currentProcessingJob.audioFile);
+            // Only a continuation can be told so.
+            if (currentProcessingJob.appendTo) pendingRecordings.clearPending(currentProcessingJob.audioFile);
           } else if (line.startsWith('SAVED:')) {
             savedSummaryFile = line.slice(6).trim();
             sendDebugLog(`Summary saved: ${savedSummaryFile}`);

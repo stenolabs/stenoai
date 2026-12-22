@@ -28,7 +28,7 @@ const handler = find(file, (node) =>
   node.arguments[1].getText(file).includes("logPipelineStdoutLine(line, 'process-streaming')"));
 assert.ok(handler, 'the process-streaming stdout handler must exist');
 
-function run(lines) {
+function run(lines, { appendTo = '/out/weekly_summary.md' } = {}) {
   const cleared = [];
   const sandbox = {
     watchdog: { reset() {} },
@@ -42,7 +42,7 @@ function run(lines) {
     Date,
     console,
     mainWindow: null,
-    currentProcessingJob: { audioFile: '/rec/meeting.wav', sessionName: 's', summaryFile: '/out/s.json' },
+    currentProcessingJob: { audioFile: '/rec/meeting.wav', sessionName: 's', summaryFile: '/out/s.json', appendTo },
     pendingRecordings: { clearPending: (audioFile) => cleared.push(audioFile) },
     transcriptionCtx: {},
     summarizationCtx: {},
@@ -70,4 +70,8 @@ test('a failed transcription or a saved note line keeps the marker in the stream
 
 test('only the exact line counts', () => {
   assert.deepEqual(run(['CONTINUATION_SILENT_X', 'note: CONTINUATION_SILENT']), []);
+});
+
+test('a job that continues no note keeps its marker on the line', () => {
+  assert.deepEqual(run(['CONTINUATION_SILENT'], { appendTo: null }), []);
 });
