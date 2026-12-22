@@ -12,6 +12,8 @@ tests pin the distinction the fix draws:
 """
 
 import json
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -211,6 +213,31 @@ class MarkdownFolderFrontmatterTests(unittest.TestCase):
                 note.read_text(encoding="utf-8"),
                 '---\ntitle: "Q3 --- Planning"\nfolders: ["aaa"]\n---\nBody\n',
             )
+
+class SummaryFileModeTests(unittest.TestCase):
+    """Rewriting a note in place keeps the access the user gave it."""
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_json_summary_keeps_its_mode_through_add_and_remove(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            summary = Path(tmp_dir) / "a_summary.json"
+            summary.write_text('{"folders": []}', encoding="utf-8")
+            os.chmod(summary, 0o644)
+            mgr = FoldersManager(Path(tmp_dir))
+            self.assertTrue(mgr.add_meeting_to_folder(summary, "aaa"))
+            self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
+            self.assertTrue(mgr.remove_meeting_from_folder(summary, "aaa"))
+            self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_markdown_note_keeps_its_mode(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "note.md"
+            note.write_text('---\nfolders: []\n---\nBody\n', encoding="utf-8")
+            os.chmod(note, 0o640)
+            self.assertTrue(FoldersManager(Path(tmp_dir)).add_meeting_to_folder(note, "aaa"))
+            self.assertEqual(stat.S_IMODE(note.stat().st_mode), 0o640)
+
 
 if __name__ == "__main__":
     unittest.main()

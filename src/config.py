@@ -15,6 +15,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -346,6 +347,12 @@ def _atomic_write(path: Path, render, encoding: str = 'utf-8') -> None:
         tmp.flush()
         os.fsync(tmp.fileno())
         tmp.close()
+        # The temp file is created 0600. Give it the destination's mode, so
+        # rewriting a note in place does not drop the access the user gave it.
+        try:
+            os.chmod(tmp.name, stat.S_IMODE(os.stat(path).st_mode))
+        except OSError:
+            pass
         # Windows can transiently refuse the replace while another
         # process holds the destination open for read; a couple of
         # short retries cover that without a platform gate.
