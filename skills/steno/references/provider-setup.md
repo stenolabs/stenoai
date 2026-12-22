@@ -51,7 +51,7 @@ key/secret, no SigV4**. You configure three values.
 | Steno field | What it is | Example |
 |---|---|---|
 | **Region** | AWS region hosting your Bedrock endpoint (default `us-east-1`) | `eu-west-2` |
-| **Model / inference profile** | a model/inference-profile **id**, or an **application-inference-profile ARN** | `us.anthropic.claude-sonnet-4-20250514-v1:0` or `arn:aws:bedrock:eu-west-2:123456789012:application-inference-profile/abc123` |
+| **Model / inference profile** | a model/inference-profile **id**, or an **application-inference-profile ARN** | `us.anthropic.claude-haiku-4-5-20251001-v1:0` or `arn:aws:bedrock:eu-west-2:123456789012:application-inference-profile/abc123` |
 | **API key** | a Bedrock **long-term API key** (bearer token) | `ABSKQmVk…` |
 
 ### Walkthrough (AWS console — destinations, not exact clicks; the UI shifts)
