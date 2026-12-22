@@ -215,7 +215,7 @@ function registerObsidianSync({
   let backfillQueued = false;
 
   const log = (msg) => { try { sendDebugLog(`[obsidian-sync] ${msg}`); } catch (_) {} };
-  const failureVaultPath = () => cached.vaultPath ? path.resolve(cached.vaultPath) : '';
+  const currentVaultPath = () => cached.vaultPath ? path.resolve(cached.vaultPath) : '';
 
   function setCachedConfig(cfg) {
     cached = { enabled: !!(cfg && cfg.enabled), vaultPath: (cfg && cfg.vaultPath) || '' };
@@ -223,7 +223,7 @@ function registerObsidianSync({
     // restart. Keep the full path: two targets can have the same folder name.
     try {
       const idx = loadIndex();
-      if (idx.failureVaultPath !== failureVaultPath()) saveIndex(idx);
+      if (idx.failureVaultPath !== currentVaultPath()) saveIndex(idx);
     } catch (_) { /* best effort */ }
   }
   function getCachedConfig() { return cached; }
@@ -242,24 +242,53 @@ function registerObsidianSync({
           failureVaultPath: d.failureVaultPath || '',
           // Legacy failures without an identity cannot safely be attributed to
           // this vault. Retain the note index and its conflict/delete guards.
-          failures: d.failureVaultPath === failureVaultPath() && d.failures &&
+          failures: d.failureVaultPath === currentVaultPath() && d.failures &&
             typeof d.failures === 'object' ? d.failures : {},
-          stale: Array.isArray(d.stale) ? d.stale : [],
+          // Replaces the earlier `stale` list. Its bare relative paths named
+          // neither the vault nor what Steno wrote there, so nothing on it can
+          // be deleted safely: leaving a duplicate beats removing a user's file.
+          pendingDeletes: Array.isArray(d.pendingDeletes) ? d.pendingDeletes : [],
         };
       }
     } catch (_) { /* missing or corrupt → fresh */ }
     return {
       version: STATE_VERSION, notes: {}, conflicts: {}, failures: {},
-      failureVaultPath: failureVaultPath(), stale: [],
+      failureVaultPath: currentVaultPath(), pendingDeletes: [],
     };
   }
 
-  // Vault-relative paths whose unlink was blocked by a persistent Windows lock
-  // during a rename/delete. Re-attempt them on every sync/reconcile so a
-  // transiently-locked file is never permanently orphaned (self-healing).
-  function drainStale(idx) {
-    if (!idx.stale || !idx.stale.length) return;
-    idx.stale = idx.stale.filter((rel) => !rmWithRetry(path.join(cached.vaultPath, rel)));
+  // Vault copies whose unlink was blocked by a persistent Windows lock during a
+  // rename/delete. Re-attempt them on every sync/reconcile so a transiently-
+  // locked file is never permanently orphaned (self-healing). By then the user
+  // may have switched vaults or edited the file, so each entry records the vault
+  // and the hash of what Steno last wrote there.
+  function queueDelete(idx, entry) {
+    idx.pendingDeletes.push({
+      vaultPath: currentVaultPath(),
+      vaultRelPath: entry.vaultRelPath,
+      lastWrittenHash: entry.lastWrittenHash,
+    });
+  }
+  function drainPendingDeletes(idx) {
+    if (!idx.pendingDeletes || !idx.pendingDeletes.length) return;
+    const vault = currentVaultPath();
+    idx.pendingDeletes = idx.pendingDeletes.filter((d) => {
+      if (!d || typeof d.vaultPath !== 'string' || typeof d.vaultRelPath !== 'string') return false;
+      if (d.vaultPath !== vault) return true; // retried once that vault is selected again
+      const abs = path.join(vault, d.vaultRelPath);
+      let hash;
+      try { hash = sha256(fs.readFileSync(abs)); }
+      catch (err) { return !(err && err.code === 'ENOENT'); } // gone → done; unreadable → retry
+      if (hash !== d.lastWrittenHash) return false; // no longer our copy → keep the file
+      return !rmWithRetry(abs);
+    });
+  }
+  // A note owns this path (again): an older pending delete must not remove it.
+  function trackNote(idx, stem, vaultRelPath, lastWrittenHash) {
+    idx.notes[stem] = { vaultRelPath, lastWrittenHash, lastSyncedAt: new Date().toISOString() };
+    idx.pendingDeletes = (idx.pendingDeletes || []).filter(
+      (d) => !(d && d.vaultPath === currentVaultPath() && d.vaultRelPath === vaultRelPath),
+    );
   }
 
   function atomicWriteFileSync(dest, data) {
@@ -272,7 +301,7 @@ function registerObsidianSync({
 
   function saveIndex(idx) {
     try {
-      idx.failureVaultPath = failureVaultPath();
+      idx.failureVaultPath = currentVaultPath();
       atomicWriteFileSync(statePath(), JSON.stringify(idx, null, 2));
     }
     catch (e) { log(`state write failed: ${e.code || e.message}`); }
@@ -353,7 +382,7 @@ function registerObsidianSync({
     const errStem = summaryPath && summaryPath.endsWith(SUMMARY_SUFFIX)
       ? stemFromSummaryPath(summaryPath) : null;
     try {
-      drainStale(idx); // retry any previously-blocked unlink first
+      drainPendingDeletes(idx); // retry any previously-blocked unlink first
       if (!summaryPath || !summaryPath.endsWith(SUMMARY_SUFFIX)) {
         return { status: 'skipped' };
       }
@@ -400,7 +429,7 @@ function registerObsidianSync({
         }
         // If a persistent Windows lock blocks the unlink, remember the old path
         // so a later sync/reconcile removes it — never a permanent orphan.
-        if (!rmWithRetry(absOld)) idx.stale.push(entry.vaultRelPath);
+        if (!rmWithRetry(absOld)) queueDelete(idx, entry);
         try { fs.rmdirSync(path.dirname(absOld)); } catch (_) { /* not empty / root */ }
       }
 
@@ -412,7 +441,7 @@ function registerObsidianSync({
       // it stale (M1). A first write lands on a free path (see takenBy), so this
       // never mistakes a pre-existing user file for our own.
       if (destHash === newHash) {
-        idx.notes[stem] = { vaultRelPath, lastWrittenHash: newHash, lastSyncedAt: new Date().toISOString() };
+        trackNote(idx, stem, vaultRelPath, newHash);
         delete idx.conflicts[stem];
         clearFailure(idx, stem);
         if (ownIdx) saveIndex(idx);
@@ -428,11 +457,7 @@ function registerObsidianSync({
       }
 
       atomicWriteFileSync(absDest, vaultBody);
-      idx.notes[stem] = {
-        vaultRelPath,
-        lastWrittenHash: newHash,
-        lastSyncedAt: new Date().toISOString(),
-      };
+      trackNote(idx, stem, vaultRelPath, newHash);
       delete idx.conflicts[stem];
       clearFailure(idx, stem);
       if (ownIdx) saveIndex(idx);
@@ -465,7 +490,7 @@ function registerObsidianSync({
         saveIndex(idx);
         return { status: 'conflict' };
       }
-      if (!rmWithRetry(abs)) idx.stale.push(entry.vaultRelPath);
+      if (!rmWithRetry(abs)) queueDelete(idx, entry);
       try { fs.rmdirSync(path.dirname(abs)); } catch (_) { /* not empty / root */ }
       delete idx.notes[stem];
       delete idx.conflicts[stem];
@@ -531,7 +556,7 @@ function registerObsidianSync({
   async function reconcileOnLaunch() {
     if (!isActive()) return { status: 'disabled' };
     const idx = loadIndex();
-    drainStale(idx);
+    drainPendingDeletes(idx);
     const scan = listSummaryFiles();
     const onDisk = new Map(scan.files.map((p) => [stemFromSummaryPath(p), p]));
     // Only delete on the strength of a scan that (a) completed without a read
@@ -552,7 +577,7 @@ function registerObsidianSync({
               recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');
               continue; // keep the file + entry so the conflict stays visible
             }
-            if (!rmWithRetry(abs)) idx.stale.push(entry.vaultRelPath);
+            if (!rmWithRetry(abs)) queueDelete(idx, entry);
             try { fs.rmdirSync(path.dirname(abs)); } catch (_) {}
             delete idx.notes[stem];
           }
