@@ -61,13 +61,28 @@ function retryTransient(fn, tries = 8) {
     }
   }
 }
-// Returns true if the path is gone after this call (removed or already absent),
-// false if it survived every retry (a persistently-locked file on Windows).
-function rmWithRetry(p) {
-  try { retryTransient(() => fs.unlinkSync(p)); return true; }
-  catch (err) { return !!(err && err.code === 'ENOENT'); }
+// Content hash of a file, null when there is none. Any other read error throws:
+// a file that cannot be read may hold the user's edit.
+function fileHash(p) {
+  try { return sha256(fs.readFileSync(p)); }
+  catch (err) { if (err.code === 'ENOENT') return null; throw err; }
 }
-function renameWithRetry(from, to) { retryTransient(() => fs.renameSync(from, to)); }
+// Delete a vault copy, but only while it still is what Steno wrote. That is
+// checked again before every attempt: waiting out a lock gives the user time to
+// save the file. Returns 'removed', 'absent' (nothing there), 'edited' (the
+// user's by now, kept) or 'blocked' (locked or unreadable, so nobody can tell;
+// the caller tries again later).
+function removeOwnCopy(p, lastWrittenHash, tries) {
+  try {
+    return retryTransient(() => {
+      const hash = fileHash(p);
+      if (hash === null) return 'absent';
+      if (hash !== lastWrittenHash) return 'edited';
+      fs.unlinkSync(p);
+      return 'removed';
+    }, tries);
+  } catch (err) { return err && err.code === 'ENOENT' ? 'absent' : 'blocked'; }
+}
 
 // Parse Steno's line-by-line frontmatter (NOT nested YAML — `folders:` is a
 // one-line JSON array). Returns { fm, body }. Mirrors report_store._split_frontmatter.
@@ -257,46 +272,65 @@ function registerObsidianSync({
     };
   }
 
+  const isQueuedFor = (d, vaultRelPath) =>
+    !!d && d.vaultPath === currentVaultPath() && d.vaultRelPath === vaultRelPath;
+  // Every delete in the vault goes through here, so a copy is queued exactly as
+  // long as its latest attempt was blocked. Once it is gone or the user's, nothing
+  // may delete a file that turns up at that path later. Only this very copy: an
+  // older one queued for the same path has its own attempt in the next drain.
+  function deleteCopy(idx, { vaultRelPath, lastWrittenHash }, tries) {
+    const result = removeOwnCopy(path.join(currentVaultPath(), vaultRelPath), lastWrittenHash, tries);
+    // On a drive that is not connected every copy is absent, which says nothing
+    // about what is there: what is queued stays, and nothing is added.
+    if (result === 'absent' && !fs.existsSync(currentVaultPath())) return result;
+    idx.pendingDeletes = idx.pendingDeletes.filter(
+      (d) => !(isQueuedFor(d, vaultRelPath) && d.lastWrittenHash === lastWrittenHash),
+    );
+    if (result === 'blocked') {
+      idx.pendingDeletes.push({ vaultPath: currentVaultPath(), vaultRelPath, lastWrittenHash });
+    }
+    return result;
+  }
   // Vault copies whose unlink was blocked by a persistent Windows lock during a
   // rename/delete. Re-attempt them on every sync/reconcile so a transiently-
   // locked file is never permanently orphaned (self-healing). By then the user
   // may have switched vaults or edited the file, so each entry records the vault
   // and the hash of what Steno last wrote there.
-  function queueDelete(idx, entry) {
-    idx.pendingDeletes.push({
-      vaultPath: currentVaultPath(),
-      vaultRelPath: entry.vaultRelPath,
-      lastWrittenHash: entry.lastWrittenHash,
-    });
-  }
   function drainPendingDeletes(idx) {
-    if (!idx.pendingDeletes || !idx.pendingDeletes.length) return;
-    const vault = currentVaultPath();
-    idx.pendingDeletes = idx.pendingDeletes.filter((d) => {
-      if (!d || typeof d.vaultPath !== 'string' || typeof d.vaultRelPath !== 'string') return false;
-      if (d.vaultPath !== vault) return true; // retried once that vault is selected again
-      const abs = path.join(vault, d.vaultRelPath);
-      let hash;
-      try { hash = sha256(fs.readFileSync(abs)); }
-      catch (err) { return !(err && err.code === 'ENOENT'); } // gone → done; unreadable → retry
-      if (hash !== d.lastWrittenHash) return false; // no longer our copy → keep the file
-      return !rmWithRetry(abs);
-    });
+    const queued = idx.pendingDeletes;
+    idx.pendingDeletes = queued.filter((d) => d && typeof d.vaultPath === 'string'
+      && typeof d.vaultRelPath === 'string');
+    for (const d of idx.pendingDeletes) {
+      // Another vault's are retried once that vault is selected again. One
+      // attempt: every sync comes by here, so waiting out a lock would only add
+      // up while a large history is reconciled.
+      if (d.vaultPath === currentVaultPath()) deleteCopy(idx, d, 1);
+    }
+    // At once, since the caller may still find that it has nothing to sync.
+    if (idx.pendingDeletes.length < queued.length) saveIndex(idx);
   }
-  // A note owns this path (again): an older pending delete must not remove it.
+  // The note's copy is in place, so nothing older is left to delete there.
   function trackNote(idx, stem, vaultRelPath, lastWrittenHash) {
     idx.notes[stem] = { vaultRelPath, lastWrittenHash, lastSyncedAt: new Date().toISOString() };
-    idx.pendingDeletes = (idx.pendingDeletes || []).filter(
-      (d) => !(d && d.vaultPath === currentVaultPath() && d.vaultRelPath === vaultRelPath),
-    );
+    idx.pendingDeletes = idx.pendingDeletes.filter((d) => !isQueuedFor(d, vaultRelPath));
   }
 
-  function atomicWriteFileSync(dest, data) {
+  // `stillExpected` is asked right before every attempt to put the file in
+  // place. When it says no, `dest` stays as it is and the result is false.
+  function atomicWriteFileSync(dest, data, stillExpected = () => true) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const tmp = path.join(path.dirname(dest),
       `.tmp-${path.basename(dest)}-${process.pid}-${Date.now()}`);
-    fs.writeFileSync(tmp, data);
-    renameWithRetry(tmp, dest); // atomic on one volume (Windows-retry on lock)
+    try {
+      fs.writeFileSync(tmp, data);
+      return retryTransient(() => {
+        if (!stillExpected()) return false;
+        fs.renameSync(tmp, dest); // atomic on one volume (Windows-retry on lock)
+        return true;
+      });
+    } finally {
+      try { fs.rmSync(tmp, { force: true }); } catch (_) { /* best effort */ }
+    }
   }
 
   function saveIndex(idx) {
@@ -318,16 +352,6 @@ function registerObsidianSync({
   function stemFromSummaryPath(p) {
     const b = path.basename(p);
     return b.endsWith(SUMMARY_SUFFIX) ? b.slice(0, -SUMMARY_SUFFIX.length) : null;
-  }
-
-  // A vault file counts as "externally edited" when its current bytes differ
-  // from what we recorded writing. First-ever write (no entry) is never a conflict.
-  function isExternallyEdited(absVaultPath, entry) {
-    if (!entry) return false;
-    try {
-      const cur = sha256(fs.readFileSync(absVaultPath));
-      return cur !== entry.lastWrittenHash;
-    } catch (_) { return false; } // gone → not a conflict, we'll recreate
   }
 
   function recordConflict(idx, stem, vaultRelPath, reason) {
@@ -422,19 +446,19 @@ function registerObsidianSync({
       // the fresh content is about to be written regardless.
       if (entry && entry.vaultRelPath !== vaultRelPath) {
         const absOld = path.join(cached.vaultPath, entry.vaultRelPath);
-        if (isExternallyEdited(absOld, entry)) {
+        // If a persistent Windows lock blocks the unlink, the old path is queued
+        // so a later sync/reconcile removes it — never a permanent orphan.
+        if (deleteCopy(idx, entry) === 'edited') {
           recordConflict(idx, stem, entry.vaultRelPath, 'external-edit');
           if (ownIdx) saveIndex(idx);
           return { status: 'conflict' };
         }
-        // If a persistent Windows lock blocks the unlink, remember the old path
-        // so a later sync/reconcile removes it — never a permanent orphan.
-        if (!rmWithRetry(absOld)) queueDelete(idx, entry);
         try { fs.rmdirSync(path.dirname(absOld)); } catch (_) { /* not empty / root */ }
       }
 
-      let destHash = null;
-      try { destHash = sha256(fs.readFileSync(absDest)); } catch (_) {}
+      // A few short tries only: a file that stays unreadable is reported as a
+      // failure, and the next sync looks again.
+      const destHash = retryTransient(() => fileHash(absDest), 3);
 
       // Already in sync (identical bytes on disk): skip the write — no mtime
       // churn for cloud-synced vaults — and heal the index if a prior crash left
@@ -449,14 +473,16 @@ function registerObsidianSync({
       }
 
       // Conflict: an existing, tracked destination was edited in Obsidian since
-      // our last write. (destHash === null means no file there — safe to create.)
-      if (destHash !== null && isExternallyEdited(absDest, entry)) {
+      // our last write, or it changed while we were about to replace it.
+      // (destHash === null means no file there — safe to create.)
+      const ours = destHash === null || (!!entry && entry.vaultRelPath === vaultRelPath
+        && entry.lastWrittenHash === destHash);
+      if (!ours || !atomicWriteFileSync(absDest, vaultBody, () => fileHash(absDest) === destHash)) {
         recordConflict(idx, stem, vaultRelPath, 'external-edit');
         if (ownIdx) saveIndex(idx);
         return { status: 'conflict' };
       }
 
-      atomicWriteFileSync(absDest, vaultBody);
       trackNote(idx, stem, vaultRelPath, newHash);
       delete idx.conflicts[stem];
       clearFailure(idx, stem);
@@ -478,6 +504,7 @@ function registerObsidianSync({
     const stem = target && target.endsWith && target.endsWith(SUMMARY_SUFFIX)
       ? stemFromSummaryPath(target) : target;
     try {
+      drainPendingDeletes(idx);
       const entry = idx.notes[stem];
       if (!entry) {
         // A note whose first export failed has a failure but no entry.
@@ -485,12 +512,11 @@ function registerObsidianSync({
         return { status: 'absent' };
       }
       const abs = path.join(cached.vaultPath, entry.vaultRelPath);
-      if (isExternallyEdited(abs, entry)) {
+      if (deleteCopy(idx, entry) === 'edited') {
         recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');
         saveIndex(idx);
         return { status: 'conflict' };
       }
-      if (!rmWithRetry(abs)) queueDelete(idx, entry);
       try { fs.rmdirSync(path.dirname(abs)); } catch (_) { /* not empty / root */ }
       delete idx.notes[stem];
       delete idx.conflicts[stem];
@@ -573,11 +599,10 @@ function registerObsidianSync({
           if (!onDisk.has(stem)) {
             const entry = idx.notes[stem];
             const abs = path.join(cached.vaultPath, entry.vaultRelPath);
-            if (isExternallyEdited(abs, entry)) {
+            if (deleteCopy(idx, entry) === 'edited') {
               recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');
               continue; // keep the file + entry so the conflict stays visible
             }
-            if (!rmWithRetry(abs)) queueDelete(idx, entry);
             try { fs.rmdirSync(path.dirname(abs)); } catch (_) {}
             delete idx.notes[stem];
           }

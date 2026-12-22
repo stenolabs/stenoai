@@ -239,8 +239,11 @@ test('a delete still pending from another vault never removes a file in the curr
   // The leftover of this vault going away proves that the launch reconcile ran.
   await expect.poll(() => vaultFiles(newVault).sort()).toEqual(['Legacy name.md', 'Shared name.md']);
   await expect
-    .poll(() => JSON.parse(readFileSync(statePath, 'utf8')).pendingDeletes)
-    .toEqual([pending(oldVault, 'Shared name.md', 'my own note')]);
+    .poll(() => {
+      const { pendingDeletes, stale } = JSON.parse(readFileSync(statePath, 'utf8'));
+      return { pendingDeletes, stale };
+    })
+    .toEqual({ pendingDeletes: [pending(oldVault, 'Shared name.md', 'my own note')], stale: undefined });
 });
 
 test("a call recording's caller reaches the vault copy by name, its number nowhere", async ({
