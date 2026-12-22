@@ -10,7 +10,18 @@ const { splitFrontmatter } = require('./frontmatter');
 // byte-for-byte equivalent on everything they surface into session_info / the
 // meeting dict — they drift silently otherwise (see #346, and #313 for a prior
 // drift). Any change here has to land in _parse_meeting_markdown too.
-const trimAscii = (text) => text.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '');
+// ' ' or one of \t \n \v \f \r (U+0009..U+000D).
+const isAsciiSpace = (code) => code === 32 || (code >= 9 && code <= 13);
+function trimAscii(text) {
+  // Index scan instead of /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g: that regex retried
+  // its trailing alternative at every position of an inner whitespace run,
+  // which is quadratic in the run length.
+  let start = 0;
+  let end = text.length;
+  while (start < end && isAsciiSpace(text.charCodeAt(start))) start++;
+  while (end > start && isAsciiSpace(text.charCodeAt(end - 1))) end--;
+  return text.slice(start, end);
+}
 
 function parseMeetingMarkdown(content, mdPath) {
   // Python's read_text normalises CRLF and bare CR before parsing; the
@@ -163,4 +174,4 @@ function parseMeetingMarkdown(content, mdPath) {
   };
 }
 
-module.exports = { parseMeetingMarkdown };
+module.exports = { parseMeetingMarkdown, trimAscii };
