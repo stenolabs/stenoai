@@ -2322,33 +2322,31 @@ if (!gotSingleInstanceLock) {
   // Falls back to true (allow quit) if the window is unavailable. A 5s timeout
   // guards against a wedged React tree — on timeout we resolve false to
   // preserve any active recording rather than killing it silently.
-  let quitDialogPending = false;
   async function showCustomQuitDialog(type, jobCount, noteJobCount) {
     if (!mainWindow || mainWindow.isDestroyed()) return true;
-    if (quitDialogPending) return null;
-    quitDialogPending = true;
     exposeMainWindow();
     mainWindow.webContents.send('show-quit-dialog', { type, jobCount, noteJobCount });
     return new Promise((resolve) => {
-      const finish = (confirmed) => {
-        quitDialogPending = false;
-        resolve(confirmed);
-      };
       const handler = (_event, data) => {
         clearTimeout(timer);
-        finish(data && data.confirmed === true);
+        resolve(data && data.confirmed === true);
       };
       const timer = setTimeout(() => {
         ipcMain.removeListener('quit-dialog-response', handler);
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hide-quit-dialog');
-        finish(false);
+        resolve(false);
       }, 5000);
       ipcMain.once('quit-dialog-response', handler);
     });
   }
 
+  let quitFlowRunning = false;
   app.on('before-quit', async (event) => {
     if (isQuitting) return;
+    if (quitFlowRunning) {
+      event.preventDefault();
+      return;
+    }
 
     // Synchronous flag — systemAudioRecordingActive is updated via IPC on each
     // state change. Capture is renderer-driven on every platform now.
@@ -2361,10 +2359,16 @@ if (!gotSingleInstanceLock) {
       noteJobs: activeReprocessJobs.size,
       backendJobs: backendJobs.size,
     });
-    if (ask && ask.type === 'recording') {
-      event.preventDefault();
-      const confirmed = await showCustomQuitDialog('recording', ask.jobCount, ask.noteJobCount);
-      if (confirmed) {
+    if (!ask) {
+      isQuitting = true;
+      return;
+    }
+    event.preventDefault();
+    quitFlowRunning = true;
+    try {
+      const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
+      if (!confirmed) return;
+      if (ask.type === 'recording') {
         // Ask the renderer to finalise its WebM (incremental file is already on
         // disk) and queue processing before we exit — best-effort.
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -2376,18 +2380,11 @@ if (!gotSingleInstanceLock) {
         }
         systemAudioRecordingActive = false;
         updateTrayIcon(false);
-        isQuitting = true;
-        app.quit();
       }
-    } else if (ask) {
-      event.preventDefault();
-      const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
-      if (confirmed) {
-        isQuitting = true;
-        app.quit();
-      }
-    } else {
       isQuitting = true;
+      app.quit();
+    } finally {
+      quitFlowRunning = false;
     }
   });
 
