@@ -1605,7 +1605,7 @@ function install({ ipcMain }) {
       if (key.includes('offline')) return { success: false, error: 'Connection error.', error_code: 'network' };
       const models = {
         openai: ['gpt-4o-mini', 'gpt-4o'],
-        anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-4-5-20250929'],
+        anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6'],
         openrouter: ['google/gemini-2.5-flash', 'anthropic/claude-sonnet-4.5'],
       }[state.cloudProvider] || [];
       return { success: true, models };

@@ -1131,10 +1131,14 @@ class OllamaSummarizer:
                     messages=[{"role": "user", "content": prompt}],
                     timeout=timeout_seconds,
                 )
-                # Anthropic returns content blocks; extract text
+                # Newer Claude models think by default, so a thinking block can
+                # come before the text. Read the text blocks only.
                 if not response.content:
                     raise RuntimeError("Anthropic returned empty response")
-                return response.content[0].text.strip()
+                text = "".join(b.text for b in response.content if b.type == "text").strip()
+                if not text:
+                    raise RuntimeError("Anthropic returned no text")
+                return text
 
             except Exception as e:
                 logger.error(f"Anthropic API attempt {attempt + 1} failed: {e}")
@@ -2097,7 +2101,7 @@ ANSWER:"""
             if self.cloud_provider == "anthropic":
                 with self.anthropic_client.messages.stream(
                     model=self.model_name,
-                    max_tokens=2048,
+                    max_tokens=8192,  # thinking counts toward this
                     messages=[{"role": "user", "content": prompt}],
                 ) as stream:
                     yield from stream.text_stream
