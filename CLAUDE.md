@@ -223,7 +223,8 @@ overrides an agent's own test-level defaults.
     `quit-stops-backend-jobs.t2` (quitting with a note rewrite still running
     asks first - Cancel keeps app and job running, Quit anyway stops it: a
     reprocess held on a summariser that never answers leaves no backend
-    process behind; macOS and Linux, it reads the process table),
+    process behind; macOS and Linux, it reads the process table; on Linux
+    also closing the window under that dialog still quits and stops the job),
     `quit-while-recording.t2` (Stop & quit in the quit dialog stops the recording
     the way the Stop button does, and the next launch gives the recording that
     was never processed a note that offers it for Re-transcribe, without

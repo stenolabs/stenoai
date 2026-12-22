@@ -1,8 +1,15 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import type { ElectronApplication } from '@playwright/test';
 import { test, expect } from '../fixtures/electron';
 import { enableDeterministicRecording, writeUserConfig } from '../fixtures/user-config';
 import { settleSetupGate } from '../fixtures/setup-gate';
+
+// How the app process ended: a crash also ends it (and a recording on disk
+// survives a crash too), so only exit code 0 without a signal is a quit.
+const exitOf = (app: ElectronApplication) =>
+  new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+    app.process().once('exit', (code, signal) => resolve({ code, signal })));
 
 /**
  * T2 - quitting while a recording runs. "Stop & quit" in the quit dialog must
@@ -110,10 +117,10 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
     (window as StenoWindow).stenoai.on.recordingStopRequested(() => console.log('e2e: recording stop requested'));
   });
 
-  const exited = new Promise<void>((resolve) => first.app.process().once('exit', () => resolve()));
+  const exited = exitOf(first.app);
   await first.app.evaluate(({ app }) => app.quit());
   await first.page.getByRole('button', { name: 'Stop & quit' }).click();
-  await exited;
+  expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
   expect(pageLog, 'quit asked the renderer to stop the recording').toContain('e2e: recording stop requested');
 
   const files = recordingsOf(recordingsDir);
@@ -292,12 +299,12 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
   });
   await expect.poll(() => pageLog).toContain('e2e: recording stop requested');
 
-  const exited = new Promise<void>((resolve) => app.process().once('exit', () => resolve()));
+  const exited = exitOf(app);
   await app.evaluate(({ app: electronApp }) => electronApp.quit());
   // Before, the app went at once, before the recording was handed over. Now
   // the quit waits for the handoff and then asks about the queued job.
   await page.getByRole('button', { name: 'Quit anyway' }).click({ timeout: 15_000 });
-  await exited;
+  expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
   expect(existsSync(draft), 'the handoff ran: the typed notes went to the job').toBe(false);
   expect(recordingsOf(recordingsDir)).toHaveLength(1);
 });

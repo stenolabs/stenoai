@@ -1,6 +1,7 @@
 import { createServer, type ServerResponse } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import type { ElectronApplication, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/electron';
 import { writeMeetingMarkdown, writeUserConfig } from '../fixtures/user-config';
 import { settleSetupGate } from '../fixtures/setup-gate';
@@ -20,16 +21,28 @@ function processesMentioning(dir: string): string[] {
     .filter((line) => spellings.some((d) => line.includes(d)) && !line.includes('ps -A'));
 }
 
-test('quitting the app asks first, then stops a note rewrite that is still running', async ({ launchApp, userDataDir }) => {
-  // A backend job that rewrites a note (here a reprocess) keeps running after
-  // the app has gone unless quit stops it: the OS reparents it, it works on
-  // unseen with the model in memory, and its result is thrown away while the
-  // next launch already treats the note as free again. The note generation
-  // is held open on a summariser that never answers, so the job is certainly
-  // still running at quit - no timing, no model, no network.
-  test.skip(process.platform === 'win32', 'reads the process table with ps');
-  test.setTimeout(60_000);
+type LaunchApp = (opts?: { releaseHighlightsSeen?: boolean }) => Promise<{ app: ElectronApplication; page: Page }>;
 
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// A backend job that rewrites a note (here a reprocess) keeps running after
+// the app has gone unless quit stops it: the OS reparents it, it works on
+// unseen with the model in memory, and its result is thrown away while the
+// next launch already treats the note as free again. The note generation is
+// held open on a summariser that never answers, so the job is certainly still
+// running at quit - no timing, no model, no network.
+async function withRunningReprocess(
+  launchApp: LaunchApp,
+  userDataDir: string,
+  body: (app: ElectronApplication, page: Page, jobPid: number) => Promise<void>,
+) {
   const held: ServerResponse[] = [];
   let chatCalls = 0;
   const server = createServer((req, res) => {
@@ -79,16 +92,32 @@ test('quitting the app asks first, then stops a note rewrite that is still runni
     // control that makes the empty list below mean something.
     const job = processesMentioning(userDataDir).find((line) => line.includes(' reprocess'));
     expect(job, 'the reprocess job is running before quit').toBeTruthy();
-    const jobPid = Number(job!.split(/\s+/)[0]);
-    const alive = (pid: number) => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    await body(app, page, Number(job!.split(/\s+/)[0]));
+  } finally {
+    for (const res of held) res.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
 
+// How the app process ended: a crash also ends it (and its exit hook stops the
+// jobs), so only exit code 0 without a signal is a quit.
+const exitOf = (app: ElectronApplication) =>
+  new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+    app.process().once('exit', (code, signal) => resolve({ code, signal })));
+
+async function expectNoBackendLeft(userDataDir: string, jobPid: number) {
+  await expect.poll(() => alive(jobPid), { timeout: 10_000, message: 'the reprocess job outlived the app' }).toBe(false);
+  // A helper takes a moment to be reaped after its kill; a survivor does not.
+  await expect
+    .poll(() => processesMentioning(userDataDir), { timeout: 10_000, message: 'a backend process outlived the app' })
+    .toEqual([]);
+}
+
+test('quitting the app asks first, then stops a note rewrite that is still running', async ({ launchApp, userDataDir }) => {
+  test.skip(process.platform === 'win32', 'reads the process table with ps');
+  test.setTimeout(60_000);
+
+  await withRunningReprocess(launchApp, userDataDir, async (app, page, jobPid) => {
     // Quit asks first: the job runs outside the recording queue, and quitting
     // throws its result away. Cancel keeps the app and the job running.
     const dialogTitle = page.getByText('Note update in progress');
@@ -101,18 +130,42 @@ test('quitting the app asks first, then stops a note rewrite that is still runni
     expect(alive(jobPid), 'Cancel keeps the job running').toBe(true);
 
     // Quit anyway stops it.
-    const exited = new Promise<void>((resolve) => app.process().once('exit', () => resolve()));
+    const exited = exitOf(app);
     await app.evaluate(({ app: electronApp }) => electronApp.quit());
     await page.getByRole('button', { name: 'Quit anyway' }).click();
-    await exited;
+    expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
 
-    await expect.poll(() => alive(jobPid), { timeout: 10_000, message: 'the reprocess job outlived the app' }).toBe(false);
-    // A helper takes a moment to be reaped after its kill; a survivor does not.
-    await expect
-      .poll(() => processesMentioning(userDataDir), { timeout: 10_000, message: 'a backend process outlived the app' })
-      .toEqual([]);
-  } finally {
-    for (const res of held) res.destroy();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+    await expectNoBackendLeft(userDataDir, jobPid);
+  });
+});
+
+test('closing the window under the quit dialog still quits, and stops the job', async ({ launchApp, userDataDir }) => {
+  // Linux (and Windows) close the window, and the last window closed quits.
+  // That quit comes while the first one waits on its dialog, which nobody can
+  // answer once its window is gone; it must not be swallowed and leave the app
+  // running with no window. macOS hides the window instead.
+  test.skip(process.platform !== 'linux', 'closing the last window quits only off macOS; reads ps');
+  test.setTimeout(60_000);
+
+  await withRunningReprocess(launchApp, userDataDir, async (app, page, jobPid) => {
+    await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    await expect(page.getByText('Note update in progress')).toBeVisible();
+
+    const exited = exitOf(app);
+    const windows = await app.evaluate(({ BrowserWindow }) => {
+      const all = BrowserWindow.getAllWindows();
+      for (const window of all) window.close();
+      return all.length;
+    });
+    expect(windows, 'the main window is the only one').toBe(1);
+    // Well inside the dialog's own 5 s timeout, after which it would read the
+    // silence as Cancel and the app would stay.
+    const outcome = await Promise.race([
+      exited,
+      new Promise((resolve) => setTimeout(() => resolve('still running'), 15_000)),
+    ]);
+    expect(outcome, 'the app quits cleanly once its window is closed').toEqual({ code: 0, signal: null });
+
+    await expectNoBackendLeft(userDataDir, jobPid);
+  });
 });
