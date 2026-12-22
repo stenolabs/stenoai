@@ -36,6 +36,9 @@ MAX_TURNS = 40
 MAX_TOOL_RESULT = 12_000
 TOOL_NAME = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
+# Thinking counts toward this on models that think by default.
+MAX_OUTPUT_TOKENS = 8192
+
 AGENT_INSTRUCTIONS = (
     'You can call tools. Read tools (searching or fetching) run straight away. '
     'Tools that create or change something in another app run only after the user '
@@ -171,7 +174,7 @@ def _anthropic_step(s, system, question, turns, tools, on_text):
             pending_results.append({'type': 'tool_result', 'tool_use_id': turn['id'], 'content': _result_text(turn)})
     if pending_results:
         messages.append({'role': 'user', 'content': pending_results})
-    kwargs = {'model': s.model_name, 'max_tokens': 2048, 'system': system, 'messages': messages,
+    kwargs = {'model': s.model_name, 'max_tokens': MAX_OUTPUT_TOKENS, 'system': system, 'messages': messages,
               'timeout': 180, 'stream': True}
     if tools:
         kwargs['tools'] = [{'name': t['name'], 'description': t.get('description', ''),
@@ -212,7 +215,7 @@ def _bedrock_step(s, system, question, turns, tools, on_text):
             pending.append({'toolResult': {'toolUseId': turn['id'], 'content': [{'text': _result_text(turn)}]}})
     if pending:
         messages.append({'role': 'user', 'content': pending})
-    body = {'messages': messages, 'system': [{'text': system}], 'inferenceConfig': {'maxTokens': 2048}}
+    body = {'messages': messages, 'system': [{'text': system}], 'inferenceConfig': {'maxTokens': MAX_OUTPUT_TOKENS}}
     if tools:
         body['toolConfig'] = {'tools': [{'toolSpec': {
             'name': t['name'], 'description': t.get('description') or t['name'],

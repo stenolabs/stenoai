@@ -5,6 +5,7 @@ describe('describeModel', () => {
   it('names and tiers the common models', () => {
     expect(describeModel('gpt-4o-mini')).toEqual({ name: 'GPT-4o mini', tier: 'fast' });
     expect(describeModel('claude-opus-4-1-20250805')).toEqual({ name: 'Claude Opus 4.1', tier: 'best' });
+    expect(describeModel('claude-sonnet-5-6')).toEqual({ name: 'Claude Sonnet 5.6', tier: 'balanced' });
     expect(describeModel('google/gemini-2.5-flash')).toEqual({ name: 'Gemini 2.5 Flash', tier: 'fast' });
     expect(describeModel('gemma4:e4b-it-qat')).toEqual({ name: 'Gemma 4 E4B', tier: 'balanced' });
   });
