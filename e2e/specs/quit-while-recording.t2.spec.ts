@@ -180,6 +180,31 @@ const seedRecoveryProbe = (userDataDir: string) => {
       .toBe(true);
 };
 
+test('a recording that never reached Stop gets the notes still in its draft', async ({ launchApp, userDataDir }) => {
+  // The app went before Stop handed the recording over (a crash, or a quit
+  // whose Stop never finished): the marker has no notes, the draft file of its
+  // name still has them.
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const outputDir = path.join(userDataDir, 'output');
+  mkdirSync(recordingsDir, { recursive: true });
+  mkdirSync(outputDir, { recursive: true });
+  const stem = 'sysaudio-1700000000002-Crash_test';
+  const audio = path.join(recordingsDir, `${stem}.webm`);
+  writeFileSync(audio, Buffer.alloc(4096, 1));
+  writeMarker(audio, { sessionName: 'Crash test' });
+  const draft = path.join(outputDir, 'Crash_test_notes.txt');
+  writeFileSync(draft, 'Call the venue');
+
+  await launchApp();
+  const note = path.join(outputDir, `${stem}_summary.md`);
+  await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
+  const text = readFileSync(note, 'utf-8');
+  expect(text).toContain('## User Notes');
+  expect(text).toContain('Call the venue');
+  expect(existsSync(draft), 'the note has them now, so the draft goes').toBe(false);
+  expect(existsSync(markerOf(audio))).toBe(false);
+});
+
 test('Try again on a failed recording moves its marker to the new run', async ({ launchApp, userDataDir }) => {
   enableDeterministicRecording(userDataDir);
   const recordingsDir = path.join(userDataDir, 'recordings');

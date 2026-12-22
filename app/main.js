@@ -2871,6 +2871,14 @@ if (!gotSingleInstanceLock) {
           || processingQueue.some((job) => job.audioFile === audioFile)
           || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
         log: sendDebugLog,
+        // A recording that never reached Stop left its typed notes here.
+        draft: {
+          read: (name) => {
+            const file = userNotesFilePath(getOutputDir(), name);
+            return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
+          },
+          drop: (name) => fs.rmSync(userNotesFilePath(getOutputDir(), name), { force: true }),
+        },
       });
       // The window may already have listed the notes; show the new ones.
       if (recovered.surfaced.length && mainWindow && !mainWindow.isDestroyed()) {

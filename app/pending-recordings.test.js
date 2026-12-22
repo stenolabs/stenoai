@@ -295,3 +295,81 @@ test('a file name with a backslash is a name on POSIX, not a path', { skip: proc
   });
   assert.strictEqual(result.surfaced.length, 1);
 });
+
+// A recording that never reached Stop: its notes are still in the shared draft
+// of its name, not in the marker.
+function draftStore(texts) {
+  const dropped = [];
+  return {
+    dropped,
+    draft: {
+      read: (name) => (name in texts ? texts[name] : null),
+      drop: (name) => { dropped.push(name); delete texts[name]; },
+    },
+  };
+}
+
+function marker(audio, info) {
+  fs.writeFileSync(audio, 'webm');
+  fs.writeFileSync(markerPath(audio), JSON.stringify(info));
+}
+
+test('a recording that never reached Stop gets the draft of its name, which then goes', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-1-Weekly.webm');
+  marker(audio, { sessionName: 'Weekly', appendTo: null, markedAt: '2026-12-22T10:00:00.000Z' });
+  const store = draftStore({ Weekly: 'typed before the crash' });
+  const written = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name, notes) => { written.push(notes); fs.writeFileSync(file, 'note'); },
+    draft: store.draft,
+  });
+  assert.deepStrictEqual(written, ['typed before the crash']);
+  assert.deepStrictEqual(store.dropped, ['Weekly']);
+});
+
+test('the draft stays when the note could not be written', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-1-Weekly.webm');
+  marker(audio, { sessionName: 'Weekly', appendTo: null, markedAt: '2026-12-22T10:00:00.000Z' });
+  const store = draftStore({ Weekly: 'typed' });
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: () => { throw new Error('EIO'); },
+    draft: store.draft,
+  });
+  assert.deepStrictEqual(store.dropped, []);
+  assert.strictEqual(fs.existsSync(markerPath(audio)), true);
+});
+
+test('the draft goes to no marker that has notes, continues a note, or is not the newest of its name', () => {
+  const { recordings, summaryFileFor, output } = dirs();
+  // Older recording of the name, then a newer one whose Stop kept the notes.
+  marker(path.join(recordings, 'sysaudio-1-Weekly.webm'),
+    { sessionName: 'Weekly', appendTo: null, markedAt: '2026-12-22T09:00:00.000Z' });
+  marker(path.join(recordings, 'sysaudio-2-Weekly.webm'),
+    { sessionName: 'Weekly', appendTo: null, notesText: 'kept at Stop', markedAt: '2026-12-22T10:00:00.000Z' });
+  // A newer continuation of a note of the same name beats an older recording.
+  marker(path.join(recordings, 'sysaudio-3-Call.webm'),
+    { sessionName: 'Call', appendTo: null, markedAt: '2026-12-22T09:00:00.000Z' });
+  marker(path.join(recordings, 'sysaudio-4-Call.webm'),
+    { sessionName: 'Call', appendTo: path.join(output, 'Call_summary.md'), markedAt: '2026-12-22T10:00:00.000Z' });
+  const store = draftStore({ Weekly: 'stale', Call: 'typed in the continuation' });
+  const written = {};
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name, notes) => { written[path.basename(file)] = notes; fs.writeFileSync(file, 'note'); },
+    draft: store.draft,
+  });
+  assert.deepStrictEqual(written, {
+    'sysaudio-1-Weekly_summary.md': '',
+    'sysaudio-2-Weekly_summary.md': 'kept at Stop',
+    'sysaudio-3-Call_summary.md': '',
+    'sysaudio-4-Call_summary.md': '',
+  });
+  assert.deepStrictEqual(store.dropped, []);
+});

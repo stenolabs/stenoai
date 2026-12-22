@@ -146,10 +146,17 @@ function continuationAppended(audioFile, appendTo) {
  * A marker, or the note it continues, that cannot be read just now is kept.
  * `inUse(audioFile)` names a recording this launch already works on (being
  * recorded or queued); it is left alone.
+ * A recording that never got to Stop (a crash, or a quit whose Stop did not
+ * finish) has no notes in its marker; its typed notes are still in the shared
+ * draft of its session name. `draft.read(name)` gives that draft (null without
+ * one) and `draft.drop(name)` removes it once a note has it. A recording start
+ * deletes the draft of its name, so a draft belongs to the latest recording of
+ * that name: it goes only to the newest marker of the name (continuations
+ * included), and only when that marker has no notes and continues no note.
  * Returns what it did, for logging and tests.
  */
 function surfaceUnprocessed({
-  recordingsDir, summaryFileFor, writeNote, inUse = () => false, log = () => {},
+  recordingsDir, summaryFileFor, writeNote, inUse = () => false, log = () => {}, draft = null,
 }) {
   const result = { surfaced: [], alreadyVisible: [], gone: [], empty: [] };
   let entries;
@@ -158,6 +165,7 @@ function surfaceUnprocessed({
   } catch (_) {
     return result; // no recordings/ yet
   }
+  const newestOfName = newestMarkers(recordingsDir, entries);
   for (const entry of entries) {
     if (!entry.startsWith('.') || !entry.endsWith(SUFFIX)) continue;
     const audioName = entry.slice(1, -SUFFIX.length);
@@ -208,12 +216,24 @@ function surfaceUnprocessed({
       result.alreadyVisible.push(audioFile);
       continue;
     }
-    const name = typeof info.sessionName === 'string' && info.sessionName.trim()
-      ? info.sessionName.trim()
-      : 'Note';
+    const name = markerName(info);
+    let notesText = typeof info.notesText === 'string' ? info.notesText : '';
+    let fromDraft = false;
+    if (draft && typeof info.notesText !== 'string' && !info.appendTo && newestOfName.get(name) === entry) {
+      try {
+        const text = draft.read(name);
+        if (typeof text === 'string' && text.trim()) {
+          notesText = text;
+          fromDraft = true;
+        }
+      } catch (_) { /* no draft to read: the note goes without */ }
+    }
     try {
-      writeNote(summaryFile, name, typeof info.notesText === 'string' ? info.notesText : '');
+      writeNote(summaryFile, name, notesText);
       drop();
+      if (fromDraft) {
+        try { draft.drop(name); } catch (_) { /* best-effort */ }
+      }
       result.surfaced.push({ audioFile, summaryFile, name });
       log(`[recovery] unprocessed recording ${audioName} now has a note`);
     } catch (err) {
@@ -221,6 +241,36 @@ function surfaceUnprocessed({
     }
   }
   return result;
+}
+
+function markerName(info) {
+  return typeof info.sessionName === 'string' && info.sessionName.trim() ? info.sessionName.trim() : 'Note';
+}
+
+// For each session name, the marker (entry name) of the recording made last
+// with that name, by markedAt. A continuation counts too: it may have typed
+// into the draft of its name last, so an older marker does not get it.
+function newestMarkers(recordingsDir, entries) {
+  const newest = new Map();
+  const at = new Map();
+  for (const entry of entries) {
+    if (!entry.startsWith('.') || !entry.endsWith(SUFFIX)) continue;
+    let info;
+    try {
+      info = readMarker(path.join(recordingsDir, entry));
+    } catch (_) {
+      info = {};
+    }
+    const name = markerName(info);
+    const time = Date.parse(info.markedAt) || 0;
+    if (!newest.has(name) || time > at.get(name)) {
+      newest.set(name, entry);
+      at.set(name, time);
+    } else if (time === at.get(name)) {
+      newest.set(name, null); // a tie: nobody can say whose draft it is
+    }
+  }
+  return newest;
 }
 
 module.exports = { markerPath, markPending, clearPending, pendingNotes, surfaceUnprocessed };
