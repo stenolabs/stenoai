@@ -208,6 +208,34 @@ test('a recording started and stopped while the processing dialog is open is han
   assert.deepEqual(t.quits, [true]);
 });
 
+test('a renderer that never finishes the Stop does not keep the app from quitting', async () => {
+  const t = load({ recording: true, stopRecording: () => new Promise(() => {}) });
+  t.quit();
+  t.answer(true);
+  await settle();
+  assert.deepEqual(t.quits, []);
+  t.expire();
+  await settle();
+  assert.deepEqual(t.quits, [true]);
+});
+
+test('a handover that never finishes does not keep the app from quitting', async () => {
+  const t = load({ jobs: 1 });
+  // Stop pressed just before the quit: still handing the recording over.
+  t.sandbox.pendingCaptureStop = { promise: new Promise(() => {}) };
+  t.quit();
+  await settle();
+  assert.deepEqual(t.channels(), [], 'no question while it hands over');
+  t.expire();
+  await settle();
+  assert.deepEqual(t.channels(), ['show-quit-dialog'], 'then it asks about the queued work');
+  t.answer(true);
+  await settle();
+  t.expire();
+  await settle();
+  assert.deepEqual(t.quits, [true]);
+});
+
 test('a quit with nothing running goes through without asking', () => {
   const t = load();
   assert.equal(t.quit(), false);

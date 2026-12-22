@@ -26,7 +26,7 @@ const handlerCall = find(file, (node) =>
   node.arguments[0].text === 'process-recording');
 assert.ok(handlerCall, 'the process-recording handler must exist');
 
-function load({ queue }) {
+function load({ queue, unreadable = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'try-again-'));
   const recordingsDir = path.join(dir, 'recordings');
   fs.mkdirSync(recordingsDir);
@@ -35,7 +35,11 @@ function load({ queue }) {
   const copy = path.join(recordingsDir, 'meeting-copy.wav');
   const queued = [];
   const sandbox = {
-    fs, path, os, crypto, pendingRecordings,
+    fs, path, os, crypto,
+    // A marker that cannot be read just now reads as undefined (not null).
+    pendingRecordings: unreadable
+      ? { ...pendingRecordings, pendingNotes: (f) => (f === original ? undefined : pendingRecordings.pendingNotes(f)) }
+      : pendingRecordings,
     IMPORT_AUDIO_EXTENSIONS: ['wav'],
     resolveRecordingsDir: () => recordingsDir,
     copyImportIntoRecordings: async (from) => { fs.copyFileSync(from, copy); return copy; },
@@ -87,5 +91,17 @@ test('without notes the original marker goes once the copy is marked', async () 
     pendingRecordings.markPending(t.original, { sessionName: 'Weekly' });
     assert.equal((await t.sandbox.handler({}, t.original, 'Weekly')).success, true);
     assert.equal(fs.existsSync(pendingRecordings.markerPath(t.original)), false);
+  } finally { t.cleanup(); }
+});
+
+test('when the original marker cannot be read it is kept', async () => {
+  const t = load({
+    unreadable: true,
+    queue: (audioFile, sessionName) => pendingRecordings.markPending(audioFile, { sessionName }),
+  });
+  try {
+    pendingRecordings.markPending(t.original, { sessionName: 'Weekly', notesText: 'typed' });
+    assert.equal((await t.sandbox.handler({}, t.original, 'Weekly')).success, true);
+    assert.equal(pendingRecordings.pendingNotes(t.original), 'typed');
   } finally { t.cleanup(); }
 });
