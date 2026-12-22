@@ -71,6 +71,7 @@ const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation } = require('./quit-confirmation');
+const pendingRecordings = require('./pending-recordings');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -2343,6 +2344,9 @@ if (!gotSingleInstanceLock) {
     });
   }
 
+  // One quit flow at a time, from the wait for a Stop's handoff and the
+  // question to the stop after Stop & quit and app.quit(): a second quit in
+  // that span must neither ask again nor skip or cut short that stop.
   let quitFlowRunning = false;
   app.on('before-quit', async (event) => {
     if (isQuitting) return;
@@ -2356,31 +2360,52 @@ if (!gotSingleInstanceLock) {
     // state change. Capture is renderer-driven on every platform now.
     // Quit stops every backend job, so ask before throwing any of them away
     // (quit-confirmation.js).
-    const ask = quitConfirmation({
+    const whatToAsk = () => quitConfirmation({
       recording: systemAudioRecordingActive,
       isProcessing,
       queueLength: processingQueue.length,
       noteJobs: activeReprocessJobs.size,
       backendJobs: backendJobs.size,
     });
-    if (!ask) {
+    // Stop, then quit straight away: the recording is not running any more but
+    // not handed over yet either. Wait for that the way Stop & quit does, then
+    // ask about the work it queued.
+    const stopping = pendingCaptureStop;
+    let ask = stopping ? null : whatToAsk();
+    if (!stopping && !ask) {
       isQuitting = true;
       return;
     }
     event.preventDefault();
     quitFlowRunning = true;
     try {
-      const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
-      if (!confirmed) return;
-      if (ask.type === 'recording') {
-        // Ask the renderer to finalise its WebM (incremental file is already on
-        // disk) and queue processing before we exit — best-effort.
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          try {
-            await mainWindow.webContents.executeJavaScript('stopSystemAudioRecording("quit")');
-          } catch {
-            // Best effort -- file is saved even if processing doesn't start
-          }
+      if (stopping) {
+        await Promise.race([
+          stopping.promise,
+          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+        ]);
+        ask = whatToAsk();
+      }
+      if (ask) {
+        const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
+        if (!confirmed) return;
+      }
+      if (ask && ask.type === 'recording') {
+        // Stop the way the Stop button does, so the renderer finalises its WebM,
+        // flushes the typed notes and hands the recording over (and a Parakeet
+        // recording gets its instant note) before the app goes. Bounded: a
+        // wedged renderer must not keep the app from quitting; the file is on
+        // disk either way (written as it was recorded) and the next launch
+        // shows a recording that was never processed (pending-recordings.js).
+        try {
+          await Promise.race([
+            // A Stop pressed while the dialog was open is still handing over.
+            stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
+              .then(() => pendingCaptureStop?.promise),
+            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+          ]);
+        } catch (err) {
+          sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
         }
         systemAudioRecordingActive = false;
         updateTrayIcon(false);
@@ -2804,6 +2829,49 @@ if (!gotSingleInstanceLock) {
     // default dir and miss a custom-storage user's recordings/ entirely.
     await sweepStaleImportMarkers();
 
+    // A recording the app went away from before processing it (quit while
+    // recording, quit or crash while it was queued or processed) is still on
+    // disk; give each one a note so it is visible and can be processed with
+    // Re-transcribe. Nothing is processed automatically: the quit dialog says
+    // quitting cancels processing. Same ordering reason as the sweep above
+    // (custom storage path); synchronous and small (only marker files).
+    try {
+      const recovered = pendingRecordings.surfaceUnprocessed({
+        recordingsDir: resolveRecordingsDir(),
+        summaryFileFor: summaryFileForAudio,
+        writeNote: (summaryFile, name) => {
+          fs.mkdirSync(path.dirname(summaryFile), { recursive: true });
+          writeInstantPlaceholderNote({
+            summaryFile,
+            name,
+            transcriptText: '',
+            isDiarised: false,
+            notesText: '',
+            processing: false,
+            isLiveTranscript: false,
+          });
+        },
+        // Defensive: nothing should record or process this early, but a
+        // recording of this launch (also one between Stop and its hand-over)
+        // must never get a note of its own here, nor a note whose delete waits
+        // for Undo get one back.
+        inUse: (audioFile) => audioFile === activeSysAudioFilePath
+          || Boolean(pendingCaptureStop || sysAudioHandoff)
+          || audioFile === currentProcessingJob?.audioFile
+          || processingQueue.some((job) => job.audioFile === audioFile)
+          || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
+        log: sendDebugLog,
+      });
+      // The window may already have listed the notes; show the new ones.
+      if (recovered.surfaced.length && mainWindow && !mainWindow.isDestroyed()) {
+        for (const { summaryFile } of recovered.surfaced) {
+          mainWindow.webContents.send('note-updated', { summaryFile });
+        }
+      }
+    } catch (e) {
+      sendDebugLog(`[recovery] unprocessed-recording pass failed: ${e.message}`);
+    }
+
     // Instant-stop recovery: clear any `processing: true` left on a note by an
     // app quit mid-pipeline (the child died with it). No queue is active at
     // startup, so any such flag is stale — leaving it would strand the note
@@ -3119,7 +3187,15 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     // unlinks the source after a successful transcribe (keep_recordings
     // defaults off), so queueing the user's original path would delete it.
     const queuedFile = await copyImportIntoRecordings(realAudioFile);
-    addToProcessingQueue(queuedFile, sessionName, null);
+    const copyMarked = addToProcessingQueue(queuedFile, sessionName, null);
+    // "Try again" on a failed recording re-imports it from recordings/: the
+    // copy carries the work from here on, so once the copy is marked, the
+    // original must not also come back as unprocessed at the next launch.
+    const recordingsDir = resolveRecordingsDir();
+    if (copyMarked && path.dirname(realAudioFile)
+      === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir))) {
+      pendingRecordings.clearPending(realAudioFile);
+    }
     return { success: true };
   } catch (error) {
     trackEvent('error_occurred', { error_type: 'process_recording', reason: classifyErrorReason(error) });
@@ -5571,6 +5647,10 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
         for (const name of fs.readdirSync(recordingsDir)) {
           if (path.parse(name).name === stem) {
             ancillaryCandidates.push(path.join(recordingsDir, name));
+            // Its "waits for processing" marker goes with it at commit, so a
+            // deleted note does not come back at the next launch (an undone
+            // one keeps it).
+            ancillaryCandidates.push(pendingRecordings.markerPath(path.join(recordingsDir, name)));
           }
         }
       } catch (_) {
@@ -6852,6 +6932,8 @@ async function processNextInQueue() {
         watchdog.clear();
         if (code === 0) {
           console.log(`✅ Completed streaming processing: ${currentProcessingJob.sessionName}`);
+          // Its note is written: the recording no longer waits.
+          pendingRecordings.clearPending(currentProcessingJob.audioFile);
           const sessionNameAtClose = currentProcessingJob.sessionName;
           // Mirror the finished note into an Obsidian vault when sync is on
           // (#413). Best-effort — a vault write must never affect processing.
@@ -7121,7 +7203,9 @@ function liveTranscriptForPlaceholder(sessionName) {
 // drops the flag), and a failure/startup sweep clears it otherwise. Always
 // `notes_generated: false` — a valid transcript-only note is the correct
 // fallback if the batch pass never completes (the user can Generate notes).
-function writeInstantPlaceholderNote({ summaryFile, name, transcriptText, isDiarised, notesText }) {
+function writeInstantPlaceholderNote({
+  summaryFile, name, transcriptText, isDiarised, notesText, processing = true, isLiveTranscript = true,
+}) {
   const yamlQuote = (s) =>
     '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '') + '"';
   const lines = [
@@ -7129,8 +7213,8 @@ function writeInstantPlaceholderNote({ summaryFile, name, transcriptText, isDiar
     `title: ${yamlQuote(name)}`,
     `date: ${yamlQuote((recordingStartFromStem(summaryFile) || new Date()).toISOString())}`,
     `is_diarised: ${isDiarised ? 'true' : 'false'}`,
-    'is_live_transcript: true',
-    'processing: true',
+    `is_live_transcript: ${isLiveTranscript ? 'true' : 'false'}`,
+    ...(processing ? ['processing: true'] : []),
     'notes_generated: false',
     '---',
     '',
@@ -7233,9 +7317,12 @@ function sweepStuckProcessingFlags() {
 }
 
 function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile) {
+  // Until a run writes its note, the recording waits (pending-recordings.js).
+  const marked = pendingRecordings.markPending(audioFile, { sessionName, appendTo: appendTo || null });
   processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
+  return marked;
 }
 
 // Caller recognition (macOS, opt-in): finds who a phone or FaceTime recording
@@ -7631,7 +7718,15 @@ ipcMain.handle('resume-recording-ui', async () => {
   }
 });
 
-ipcMain.handle('stop-recording-ui', async (event) => {
+// How long quit while recording waits for that stop: the capture-stop waiter
+// in stopRecordingUi gives up after 8 s, plus room for the placeholder note.
+const QUIT_RECORDING_STOP_TIMEOUT_MS = 10_000;
+
+// The Stop button's path, also taken by quit while recording (before-quit):
+// the renderer finalises its WebM, flushes the typed notes and hands the file
+// to the queue, and this resolves once it reported that (bounded at 8 s by the
+// capture-stop waiter below). `sender` is the fallback owner of that waiter.
+async function stopRecordingUi(sender) {
   // Every stop ends the detected meeting it belonged to, so its pause and
   // auto-stop timers cannot act on a recording that no longer exists.
   clearAutoStartedSession();
@@ -7663,7 +7758,7 @@ ipcMain.handle('stop-recording-ui', async (event) => {
       }, 8000);
       const stop = {
         recordingId: stoppingId,
-        owner: captureOwnerWebContents || event.sender,
+        owner: captureOwnerWebContents || sender,
         promise: done,
         // A crashed renderer's settle can be deferred behind its processing
         // handoff; it must never clear a later waiter.
@@ -7757,7 +7852,9 @@ ipcMain.handle('stop-recording-ui', async (event) => {
     trackEvent('error_occurred', { error_type: 'stop_recording_ui', reason: classifyErrorReason(error) });
     return { success: false, error: error.message };
   }
-});
+}
+
+ipcMain.handle('stop-recording-ui', (event) => stopRecordingUi(event.sender));
 
 // Setup IPC handlers
 
@@ -11825,6 +11922,12 @@ ipcMain.handle('open-system-audio-file', async (_event, sessionName, recordingId
     activeSysAudioFilePath = filePath;
     activeSysAudioFileRecordingId = recordingId || null;
     activeSysAudioSummaryFile = summaryFileForAudio(filePath);
+    // Until a run writes its note, this recording waits for processing; the
+    // next launch shows it if the app goes first (pending-recordings.js).
+    pendingRecordings.markPending(filePath, {
+      sessionName: sessionName || 'Note',
+      appendTo: currentRecordingAppendTarget || null,
+    });
     callerId?.recordingStarted(noteStem(currentRecordingAppendTarget || filePath));
     activeSysAudioBytesWritten = 0;
     sendDebugLog(`[sysaudio] opened ${filename} for incremental write`);
@@ -11894,6 +11997,7 @@ ipcMain.handle('close-system-audio-file', async (_event, recordingId) => {
     // empty recording or leave a stray .webm, and report no usable file.
     if (bytesWritten === 0) {
       try { fs.unlinkSync(filePath); } catch (_) { /* */ }
+      pendingRecordings.clearPending(filePath);
       sendDebugLog(`[sysaudio] closed empty recording, removed ${path.basename(filePath)}`);
       return { success: false, error: 'Empty recording (no audio captured)' };
     }

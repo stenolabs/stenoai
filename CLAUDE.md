@@ -224,6 +224,14 @@ overrides an agent's own test-level defaults.
     asks first - Cancel keeps app and job running, Quit anyway stops it: a
     reprocess held on a summariser that never answers leaves no backend
     process behind; macOS and Linux, it reads the process table),
+    `quit-while-recording.t2` (Stop & quit in the quit dialog stops the recording
+    the way the Stop button does, and the next launch gives the recording that
+    was never processed a note that offers it for Re-transcribe, without
+    processing anything on its own; skips where renderer-driven capture is
+    unsupported, on Linux it needs PipeWire's pw-record; also quit right after
+    Stop waits for that handoff, Try again on a failed recording moves the
+    marker to the copy, and a deleted note's marker goes only when the delete
+    commits),
     `quit-dialog-setup.t1` (the quit confirmation shows on Setup, which has no
     dialog host, and a quit confirmation hidden after main stops waiting does
     not reappear on another screen),

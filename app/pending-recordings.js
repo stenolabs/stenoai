@@ -1,0 +1,199 @@
+'use strict';
+
+// Recordings that are saved but not yet processed.
+//
+// A recording is written to recordings/ while it is being made, and its note
+// only comes from the processing queue. When the app goes away in between (quit
+// while recording, quit while it is queued or being processed, a crash), the
+// audio stays on disk but nothing in the app points at it: a recording made
+// with Whisper, an import, or a continued recording has no note of its own
+// until processing writes one, so it was invisible.
+//
+// A small marker beside the audio, `.<audio file name>.pending`, says that the
+// recording still waits for processing. It is written when the recording
+// starts (or the file is queued) and removed when a run wrote its note. At the
+// next launch, surfaceUnprocessed turns every marker whose audio is still there
+// into something the user can see: the recording's own note if it has one
+// (the instant note of a Parakeet recording), or else a new note for it, which
+// offers Re-transcribe because its recording is on disk.
+//
+// Nothing is processed automatically at launch: the quit dialog tells the user
+// that quitting cancels processing, and a recording that crashed the backend
+// would otherwise crash it again on every launch.
+
+const fs = require('fs');
+const path = require('path');
+const { parseMeetingMarkdown } = require('./meeting-markdown');
+
+const SUFFIX = '.pending';
+let tempCount = 0;
+
+function markerPath(audioFile) {
+  return path.join(path.dirname(audioFile), `.${path.basename(audioFile)}${SUFFIX}`);
+}
+
+/**
+ * Record that `audioFile` waits for processing. Best-effort, never throws;
+ * false when the marker could not be written.
+ */
+function markPending(audioFile, { sessionName = null, appendTo = null } = {}) {
+  if (!audioFile) return false;
+  // Written beside it and renamed over it, so a write cut off half way keeps
+  // the marker it replaces: a garbled one would lose the note it continues.
+  // The temporary name is short and not derived from the recording's, so it
+  // fits wherever the marker fits and a leftover is never taken for a
+  // recording of some stem.
+  const marker = markerPath(audioFile);
+  const temp = path.join(path.dirname(marker), `.marker-${process.pid}-${++tempCount}.tmp`);
+  try {
+    fs.writeFileSync(
+      temp,
+      JSON.stringify({ sessionName, appendTo, markedAt: new Date().toISOString() }),
+      'utf-8',
+    );
+    fs.renameSync(temp, marker);
+    return true;
+  } catch (_) {
+    try { fs.rmSync(temp, { force: true }); } catch (_) { /* best-effort */ }
+    // Losing a marker only loses the recovery hint, never the recording.
+    return false;
+  }
+}
+
+/** The recording no longer waits (processed, or removed). Never throws. */
+function clearPending(audioFile) {
+  if (!audioFile) return;
+  try {
+    fs.rmSync(markerPath(audioFile), { force: true });
+  } catch (_) {
+    /* best-effort */
+  }
+}
+
+// {} for a missing or garbled marker; throws when it cannot be read just now,
+// so the marker is kept rather than read as one without a name or note.
+function readMarker(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf-8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return {};
+    throw err;
+  }
+  try {
+    const data = JSON.parse(raw);
+    return data && typeof data === 'object' ? data : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function readNote(file) {
+  const raw = fs.readFileSync(file, 'utf-8');
+  return file.endsWith('.json') ? JSON.parse(raw) : parseMeetingMarkdown(raw, file);
+}
+
+// A continuation segment already appended to its note is listed there. Throws
+// when that note cannot be read just now (not when it is missing or garbled).
+function continuationAppended(audioFile, appendTo) {
+  if (!appendTo || typeof appendTo !== 'string') return false;
+  try {
+    const list = readNote(appendTo).continued_recordings;
+    return Array.isArray(list) && list.includes(path.basename(audioFile, path.extname(audioFile)));
+  } catch (err) {
+    if (err?.code && err.code !== 'ENOENT') throw err;
+    return false; // no such note, or not one we can parse
+  }
+}
+
+/**
+ * At launch, make every recording that was saved but never processed visible.
+ * For each marker in `recordingsDir`:
+ *   - its audio is gone (processed and removed, or deleted): drop the marker;
+ *     any other error reading it, or the marker, keeps the marker;
+ *   - its own note exists, or it is a continuation already appended to its
+ *     note: drop the marker, a note shows it;
+ *   - its audio is empty: drop the marker, there is nothing to process;
+ *   - otherwise write a note for it with `writeNote(summaryFile, name)`, then
+ *     drop the marker. A failed write keeps the marker for the next launch.
+ * A marker, or the note it continues, that cannot be read just now is kept.
+ * `inUse(audioFile)` names a recording this launch already works on (being
+ * recorded or queued); it is left alone.
+ * Returns what it did, for logging and tests.
+ */
+function surfaceUnprocessed({
+  recordingsDir, summaryFileFor, writeNote, inUse = () => false, log = () => {},
+}) {
+  const result = { surfaced: [], alreadyVisible: [], gone: [], empty: [] };
+  let entries;
+  try {
+    entries = fs.readdirSync(recordingsDir);
+  } catch (_) {
+    return result; // no recordings/ yet
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith('.') || !entry.endsWith(SUFFIX)) continue;
+    const audioName = entry.slice(1, -SUFFIX.length);
+    if (!audioName || path.basename(audioName) !== audioName) continue;
+    const marker = path.join(recordingsDir, entry);
+    const audioFile = path.join(recordingsDir, audioName);
+    if (inUse(audioFile)) continue;
+    const drop = () => {
+      try { fs.rmSync(marker, { force: true }); } catch (_) { /* */ }
+    };
+    let size = -1;
+    try {
+      const st = fs.statSync(audioFile);
+      if (st.isFile()) size = st.size;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        log(`[recovery] could not read ${audioName}: ${err?.message || err}`);
+        continue; // maybe a passing error: keep the marker
+      }
+    }
+    if (size < 0) {
+      drop();
+      result.gone.push(audioFile);
+      continue;
+    }
+    if (size === 0) {
+      drop();
+      result.empty.push(audioFile);
+      continue;
+    }
+    let info;
+    try {
+      info = readMarker(marker);
+    } catch (err) {
+      log(`[recovery] could not read the marker of ${audioName}: ${err?.message || err}`);
+      continue;
+    }
+    const summaryFile = summaryFileFor(audioFile);
+    let visible;
+    try {
+      visible = fs.existsSync(summaryFile) || continuationAppended(audioFile, info.appendTo);
+    } catch (err) {
+      log(`[recovery] could not read the note ${audioName} continues: ${err?.message || err}`);
+      continue;
+    }
+    if (visible) {
+      drop();
+      result.alreadyVisible.push(audioFile);
+      continue;
+    }
+    const name = typeof info.sessionName === 'string' && info.sessionName.trim()
+      ? info.sessionName.trim()
+      : 'Note';
+    try {
+      writeNote(summaryFile, name);
+      drop();
+      result.surfaced.push({ audioFile, summaryFile, name });
+      log(`[recovery] unprocessed recording ${audioName} now has a note`);
+    } catch (err) {
+      log(`[recovery] could not write a note for ${audioName}: ${err?.message || err}`);
+    }
+  }
+  return result;
+}
+
+module.exports = { markerPath, markPending, clearPending, surfaceUnprocessed };

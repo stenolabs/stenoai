@@ -1,0 +1,254 @@
+'use strict';
+
+const test = require('node:test');
+const { after, afterEach } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { markerPath, markPending, clearPending, surfaceUnprocessed } = require('./pending-recordings');
+
+const roots = [];
+after(() => {
+  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+});
+
+// writeNote for a pass that must write nothing. Recovery catches a throwing
+// writeNote (it keeps the marker), so calls are counted and checked instead.
+let unexpectedWrites = [];
+const noWrite = (file) => { unexpectedWrites.push(file); };
+afterEach(() => {
+  const writes = unexpectedWrites;
+  unexpectedWrites = [];
+  assert.deepStrictEqual(writes, [], 'no note written');
+});
+
+function dirs() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pending-rec-'));
+  roots.push(root);
+  const recordings = path.join(root, 'recordings');
+  const output = path.join(root, 'output');
+  fs.mkdirSync(recordings);
+  fs.mkdirSync(output);
+  const summaryFileFor = (audio) =>
+    path.join(output, `${path.basename(audio, path.extname(audio))}_summary.md`);
+  return { recordings, output, summaryFileFor };
+}
+
+test('the marker is a dotfile beside the audio, so it never matches a note stem', () => {
+  const dir = path.join(os.tmpdir(), 'recordings');
+  const m = markerPath(path.join(dir, 'sysaudio-1-Call.webm'));
+  assert.strictEqual(m, path.join(dir, '.sysaudio-1-Call.webm.pending'));
+});
+
+test('mark and clear round-trip, and clear of a missing marker is harmless', () => {
+  const { recordings } = dirs();
+  const audio = path.join(recordings, 'a.webm');
+  assert.strictEqual(markPending(audio, { sessionName: 'Weekly' }), true);
+  const info = JSON.parse(fs.readFileSync(markerPath(audio), 'utf-8'));
+  assert.strictEqual(info.sessionName, 'Weekly');
+  assert.deepStrictEqual(Object.keys(info).sort(), ['appendTo', 'markedAt', 'sessionName'], 'no typed notes in it');
+  clearPending(audio);
+  assert.strictEqual(fs.existsSync(markerPath(audio)), false);
+  assert.doesNotThrow(() => clearPending(audio));
+  assert.strictEqual(markPending(path.join(recordings, 'no-such-dir', 'b.webm')), false, 'a failed write says so');
+});
+
+test('a marker rewrite cut off half way keeps the marker it replaces', (t) => {
+  const { recordings } = dirs();
+  const audio = path.join(recordings, 'sysaudio-2-Weekly.webm');
+  const continued = path.join(recordings, '..', 'output', 'Weekly_summary.md');
+  assert.strictEqual(markPending(audio, { sessionName: 'Weekly', appendTo: continued }), true);
+  // A crash or a full disk in the middle of the write: half the bytes land.
+  const realWrite = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, data, ...rest) => {
+    realWrite(file, String(data).slice(0, 10), ...rest);
+    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  });
+  assert.strictEqual(markPending(audio, { sessionName: 'Weekly', appendTo: continued }), false);
+  t.mock.restoreAll();
+  const info = JSON.parse(fs.readFileSync(markerPath(audio), 'utf-8'));
+  assert.strictEqual(info.appendTo, continued, 'the note it continues is still known');
+  assert.deepStrictEqual(fs.readdirSync(recordings), [path.basename(markerPath(audio))], 'nothing left behind');
+});
+
+test('a recording whose marker name is as long as a name can be is still marked', { skip: process.platform === 'win32' }, () => {
+  const { recordings } = dirs();
+  // `.` + name + `.pending` is exactly 255 bytes, the usual limit.
+  const audio = path.join(recordings, `${'a'.repeat(242)}.wav`);
+  assert.strictEqual(path.basename(markerPath(audio)).length, 255);
+  assert.strictEqual(markPending(audio, { sessionName: 'Long' }), true);
+  assert.deepStrictEqual(fs.readdirSync(recordings), [path.basename(markerPath(audio))]);
+});
+
+test('an unprocessed recording without a note gets one, named after the recording', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-1-Weekly.webm');
+  fs.writeFileSync(audio, 'webm');
+  markPending(audio, { sessionName: 'Weekly sync' });
+  const written = [];
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name) => { written.push({ file, name }); fs.writeFileSync(file, 'note'); },
+  });
+  assert.deepStrictEqual(written, [{ file: summaryFileFor(audio), name: 'Weekly sync' }]);
+  assert.strictEqual(result.surfaced.length, 1);
+  assert.strictEqual(fs.existsSync(markerPath(audio)), false);
+  assert.strictEqual(fs.existsSync(audio), true, 'the recording itself is never touched');
+});
+
+test('a recording whose note exists (instant note) only loses its marker', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-2-Call.webm');
+  fs.writeFileSync(audio, 'webm');
+  fs.writeFileSync(summaryFileFor(audio), 'existing');
+  markPending(audio, { sessionName: 'Call' });
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: noWrite,
+  });
+  assert.strictEqual(result.alreadyVisible.length, 1);
+  assert.strictEqual(fs.readFileSync(summaryFileFor(audio), 'utf-8'), 'existing');
+  assert.strictEqual(fs.existsSync(markerPath(audio)), false);
+});
+
+test('a marker whose audio is gone is dropped without a note', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'gone.webm');
+  markPending(audio, {});
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: noWrite,
+  });
+  assert.deepStrictEqual(result.gone, [audio]);
+  assert.strictEqual(fs.existsSync(markerPath(audio)), false);
+});
+
+test('a failed note write keeps the marker for the next launch; bad markers fall back to "Note"', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'c.webm');
+  fs.writeFileSync(audio, 'webm');
+  fs.writeFileSync(markerPath(audio), '{not json');
+  const names = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (_f, name) => { names.push(name); throw new Error('disk full'); },
+  });
+  assert.deepStrictEqual(names, ['Note']);
+  assert.strictEqual(fs.existsSync(markerPath(audio)), true);
+});
+
+test('no recordings folder yet is not an error, and other dotfiles are ignored', () => {
+  const { recordings, summaryFileFor } = dirs();
+  fs.writeFileSync(path.join(recordings, '.a.import'), '');
+  const r1 = surfaceUnprocessed({ recordingsDir: recordings, summaryFileFor, writeNote: () => {} });
+  assert.deepStrictEqual(r1, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
+  const r2 = surfaceUnprocessed({
+    recordingsDir: path.join(recordings, 'missing'), summaryFileFor, writeNote: () => {},
+  });
+  assert.deepStrictEqual(r2, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
+});
+
+test('a recording this launch already works on is left alone', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'live.webm');
+  fs.writeFileSync(audio, 'webm');
+  markPending(audio, { sessionName: 'Live' });
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: noWrite,
+    inUse: (file) => file === audio,
+  });
+  assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
+  assert.strictEqual(fs.existsSync(markerPath(audio)), true);
+});
+
+test('a continuation already appended to its note (Markdown or JSON) and an empty recording get no note', () => {
+  const { recordings, output, summaryFileFor } = dirs();
+  const segment = path.join(recordings, 'segment.webm');
+  const jsonSegment = path.join(recordings, 'segment2.webm');
+  const notYet = path.join(recordings, 'segment3.webm');
+  const empty = path.join(recordings, 'empty.webm');
+  for (const f of [segment, jsonSegment, notYet]) fs.writeFileSync(f, 'webm');
+  fs.writeFileSync(empty, '');
+  const mdParent = path.join(output, 'parent_summary.md');
+  const jsonParent = path.join(output, 'old_summary.json');
+  fs.writeFileSync(mdParent, '---\ntitle: "P"\ncontinued_recordings: ["segment"]\n---\n\n## Transcript\n\nx\n');
+  fs.writeFileSync(jsonParent, JSON.stringify({ transcript: 'x', continued_recordings: ['segment2'] }));
+  markPending(segment, { sessionName: 'S', appendTo: mdParent });
+  markPending(jsonSegment, { sessionName: 'J', appendTo: jsonParent });
+  markPending(notYet, { sessionName: 'N', appendTo: jsonParent });
+  markPending(empty, { sessionName: 'E' });
+  const written = [];
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file) => { written.push(file); fs.writeFileSync(file, 'n'); },
+  });
+  assert.deepStrictEqual(result.alreadyVisible.sort(), [segment, jsonSegment].sort());
+  assert.deepStrictEqual(written, [summaryFileFor(notYet)], 'a segment not in its note yet still gets one');
+  assert.deepStrictEqual(result.empty, [empty]);
+  for (const f of [segment, jsonSegment, empty]) assert.strictEqual(fs.existsSync(markerPath(f)), false);
+});
+
+test('a continuation whose note cannot be read just now keeps its marker', { skip: process.platform === 'win32' }, () => {
+  const { recordings, output, summaryFileFor } = dirs();
+  const segment = path.join(recordings, 'segment.webm');
+  fs.writeFileSync(segment, 'webm');
+  const parent = path.join(output, 'parent_summary.md');
+  fs.mkdirSync(parent); // reading it fails with EISDIR, not ENOENT
+  markPending(segment, { sessionName: 'S', appendTo: parent });
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: noWrite,
+  });
+  assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
+  assert.strictEqual(fs.existsSync(markerPath(segment)), true);
+});
+
+test('only a missing recording drops its marker; another stat error keeps it', { skip: process.platform === 'win32' }, () => {
+  const { recordings, summaryFileFor } = dirs();
+  const looped = path.join(recordings, 'loop.webm');
+  fs.symlinkSync(looped, looped); // stat fails with ELOOP, not ENOENT
+  markPending(looped, { sessionName: 'L' });
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: noWrite,
+  });
+  assert.deepStrictEqual(result.gone, []);
+  assert.strictEqual(fs.existsSync(markerPath(looped)), true);
+});
+
+test('a marker that cannot be read just now is kept', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'unreadable.webm');
+  fs.writeFileSync(audio, 'webm');
+  fs.mkdirSync(markerPath(audio)); // reading it fails with EISDIR, not ENOENT
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: noWrite,
+  });
+  assert.deepStrictEqual(result, { surfaced: [], alreadyVisible: [], gone: [], empty: [] });
+  assert.strictEqual(fs.existsSync(markerPath(audio)), true);
+});
+
+test('a file name with a backslash is a name on POSIX, not a path', { skip: process.platform === 'win32' }, () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'client\\meeting.wav');
+  fs.writeFileSync(audio, 'wav');
+  markPending(audio, { sessionName: 'Client' });
+  const result = surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file) => fs.writeFileSync(file, 'n'),
+  });
+  assert.strictEqual(result.surfaced.length, 1);
+});

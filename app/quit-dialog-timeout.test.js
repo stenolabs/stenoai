@@ -18,16 +18,18 @@ function find(node, match) {
 
 const showCustomQuitDialog = find(file, (node) =>
   ts.isFunctionDeclaration(node) && node.name?.text === 'showCustomQuitDialog');
-const variable = (name) => find(file, (node) =>
+// The quit flow's own state: quitFlowRunning and the dialog's answerQuitDialog.
+const declares = (name) => find(file, (node) =>
   ts.isVariableStatement(node) &&
   node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name));
-const flag = variable('quitFlowRunning');
-const openDialog = variable('answerQuitDialog');
+const flag = declares('quitFlowRunning');
+const answerSlot = declares('answerQuitDialog');
 const beforeQuit = find(file, (node) =>
   ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
   node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation('));
 assert.ok(showCustomQuitDialog, 'showCustomQuitDialog must exist');
 assert.ok(flag, 'quitFlowRunning must exist');
+assert.ok(answerSlot, 'answerQuitDialog must exist');
 assert.ok(beforeQuit, 'the confirming before-quit handler must exist');
 
 function load({ recording = false, jobs = 0, stopRecording = async () => {} } = {}) {
@@ -47,11 +49,14 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     backendJobs: new Map(),
     quitConfirmation,
     updateTrayIcon() {},
+    sendDebugLog() {},
+    pendingCaptureStop: null,
+    QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000,
+    stopRecordingUi: (sender) => { stops.push(sender); return stopRecording(sandbox); },
     mainWindow: {
       isDestroyed: () => false,
       webContents: {
         send: (channel, payload) => sent.push([channel, payload]),
-        executeJavaScript: (code) => { stops.push(code); return stopRecording(sandbox); },
       },
     },
     exposeMainWindow() {},
@@ -59,7 +64,8 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: (id) => { timers[id - 1] = null; },
   };
-  vm.runInNewContext(`${openDialog?.getText(file) ?? ''}\n${flag.getText(file)}\n${showCustomQuitDialog.getText(file)}\n${beforeQuit.getText(file)};`, sandbox);
+  const globals = Object.keys(sandbox);
+  vm.runInNewContext(`${flag.getText(file)}\n${answerSlot.getText(file)}\n${showCustomQuitDialog.getText(file)}\n${beforeQuit.getText(file)};`, sandbox);
   const quit = () => {
     const event = { prevented: false, preventDefault() { this.prevented = true; } };
     app.emit('before-quit', event);
@@ -68,7 +74,11 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
   const answer = (confirmed) => sandbox.ipcMain.emit('quit-dialog-response', {}, { confirmed });
   const expire = () => timers.splice(0).forEach((fn) => fn && fn());
   const channels = () => sent.map(([channel]) => channel);
-  return { sandbox, quit, answer, expire, channels, quits, stops };
+  // State the extracted code assigns must be declared in what it extracts,
+  // not land on the sandbox as an accidental global.
+  const leaked = () => Object.keys(sandbox)
+    .filter((key) => !globals.includes(key) && key !== 'showCustomQuitDialog');
+  return { sandbox, quit, answer, expire, channels, quits, stops, leaked };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -80,6 +90,10 @@ test('when main stops waiting it hides the dialog and does not quit', async () =
   await settle();
   assert.deepEqual(t.channels(), ['show-quit-dialog', 'hide-quit-dialog']);
   assert.deepEqual(t.quits, []);
+
+  assert.equal(t.quit(), true);
+  assert.deepEqual(t.channels(), ['show-quit-dialog', 'hide-quit-dialog', 'show-quit-dialog'],
+    'the quit flow ended: a later quit asks again');
 });
 
 test('a second quit while the confirmation is open asks nothing more', async () => {
@@ -139,6 +153,7 @@ for (const [name, options] of [['processing', { jobs: 1 }], ['recording', { reco
       assert.equal(t.quit(), true, 'the waiting quit carries on, not this one');
       await settle();
       assert.deepEqual(t.quits, [true]);
+      assert.equal(t.stops.length, name === 'recording' ? 1 : 0, 'a recording is stopped first');
       assert.equal(t.quit(), false, 'the final quit goes through');
       assert.deepEqual(t.channels(), ['show-quit-dialog']);
       assert.equal(t.sandbox.ipcMain.listenerCount('quit-dialog-response'), 0);
@@ -170,4 +185,12 @@ test('a quit with nothing running goes through without asking', () => {
   assert.equal(t.quit(), false);
   assert.equal(t.sandbox.isQuitting, true);
   assert.deepEqual(t.channels(), []);
+});
+
+test('the extracted quit flow declares all the state it uses', async () => {
+  const t = load({ jobs: 1 });
+  t.quit();
+  t.answer(true);
+  await settle();
+  assert.deepEqual(t.leaked(), []);
 });
