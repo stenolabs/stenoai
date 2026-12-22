@@ -27,7 +27,7 @@ type EngineWindow = Window & {
   stenoai: {
     parakeetModels: { status: () => Promise<{ installed?: boolean }> };
     whisperModels: {
-      list: () => Promise<{ supported_models?: Record<string, { installed?: boolean }> }>;
+      list: () => Promise<{ supported_models?: Record<string, { installed?: boolean }>; error?: string }>;
       set: (name: string) => Promise<{ success?: boolean; error?: string }>;
     };
     transcriptionEngine: { set: (engine: string) => Promise<unknown> };
@@ -55,12 +55,14 @@ export async function selectEngine(page: Page): Promise<void> {
  *  reading as "not installed" and skipping. */
 export async function isEngineModelReady(page: Page): Promise<boolean> {
   if (E2E_ENGINE === 'whisper') {
-    const models = await page.evaluate(
-      async () => (await (window as EngineWindow).stenoai.whisperModels.list())?.supported_models ?? {},
-    );
+    const res = await page.evaluate(async () => (window as EngineWindow).stenoai.whisperModels.list());
+    const models = res?.supported_models;
+    if (!models) {
+      throw new Error(`list-whisper-models failed: ${res?.error ?? 'no supported_models in the reply'}`);
+    }
     if (!(WHISPER_MODEL in models)) {
       throw new Error(
-        `e2e WHISPER_MODEL '${WHISPER_MODEL}' is not a backend Whisper model (known: ${Object.keys(models).join(', ') || 'none'})`,
+        `e2e WHISPER_MODEL '${WHISPER_MODEL}' is not a backend Whisper model (known: ${Object.keys(models).join(', ')})`,
       );
     }
     return models[WHISPER_MODEL]?.installed === true;

@@ -37,14 +37,14 @@ class E2EWhisperModelTests(unittest.TestCase):
 
     def test_macos_pipeline_job_pulls_and_caches_the_fixture_model(self):
         model = _fixture_model()
-        job = _pipeline_macos_job()
-        for needle in (
-            f"key: whisper-{model}-ggml",
-            f"pull-whisper-model {model}",
-            f"['supported_models']['{model}']['installed']",
-        ):
-            self.assertTrue(needle in job, f"t2-pipeline-macos lacks {needle!r}")
-
+        # Active lines only, so a commented-out or misspelled step cannot pass.
+        lines = [ln.strip() for ln in _pipeline_macos_job().splitlines() if not ln.strip().startswith("#")]
+        self.assertIn(f"key: whisper-{model}-ggml", lines)
+        self.assertIn(f"./dist/stenoai/stenoai pull-whisper-model {model}", lines)
+        self.assertTrue(
+            any(f"['supported_models']['{model}']['installed']" in ln for ln in lines),
+            f"t2-pipeline-macos does not verify that {model} is installed",
+        )
 
 if __name__ == "__main__":
     unittest.main()

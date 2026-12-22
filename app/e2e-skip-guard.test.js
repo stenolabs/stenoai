@@ -9,8 +9,12 @@ const assert = require('node:assert');
 const SkipGuardReporter = require('../e2e/fixtures/skip-guard-reporter');
 const { summarizeSkips } = SkipGuardReporter;
 
-function tc(outcome, results = 1) {
-  return { outcome: () => outcome, results: Array.from({ length: results }, () => ({})) };
+// A test case whose attempts ended with these statuses. outcome() mirrors
+// Playwright: all skipped -> skipped, a mix with a pass or skip after a
+// failure -> flaky.
+function tc(outcome, results = 1, statuses) {
+  const list = statuses ?? Array.from({ length: results }, () => (outcome === 'skipped' ? 'skipped' : 'passed'));
+  return { outcome: () => outcome, results: list.map((status) => ({ status })) };
 }
 
 function finish(tests, status = 'passed') {
@@ -34,7 +38,13 @@ test('a run with one executed test among skips passes', () => {
 });
 
 test('a flaky pass counts as executed', () => {
-  assert.strictEqual(finish([tc('skipped'), tc('flaky', 2)]), undefined);
+  assert.strictEqual(finish([tc('skipped'), tc('flaky', 0, ['failed', 'passed'])]), undefined);
+});
+
+test('a failed attempt followed by a skipped retry still counts as skipped', () => {
+  // Playwright calls failed -> skipped "flaky", which passes the run.
+  assert.deepStrictEqual(finish([tc('flaky', 0, ['failed', 'skipped'])]), { status: 'failed' });
+  assert.deepStrictEqual(finish([tc('flaky', 0, ['timedOut', 'skipped']), tc('skipped')]), { status: 'failed' });
 });
 
 test('a run that executed nothing (--list, empty grep) is left alone', () => {

@@ -20,13 +20,15 @@
 'use strict';
 
 /**
- * Decide whether a finished run skipped everything it ran.
- * @param {Array<{ outcome: () => string, results: unknown[] }>} tests
+ * Decide whether a finished run skipped everything it ran. A test counts by
+ * its last attempt: Playwright calls "failed, then skipped on retry" flaky,
+ * which passes the run although no attempt tested anything.
+ * @param {Array<{ results: Array<{ status: string }> }>} tests
  * @returns {{ allSkipped: boolean, ran: number, skipped: number }}
  */
 function summarizeSkips(tests) {
   const ran = tests.filter((t) => t.results.length > 0);
-  const skipped = ran.filter((t) => t.outcome() === 'skipped');
+  const skipped = ran.filter((t) => t.results[t.results.length - 1].status === 'skipped');
   return {
     allSkipped: ran.length > 0 && skipped.length === ran.length,
     ran: ran.length,
