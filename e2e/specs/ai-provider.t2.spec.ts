@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { readUserConfig } from '../fixtures/user-config';
-import { existsSync } from 'fs';
+import { existsSync, writeFileSync } from 'fs';
 import path from 'path';
 
 /**
@@ -209,4 +209,26 @@ test('OpenRouter is a first-class cloud provider: config keys, its own default m
   }
 
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+});
+
+test('a saved Claude model that Anthropic retired moves to its successor', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  writeFileSync(
+    path.join(userDataDir, 'config.json'),
+    JSON.stringify({
+      ai_provider: 'cloud',
+      cloud_provider: 'anthropic',
+      cloud_model: 'claude-opus-4-1-20250805',
+      cloud_models: { anthropic: 'claude-opus-4-1-20250805' },
+    }),
+  );
+  const { page } = await launchApp();
+
+  expect((await getProvider(page)).cloud_model).toBe('claude-opus-5-6');
+  expect(readUserConfig(userDataDir)).toMatchObject({
+    cloud_model: 'claude-opus-5-6',
+    cloud_models: { anthropic: 'claude-opus-5-6' },
+  });
 });

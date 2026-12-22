@@ -637,6 +637,7 @@ class Config:
         self._transaction_dirty = False
         self._transaction_lock = None
         self._migrate_cloud_model_map()
+        self._migrate_retired_anthropic_model()
         self._migrate_whisper_model()
         self._migrate_summary_model()
         self._migrate_transcription_engine()
@@ -903,6 +904,38 @@ class Config:
         if current_provider not in self.VALID_CLOUD_PROVIDERS:
             current_provider = "openai"
         self._config["cloud_models"] = {current_provider: legacy.strip()}
+        self._save()
+
+    # Claude models Anthropic has switched off, mapped to the current model of
+    # the same family. Applies to the direct Anthropic API only: Bedrock and
+    # OpenRouter use other ids and have their own retirement dates.
+    _RETIRED_ANTHROPIC_MODELS = {
+        "claude-sonnet-4-5-20250929": "claude-sonnet-5-6",
+        "claude-sonnet-4-5": "claude-sonnet-5-6",
+        "claude-opus-4-1-20250805": "claude-opus-5-6",
+        "claude-opus-4-1": "claude-opus-5-6",
+    }
+
+    def _migrate_retired_anthropic_model(self) -> None:
+        """Move a saved Claude model that no longer answers to its successor.
+
+        Without this the connection test still passes, because it only checks
+        the key, and every request after it fails. Only the listed ids move;
+        any other saved model is left alone.
+        """
+        if self._load_failed:
+            return  # never persist defaults over a corrupt-but-recoverable file
+        models = self._get_cloud_models_map()
+        current = models.get("anthropic")
+        if not isinstance(current, str):
+            return
+        successor = self._RETIRED_ANTHROPIC_MODELS.get(current.strip())
+        if successor is None:
+            return
+        models["anthropic"] = successor
+        # set_cloud_model mirrors the active provider's model to this field.
+        if self.get_cloud_provider() == "anthropic":
+            self._config["cloud_model"] = successor
         self._save()
 
     def _load(self) -> Dict[str, Any]:

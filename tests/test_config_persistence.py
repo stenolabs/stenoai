@@ -147,6 +147,68 @@ class MigrationStillRunsOnHealthyLoadTests(unittest.TestCase):
             self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-4o-mini"})
 
 
+class RetiredAnthropicModelTests(unittest.TestCase):
+    def _load(self, tmp_dir, data):
+        path = Path(tmp_dir) / "config.json"
+        path.write_text(json.dumps(data))
+        return Config(config_path=path), path
+
+    def test_retired_models_move_to_their_successor(self):
+        for old, new in (
+            ("claude-sonnet-4-5-20250929", "claude-sonnet-5-6"),
+            ("claude-sonnet-4-5", "claude-sonnet-5-6"),
+            ("claude-opus-4-1-20250805", "claude-opus-5-6"),
+            ("claude-opus-4-1", "claude-opus-5-6"),
+        ):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp_dir:
+                config, path = self._load(tmp_dir, {
+                    "cloud_provider": "anthropic",
+                    "cloud_model": old,
+                    "cloud_models": {"anthropic": old, "openai": "gpt-4o"},
+                })
+                self.assertEqual(config.get_cloud_model(), new)
+                on_disk = json.loads(path.read_text())
+                self.assertEqual(on_disk["cloud_model"], new)
+                self.assertEqual(on_disk["cloud_models"], {"anthropic": new, "openai": "gpt-4o"})
+
+    def test_legacy_single_model_field_is_covered(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config, _ = self._load(tmp_dir, {
+                "cloud_provider": "anthropic",
+                "cloud_model": "claude-opus-4-1-20250805",
+            })
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-6")
+
+    def test_inactive_provider_moves_without_touching_the_active_model(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, path = self._load(tmp_dir, {
+                "cloud_provider": "openai",
+                "cloud_model": "gpt-4o",
+                "cloud_models": {"anthropic": "claude-sonnet-4-5-20250929", "openai": "gpt-4o"},
+            })
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "gpt-4o")
+            self.assertEqual(on_disk["cloud_models"],
+                             {"anthropic": "claude-sonnet-5-6", "openai": "gpt-4o"})
+
+    def test_other_models_and_providers_stay(self):
+        models = {
+            "anthropic": "claude-opus-4-8",
+            "bedrock": "anthropic.claude-sonnet-4-5-20250929-v2:0",
+            "openrouter": "anthropic/claude-sonnet-4.5",
+            "custom": "claude-sonnet-4-5-20250929",
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, path = self._load(tmp_dir, {
+                "cloud_provider": "custom",
+                "cloud_model": "claude-sonnet-4-5-20250929",
+                "cloud_models": models,
+            })
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_models"], models)
+            self.assertEqual(on_disk["cloud_model"], "claude-sonnet-4-5-20250929")
+
+
 class LostUpdateTests(unittest.TestCase):
     """Two writers changing DIFFERENT keys must not revert each other.
 
