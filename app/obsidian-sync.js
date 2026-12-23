@@ -338,7 +338,7 @@ function registerObsidianSync({
         return true;
       });
     } finally {
-      try { fs.rmSync(tmp, { force: true }); } catch (_) { /* best effort */ }
+      try { retryTransient(() => fs.rmSync(tmp, { force: true })); } catch (_) { /* best effort */ }
     }
   }
 
@@ -409,24 +409,50 @@ function registerObsidianSync({
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
+  const belongsToAnother = (idx, stem, vaultRelPath) => Object.entries(idx.notes)
+    .some(([other, entry]) => other !== stem && entry?.vaultRelPath === vaultRelPath);
+
   // The conflicts in this vault, each with the `path` of its file. An entry that
   // does not name a file inside the vault is left out: the state on disk may be
-  // damaged, and the user can send what is listed here to the trash. So is one
-  // from an older version, which does not name its vault, until the sync at launch
-  // has recorded it anew.
+  // damaged, and the user can send what is listed here to the trash. So is a
+  // file that is another note's by now, and a conflict from an older version, which
+  // does not name its vault, until the sync at launch has recorded it anew.
   function listConflicts() {
     const vault = currentVaultPath();
     const listed = Object.create(null); // a stem may be any name, `toString` too
     if (!vault) return listed;
-    for (const [stem, conflict] of Object.entries(loadIndex().conflicts)) {
+    const idx = loadIndex();
+    for (const [stem, conflict] of Object.entries(idx.conflicts)) {
       if (!conflict || typeof conflict.vaultRelPath !== 'string') continue;
       if (conflict.vaultPath !== vault) continue;
+      if (belongsToAnother(idx, stem, conflict.vaultRelPath)) continue;
       const abs = path.join(vault, conflict.vaultRelPath);
       const rel = path.relative(vault, abs);
       if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
       listed[stem] = { ...conflict, path: abs };
     }
     return listed;
+  }
+
+  const mayRead = (summaryPath) => typeof validateSafeFilePath !== 'function'
+    || validateSafeFilePath(summaryPath, getAllowedBaseDirs());
+
+  // The text of a note's vault copy, and where that belongs as things are now.
+  function planCopy(idx, stem, raw) {
+    const { vaultBody, dateStr, title, folderName } =
+      transformNote(raw, { stem, resolveFolderName });
+    const sub = folderName ? sanitizeFilename(folderName, folderName) : '';
+    const entry = idx.notes[stem];
+    const takenBy = (name) => {
+      const rel = path.join(sub, name);
+      if (belongsToAnother(idx, stem, rel)) return true;
+      // A pre-existing, untracked file with this name is the user's own — never
+      // clobber it; disambiguate with the stem instead so the mirror lands on a
+      // free path and the user's file survives (H1).
+      const ownedByUs = entry && entry.vaultRelPath === rel;
+      return !ownedByUs && fs.existsSync(path.join(cached.vaultPath, rel));
+    };
+    return { vaultBody, vaultRelPath: path.join(sub, deriveFilename(dateStr, title, stem, takenBy)) };
   }
 
   // Core: reconcile the vault copy of one note from disk. Returns a status.
@@ -441,31 +467,13 @@ function registerObsidianSync({
       if (!summaryPath || !summaryPath.endsWith(SUMMARY_SUFFIX)) {
         return { status: 'skipped' };
       }
-      if (typeof validateSafeFilePath === 'function' &&
-          !validateSafeFilePath(summaryPath, getAllowedBaseDirs())) {
-        return { status: 'skipped' };
-      }
+      if (!mayRead(summaryPath)) return { status: 'skipped' };
       let raw;
       try { raw = fs.readFileSync(summaryPath, 'utf8'); }
       catch (_) { return { status: 'skipped' }; } // note gone → nothing to mirror
       const stem = stemFromSummaryPath(summaryPath);
-      const { vaultBody, dateStr, title, folderName } =
-        transformNote(raw, { stem, resolveFolderName });
-      const sub = folderName ? sanitizeFilename(folderName, folderName) : '';
+      const { vaultBody, vaultRelPath } = planCopy(idx, stem, raw);
       const entry = idx.notes[stem];
-      const takenBy = (name) => {
-        const rel = path.join(sub, name);
-        if (Object.entries(idx.notes).some(([s, e]) => s !== stem && e.vaultRelPath === rel)) {
-          return true;
-        }
-        // A pre-existing, untracked file with this name is the user's own — never
-        // clobber it; disambiguate with the stem instead so the mirror lands on a
-        // free path and the user's file survives (H1).
-        const ownedByUs = entry && entry.vaultRelPath === rel;
-        return !ownedByUs && fs.existsSync(path.join(cached.vaultPath, rel));
-      };
-      const filename = deriveFilename(dateStr, title, stem, takenBy);
-      const vaultRelPath = path.join(sub, filename);
       const absDest = path.join(cached.vaultPath, vaultRelPath);
       const newHash = sha256(Buffer.from(vaultBody));
       const sourceDir = realDir(path.dirname(summaryPath));
@@ -620,16 +628,18 @@ function registerObsidianSync({
       const conflict = listConflicts()[stem];
       const summaryPath = listSummaryFiles().files
         .filter((p) => stemFromSummaryPath(p) === stem).pop();
-      if (!conflict || conflict.path !== confirmedPath || !summaryPath) return { status: 'skipped' };
+      if (!conflict || conflict.path !== confirmedPath || !summaryPath || !mayRead(summaryPath)) {
+        return { status: 'skipped' };
+      }
       fs.accessSync(currentVaultPath()); // writing would create it anew
-      // Throws for a note that cannot be written, before its copy is gone.
-      const { vaultBody } =
-        transformNote(fs.readFileSync(summaryPath, 'utf8'), { stem, resolveFolderName });
       if (fs.existsSync(conflict.path)) {
         if (!fs.statSync(conflict.path).isFile()) return { status: 'skipped' };
-        // So does this for a vault that is full or read-only: it writes all of the
-        // new text next to the copy, but does not put it in place.
-        atomicWriteFileSync(conflict.path, vaultBody, () => false);
+        // Writes all of the new text where it belongs, but does not put it in place.
+        // Throws for a note that cannot be written, or a vault that is full or
+        // read-only, before the copy is gone.
+        const { vaultBody, vaultRelPath } =
+          planCopy(loadIndex(), stem, fs.readFileSync(summaryPath, 'utf8'));
+        atomicWriteFileSync(path.join(currentVaultPath(), vaultRelPath), vaultBody, () => false);
         await trashItem(conflict.path);
         trashed = true;
         if (!isActive() || currentVaultPath() !== conflict.vaultPath) return { status: 'trashed' };
@@ -684,12 +694,15 @@ function registerObsidianSync({
               recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');
               continue; // keep the file + entry so the conflict stays visible
             }
+            // A conflict ends with its file. A locked file or a vault that is not
+            // connected does not tell, nor does this vault about another one. The
+            // entry then stays too, so that the next launch looks again.
+            const conflict = idx.conflicts[stem];
+            if (conflict && (result === 'blocked' || !fs.existsSync(currentVaultPath())
+              || (conflict.vaultPath ?? currentVaultPath()) !== currentVaultPath())) continue;
             try { fs.rmdirSync(path.dirname(abs)); } catch (_) {}
             delete idx.notes[stem];
-            // A conflict ends with its file. A locked file or a vault that is not
-            // connected does not tell, nor does this vault about another one.
-            if (result !== 'blocked' && fs.existsSync(currentVaultPath())
-              && idx.conflicts[stem]?.vaultPath === currentVaultPath()) delete idx.conflicts[stem];
+            delete idx.conflicts[stem];
           }
         }
       }

@@ -1151,7 +1151,7 @@ test('an index entry that does not name the folder of its note yet deletes nothi
 
 // One exported note whose vault copy was then changed in Obsidian, and the
 // conflict the next sync reports. `trashed` holds what went to the trash.
-function editedCopy(t, trashItem) {
+function editedCopy(t, trashItem, overrides = {}) {
   const h = harness();
   t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
   const trashed = [];
@@ -1160,6 +1160,7 @@ function editedCopy(t, trashItem) {
       trashed.push(fs.readFileSync(file, 'utf8'));
       fs.unlinkSync(file);
     }),
+    ...overrides,
   });
   const summaryPath = path.join(h.output, 'n1_summary.md');
   const copy = path.join(h.vault, 'Sales', '2026-07-15 Acme Q3 Planning.md');
@@ -1246,6 +1247,14 @@ test('only the file the user was asked about goes to the trash', async (t) => {
   assert.deepEqual(s.trashed, []);
 });
 
+test('a note Steno may not read does not reach the vault, not even as a trial', async (t) => {
+  let allowed = true;
+  const s = editedCopy(t, undefined, { validateSafeFilePath: () => allowed });
+  allowed = false;
+  assert.deepEqual(await s.replace(), { status: 'skipped' });
+  assert.deepEqual(s.trashed, []);
+});
+
 test('another vault chosen while the copy goes to the trash is left alone', async (t) => {
   const s = editedCopy(t, async (file) => {
     fs.unlinkSync(file);
@@ -1300,12 +1309,32 @@ test('the edited copy stays if the note cannot be written, and a late failure is
   failInVault('writeFileSync', 0);
   assert.deepEqual(await s.replace(), { status: 'error' }, 'full before anything went away');
   t.mock.restoreAll();
+
+  // The same for the folder that the note belongs in by now.
+  s.writeNote('n1', NOTE.replace(/^folders: .*$/m, 'folders: []'));
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (p, ...rest) => {
+    if (path.dirname(String(p)) === s.vault) throw Object.assign(new Error('no'), { code: 'EACCES' });
+    return write(p, ...rest);
+  });
+  assert.deepEqual(await s.replace(), { status: 'error' });
+  t.mock.restoreAll();
+  s.writeNote('n1', NOTE);
   assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
-  assert.deepEqual(fs.readdirSync(path.dirname(s.copy)), [path.basename(s.copy)], 'nothing left over');
+
+  // Something that looks at new files, such as a virus scanner, holds the trial.
+  const remove = fs.rmSync;
+  let held = 2;
+  t.mock.method(fs, 'rmSync', (...args) => {
+    if (held-- > 0) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    remove(...args);
+  });
 
   failInVault('renameSync', 1);
   assert.deepEqual(await s.replace(), { status: 'trashed' });
   t.mock.restoreAll();
+  assert.ok(held < 0);
+  assert.deepEqual(fs.readdirSync(path.dirname(s.copy)), [], 'nothing left over');
   assert.deepEqual(s.trashed, ['my edit']);
   assert.deepEqual(await s.replace(), { status: 'synced' }, 'the next attempt completes it');
 });
@@ -1321,9 +1350,13 @@ test('a conflict goes away with its note and its file, even while the app is clo
   assert.deepEqual(Object.keys(s.eng.listConflicts()), []);
 });
 
-test('a conflict stays while nobody can tell whether its file is gone', async (t) => {
-  for (const [what, hide] of [
-    ['vault not connected', (s) => fs.renameSync(s.vault, `${s.vault}-away`)],
+test('a conflict stays while nobody can tell whether its file is gone, and ends after that', async (t) => {
+  for (const [what, hide, show = () => {}] of [
+    ['vault not connected', (s) => fs.renameSync(s.vault, `${s.vault}-away`),
+      (s) => {
+        fs.rmSync(s.vault, { recursive: true }); // made anew for the other note
+        fs.renameSync(`${s.vault}-away`, s.vault);
+      }],
     ['file cannot be read', (s) => {
       const read = fs.readFileSync;
       t.mock.method(fs, 'readFileSync', (p, ...rest) => {
@@ -1334,15 +1367,34 @@ test('a conflict stays while nobody can tell whether its file is gone', async (t
     ['another vault', (s) => {
       fs.mkdirSync(path.join(s.root, 'other'));
       s.eng.setCachedConfig({ enabled: true, vaultPath: path.join(s.root, 'other') });
-    }],
+    }, (s) => s.eng.setCachedConfig({ enabled: true, vaultPath: s.vault })],
   ]) {
     const s = editedCopy(t);
-    s.writeNote('n2', NOTE);
+    s.writeNote('n2', NOTE.replace('Acme Q3 Planning', 'Other'));
     fs.unlinkSync(path.join(s.output, 'n1_summary.md'));
     hide(s);
     await s.eng.reconcileOnLaunch();
     t.mock.restoreAll();
-    assert.equal(s.eng.loadIndex().conflicts.n1?.vaultPath, s.vault, what);
-    assert.ok(fs.existsSync(s.copy) || what === 'vault not connected', what);
+    show(s);
+    assert.equal(s.eng.listConflicts().n1?.path, s.copy, what);
+
+    // Its name stays taken, so no other note gets into the conflict.
+    fs.unlinkSync(s.copy);
+    s.writeNote('n2', NOTE);
+    s.eng.syncNoteBySummaryPath(path.join(s.output, 'n2_summary.md'));
+    assert.equal(fs.existsSync(s.copy), false, what);
+    await s.eng.reconcileOnLaunch();
+    assert.deepEqual(Object.keys(s.eng.listConflicts()), [], what);
   }
+});
+
+test("a file that is another note's by now is not offered", async (t) => {
+  const s = editedCopy(t);
+  const idx = s.eng.loadIndex();
+  idx.notes.n2 = idx.notes.n1;
+  delete idx.notes.n1;
+  s.eng.saveIndex(idx);
+  assert.deepEqual(Object.keys(s.eng.listConflicts()), []);
+  assert.deepEqual(await s.eng.replaceEditedCopy('n1', s.copy), { status: 'skipped' });
+  assert.deepEqual(s.trashed, []);
 });
