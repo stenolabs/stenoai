@@ -11,7 +11,7 @@ const { LIMITS } = require('./meeting-transfer-codec');
 const CONTRACT = path.join(__dirname, '..', 'docs', 'interop-contract.md');
 
 test('interop contract limits match the meeting-transfer codec', () => {
-  const text = fs.readFileSync(CONTRACT, 'utf8');
+  const text = fs.readFileSync(CONTRACT, 'utf8').replace(/\r\n/g, '\n');
   const blocks = [...text.matchAll(/```json contract-limits\n([\s\S]*?)\n```/g)];
   assert.equal(blocks.length, 1, 'expected exactly one contract-limits block');
   assert.deepEqual(JSON.parse(blocks[0][1]), { ...LIMITS });

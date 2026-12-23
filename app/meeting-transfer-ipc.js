@@ -38,7 +38,7 @@ function safeFailure(error, copy = COPY) {
 
 function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, exposeMainWindow,
   isBusy, getOutputDir, getUserDataDir, readMeeting, findAudioSource, prepareAudio,
-  makeShareMenu, platform = process.platform }) {
+  makeShareMenu, whenStorageReady = async () => {}, platform = process.platform }) {
   const pendingFiles = [];
   let readyContents = null;
   const observedContents = new WeakSet();
@@ -84,6 +84,9 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         buttons: ['Import', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
       });
       if (selection.response !== 0) return { success: true, cancelled: true };
+      // A package opened at launch can be confirmed before a custom storage
+      // location is known; until then getOutputDir() is the default library.
+      await whenStorageReady();
       guard();
       const result = await importIntoLibrary(pkg, getOutputDir());
       currentWindow().webContents.send('meeting-transfer-imported', result);
@@ -138,8 +141,9 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         }
       }
       const content = await makeExportContent(snapshot.meeting, snapshot.realPath, getUserDataDir(), audio, app.getVersion());
-      const destination = path.resolve(selected.filePath);
-      if (path.extname(destination).toLowerCase() !== '.stenomeeting') throw { code: 'invalid_package' };
+      // Linux save dialogs return the typed name without adding the extension.
+      const chosen = path.resolve(selected.filePath);
+      const destination = path.extname(chosen).toLowerCase() === '.stenomeeting' ? chosen : `${chosen}.stenomeeting`;
       // The writer uses exclusive create: even a save-dialog overwrite
       // confirmation never allows us to truncate a pre-existing package.
       await writePackage(destination, content);
@@ -222,8 +226,10 @@ function packageFromArgument(arg, workingDirectory, platform = process.platform)
     return null;
   }
   if (paths.extname(file).toLowerCase() !== '.stenomeeting') return null;
-  // Reserved device names open a device on Windows, whatever the extension.
-  if (windows && /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(paths.basename(file))) return null;
+  // Reserved device names open a device on Windows, whatever the extension or
+  // trailing spaces, and a colon after the drive names an alternate stream.
+  if (windows && (/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\.|$)/i.test(paths.basename(file))
+    || file.slice(2).includes(':'))) return null;
   // A Windows path is either fully qualified (C:\...) or relative to the
   // launching directory. Root-relative (\dir\x) and drive-relative (C:x)
   // forms depend on per-drive state that a second instance does not share.

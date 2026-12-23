@@ -358,10 +358,8 @@ test('a truncated WAV or WebM recording is refused rather than exported shorter'
   const wav = path.join(root, 'full.wav');
   makeWav(wav, { seconds: 2, sampleRate: 48000, channels: 2 });
   const webm = path.join(root, 'full.webm');
-  const encoded = require('node:child_process').spawnSync(ffmpegPath, ['-nostdin', '-v', 'error', '-f', 'lavfi',
-    '-i', 'sine=frequency=440:duration=2:sample_rate=48000', '-c:a', 'libopus', webm]);
-  const sources = [wav];
-  if (encoded.status === 0) sources.push(webm);
+  await fs.writeFile(webm, makeWebMOpus());
+  const sources = [wav, webm];
   for (const source of sources) {
     const bytes = await fs.readFile(source);
     const cut = path.join(root, 'cut' + path.extname(source));

@@ -11,7 +11,8 @@ const { inspectCAF, LIMITS, TransferError } = require('./meeting-transfer-codec'
 const STORE_DOCUMENT_LIMIT = 100 * 1024 * 1024;
 const EPOCH = Date.UTC(2001, 0, 1) / 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV']);
+// Windows reports a volume without them (FAT, exFAT) as EISDIR or UNKNOWN.
+const NO_HARD_LINKS = new Set([...(process.platform === 'win32' ? ['EISDIR', 'UNKNOWN'] : []), 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV']);
 
 class StoreError extends Error {
   constructor(code) { super(code); this.code = code; }

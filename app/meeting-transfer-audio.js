@@ -223,7 +223,7 @@ async function declaredWaveSeconds(input) {
 
 // Input is already an exclusively created, identity-checked private copy.
 async function convertTransferAudio(input, target, {
-  nativeHelper, ffmpeg, platform = process.platform, arch = process.arch,
+  nativeHelper, ffmpeg, platform = process.platform, arch = process.arch, spawnProcess = spawn,
 } = {}) {
   const extension = path.extname(input).toLowerCase();
   const native = platform === 'darwin' && arch === 'arm64';
@@ -247,7 +247,7 @@ async function convertTransferAudio(input, target, {
     // a recording that was already lossy (Opus/WebM) or 16-bit (WAV).
     const codec = native ? 'pcm_f32le' : 'pcm_s16le';
     const declared = !native && extension === '.wav' ? await declaredWaveSeconds(input) : null;
-    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', '-c:a', codec, '-f', 'caf', pcm], { strict: !native });
+    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', '-c:a', codec, '-f', 'caf', pcm], { strict: !native, spawnProcess });
     if (!native) {
       const converted = await inspectCAF(target);
       if (declared !== null && Math.abs(converted.duration - declared) > 0.05) throw { code: 'unsupported_audio' };

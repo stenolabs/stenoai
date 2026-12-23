@@ -707,6 +707,12 @@ teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 // stopped and closed).
 process.on('exit', () => backendJobs.stopAll(killProcessTreeNow));
 
+// The audio converter of a package export. Kept apart from backendJobs, whose
+// count the quit dialog reports as notes still being updated.
+const transferJobs = createChildTracker();
+teardown.register(() => transferJobs.stopAll(killProcessTreeNow));
+process.on('exit', () => transferJobs.stopAll(killProcessTreeNow));
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 function registerShortcutProtocolClient() {
@@ -2285,9 +2291,11 @@ function rewarmParakeet(reason) {
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  let markStorageReady;
+  const storageReady = new Promise(resolve => { markStorageReady = resolve; });
   const meetingTransfer = registerMeetingTransferIpc({
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
-    getOutputDir, getUserDataDir,
+    getOutputDir, getUserDataDir, whenStorageReady: () => storageReady,
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
     findAudioSource: findMeetingTransferAudio,
@@ -2734,6 +2742,18 @@ if (!gotSingleInstanceLock) {
       console.warn('Share temp sweep failed (non-fatal):', e?.message);
     }
 
+    // Audio copies of a package export that quit or a crash cut short. Exports
+    // clean up after themselves, so whatever is here at launch is a leftover.
+    try {
+      const transferDir = path.join(getUserDataDir(), 'meeting-transfer');
+      const leftovers = fs.existsSync(transferDir) ? fs.readdirSync(transferDir) : [];
+      for (const name of leftovers.filter(entry => entry.startsWith('audio-'))) {
+        fs.rmSync(path.join(transferDir, name), { recursive: true, force: true });
+      }
+    } catch (e) {
+      console.warn('Meeting transfer sweep failed (non-fatal):', e?.message);
+    }
+
     // Load custom storage path for file validation. Skipped under E2E (spawns
     // the backend; the test tiers keep startup backend-free).
     if (!IS_E2E) {
@@ -2748,6 +2768,7 @@ if (!gotSingleInstanceLock) {
         // Non-fatal - custom path just won't be cached
       }
     }
+    markStorageReady();
 
     // Recover any soft-deleted notes whose undo window was cut short by a crash
     // (#234): a hidden summary still under output/.pending-delete/ is renamed back
@@ -3288,6 +3309,7 @@ async function prepareMeetingTransferAudio(source) {
     const values = await require('./meeting-transfer-audio').convertTransferAudio(input, target, {
       nativeHelper: helperCandidates.find(candidate => fs.existsSync(candidate)),
       ffmpeg: ffmpegCandidates.find(candidate => fs.existsSync(candidate)),
+      spawnProcess: (...args) => transferJobs.track(spawn(...args)),
     });
     await fs.promises.chmod(target, 0o600);
     const metadata = { ...values, logicalTrackID: 'track-1', kind: 'imported' };

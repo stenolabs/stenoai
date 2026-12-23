@@ -178,7 +178,10 @@ a speaker. Limits: 10,000 speakers, 200,000 turns, 2,000,000 words.
 - AAC-LC: 1024 frames per packet, at most two channels, an MPEG-4 ES
   descriptor magic cookie, and a packet table whose priming and remainder
   frames add up exactly.
-- Opus: 48 kHz, at most two channels, with a packet table.
+- Opus: 48 kHz, at most two channels, with a packet table and a 19-byte
+  `OpusHead` magic cookie: version 1, the same channel count, an input sample
+  rate of 0 or 48000, output gain 0 and mapping family 0. The table's priming
+  frames equal the cookie's pre-skip.
 
 Writers stay within this subset. The Node reader inspects the audio itself and
 rejects anything outside it rather than trying to decode it **(Node only)**:

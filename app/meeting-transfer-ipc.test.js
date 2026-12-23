@@ -8,7 +8,7 @@ const { EventEmitter } = require('node:events');
 const { writePackage, readPackage } = require('./meeting-transfer-codec');
 const { registerMeetingTransferIpc } = require('./meeting-transfer-ipc');
 const ID = '11111111-2222-4333-8444-555555555555';
-async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio } = {}) {
+async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio, whenStorageReady } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'steno-transfer-ipc-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const handlers = {};
@@ -36,7 +36,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
       showSaveDialog: async () => { if (onSave) await onSave(); return { canceled: false, filePath: destination }; },
     },
     getMainWindow: () => win, exposeMainWindow() {}, isBusy: () => busy,
-    getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root,
+    getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root, whenStorageReady,
     readMeeting: async () => ({ realPath: path.join(root, 'output', 'original_summary.json'), fingerprint: fingerprint ? fingerprint() : 'same',
       meeting }),
     findAudioSource: findAudio || (async () => source),
@@ -57,6 +57,16 @@ async function until(check) {
   }
   assert.fail('Expected queued transfer completion');
 }
+test('an import confirmed before the storage location is known waits for it', async t => {
+  let ready;
+  const ctx = await setup(t, { whenStorageReady: () => new Promise(resolve => { ready = resolve; }) });
+  ctx.service.openFile(ctx.file);
+  await ctx.invoke('meeting-transfer-ready');
+  await until(() => ready);
+  assert.equal(ctx.events.length, 0);
+  ready();
+  await until(() => ctx.events.length === 1);
+});
 test('cold open-file waits for subscribed renderer, reload waits for a fresh ready handshake', async t => {
   const ctx = await setup(t);
   let prevented = false;
@@ -250,14 +260,14 @@ test('copy rechecks the opened file against the pre-dialog identity', async t =>
 });
 test('command-line arguments become packages only for local .stenomeeting files', () => {
   const { packageFromArgument } = require('./meeting-transfer-ipc');
-  const { pathToFileURL } = require('node:url');
-  const cwd = path.resolve(os.tmpdir(), 'steno-argv');
-  const absolute = path.join(cwd, 'My Meeting.stenomeeting');
+  // Fixed POSIX paths: the Linux rules are the same on every test host.
+  const cwd = '/tmp/steno-argv';
+  const absolute = '/tmp/steno-argv/My Meeting.stenomeeting';
   assert.equal(packageFromArgument(absolute, undefined, 'linux'), absolute);
   assert.equal(packageFromArgument('My Meeting.stenomeeting', cwd, 'linux'), absolute);
   // Desktop entries use %U, so GNOME and KDE hand over file:// URIs.
-  assert.equal(packageFromArgument(pathToFileURL(absolute).href, undefined, 'linux'), absolute);
-  assert.equal(packageFromArgument('FILE.STENOMEETING'.toLowerCase(), cwd, 'linux'), path.join(cwd, 'file.stenomeeting'));
+  assert.equal(packageFromArgument('file:///tmp/steno-argv/My%20Meeting.stenomeeting', undefined, 'linux'), absolute);
+  assert.equal(packageFromArgument('FILE.STENOMEETING'.toLowerCase(), cwd, 'linux'), '/tmp/steno-argv/file.stenomeeting');
   for (const ignored of ['.', '--no-sandbox', '--open=x.stenomeeting', '-x.stenomeeting',
     'stenoai://record/start?name=a.stenomeeting', 'https://example.invalid/a.stenomeeting',
     'notes.txt', '', null, 42]) {
@@ -282,6 +292,8 @@ test('command-line arguments become packages only for local .stenomeeting files'
     '\\\\?\\C:\\a.stenomeeting', '\\\\.\\pipe\\a.stenomeeting',
     // Root- and drive-relative paths depend on per-drive state.
     '\\Data\\a.stenomeeting', '/Data/a.stenomeeting', 'C:a.stenomeeting',
+    // Device names with trailing spaces, and alternate data streams.
+    'C:\\x\\NUL .stenomeeting', 'C:\\x\\notes.txt:a.stenomeeting',
     'stenoai:record.stenomeeting', 'notes:2026.stenomeeting',
     // Reserved device names.
     'NUL.stenomeeting', 'con.stenomeeting', 'C:\\x\\com1.stenomeeting',

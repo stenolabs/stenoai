@@ -61,11 +61,13 @@ editor changes are not part of the export.
   audio stays opt-in. A recording that is already a CAF, and imported AAC and
   Opus tracks, are re-exported byte-identically, so a 24-bit or float PCM CAF
   stays as it is.
-  A recording cut short fails the audio export instead of producing a shorter
-  track: ffmpeg runs with `-v error` and any message it prints fails the
+  A recording that is recognisably cut short fails the audio export instead of
+  producing a shorter track: ffmpeg runs with `-v error` and any message it prints fails the
   conversion (it exits 0 for a truncated WebM), and a WAV whose data chunk is
   shorter than its header declares is refused before conversion, with the
-  converted length checked against the declared one.
+  converted length checked against the declared one. A WebM that was never
+  finalised and ends exactly between two clusters cannot be told from a
+  complete one, and gaps in WebM timestamps are not filled with silence.
   Imported tracks are retained for package export; the maintenance command
   `full-reprocess` rejects imported meetings to protect their source media.
   Normal note generation from an imported transcript remains available.
