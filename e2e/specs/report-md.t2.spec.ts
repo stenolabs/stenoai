@@ -203,6 +203,7 @@ test('a template report over a long transcript is generated in parts', async ({
   launchApp,
   userDataDir,
 }) => {
+  test.setTimeout(90_000); // several model calls in one backend run
   const realDirBefore = fileSig(realUserDataDir());
 
   // The smallest context window of the known models.

@@ -547,15 +547,16 @@ class OllamaSummarizer:
         yield from stream
 
     def _summarize_chunk(self, chunk: str, chunk_num: int, total_chunks: int, _retry: bool = True,
-                         template_prompt: Optional[str] = None, max_tokens: int = MAP_OUTPUT_MAX_TOKENS) -> str:
+                         report_prompt=None, max_tokens: int = MAP_OUTPUT_MAX_TOKENS) -> str:
         """Non-streaming Ollama call for one map chunk. Returns stripped text or raises.
 
-        With ``template_prompt`` the extract follows the template, and
-        ``max_tokens`` bounds the whole result, also when the chunk is halved.
+        ``report_prompt(chunk, chunk_num, total_chunks, max_tokens)`` builds the
+        prompt for a template report; there, ``max_tokens`` bounds the whole
+        result, also when the chunk is halved.
         """
         import time
-        if template_prompt:
-            prompt = self._create_report_map_prompt(chunk, chunk_num, total_chunks, template_prompt, max_tokens)
+        if report_prompt:
+            prompt = report_prompt(chunk, chunk_num, total_chunks, max_tokens)
         else:
             prompt = self._create_map_prompt(chunk, chunk_num, total_chunks)
         if self.ai_provider != "remote":
@@ -584,9 +585,9 @@ class OllamaSummarizer:
             # a line break and extract each half; the reduce step merges them.
             # A report's part may be one long line under a heading: there, only a
             # break near the middle counts, else the heading alone would be a half.
-            lowest = len(chunk) // 4 if template_prompt else 0
+            lowest = len(chunk) // 4 if report_prompt else 0
             mid = chunk.rfind("\n", lowest, len(chunk) // 2 + 1)
-            if mid <= 0 and template_prompt:
+            if mid <= 0 and report_prompt:
                 mid = chunk.rfind(" ", lowest, len(chunk) // 2 + 1)
             if mid <= 0:
                 mid = len(chunk) // 2
@@ -594,14 +595,14 @@ class OllamaSummarizer:
                 f"Chunk {chunk_num}/{total_chunks} ({len(chunk)} chars) exceeded the "
                 "model context; splitting it in half and retrying"
             )
-            half_tokens = max_tokens // 2 if template_prompt else max_tokens
+            half_tokens = max_tokens // 2 if report_prompt else max_tokens
             return "\n\n".join(
                 self._summarize_chunk(half, chunk_num, total_chunks,
-                                      template_prompt=template_prompt, max_tokens=half_tokens)
+                                      report_prompt=report_prompt, max_tokens=half_tokens)
                 for half in (chunk[:mid], chunk[mid:])
             )
         result = (response.get("message", {}).get("content") or "").strip()
-        if template_prompt and response.get("done_reason") == "length":
+        if report_prompt and response.get("done_reason") == "length":
             logger.warning(f"Extract {chunk_num}/{total_chunks} was cut at its {max_tokens}-token cap")
         if not result:
             if _retry:
@@ -610,7 +611,7 @@ class OllamaSummarizer:
                 )
                 time.sleep(2)
                 return self._summarize_chunk(chunk, chunk_num, total_chunks, _retry=False,
-                                             template_prompt=template_prompt, max_tokens=max_tokens)
+                                             report_prompt=report_prompt, max_tokens=max_tokens)
             raise ValueError(
                 f"Chunk {chunk_num}/{total_chunks} returned an empty result after retry — "
                 "Ollama may have run out of context or memory."
@@ -679,41 +680,50 @@ class OllamaSummarizer:
         """
         return template_prompt.strip()[:resolve_num_ctx(self.model_name) // 4]
 
-    def _create_report_map_prompt(self, chunk: str, chunk_num: int, total_chunks: int,
-                                  template_prompt: str, max_tokens: int) -> str:
+    def _create_report_map_prompt(self, chunk: str, chunk_num: int, total_chunks: int, max_tokens: int,
+                                  template_prompt: str, language: str = "en") -> str:
         """Extraction prompt for one part of a template report.
 
         The template decides what matters, so the extract follows it instead of
         the fixed summary categories, which would drop e.g. objections or pricing.
+        The task is repeated after the material: with only the template's
+        instructions in front, a small model writes a finished report about its
+        part, in English, and drops most of the facts.
         """
         return (
             f"This is part {chunk_num} of {total_chunks} of the material from one meeting: its "
             "transcript, notes the user typed during it, or extracts already made from them. "
             "In a transcript, [You] is the recorder and [Others] are remote participants.\n"
-            "All parts will later be merged into one report that follows the REPORT INSTRUCTIONS "
-            "below. Do not write the report yet. Write bullet-point notes of everything in this part "
-            "that the report will need: topics and the reasoning given, names, figures and dates "
-            "exactly as stated, decisions, action items with their owner, and open questions. "
-            "Extract only what is explicitly stated. Write in the language of the material. "
+            "Your task is to extract facts from this part. A report will be written from the extracts "
+            "of all parts later.\n\n"
+            "WHAT THE LATER REPORT IS ABOUT (use this only to judge what matters; do not follow its "
+            f"headings or format):\n{self._report_template_excerpt(template_prompt)}\n\n"
+            f"MATERIAL:\n{chunk}\n\n"
+            "END OF MATERIAL\n"
+            "Now list the facts from the material above as plain \"- \" bullet points, one fact per "
+            "bullet, in the order they appear. No headings, no introduction, no summary. Include every "
+            "name with its task, every figure, amount and date exactly as stated, every decision with "
+            "its reason, every risk and every open question. Only what is explicitly stated. "
             # Asked for as well as enforced with num_predict, which would cut mid-list.
-            f"Use at most {max_tokens // 2} words.\n\n"
-            f"REPORT INSTRUCTIONS:\n{self._report_template_excerpt(template_prompt)}\n\n"
-            f"MATERIAL:\n{chunk}"
+            f"Use at most {max_tokens // 2} words."
+            f"{self._report_language_instruction(language, 'bullet points')}"
         )
 
     def _create_report_merge_prompt(self, extracts: list[str], template_prompt: str,
                                     language: str = "en", notes: str = None) -> str:
         """Final prompt of a template report made in parts."""
-        n = len(extracts)
-        combined = "\n\n".join(f"PART {i + 1} OF {n}\n{text}" for i, text in enumerate(extracts))
+        # A plain separator: with numbered parts, the numbers show up in the report.
+        combined = "\n\n---\n\n".join(extracts)
         return (
             f"{self.meeting_context}{self._notes_context(notes)}{template_prompt.strip()}\n\n"
-            "The meeting was long, so instead of the transcript you get extracts from its "
-            "consecutive parts. Write one report over the whole meeting: merge what belongs "
-            "together, drop duplicates, and do not mention the extracts or the parts.\n"
             "Base the report only on what was explicitly discussed; do not infer. "
-            "Output the report as markdown with no preamble."
-            f"{self._report_language_instruction(language)}\n\nEXTRACTS:\n{combined}"
+            "Output the report as markdown with no preamble.\n\n"
+            f"FACTS FROM THE MEETING, in order:\n{combined}\n\n"
+            "END OF FACTS\n"
+            "Now write the one report over the whole meeting, following the instructions at the top. "
+            "Use each heading only once and put everything that belongs under it there. Keep names, "
+            "figures and dates exactly as stated. Do not mention these facts, lists or parts."
+            f"{self._report_language_instruction(language)}"
         )
 
     @staticmethod
@@ -770,7 +780,8 @@ class OllamaSummarizer:
         # and a template like "Detailed" asks for a lot.
         extract_cap = max(MAP_OUTPUT_MAX_TOKENS, num_ctx // 8)
         notes_label = "USER NOTES (typed during the meeting):\n"
-        scaffold = len(self._create_report_map_prompt("", 1000, 1000, template_prompt, extract_cap))
+        report_prompt = partial(self._create_report_map_prompt, template_prompt=template_prompt, language=language)
+        scaffold = len(report_prompt("", 1000, 1000, extract_cap))
         budget = (num_ctx - extract_cap) * _CHUNK_SAFETY_CHARS_PER_TOKEN - scaffold - len(notes_label)
 
         parts = self._split_report_material(transcript, budget)
@@ -784,7 +795,7 @@ class OllamaSummarizer:
             if room < _REPORT_PART_MIN_TOKENS + 10:
                 break  # not even one extract would fit next to the instructions
             n = len(parts)
-            # Tokens per extract if all n share the room (10 for each part's header).
+            # Tokens per extract if all n share the room (10 for each separator).
             share = room // n - 10
             fits = share >= _REPORT_PART_MIN_TOKENS
             # Too many parts for one merge: extract at the normal cap, then go again.
@@ -794,7 +805,7 @@ class OllamaSummarizer:
                 if progress_callback:
                     progress_callback(i + 1, n)
                 extracts.append(self._summarize_chunk(
-                    part, i + 1, n, template_prompt=template_prompt, max_tokens=max_tokens))
+                    part, i + 1, n, report_prompt=report_prompt, max_tokens=max_tokens))
 
             if fits:
                 if progress_callback:
@@ -1838,12 +1849,12 @@ TRANSCRIPT:
         return ""
 
     @staticmethod
-    def _report_language_instruction(language: str) -> str:
+    def _report_language_instruction(language: str, what: str = "report") -> str:
         if language and language not in ("en", "auto"):
             from .config import get_config
             language_name = get_config().get_language_name(language)
             if language_name != "Unknown":
-                return f"\n\nCRITICAL: Write the report in {language_name}."
+                return f"\n\nCRITICAL: Write the {what} in {language_name}."
         return ""
 
     def _create_template_report_prompt(self, transcript: str, template_prompt: str,

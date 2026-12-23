@@ -1,4 +1,5 @@
 import unittest
+from functools import partial
 from unittest import mock
 from src.config import Config
 from src.summarizer import OllamaSummarizer
@@ -99,6 +100,9 @@ class LongTemplateReportTests(unittest.TestCase):
 
     TEMPLATE = "Write a status update with a Risks section."
 
+    def _extract_prompt(self, s):
+        return partial(s._create_report_map_prompt, template_prompt=self.TEMPLATE)
+
     def _run(self, s, transcript, template=TEMPLATE, language="en", notes=None, dense=False):
         """Drive the real path against an Ollama that enforces num_ctx at 2 chars/token.
 
@@ -136,7 +140,7 @@ class LongTemplateReportTests(unittest.TestCase):
         reduces = [c["messages"][0]["content"] for c in calls if c["stream"]]
         self.assertEqual(out, "## Risks\nnone\n")
         self.assertGreater(len(maps), 1)
-        self.assertTrue(all(self.TEMPLATE in m for m in maps))
+        self.assertTrue(all(self.TEMPLATE in m and "bullet points in German" in m for m in maps))
         joined = "\n".join(maps)
         self.assertEqual([ln for ln in lines if ln not in joined], [])
 
@@ -145,6 +149,7 @@ class LongTemplateReportTests(unittest.TestCase):
         self.assertIn("ask about budget", reduces[0])
         self.assertIn("German", reduces[0])
         self.assertEqual(reduces[0].count("- an extract"), len(maps))
+        self.assertNotIn("PART 1", reduces[0])  # numbered parts leak into the report
         # The summary's fixed sections must not override the template's shape.
         self.assertNotIn("## Key Topics", reduces[0])
         self.assertEqual(progress, [(i + 1, len(maps)) for i in range(len(maps))] + [(len(maps) + 1, len(maps))])
@@ -189,7 +194,7 @@ class LongTemplateReportTests(unittest.TestCase):
 
         with mock.patch.object(s, "_ensure_ollama_ready"), \
                 mock.patch.object(s.client, "chat", side_effect=fake_chat):
-            s._summarize_chunk("word\n" * 1600, 1, 1, template_prompt=self.TEMPLATE, max_tokens=1000)
+            s._summarize_chunk("word\n" * 1600, 1, 1, report_prompt=self._extract_prompt(s), max_tokens=1000)
         self.assertEqual(caps, [500, 500])
 
     def test_single_call_overflow_falls_back_to_parts(self):
@@ -212,8 +217,13 @@ class LongTemplateReportTests(unittest.TestCase):
             parts = OllamaSummarizer._split_report_material(text, 1000)
             self.assertGreater(len(parts), 1)
             self.assertTrue(all(len(p) <= 1000 for p in parts))
-            seen = [n for p in parts for n in p.split()]
-            self.assertEqual(set(seen), set(text.split()))
+            # In order and complete, apart from the overlap at the start of a part.
+            seen = []
+            for p in parts:
+                numbers = p.split()
+                seen += [n for n in numbers if not seen or n > seen[-1]]
+                self.assertEqual(numbers, sorted(numbers))
+            self.assertEqual(seen, text.split())
         unbroken = "x" * 5000
         self.assertGreaterEqual(sum(map(len, OllamaSummarizer._split_report_material(unbroken, 1000))), 5000)
 
@@ -222,7 +232,7 @@ class LongTemplateReportTests(unittest.TestCase):
         sent = []
 
         def fake_chat(**kwargs):
-            material = kwargs["messages"][0]["content"].split("MATERIAL:\n")[1]
+            material = kwargs["messages"][0]["content"].split("\nMATERIAL:\n")[1].split("\n\nEND OF MATERIAL")[0]
             if len(material) > 3000:
                 raise Exception("the prompt is longer than the context length (status code: 400)")
             sent.append(material)
@@ -231,7 +241,7 @@ class LongTemplateReportTests(unittest.TestCase):
         with mock.patch.object(s, "_ensure_ollama_ready"), \
                 mock.patch.object(s.client, "chat", side_effect=fake_chat):
             s._summarize_chunk("USER NOTES:\n" + "word " * 1000, 1, 1,
-                               template_prompt=self.TEMPLATE, max_tokens=1000)
+                               report_prompt=self._extract_prompt(s), max_tokens=1000)
         self.assertEqual(len(sent), 2)
         self.assertGreater(min(map(len, sent)), 1000)
 
@@ -265,7 +275,7 @@ class LongTemplateReportTests(unittest.TestCase):
         for transcript, notes in (("Speaker: start." + blank + "Speaker: end.", None),
                                   (blank, "note\n" * 2000)):
             _, calls, _ = self._run(s, transcript, notes=notes)
-            material = [c["messages"][0]["content"].split("MATERIAL:\n")[1] for c in calls if not c["stream"]]
+            material = [c["messages"][0]["content"].split("\nMATERIAL:\n")[1].split("\n\nEND OF MATERIAL")[0] for c in calls if not c["stream"]]
             self.assertTrue(material and all(m.strip() for m in material))
         self.assertIn("note", material[0])
 

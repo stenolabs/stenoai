@@ -58,10 +58,15 @@ class SummaryHeartbeatTests(unittest.TestCase):
         parts = []
         with contextlib.redirect_stdout(buf), \
                 mock.patch.object(simple_recorder, "_start_summary_heartbeat", side_effect=fast):
+            def wait_for_beats(n):
+                deadline = time.monotonic() + 10
+                while buf.getvalue().count("\n") < n and time.monotonic() < deadline:
+                    time.sleep(0.005)
+
             heartbeat = _PartHeartbeat("report", lambda step, total: parts.append((step, total)))
-            time.sleep(0.1)
+            wait_for_beats(1)
             heartbeat.next_part(1, 1)
-            time.sleep(0.1)
+            wait_for_beats(2)
             heartbeat.set()
         self.assertEqual(buf.getvalue(), "HEARTBEAT:report:1\n" * 2)
         self.assertEqual(parts, [(1, 1)])
