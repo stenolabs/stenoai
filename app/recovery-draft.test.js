@@ -27,14 +27,14 @@ const draftOption = find(recovery, (node) =>
   ts.isPropertyAssignment(node) && node.name.getText(file) === 'draft');
 // The top-level state the start handler and the recovery share.
 const shared = file.statements.filter((s) => ts.isVariableStatement(s) &&
-  s.declarationList.declarations.some((d) => ['startedDraftStems', 'draftStemKey'].includes(d.name.getText(file))));
+  s.declarationList.declarations.some((d) => d.name.getText(file) === 'startedDraftStems'));
+const isStartedDraft = file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === 'isStartedDraft');
 
-function load(platform) {
+function load({ fsImpl = fs } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recovery-draft-'));
   let handler;
   const sandbox = {
-    fs, safeSessionStem, userNotesFilePath,
-    process: { platform },
+    fs: fsImpl, safeSessionStem, userNotesFilePath,
     getOutputDir: () => dir,
     ipcMain: { handle: (_name, fn) => { handler = fn; } },
     recordingRequestVersion: 0,
@@ -54,7 +54,7 @@ function load(platform) {
     console: { log() {}, error() {}, warn() {} },
   };
   vm.runInNewContext(
-    `${shared.map((s) => s.getText(file)).join('\n')}\n${startHandler.getText(file)};\n`
+    `${shared.map((s) => s.getText(file)).join('\n')}\n${isStartedDraft.getText(file)}\n${startHandler.getText(file)};\n`
     + `draft = ${draftOption.initializer.getText(file)};`,
     sandbox,
   );
@@ -62,7 +62,7 @@ function load(platform) {
 }
 
 test('a recording started this launch keeps only its own notes draft from the recovery', async () => {
-  const { dir, sandbox, start } = load('darwin');
+  const { dir, sandbox, start } = load();
   try {
     await start('Weekly Sync');
     assert.equal(sandbox.recordingStartCount, 1, 'the start was counted');
@@ -77,13 +77,31 @@ test('a recording started this launch keeps only its own notes draft from the re
   }
 });
 
-test('on a disk that keeps case, a draft whose name differs only in case is still rescued', async () => {
-  const { dir, sandbox, start } = load('linux');
+test('a draft whose name differs only in case is still rescued', async () => {
+  const { dir, sandbox, start } = load();
   try {
     await start('weekly sync');
     fs.writeFileSync(userNotesFilePath(dir, 'Weekly Sync'), 'from the crashed one');
     assert.equal(sandbox.draft.read('Weekly Sync'), 'from the crashed one');
     assert.equal(sandbox.draft.read('weekly sync'), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('on a disk that ignores case, the same draft under another case stays off limits', async () => {
+  // Stand-in for such a disk: every path is looked up lowercased.
+  const fold = (p) => path.join(path.dirname(p), path.basename(p).toLowerCase());
+  const ci = { ...fs,
+    existsSync: (p) => fs.existsSync(fold(p)),
+    statSync: (p) => fs.statSync(fold(p)),
+    readFileSync: (p, o) => fs.readFileSync(fold(p), o),
+    writeFileSync: (p, d, o) => fs.writeFileSync(fold(p), d, o) };
+  const { dir, sandbox, start } = load({ fsImpl: ci });
+  try {
+    await start('weekly sync');
+    ci.writeFileSync(userNotesFilePath(dir, 'Weekly Sync'), 'from this one');
+    assert.equal(sandbox.draft.read('Weekly Sync'), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

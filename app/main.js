@@ -2890,7 +2890,7 @@ if (!gotSingleInstanceLock) {
         // draft may be its own.
         draft: {
           read: (name) => {
-            if (startedDraftStems.has(draftStemKey(name))) return null;
+            if (isStartedDraft(name)) return null;
             const file = userNotesFilePath(getOutputDir(), name);
             return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
           },
@@ -6500,13 +6500,25 @@ function writePrivateTemp(filePath, text) {
   }
 }
 
-// Draft stems recorded under in this launch. On macOS and Windows the disk
-// ignores case, so `Weekly` and `weekly` share a draft file; on Linux they don't.
+// Draft stems recorded under in this launch.
 const startedDraftStems = new Set();
-const draftStemKey = (name) => {
+/** Whether `name`'s draft file is one a recording of this launch used. Names
+ *  that differ only in case are the same file only on a disk that ignores
+ *  case, so the disk decides, not the platform. */
+function isStartedDraft(name) {
   const stem = safeSessionStem(name);
-  return process.platform === 'darwin' || process.platform === 'win32' ? stem.toLowerCase() : stem;
-};
+  const file = userNotesFilePath(getOutputDir(), name);
+  for (const started of startedDraftStems) {
+    if (started === stem) return true;
+    if (started.toLowerCase() !== stem.toLowerCase()) continue;
+    try {
+      const a = fs.statSync(file);
+      const b = fs.statSync(userNotesFilePath(getOutputDir(), started));
+      if (a.dev === b.dev && a.ino === b.ino) return true;
+    } catch (_) { /* one of them is missing: two names, two files */ }
+  }
+  return false;
+}
 let processingQueue = [];
 
 // ── End orphan-recording cleanup ────────────────────────────────────────
@@ -7610,7 +7622,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     sendDebugLog(`Starting renderer-driven recording (name ${String(actualSessionName || '').length} chars)`);
     currentRecordingSessionName = actualSessionName;
     recordingStartCount += 1;
-    startedDraftStems.add(draftStemKey(actualSessionName));
+    startedDraftStems.add(safeSessionStem(actualSessionName));
     autoStarts.recordingStarted(trigger);
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
@@ -12279,14 +12291,23 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
             notesPath = snapshot;
           } else {
             // No whole copy (a half-written one would replace the complete
-            // notes in the marker). Move the draft aside under its own name, so
-            // the next recording of this name can't delete or overwrite it.
-            const aside = `${notesFile}.${Date.now()}-${Math.random().toString(36).slice(2, 8)}.queued`;
-            fs.renameSync(notesFile, aside);
-            notesPath = aside;
+            // notes in the marker). Move the draft aside under a name of the
+            // job's own, so the next recording of this name can't take it.
+            const aside = path.join(
+              path.dirname(notesFile),
+              `.stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.queued`,
+            );
+            try {
+              fs.renameSync(notesFile, aside);
+              notesPath = aside;
+            } catch (e) {
+              // Neither worked: the job keeps the draft itself, as before.
+              sendDebugLog(`[notes] could not move the draft aside: ${e.message}`);
+              notesPath = notesFile;
+            }
           }
         }
-        fs.rmSync(notesFile, { force: true });
+        if (notesPath !== notesFile) fs.rmSync(notesFile, { force: true });
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);
       }

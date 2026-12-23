@@ -20,7 +20,7 @@ const functionText = (name) => {
 
 // Runs the Stop handoff of a recording with typed notes. `writeTemp` stands in
 // for writes into the temp dir.
-async function handOff({ writeTemp } = {}) {
+async function handOff({ writeTemp, renameSync } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-handoff-'));
   const tmp = path.join(dir, 'tmp');
   fs.mkdirSync(tmp);
@@ -35,6 +35,7 @@ async function handOff({ writeTemp } = {}) {
     os: { tmpdir: () => tmp },
     fs: {
       ...fs,
+      renameSync: renameSync || fs.renameSync,
       writeFileSync: (target, data, options) => {
         if (path.dirname(target) !== tmp) return fs.writeFileSync(target, data, options);
         writes.push({ target, options });
@@ -97,6 +98,17 @@ test('a notes snapshot cut off half way leaves the job and the marker the whole 
     assert.equal(fs.existsSync(t.draft), false);
     // The cut-off copy is gone from the temp dir.
     assert.deepEqual(fs.readdirSync(t.tmp), []);
+  } finally { t.cleanup(); }
+});
+
+test('when the draft can be neither copied nor moved aside, the job keeps the draft itself', async () => {
+  const t = await handOff({
+    writeTemp: () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); },
+    renameSync: () => { throw Object.assign(new Error('read-only'), { code: 'EROFS' }); },
+  });
+  try {
+    assert.equal(t.job.notesFile, t.draft);
+    assert.equal(fs.readFileSync(t.draft, 'utf-8'), 'typed during the meeting');
   } finally { t.cleanup(); }
 });
 
