@@ -1,6 +1,6 @@
 """Check the bundled ffmpeg can do everything the app asks of it.
 
-The macOS and Linux bundles ship an audio-only ffmpeg (scripts/build-ffmpeg-minimal.sh)
+All bundles ship an audio-only ffmpeg (scripts/build-ffmpeg-minimal.sh)
 compiled with an explicit list of demuxers, decoders, filters and muxers. A
 component missing from that list only fails at runtime, so this exercises the
 real pipeline invocations against bin/ffmpeg over one sample of every import

@@ -120,7 +120,7 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
             msys2_root = root / 'msys64'
             if with_msys2:
                 (msys2_root / 'usr/bin').mkdir(parents=True)
-                # Stands in for MSYS2's bash: records the MINGW64 environment
+                # Stands in for MSYS2's bash: records the MSYSTEM environment
                 # and runs the command with the host bash.
                 msys2_bash = msys2_root / 'usr/bin/bash.exe'
                 msys2_bash.write_text(

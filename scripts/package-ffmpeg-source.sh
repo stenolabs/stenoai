@@ -24,15 +24,30 @@ NAME="steno-ffmpeg-$FFMPEG_VERSION-source"
 mkdir -p "$WORK/$NAME"
 
 TARBALL="$WORK/$NAME/ffmpeg-$FFMPEG_VERSION.tar.xz"
+verify_source() {
+    if command -v sha256sum >/dev/null; then
+        echo "$FFMPEG_SHA256  $TARBALL" | sha256sum -c -
+    else
+        echo "$FFMPEG_SHA256  $TARBALL" | shasum -a 256 -c -
+    fi
+}
 if [ -n "${FFMPEG_TARBALL:-}" ]; then
     cp "$FFMPEG_TARBALL" "$TARBALL"
+    verify_source
 else
-    curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_SOURCE_URL" -o "$TARBALL"
-fi
-if command -v sha256sum >/dev/null; then
-    (cd "$WORK/$NAME" && echo "$FFMPEG_SHA256  ffmpeg-$FFMPEG_VERSION.tar.xz" | sha256sum -c -)
-else
-    (cd "$WORK/$NAME" && echo "$FFMPEG_SHA256  ffmpeg-$FFMPEG_VERSION.tar.xz" | shasum -a 256 -c -)
+    # This runs after the signed build: bounded, and with a fresh download on a
+    # checksum mismatch, as in build-ffmpeg-minimal.sh.
+    for attempt in 1 2 3; do
+        if curl --fail --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -L \
+            "$FFMPEG_SOURCE_URL" -o "$TARBALL" && verify_source; then
+            break
+        fi
+        if [ "$attempt" = 3 ]; then
+            echo "Could not download a verified ffmpeg $FFMPEG_VERSION source tarball" >&2
+            exit 1
+        fi
+        sleep 2
+    done
 fi
 echo "$FFMPEG_SHA256  ffmpeg-$FFMPEG_VERSION.tar.xz" > "$WORK/$NAME/SHA256SUMS"
 cp "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$SCRIPT_DIR/ffmpeg-source.sh" "$WORK/$NAME/"

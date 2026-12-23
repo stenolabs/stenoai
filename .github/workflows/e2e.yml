@@ -740,6 +740,10 @@ jobs:
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
 
+      - name: Test bundled ffmpeg.exe
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        run: python -m unittest tests.test_ffmpeg_minimal -v
+
       - name: Build backend with PyInstaller
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         run: pyinstaller stenoai.spec --noconfirm

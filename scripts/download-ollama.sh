@@ -89,9 +89,8 @@ case "$(uname -s)" in
         #     user machine (#209). Assert the Mach-O is arm64 so the script
         #     self-enforces the arch rather than leaning only on the external CI
         #     `file ... arm64` guard.
-        #  2. A broken build. Run -version and pin the major; pipefail (scoped to
-        #     a subshell) makes a non-zero ffmpeg exit fail loudly instead of
-        #     being masked by grep's exit.
+        #  2. A broken build. Run -version and check it is the pinned release; the
+        #     output is captured first, so a non-zero ffmpeg exit is not masked.
         # set -e turns either non-zero exit into a loud build failure.
         if ! file ./ffmpeg | grep -q "arm64"; then
             echo "Built ffmpeg is not an arm64 binary: $(file ./ffmpeg)" >&2
@@ -121,7 +120,7 @@ case "$(uname -s)" in
         echo "ffmpeg $FFMPEG_VERSION (x86_64, static, audio-only) built"
         cd - > /dev/null
         ;;
-    MINGW*|MSYS*|CYGWIN*)
+    MINGW*|UCRT64*|MSYS*|CYGWIN*)
         # Windows: the same checksum-pinned, audio-only ffmpeg.org source as
         # macOS and Linux, built as a static ffmpeg.exe with mingw-w64 (LGPL,
         # no external libraries; see build-ffmpeg-minimal.sh). This script runs
@@ -193,7 +192,7 @@ case "$(uname -s)" in
         # separate -rocm variant we don't want).
         OLLAMA_FILE="ollama-linux-amd64.tar.zst"
         ;;
-    MINGW*|MSYS*|CYGWIN*)
+    MINGW*|UCRT64*|MSYS*|CYGWIN*)
         OLLAMA_FILE="ollama-windows-amd64.zip"
         ;;
     *)

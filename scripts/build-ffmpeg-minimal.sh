@@ -60,10 +60,14 @@ if [ -n "${FFMPEG_TARGET:-}" ] && [ "$FFMPEG_TARGET" != "windows-x86_64" ]; then
     echo "Unknown FFMPEG_TARGET '$FFMPEG_TARGET' (only windows-x86_64 is supported)" >&2
     exit 1
 fi
+if [ -n "${FFMPEG_TARGET:-}" ] && [ "$TARGET" != "windows" ]; then
+    echo "FFMPEG_TARGET=$FFMPEG_TARGET needs a Linux x86_64 or MSYS2 host (got $HOST_OS)" >&2
+    exit 1
+fi
 if { [ "$TARGET" != "darwin" ] || [ "$HOST_ARCH" != "arm64" ]; } &&
    { [ "$TARGET" != "linux" ] || [ "$HOST_ARCH" != "x86_64" ]; } &&
    { [ "$TARGET" != "windows" ] || [ "$HOST_ARCH" != "x86_64" ]; }; then
-    echo "build-ffmpeg-minimal.sh supports macOS arm64, Linux x86_64 and Windows x86_64 (MSYS2 MINGW64 or a Linux cross-compile); got $HOST_OS $HOST_ARCH" >&2
+    echo "build-ffmpeg-minimal.sh supports macOS arm64, Linux x86_64 and Windows x86_64 (MSYS2 UCRT64/MINGW64 or a Linux cross-compile); got $HOST_OS $HOST_ARCH" >&2
     exit 1
 fi
 

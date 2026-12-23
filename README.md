@@ -271,7 +271,8 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # Download bundled binaries (Ollama, ffmpeg)
-# On Apple Silicon macOS and x86_64 Linux this builds ffmpeg from source.
+# This builds ffmpeg from source. Windows needs MSYS2 with the UCRT64 toolchain:
+# pacman -S mingw-w64-ucrt-x86_64-gcc make diffutils
 # Linux needs `sudo apt install curl xz-utils zstd musl-tools binutils build-essential` first.
 ./scripts/download-ollama.sh
 
