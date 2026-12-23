@@ -62,7 +62,7 @@ except ImportError:
 
 from src.language_detect import detect_transcript_language
 from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
-from src.note_sections import user_notes_line
+from src.note_sections import my_notes_text, transcript_line, user_notes_line
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -876,7 +876,7 @@ Summary output language: {config.get_language_name(output_language)}
             md_lines.append('')
             md_lines.append('## User Notes')
             md_lines.append('')
-            md_lines.append(notes_text)
+            md_lines.append(my_notes_text(notes_text))
         _atomic_write_text(summary_path, '\n'.join(md_lines))
 
         print(f"⚠️ Transcription failed; preserved audio: {audio_path}")
@@ -970,7 +970,7 @@ Summary output language: {config.get_language_name(output_language)}
                 md_lines.append('')
                 md_lines.append('## User Notes')
                 md_lines.append('')
-                md_lines.append(notes_text)
+                md_lines.append(my_notes_text(notes_text))
             _atomic_write_text(summary_path, '\n'.join(md_lines))
             # Before the audio is deleted below: the sidecar is the only
             # place these embeddings survive, and this gate is about
@@ -1066,7 +1066,7 @@ Summary output language: {config.get_language_name(output_language)}
             md_lines.append('')
             md_lines.append('## User Notes')
             md_lines.append('')
-            md_lines.append(notes_text)
+            md_lines.append(my_notes_text(notes_text))
         _atomic_write_text(summary_path, '\n'.join(md_lines))
         _write_original_snapshot(summary_path)
 
@@ -1336,6 +1336,7 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         #    helper: a split on every '---' cut quoted values such as a title
         #    "A---B" in half and wrote the tail into the body.
         split = split_frontmatter(content)
+        fm_lines = None
         if split.frontmatter is None and opens_frontmatter(content):
             # Opens like frontmatter but never closes: refuse, as the old
             # split did by failing, rather than append without the metadata.
@@ -1362,18 +1363,19 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
             if recording_stem or continued:
                 stems = continued + [recording_stem] if recording_stem else continued
                 fm_lines.append(f'continued_recordings: {json.dumps(stems)}')
-            content = join_frontmatter('\n'.join(fm_lines), split.body)
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 
         # 2. Append to the Transcript section: insert before a trailing
         #    "## User Notes" section if one follows the transcript, else at
         #    the end of the file.
-        lines = content.split('\n')
+        lines = split.body.split('\n')
         notes_at = user_notes_line(lines)
-        if '\n## Transcript' in content and notes_at < len(lines):
+        if transcript_line(lines) != -1 and notes_at < len(lines):
             content = '\n'.join(lines[:notes_at]) + segment + '\n\n' + '\n'.join(lines[notes_at:])
         else:
-            content = content.rstrip('\n') + segment + '\n'
+            content = split.body.rstrip('\n') + segment + '\n'
+        if fm_lines is not None:
+            content = join_frontmatter('\n'.join(fm_lines), content)
         _atomic_write_text(target, content)
     else:
         with open(target, 'r', encoding='utf-8') as f:
@@ -1414,7 +1416,7 @@ def _read_existing_user_notes(summary_path: Path):
         content = summary_path.read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError):
         return None
-    lines = content.split('\n')
+    lines = split_frontmatter(content).body.split('\n')
     return '\n'.join(lines[user_notes_line(lines) + 1:]).strip() or None
 
 
@@ -1570,7 +1572,7 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
     md_lines += ['', streamed_md, '', '## Transcript', '', text]
     notes_text = refresh_notes()
     if notes_text:
-        md_lines += ['', '## User Notes', '', notes_text]
+        md_lines += ['', '## User Notes', '', my_notes_text(notes_text)]
     _atomic_write_text(summary_path, '\n'.join(md_lines))
     _add_callers_to_participants(recorder.output_dir, audio_path.stem)
     _write_original_snapshot(summary_path)
@@ -1946,7 +1948,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 md_lines.append('')
                 md_lines.append('## User Notes')
                 md_lines.append('')
-                md_lines.append(notes_text)
+                md_lines.append(my_notes_text(notes_text))
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
             )
@@ -2085,7 +2087,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             md_lines.append('')
             md_lines.append('## User Notes')
             md_lines.append('')
-            md_lines.append(notes_text)
+            md_lines.append(my_notes_text(notes_text))
         recorder.save_note_with_transcripts(
             lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
         )
@@ -4423,7 +4425,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 md_lines.append('')
                 md_lines.append('## User Notes')
                 md_lines.append('')
-                md_lines.append(notes_text)
+                md_lines.append(my_notes_text(notes_text))
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
             )
@@ -9243,13 +9245,18 @@ def _update_summary_participants(
         logger.warning(f"Could not read {md_path} to update participants: {e}")
         return False
 
-    lines = original.split("\n")
+    # Only the body: a frontmatter line can look like a section heading.
+    body = split_frontmatter(original).body
+    lines = body.split("\n")
     spliced = _splice_participants(lines, participant_names)
     if spliced == lines:
         return True
 
+    head = original[:len(original) - len(body)]
+    if head and not head.endswith("\n"):
+        head += "\n"  # an older fence with the body's first heading glued to it
     try:
-        _atomic_write_text(md_path, "\n".join(spliced))
+        _atomic_write_text(md_path, head + "\n".join(spliced))
     except OSError as e:
         logger.warning(f"Could not write {md_path} to update participants: {e}")
         return False
@@ -9312,7 +9319,7 @@ def _splice_participants(lines: list, participant_names: list) -> list:
             # Neither section found (shouldn't happen for any summary this
             # codebase writes) -- append at the end rather than silently
             # dropping the update.
-            spliced = lines + [""] + new_section
+            spliced = lines[:notes_at] + [""] + new_section + lines[notes_at:]
         else:
             # Every section this codebase writes already ends its body with
             # a blank separator line before the next "## " header (or EOF),

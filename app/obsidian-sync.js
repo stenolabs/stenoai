@@ -121,7 +121,7 @@ function sectionText(body, heading) {
     const m = (notesAt === -1 || i <= notesAt) && line.match(/^##\s+(.+?)\s*$/);
     if (m) {
       if (inside) break;
-      if (m[1] === heading) { inside = true; continue; }
+      if (m[1].toLowerCase() === heading.toLowerCase()) { inside = true; continue; }
     } else if (inside) {
       out.push(line);
     }
@@ -131,15 +131,15 @@ function sectionText(body, heading) {
 
 // Body with the named `## <heading>` section removed (heading + content, up to
 // the next `## ` or EOF). Used to strip `## Transcript` from the vault copy.
+// Every such section goes: a note can also hold one that a model wrote.
 function stripSection(body, heading) {
   const lines = body.split('\n');
   const out = [];
   let dropping = false;
-  const notesAt = userNotesLine(lines);
-  for (const [i, line] of lines.entries()) {
-    const m = (notesAt === -1 || i <= notesAt) && line.match(/^##\s+(.+?)\s*$/);
+  for (const line of lines) {
+    const m = line.match(/^##\s+(.+?)\s*$/);
     if (m) {
-      dropping = m[1] === heading;
+      dropping = m[1].toLowerCase() === heading.toLowerCase();
       if (dropping) continue;
     }
     if (!dropping) out.push(line);

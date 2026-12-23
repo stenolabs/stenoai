@@ -353,6 +353,15 @@
         "transcript": "A",
         "user_notes": "Mine\n\n## Todo\n\nTwo"
       }
+    },
+    {
+      "name": "a Transcript and User Notes heading above the real ones do not replace them",
+      "content": "## Summary\n\nBody\n\n## Transcript\n\nFrom the model\n\n## User Notes\n\nFrom the model\n\n## Transcript\n\nA\n\n## User Notes\n\nMine\n\n## Transcript\n\nTwo\n",
+      "expected": {
+        "summary": "Body",
+        "transcript": "A",
+        "user_notes": "Mine\n\n## Transcript\n\nTwo"
+      }
     }
   ]
 }

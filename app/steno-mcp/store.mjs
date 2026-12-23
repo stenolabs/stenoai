@@ -195,10 +195,12 @@ export function trimAscii(text) {
 // of the note, '## ' lines included. Mirrors userNotesLine in
 // app/note-sections.js.
 function userNotesLine(lines) {
-  const isHeading = (line, name) => line.startsWith('## ')
-    && line.slice(3).trim().toLowerCase() === name;
-  const transcript = lines.findIndex((line) => isHeading(line, 'transcript'));
-  return lines.findIndex((line, i) => i > transcript && isHeading(line, 'user notes'));
+  const headings = lines.map((line) => (line.startsWith('## ') ? line.slice(3).trim().toLowerCase() : ''));
+  // The last transcript that has a '## User Notes' below it: one above it was
+  // written by a model, one below it by the user, in My notes.
+  const above = headings.slice(0, headings.lastIndexOf('user notes') + 1).lastIndexOf('transcript');
+  const transcript = above === -1 ? headings.lastIndexOf('transcript') : above;
+  return headings.indexOf('user notes', transcript + 1);
 }
 
 export function parseMarkdownNote(content) {
@@ -221,12 +223,17 @@ export function parseMarkdownNote(content) {
   let current = null;
   const lines = body.split(/\r?\n/);
   const notesAt = userNotesLine(lines);
+  // A '## Transcript' below the My notes heading (in an older note, or below
+  // headings a model wrote) stays out of My notes: it can be the recorded one.
+  let inTranscript = false;
   for (const [i, line] of lines.entries()) {
-    if (line.startsWith('## ') && (notesAt === -1 || i <= notesAt)) {
-      current = { heading: line.slice(3).trim(), lines: [] };
+    const heading = line.startsWith('## ') ? line.slice(3).trim() : null;
+    if (heading !== null && (notesAt === -1 || i <= notesAt)) {
+      current = { heading, lines: [] };
       sections.push(current);
     } else if (current) {
-      current.lines.push(line);
+      if (heading !== null) inTranscript = heading.toLowerCase() === 'transcript';
+      if (!inTranscript) current.lines.push(line);
     }
   }
   return {

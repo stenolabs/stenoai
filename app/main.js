@@ -127,6 +127,7 @@ const {
   containsStructuralLine,
   normalizeMarkdownForParsing,
   userNotesLine,
+  myNotesText,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
@@ -5162,7 +5163,7 @@ function upsertUserNotesSection(body, notes) {
     // Notes cleared → drop the section entirely.
     return head + '\n';
   }
-  return `${head}\n\n## User Notes\n\n${trimmed}\n`;
+  return `${head}\n\n## User Notes\n\n${myNotesText(trimmed)}\n`;
 }
 
 ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
@@ -7303,7 +7304,7 @@ function writeInstantPlaceholderNote({
     transcriptText || '',
   ];
   if (notesText && notesText.trim()) {
-    lines.push('', '## User Notes', '', notesText.trim());
+    lines.push('', '## User Notes', '', myNotesText(notesText.trim()));
   }
   const content = lines.join('\n') + '\n';
   const tmp = `${summaryFile}.tmp-${Date.now()}`;

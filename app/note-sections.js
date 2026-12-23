@@ -60,10 +60,21 @@ function canonicalRank(heading) {
 // not it (a model wrote it into the summary). Mirrors user_notes_line in
 // src/note_sections.py and userNotesLine in steno-mcp/store.mjs.
 function userNotesLine(lines) {
-  const isHeading = (line, name) => line.startsWith('## ')
-    && line.slice(3).trim().toLowerCase() === name;
-  const transcript = lines.findIndex((line) => isHeading(line, 'transcript'));
-  return lines.findIndex((line, i) => i > transcript && isHeading(line, 'user notes'));
+  const headings = lines.map((line) => (line.startsWith('## ') ? line.slice(3).trim().toLowerCase() : ''));
+  // The last transcript that has a '## User Notes' below it: one above it was
+  // written by a model, one below it by the user, in My notes.
+  const above = headings.slice(0, headings.lastIndexOf('user notes') + 1).lastIndexOf('transcript');
+  const transcript = above === -1 ? headings.lastIndexOf('transcript') : above;
+  return headings.indexOf('user notes', transcript + 1);
+}
+
+const RESERVED_HEADING = /(^|<\/(?:think|thought|thinking|reasoning)>\s*)##(?=(?:[^\S\n]|\x85)+(?:transcript|user notes)(?:[^\S\n]|\x85)*$)/gim;
+
+// My notes as every writer stores them: a '## Transcript' or '## User Notes'
+// the user typed goes one level down, because the readers could not tell it
+// from the note's own section. Mirrors my_notes_text in src/note_sections.py.
+function myNotesText(text) {
+  return text.replace(RESERVED_HEADING, '$1###');
 }
 
 // Split the body into ordered blocks. The first block carries any preamble
@@ -187,6 +198,7 @@ module.exports = {
   SECTION_ORDER,
   normalizeMarkdownForParsing,
   userNotesLine,
+  myNotesText,
   containsStructuralLine,
   setSection,
   setSummary,

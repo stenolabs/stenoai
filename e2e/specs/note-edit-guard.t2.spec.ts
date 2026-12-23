@@ -126,10 +126,12 @@ test('My notes preserves Markdown formatting while refusing wrong-typed input', 
     expect(readFileSync(summaryPath, 'utf8')).toBe(NOTE);
   }
 
-  // My notes is the last section and runs to the end of the note, so any
-  // heading is the user's text, one that names a section included.
-  const markdown = '# Personal notes\n\n## Summary\n\nmine\n\n## Transcript\n\nmine\n\n### Follow-up\n\n  ## Indented text\n\n- **Keep** this list\n\n`C#` and ##inline text.';
-  expect(await update(summaryPath, markdown)).toMatchObject({ success: true, edited_fields: [] });
+  // My notes is the last section and runs to the end of the note, so a
+  // heading in it is the user's text. Only the two names Steno looks for to
+  // find My notes are stored one level down.
+  const typed = '# Personal notes\n\n## Summary\n\nmine\n\n## Transcript\n\nmine\n\n### Follow-up\n\n  ## Indented text\n\n- **Keep** this list\n\n`C#` and ##inline text.';
+  const markdown = typed.replace('\n## Transcript', '\n### Transcript');
+  expect(await update(summaryPath, typed)).toMatchObject({ success: true, edited_fields: [] });
   const parsed = await page.evaluate((file) => window.stenoai.meetings.get(file), summaryPath);
   expect(parsed).toMatchObject({ success: true, meeting: {
     user_notes: markdown,
@@ -150,10 +152,23 @@ test('My notes preserves Markdown formatting while refusing wrong-typed input', 
   // saving must not drop the transcript below it.
   const madeUp = NOTE.replace('## Transcript', '## User Notes\n\nmade up\n\n## Transcript');
   writeFileSync(summaryPath, madeUp, 'utf8');
+  expect(await update(summaryPath, null)).toMatchObject({ success: true });
+  expect(readFileSync(summaryPath, 'utf8')).toContain('Alice: we ship Friday.');
   expect(await update(summaryPath, 'Mine.')).toMatchObject({ success: true });
   expect(await page.evaluate((file) => window.stenoai.meetings.get(file), summaryPath)).toMatchObject({
     meeting: { user_notes: 'Mine.', transcript: 'Alice: we ship Friday.' },
   });
+
+  // Notes stored before the two names were kept out can hold them in My notes:
+  // saving replaces all of it, and clearing removes all of it.
+  for (const notes of ['Mine.', null]) {
+    writeFileSync(summaryPath, `${NOTE.trimEnd()}\n\n## User Notes\n\nold\n\n## Transcript\n\nold paste\n\n## Todo\n\nold call\n`, 'utf8');
+    expect(await update(summaryPath, notes)).toMatchObject({ success: true });
+    const raw = readFileSync(summaryPath, 'utf8');
+    expect(raw).toContain('Alice: we ship Friday.');
+    expect(raw).not.toContain('old');
+    expect(raw.includes('## User Notes')).toBe(notes !== null);
+  }
 
   // JSON keeps user_notes in a separate field.
   const jsonPath = path.join(outputDir, 'my-notes-json_summary.json');

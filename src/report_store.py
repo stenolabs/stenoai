@@ -9,7 +9,7 @@ report feature works on both formats without touching the canonical note file.
 import json
 from pathlib import Path
 
-from src.note_sections import user_notes_line
+from src.note_sections import transcript_line, user_notes_line
 
 
 def sidecar_path(meeting_path) -> Path:
@@ -74,31 +74,16 @@ def _split_frontmatter(text: str):
     return fm, body
 
 
-def _split_on_heading(body: str, heading: str):
-    """Split `body` at the first line that IS `heading` (after stripping).
-
-    Mirrors how the meeting writer emits section headers on their own line, so
-    the literal heading text appearing inside transcript/summary prose does NOT
-    trigger a split. Returns (before, after) where `after` is None if the
-    heading line is absent.
-    """
-    lines = body.splitlines(keepends=True)
-    for i, line in enumerate(lines):
-        if line.strip() == heading:
-            before = "".join(lines[:i])
-            after = "".join(lines[i + 1:])
-            return before, after
-    return body, None
-
-
 def _split_md_sections(body: str):
     """Return (summary_markdown, transcript, notes) from a meeting .md body."""
     lines = body.split("\n")
     notes_at = user_notes_line(lines)
     notes = "\n".join(lines[notes_at + 1:]).strip() or None
-    summary_part, transcript_part = _split_on_heading("\n".join(lines[:notes_at]), "## Transcript")
-    transcript = transcript_part.strip() if transcript_part is not None else ""
-    return summary_part.strip(), transcript, notes
+    transcript_at = transcript_line(lines)
+    if transcript_at == -1:
+        return "\n".join(lines[:notes_at]).strip(), "", notes
+    transcript = "\n".join(lines[transcript_at + 1:notes_at]).strip()
+    return "\n".join(lines[:transcript_at]).strip(), transcript, notes
 
 
 def read_meeting(meeting_path) -> dict:

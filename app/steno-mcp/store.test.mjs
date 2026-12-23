@@ -170,6 +170,30 @@ describe('get_transcript', () => {
     // The note still says so, so an assistant does not keep asking.
     assert.equal(getNote(store(), { id: 'acme-kickoff' }).meta.transcript_available, false);
   });
+
+  test('a transcript section below the My notes heading stays out of the note and the search', () => {
+    for (const exclude of [true, false]) {
+      const { dir, store } = seeded({ mcp_exclude_transcripts: exclude });
+      // A model wrote the first two headings; the user has no notes.
+      writeNote(dir, 'odd', {
+        title: 'Odd', date: '2026-11-20T10:00:00',
+        sections: { Summary: 'Body', Transcript: 'excerpt', 'User Notes': 'mine' },
+        transcript: '[00:01] zebra terms\n\n## Todo\n\nmore',
+      });
+      assert.equal(getNote(store(), { id: 'odd' }).markdown.includes('zebra'), false);
+      assert.match(getNote(store(), { id: 'odd' }).markdown, /mine\n\n## Todo\n\nmore/);
+      assert.equal(searchMeetings(store(), { query: 'zebra' }).results.some((r) => r.matched_in === 'note'), false);
+    }
+  });
+
+  test('an indented "## Transcript" in My notes is text and stays', () => {
+    const { dir, store } = seeded();
+    writeNote(dir, 'code', {
+      title: 'Code', date: '2026-11-20T10:00:00',
+      sections: { Transcript: 'real', 'User Notes': '    ## Transcript\n\nCall the zebra vendor' },
+    });
+    assert.match(getNote(store(), { id: 'code' }).markdown, /Call the zebra vendor/);
+  });
 });
 
 describe('folder allowlist', () => {
@@ -338,12 +362,12 @@ test('trimAscii is linear in long inner and outer whitespace runs', () => {
   assert.ok(performance.now() - started < 1000, 'trimAscii took over 1 s on 600k spaces');
 });
 
-test('parseMarkdownNote keeps the headings inside My notes in that section', async () => {
+test('parseMarkdownNote keeps the headings inside My notes in that section, but no transcript', async () => {
   const { parseMarkdownNote: parse } = await import('./store.mjs');
-  const note = parse('## Summary\nBody\n\n## Transcript\nA\n\n## User Notes\nOne\n\n## Transcript\nTwo\n');
+  const note = parse('## Summary\nBody\n\n## Transcript\nA\n\n## User Notes\nOne\n\n##  transcript \nTwo\n\n## Todo\nThree\n');
   assert.deepStrictEqual(note.sections, [
     { heading: 'Summary', text: 'Body' },
     { heading: 'Transcript', text: 'A' },
-    { heading: 'User Notes', text: 'One\n\n## Transcript\nTwo' },
+    { heading: 'User Notes', text: 'One\n\n## Todo\nThree' },
   ]);
 });

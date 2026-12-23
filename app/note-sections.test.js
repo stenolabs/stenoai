@@ -8,6 +8,7 @@ const {
   setActionItems,
   setDiscussionAreas,
   containsStructuralLine,
+  myNotesText,
 } = require('./note-sections');
 
 // A note body in the exact shape simple_recorder.py writes: the model's
@@ -260,4 +261,10 @@ test('a heading inside My notes is the user\'s text, not the section an edit wri
   const out = setActionItems(setSummary(body, 'Edited.'), ['Anna sends the final']);
   assert.match(out, /## Action Items\n\n- Anna sends the final\n\n## Transcript\n/);
   assert.ok(out.endsWith('## User Notes\n\nmy own note\n\n## Action Items\n\nmine\n'), out);
+});
+
+test('section names typed into My notes are stored one level down', () => {
+  for (const [typed, stored] of require('../tests/fixtures/my-notes-text.json')) {
+    assert.strictEqual(myNotesText(typed), stored);
+  }
 });
