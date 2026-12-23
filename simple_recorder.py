@@ -4345,8 +4345,19 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 _sidecar["active_report"] = None
                 report_store.save_sidecar(summary_path, _sidecar)
 
+        # Read now, so nothing slow stands between re-reading My notes and the write.
+        parsed = recorder._parse_streamed_markdown(streamed_md)
+        listed = _listed_participants(streamed_md) if summary_path.suffix == '.md' else parsed["participants"]
+        people = _people_to_restore(summary_path.parent, _summary_stem(summary_path), listed)
+
         # Save updated summary
         if summary_path.suffix == '.md':
+            if people:
+                # Into the model's text, before the one write of the note: a
+                # second one could undo an edit the app saves in between.
+                generated = _normalize_markdown_for_parsing(streamed_md).strip()
+                streamed_md = '\n'.join(
+                    _splice_participants(generated.split('\n') + [''], people)).rstrip('\n')
             session_name = existing_data.get('session_info', {}).get('name', 'Reprocessed')
             # The note stayed readable while the summary streamed: re-read the
             # title, folders and My notes right before the write (the same
@@ -4417,16 +4428,12 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
             )
-            # The caller first, so the snapshot is the note as written,
-            # caller included, the same order as the recording pipeline.
-            _add_callers_to_participants(summary_path.parent, _summary_stem(summary_path))
             _write_original_snapshot(summary_path)
         else:
             # JSON format: parse streamed markdown into structured fields
-            parsed = recorder._parse_streamed_markdown(streamed_md)
             existing_data.update({
                 "summary": parsed.get("summary", "") or "",
-                "participants": parsed.get("participants", []) or [],
+                "participants": people or parsed["participants"],
                 "discussion_areas": parsed.get("discussion_areas", []) or [],
                 "key_points": parsed.get("key_points", []) or [],
                 "action_items": parsed.get("action_items", []) or [],
@@ -4440,7 +4447,6 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
             )
-            _add_callers_to_participants(summary_path.parent, _summary_stem(summary_path))
 
         # Signal completion only AFTER the note file is fully written. The
         # renderer reads the note the instant it sees STREAM_COMPLETE, so
@@ -9146,6 +9152,49 @@ def _add_callers_to_participants(output_dir, meeting_stem: str) -> bool:
     return _update_summary_participants(output_dir, meeting_stem, current)
 
 
+def _listed_participants(markdown: str) -> list:
+    """The names in the Participants section, found the way
+    _splice_participants and _parse_meeting_markdown find it."""
+    body, inside = [], False
+    for line in _normalize_markdown_for_parsing(markdown).strip().split('\n'):
+        header = _MD_SECTION_HEADER_RE.match(line)
+        if header:
+            inside = header.group(1).strip().lower() == 'participants'
+            if inside:
+                body = []  # the last such section counts
+        elif inside:
+            body.append(line)
+    return [name.strip() for name in '\n'.join(body).split(',') if name.strip()]
+
+
+def _people_to_restore(output_dir, meeting_stem: str, listed: list) -> list:
+    """Participants for a regenerated note whose new text lists ``listed``: the
+    speakers confirmed in this meeting (as full-reprocess does), else
+    ``listed``, plus the callers. Empty when neither is known, so the new text
+    stays as it is. Best-effort: nothing here may cost the new summary."""
+    # A lone surrogate from a damaged file cannot be written as UTF-8.
+    def writable(names):
+        return [name for name in names if not re.search('[\ud800-\udfff]', name)]
+
+    names, calls = [], []
+    try:
+        from src.config import get_config
+        from src.speaker_suggestions import confirmed_participant_names
+        # Read from disk: the summary took minutes, and the config loaded
+        # at the start misses a person renamed or confirmed meanwhile.
+        names = writable(confirmed_participant_names(meeting_stem, get_config().read_person_profiles()))
+    except Exception as e:
+        logger.warning(f"Could not read the confirmed speakers of {meeting_stem}: {e}")
+    try:
+        from src.call_info import read_calls, with_callers
+        calls = [call for call in read_calls(output_dir, meeting_stem) if call.get("name")]
+        if calls:
+            names = with_callers(calls, names or listed)
+    except Exception as e:
+        logger.warning(f"Could not read the callers of {meeting_stem}: {e}")
+    return writable(names)
+
+
 def _update_summary_participants(
     output_dir: Path,
     meeting_stem: str,
@@ -9196,6 +9245,21 @@ def _update_summary_participants(
         return False
 
     lines = original.split("\n")
+    spliced = _splice_participants(lines, participant_names)
+    if spliced == lines:
+        return True
+
+    try:
+        _atomic_write_text(md_path, "\n".join(spliced))
+    except OSError as e:
+        logger.warning(f"Could not write {md_path} to update participants: {e}")
+        return False
+    return True
+
+
+def _splice_participants(lines: list, participant_names: list) -> list:
+    """The note's ``lines`` with its Participants section set to
+    ``participant_names``, or without one when there are none."""
     # Locate an existing "## Participants" section's span (header line plus
     # every following line up to the next "## " header or EOF) via a raw
     # line-level splice -- NOT a full parse/re-render through
@@ -9205,6 +9269,7 @@ def _update_summary_participants(
     section_start = None
     section_end = None
     summary_end = None  # line AFTER "## Summary"'s body, for insertion when no Participants section exists
+    transcript_start = None  # the "## Transcript" line, the insertion point without a Summary
     i = 0
     while i < len(lines):
         m = _MD_SECTION_HEADER_RE.match(lines[i])
@@ -9218,6 +9283,8 @@ def _update_summary_participants(
                 section_start, section_end = i, body_end
             elif header == "summary" and summary_end is None:
                 summary_end = body_end
+            elif header == "transcript" and transcript_start is None:
+                transcript_start = i
             i = body_end
             continue
         i += 1
@@ -9237,10 +9304,14 @@ def _update_summary_participants(
             # branch correctly falls back to [].
             spliced = lines[:section_start] + lines[section_end:]
     elif participant_names:
-        if summary_end is None:
-            # No "## Summary" section found (shouldn't happen for any
-            # summary this codebase writes) -- append at the end rather
-            # than silently dropping the update.
+        if summary_end is None and transcript_start is not None:
+            # The model left out the "## Summary" heading. Never after the
+            # transcript: My notes come last and are read to the end of file.
+            spliced = lines[:transcript_start] + new_section + lines[transcript_start:]
+        elif summary_end is None:
+            # Neither section found (shouldn't happen for any summary this
+            # codebase writes) -- append at the end rather than silently
+            # dropping the update.
             spliced = lines + [""] + new_section
         else:
             # Every section this codebase writes already ends its body with
@@ -9249,19 +9320,8 @@ def _update_summary_participants(
             # needed here, or every insertion would leave a double blank.
             spliced = lines[:summary_end] + new_section + lines[summary_end:]
     else:
-        return True  # nothing to add, nothing to remove
-
-    if spliced == lines:
-        return True
-
-    tmp_path = md_path.with_name(md_path.name + ".tmp")
-    try:
-        tmp_path.write_text("\n".join(spliced), encoding="utf-8")
-        tmp_path.replace(md_path)
-    except OSError as e:
-        logger.warning(f"Could not write {md_path} to update participants: {e}")
-        return False
-    return True
+        return lines  # nothing to add, nothing to remove
+    return spliced
 
 
 @cli.command(name='backfill-speaker-embeddings')
