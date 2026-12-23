@@ -57,6 +57,14 @@ class FindRecordingFileTests(unittest.TestCase):
             found = _find_recording_file(recordings_dir, "mtg001")
             self.assertIsNone(found)
 
+    def test_glob_characters_in_the_stem_are_literal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recordings_dir = Path(tmp)
+            (recordings_dir / "meeting1.webm").write_bytes(b"stub")
+            (recordings_dir / "meeting[1].webm").write_bytes(b"stub")
+            found = _find_recording_file(recordings_dir, "meeting[1]")
+            self.assertEqual(found, recordings_dir / "meeting[1].webm")
+
     def test_explicit_extension_ignores_other_formats_present(self):
         with tempfile.TemporaryDirectory() as tmp:
             recordings_dir = Path(tmp)

@@ -18,6 +18,7 @@ transcribes/summarizes the resulting file. Usage (called by Electron):
 import click
 import asyncio
 import filelock
+import glob
 import hashlib
 import logging
 import json
@@ -8452,7 +8453,8 @@ def _find_recording_file(recordings_dir, stem, extension=None):
     wav_path = recordings_dir / f"{stem}.wav"
     if wav_path.exists():
         return wav_path
-    matches = sorted(recordings_dir.glob(f"{stem}.*"))
+    # Imported names can contain [ ] * ?, which must not act as a pattern.
+    matches = sorted(recordings_dir.glob(f"{glob.escape(stem)}.*"))
     return matches[0] if matches else None
 
 
