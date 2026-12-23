@@ -248,6 +248,9 @@ _OVERLAP_RATIO = 0.05             # last 5% of previous chunk prepended to next
 # Template reports over a long transcript (_report_in_parts).
 _REPORT_PART_MIN_TOKENS = 200     # smallest useful extract; below it, merge in rounds instead
 _REPORT_MAX_CONDENSE_ROUNDS = 5
+# No language measured so far packs more characters into a token than this, so a
+# prompt over the limit even at this density need not be measured.
+_MAX_CHARS_PER_TOKEN = 5
 # Smallest map chunk we will still halve after a context overflow. Below this the
 # overflow is not about transcript length, so re-raise instead of recursing.
 _MIN_SPLIT_CHUNK_CHARS = 2000
@@ -726,6 +729,44 @@ class OllamaSummarizer:
             f"{self._report_language_instruction(language)}"
         )
 
+    def _report_fits_one_call(self, prompt: str) -> bool:
+        """True if the active provider can take the report prompt in one call.
+
+        The summary's estimate is deliberately cautious (2 characters per token)
+        and would split a German or English meeting at half of what fits. A
+        report loses detail and time when it is split, so between the cautious
+        and the optimistic estimate Ollama counts the prompt itself. The report
+        call that follows starts with the same prompt, which Ollama may have cached.
+        """
+        if self.ai_provider not in ("local", "remote"):
+            return True
+        num_ctx = resolve_num_ctx(self.model_name)
+        limit = num_ctx * 0.8  # the rest is for the report itself
+        if len(prompt) / _CHUNK_SAFETY_CHARS_PER_TOKEN <= limit:
+            return True
+        if len(prompt) / _MAX_CHARS_PER_TOKEN > limit:
+            return False
+        if self.ai_provider != "remote":
+            self._ensure_ollama_ready()
+        try:
+            response = self._chat_no_think(
+                self.client,
+                model=self.model_name,
+                messages=[{"role": "user", "content": prompt}],
+                options={**self._ollama_options(), "num_predict": 1},
+            )
+        except Exception as e:
+            if _is_context_overflow(e):
+                return False
+            raise
+        count = response.get("prompt_eval_count") or 0
+        # For most models Ollama does not reject an oversized prompt but silently
+        # cuts it to about half the window, and then reports that length.
+        was_cut = abs(count - num_ctx // 2) <= 32
+        # A server that leaves cached tokens out of the count reports far too few.
+        plausible = count >= len(prompt) / (2 * _MAX_CHARS_PER_TOKEN)
+        return plausible and not was_cut and count <= limit
+
     @staticmethod
     def _split_report_material(text: str, budget: int) -> list[str]:
         """Split into overlapping parts of at most ``budget`` characters.
@@ -763,7 +804,7 @@ class OllamaSummarizer:
         prompt at the start for most models (or rejects it for the others).
         """
         num_ctx = resolve_num_ctx(self.model_name)
-        reserve = num_ctx // 5  # the report itself; matches the 0.8 gate in _needs_chunking
+        reserve = num_ctx // 5  # the report itself; matches _report_fits_one_call
 
         def tokens(chars: int) -> int:
             return -(-chars // _CHUNK_SAFETY_CHARS_PER_TOKEN)
@@ -1980,8 +2021,7 @@ TRANSCRIPT:
         if template_prompt:
             notes = (notes or "").strip() or None  # blank notes must not count as length
             prompt = self._create_template_report_prompt(transcript, template_prompt, language, notes)
-            # The template takes up context like the transcript does.
-            too_long = self._needs_chunking(transcript + template_prompt, notes)
+            too_long = not self._report_fits_one_call(prompt)
             in_parts = partial(
                 self._report_in_parts, transcript, template_prompt, language, notes, progress_callback)
             empty_message = "Model returned an empty report"

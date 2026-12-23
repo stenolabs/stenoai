@@ -103,19 +103,31 @@ class LongTemplateReportTests(unittest.TestCase):
     def _extract_prompt(self, s):
         return partial(s._create_report_map_prompt, template_prompt=self.TEMPLATE)
 
-    def _run(self, s, transcript, template=TEMPLATE, language="en", notes=None, dense=False):
-        """Drive the real path against an Ollama that enforces num_ctx at 2 chars/token.
+    def _run(self, s, transcript, template=TEMPLATE, language="en", notes=None, dense=False,
+             density=2, cuts=False):
+        """Drive the real path against an Ollama that enforces num_ctx.
 
+        It counts ``density`` characters per token and rejects an oversized
+        prompt or, with ``cuts``, shortens it silently like most models do.
         ``dense`` makes every extract use its whole output cap. The final call
         must leave room for the report.
         """
         calls = []
+        self.probes = 0
 
         def fake_chat(**kwargs):
             prompt = kwargs["messages"][0]["content"]
             options = kwargs["options"]
             output = options.get("num_predict", options["num_ctx"] // 5)
-            if len(prompt) / 2 + output > options["num_ctx"]:
+            tokens = int(len(prompt) / density)
+            if output == 1:
+                self.probes += 1
+                if tokens >= options["num_ctx"]:
+                    if not cuts:
+                        raise Exception("the prompt is longer than the context length (status code: 400)")
+                    tokens = options["num_ctx"] // 2 + 3
+                return {"message": {"content": "x"}, "prompt_eval_count": tokens}
+            if tokens + output > options["num_ctx"]:
                 raise Exception("the prompt is longer than the context length (status code: 400)")
             calls.append(kwargs)
             if kwargs["stream"]:
@@ -172,6 +184,29 @@ class LongTemplateReportTests(unittest.TestCase):
                             self.assertIn(template, calls[-1]["messages"][0]["content"])
                             if progress:
                                 self.assertGreater(*progress[-1])  # ends on "merging"
+
+    def test_a_meeting_that_fits_is_not_split(self):
+        line = "Speaker: some words.\n"
+        for cuts in (False, True):
+            for chars, density, parts in (
+                (50_000, 4.3, False),   # clearly fits, nothing to measure
+                (105_000, 4.3, False),  # fits, though the cautious estimate says no
+                (120_000, 4.3, True),   # fits, but leaves too little for the report
+                (105_000, 2.5, True),   # same length in a denser language
+                (400_000, 4.3, True),
+            ):
+                with self.subTest(cuts=cuts, chars=chars, density=density):
+                    _, calls, _ = self._run(_s("gemma4:e2b-it-qat"), line * (chars // len(line)),
+                                            density=density, cuts=cuts)
+                    self.assertEqual(len(calls) > 1, parts)
+                    self.assertEqual(self.probes > 0, 60_000 < chars < 130_000)
+
+    def test_an_implausible_token_count_is_not_trusted(self):
+        s = _s("gemma4:e2b-it-qat")
+        for count in (None, 0, 40):  # not reported, or without the cached tokens
+            with mock.patch.object(s, "_ensure_ollama_ready"), \
+                    mock.patch.object(s, "_chat_no_think", return_value={"prompt_eval_count": count}):
+                self.assertFalse(s._report_fits_one_call("x" * 100_000))
 
     def test_long_notes_are_read_in_full(self):
         s = _s()
