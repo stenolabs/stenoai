@@ -4,6 +4,8 @@ import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { selectEngine, isEngineModelReady, E2E_ENGINE, ENGINE_TIME_FACTOR } from '../fixtures/engine';
 import { killOllama } from '../fixtures/kill-ollama';
+import { expectSuccessfulNote, PIPELINE_SUMMARY_REPLY } from '../fixtures/pipeline-note';
+import { writeUserConfig } from '../fixtures/user-config';
 import { mkdirSync, existsSync, readFileSync, rmSync } from 'fs';
 import path from 'path';
 
@@ -52,7 +54,11 @@ test('@pipeline a re-import of a same-basename file is deduped end-to-end and ke
   // Mock Ollama on 11434 so summarisation never reaches a real LLM (kill any
   // stray real one first so the successful bind proves the port is ours).
   killOllama();
-  const ollama = await startMockOllama();
+  const ollama = await startMockOllama({ chatReply: PIPELINE_SUMMARY_REPLY });
+
+  // Off by default: without it the run stops at a transcript-only note and
+  // never calls the summariser.
+  writeUserConfig(userDataDir, { auto_summarize_enabled: true });
 
   const realDirBefore = fileSig(realUserDataDir());
 
@@ -112,8 +118,8 @@ test('@pipeline a re-import of a same-basename file is deduped end-to-end and ke
         intervals: [500],
       })
       .toBe(false);
+    expectSuccessfulNote(firstNote);
     const firstNoteBody = readFileSync(firstNote, 'utf8');
-    expect(firstNoteBody.length).toBeGreaterThan(0);
 
     // Second import: a DIFFERENT file that happens to share the basename.
     const srcDir2 = path.join(userDataDir, 'import-src-2');
@@ -133,6 +139,8 @@ test('@pipeline a re-import of a same-basename file is deduped end-to-end and ke
     await expect
       .poll(() => existsSync(secondNote), { timeout: 150_000 * ENGINE_TIME_FACTOR, intervals: [1000] })
       .toBe(true);
+
+    expectSuccessfulNote(secondNote);
 
     // The first import's note is byte-for-byte intact — nothing overwrote it.
     expect(readFileSync(firstNote, 'utf8')).toBe(firstNoteBody);

@@ -4,6 +4,8 @@ import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { selectEngine, isEngineModelReady, E2E_ENGINE, ENGINE_TIME_FACTOR } from '../fixtures/engine';
 import { killOllama } from '../fixtures/kill-ollama';
+import { expectSuccessfulNote, PIPELINE_SUMMARY_REPLY } from '../fixtures/pipeline-note';
+import { writeUserConfig } from '../fixtures/user-config';
 import { mkdirSync, existsSync, rmSync } from 'fs';
 import path from 'path';
 
@@ -48,7 +50,11 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
   // Mock Ollama on 11434 so summarisation never reaches a real LLM (kill any
   // stray real one first so the successful bind proves the port is ours).
   killOllama();
-  const ollama = await startMockOllama();
+  const ollama = await startMockOllama({ chatReply: PIPELINE_SUMMARY_REPLY });
+
+  // Off by default: without it the run stops at a transcript-only note and
+  // never calls the summariser.
+  writeUserConfig(userDataDir, { auto_summarize_enabled: true });
 
   const realDirBefore = fileSig(realUserDataDir());
 
@@ -101,8 +107,10 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
       .poll(() => existsSync(summaryPath), { timeout: 120_000 * ENGINE_TIME_FACTOR, intervals: [1000] })
       .toBe(true);
 
-    // The regression guard: the summary exists, so transcription succeeded and
-    // process-streaming has run its post-success cleanup (the unlink). The
+    expectSuccessfulNote(summaryPath);
+
+    // The regression guard: transcription succeeded, so process-streaming has
+    // run its post-success cleanup (the unlink). The
     // user's ORIGINAL file must still be on disk — it would be gone here on the
     // pre-fix code, which fed the original straight to the pipeline.
     expect(existsSync(srcPath)).toBe(true);
