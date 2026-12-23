@@ -220,4 +220,71 @@ describe('live title applied at processing-complete', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(h.update).not.toHaveBeenCalled();
   });
+
+  test('a new recording started while the previous one processes keeps its live title', async () => {
+    h.start.mockResolvedValue({ success: true, recordingId: 'rec-b' });
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    // A was titled live, stopped, and is still processing.
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-a' });
+      s.setTitle('Note', 'Budget review');
+    });
+    // New note B under the same default name clears the 'Note' draft.
+    await act(async () => {
+      await result.current.startRecording();
+    });
+    expect(useLiveDraftStore.getState().drafts.Note?.title).not.toBe('Budget review');
+
+    complete('rec-a', 'a_summary.md');
+
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('a_summary.md', { name: 'Budget review' }),
+    );
+  });
+
+  test('a recording that takes over the name without startRecording leaves the earlier live title intact', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-a' });
+      s.setTitle('Note', 'Budget review');
+      // A start from the calendar toast: B's editor replaces A's draft.
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: 'rec-b' });
+      s.setTitle('Note', 'Design sync');
+    });
+
+    complete('rec-a', 'a_summary.md');
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('a_summary.md', { name: 'Budget review' }),
+    );
+    // B's own draft is untouched and still gets its title later.
+    expect(useLiveDraftStore.getState().drafts.Note?.title).toBe('Design sync');
+    complete('rec-b', 'b_summary.md');
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('b_summary.md', { name: 'Design sync' }),
+    );
+  });
+
+  test('a parked live title is used once', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-a' });
+      s.setTitle('Note', 'Budget review');
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: 'rec-b' });
+    });
+
+    complete('rec-a', 'a_summary.md');
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(1));
+    complete('rec-a', 'a_summary.md');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.update).toHaveBeenCalledTimes(1);
+  });
 });

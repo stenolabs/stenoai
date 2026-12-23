@@ -37,6 +37,32 @@ interface LiveDraftStore {
   restore: (sessionName: string, draft: DraftEntry) => void;
 }
 
+// Live titles of drafts that a later recording displaced while their own
+// recording was still processing, by recording id. Back-to-back recordings
+// share the default name 'Note', so the next start clears or replaces the
+// draft long before the earlier recording's processing-complete arrives.
+interface PendingTitle {
+  title: string;
+  startedAtMs: number;
+}
+const pendingTitles = new Map<string, PendingTitle>();
+
+/** Keep the live title of `draft` for its recording's processing-complete
+ *  before a new recording under `sessionName` clears or replaces it. Only a
+ *  bound draft whose title was changed has anything to keep. */
+export function parkLiveTitle(sessionName: string, draft: DraftEntry | undefined): void {
+  if (!draft?.recordingId || !draft.title || draft.title === sessionName) return;
+  pendingTitles.set(draft.recordingId, { title: draft.title, startedAtMs: draft.startedAtMs });
+}
+
+/** The parked live title of `recordingId`, if any; forgets it once asked. */
+export function takePendingTitle(recordingId: string | null | undefined): PendingTitle | undefined {
+  if (!recordingId) return undefined;
+  const pending = pendingTitles.get(recordingId);
+  pendingTitles.delete(recordingId);
+  return pending;
+}
+
 export const useLiveDraftStore = create<LiveDraftStore>((set) => ({
   drafts: {},
   ensure: (sessionName, defaults) =>
@@ -45,11 +71,13 @@ export const useLiveDraftStore = create<LiveDraftStore>((set) => ({
       // A draft bound to another recording is that recording's: a start that
       // bypasses startRecording (the calendar toast) does not clear it, and
       // typing into it would rename the earlier recording's note. The new
-      // recording gets its own draft instead.
+      // recording gets its own draft instead, and the earlier one's title is
+      // kept for its processing-complete.
       const ownedByAnother =
         !!existing?.recordingId &&
         !!defaults.recordingId &&
         existing.recordingId !== defaults.recordingId;
+      if (ownedByAnother) parkLiveTitle(sessionName, existing);
       if (existing && !ownedByAnother) {
         // The id arrives a poll after the optimistic start; bind it once.
         if (existing.recordingId || !defaults.recordingId) return state;
