@@ -16,12 +16,19 @@ export function UpdateToast() {
   const [dismissed, setDismissed] = React.useState(false);
 
   React.useEffect(() => {
-    return ipc().on.updateDownloaded((evt) => {
+    const offDownloaded = ipc().on.updateDownloaded((evt) => {
       setPendingVersion(evt.version);
       // A newer version arriving overrides any prior dismiss for this
       // session — the user dismissed v0.2.14, but v0.2.15 just landed.
       setDismissed(false);
     });
+    const offError = ipc().on.updateError((evt) => {
+      if (evt.installFailed) setPendingVersion(null);
+    });
+    return () => {
+      offDownloaded();
+      offError();
+    };
   }, []);
 
   if (!pendingVersion || dismissed) return null;
