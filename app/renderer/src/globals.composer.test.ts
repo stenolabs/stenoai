@@ -9,7 +9,9 @@ import { resolve } from 'node:path';
 describe('.glass-input-wrapper transition', () => {
   it('includes opacity', () => {
     const css = readFileSync(resolve(__dirname, 'globals.css'), 'utf8');
-    const block = css.match(/\.glass-input-wrapper\s*\{([^}]*)\}/);
+    // The base rule only: its selector starts the line, so a .dark or
+    // descendant variant does not match.
+    const block = css.match(/^\s*\.glass-input-wrapper\s*\{([^}]*)\}/m);
     expect(block).not.toBeNull();
     const transition = block![1].match(/transition:\s*([^;]*);/);
     expect(transition?.[1]).toMatch(/(^|,\s*)opacity\s/);

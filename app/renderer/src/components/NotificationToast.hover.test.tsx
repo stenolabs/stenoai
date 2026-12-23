@@ -46,11 +46,11 @@ describe('NotificationToast button hover', () => {
     // The close button and the Resume action.
     expect(buttons).toHaveLength(2);
     for (const button of buttons) {
-      expect(button.className).toContain('hover:bg-[color:var(--surface-active)]');
+      expect(button.classList.contains('hover:bg-[color:var(--surface-active)]')).toBe(true);
     }
-    expect(screen.getByText('Resume').className).toContain(
-      'hover:bg-[color:var(--surface-active)]'
-    );
+    expect(
+      screen.getByText('Resume').classList.contains('hover:bg-[color:var(--surface-active)]')
+    ).toBe(true);
   });
 
   it('the join button uses --surface-active on hover', () => {
@@ -60,6 +60,6 @@ describe('NotificationToast button hover', () => {
       meeting_url: 'https://meet.google.com/abc-defg-hij',
     });
     const join = screen.getByText('Join & take notes').closest('button');
-    expect(join?.className).toContain('hover:bg-[color:var(--surface-active)]');
+    expect(join?.classList.contains('hover:bg-[color:var(--surface-active)]')).toBe(true);
   });
 });
