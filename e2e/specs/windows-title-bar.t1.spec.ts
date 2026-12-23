@@ -92,6 +92,43 @@ test('Windows: a narrow, zoomed window keeps every control out of the caption bu
   }
 });
 
+test('Windows: dragging a sidebar the window has narrowed keeps the chosen width', async ({ launchApp }) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_RENDERER_PLATFORM: 'win32', STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+  });
+  await page.evaluate(() => localStorage.setItem('steno-sidebar-width', '480'));
+  await page.reload();
+  await page.evaluate(() => {
+    window.location.hash = '#/';
+    // Leaves the sidebar 350px, as a small or zoomed window does.
+    document.documentElement.style.setProperty(
+      '--title-bar-overlay-right', `${window.innerWidth - 235 - 350}px`);
+  });
+  const sidebar = page.locator('[data-sidebar]');
+  const width = async () => Math.round((await sidebar.boundingBox())!.width);
+  const chosen = () => page.evaluate(() => localStorage.getItem('steno-sidebar-width'));
+  await expect.poll(width).toBe(350);
+
+  // Out and back in one drag: nothing was chosen, so 480 stays.
+  await page.mouse.move(348, 400);
+  await page.mouse.down();
+  await page.mouse.move(300, 400);
+  await expect.poll(width).toBe(302);
+  await page.mouse.move(360, 400);
+  await page.mouse.up();
+  await expect.poll(width).toBe(350);
+  expect(await chosen()).toBe('480');
+
+  // A drag that ends narrower is a choice.
+  await page.mouse.move(348, 400);
+  await page.mouse.down();
+  await page.mouse.move(298, 400);
+  await page.mouse.up();
+  await expect.poll(width).toBe(300);
+  expect(await chosen()).toBe('300');
+});
+
 test('Windows: setup gets a drag strip above its own scroll area', async ({ launchApp }) => {
   // No model installed, so the first-run gate opens setup, a page without the
   // toolbar. The strip must not float over scrolling content: a drag region
