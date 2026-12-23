@@ -176,7 +176,11 @@ overrides an agent's own test-level defaults.
     load there. Models aren't bundled (download on use), so it's tagged `@pipeline` and split
     out: `--grep @pipeline` runs it (CI's `t2-pipeline-macos` job caches a whisper model),
     `--grep-invert @pipeline` keeps the other T2 specs model-free. A dev machine without the
-    active engine's model **skips** it (loudly) rather than failing.
+    active engine's model **skips** it (loudly) rather than failing. In CI the
+    `t2-pipeline-*` jobs set `STENOAI_E2E_FAIL_ON_ALL_SKIPPED=1`, and
+    `e2e/fixtures/skip-guard-reporter.js` then fails a run in which every selected test
+    skipped (other lanes are left alone); the whisper model name in `e2e/fixtures/engine.ts`
+    must be a key of `SUPPORTED_WHISPER_MODELS` (an unknown name throws, it does not skip).
   - **`@perf` (a T1 spec)**: `live-transcript-perf.t1` is a measurement harness, not a
     gate - it drives paced synthetic partials into the live transcript panel and reports
     per-tick script/style/layout cost (CDP `Performance.getMetrics`), retained heap after a
