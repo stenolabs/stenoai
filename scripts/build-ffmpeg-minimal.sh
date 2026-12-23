@@ -309,7 +309,7 @@ if [ "$TARGET" = "windows" ]; then
     # before that cannot pass with the winpthreads notice missing.
     # Shipped whenever available: the symbol check above is a heuristic, and
     # a missing notice is worse than a spare one.
-    if [ -n "$WINPTHREADS_NOTICE" ] && [ "$WINPTHREADS_NOTICE" != "$MINGW_NOTICE" ]; then
+    if [ -s "$WINPTHREADS_NOTICE" ] && [ "$WINPTHREADS_NOTICE" != "$MINGW_NOTICE" ]; then
         cp "$WINPTHREADS_NOTICE" "$LICENSE_DIR/mingw-w64/COPYING.winpthreads"
     fi
     cp "$MINGW_NOTICE" "$LICENSE_DIR/mingw-w64/COPYING"
