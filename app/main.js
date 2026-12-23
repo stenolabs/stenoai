@@ -8200,6 +8200,18 @@ function isFlatpakInstall() {
   });
 }
 
+// Looks for an update and lets a download of it run to its end. The check settles
+// while that download is still running (`downloadPromise`), and a connection that
+// drops then rejects it. Nothing else handles that, and an unhandled rejection
+// ends the app, also in the middle of a recording. The 'error' event below says
+// what went wrong.
+async function runUpdaterCheck() {
+  try {
+    const check = await autoUpdater.checkForUpdates();
+    await check?.downloadPromise;
+  } catch (_) { /* reported by the 'error' event */ }
+}
+
 function setupAutoUpdater() {
   if (IS_E2E) {
     sendDebugLog('Auto-updater: skipped (E2E mode)');
@@ -8371,12 +8383,12 @@ function setupAutoUpdater() {
 
   // Check on launch (after a short delay to not block startup)
   setTimeout(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
+    runUpdaterCheck();
   }, 10000);
 
   // Re-check every 30 minutes
   setInterval(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
+    runUpdaterCheck();
   }, 30 * 60 * 1000);
 }
 
@@ -12692,7 +12704,7 @@ ipcMain.handle('check-for-updates', async () => {
   // setupAutoUpdater(): no-op (and network-free) in e2e/dev, and never on a
   // Mac below the launch floor, which must not download a build it can't run (#432).
   if (!IS_E2E && app.isPackaged && osEligible && !isFlatpakInstall()) {
-    autoUpdater.checkForUpdates().catch(() => {});
+    runUpdaterCheck();
   }
   // A check that just succeeded and found nothing settles an earlier FAILED
   // check — otherwise a stale banner sits under a fresh "You're on the latest
