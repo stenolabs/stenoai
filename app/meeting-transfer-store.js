@@ -140,15 +140,24 @@ async function existingImport(summaryFile, sourceID, digest, { recover = false }
 // Delete a media directory that another computer sharing this library may
 // replace or publish at any moment. A check followed by a delete could hit the
 // other one's audio, so move the directory out of reach first (one atomic
-// rename), look again, and put it back when it is not the expected one.
-async function removeMediaIf(directory, expected) {
-  if (!await expected(directory)) return false;
+// rename), look again, and put it back unless it is certainly unused: it still
+// holds the document with this identity, and no meeting is published.
+async function removeUnpublishedMedia(directory, identity, summaryFile) {
+  const unused = async candidate => {
+    const staged = await fs.lstat(path.join(candidate, STAGED_DOCUMENT), { bigint: true }).catch(() => null);
+    if (!sameIdentity(staged, identity)) return false;
+    try { await fs.lstat(summaryFile); return false; } catch (error) {
+      // Any other failure leaves the question open, so nothing is deleted.
+      return error.code === 'ENOENT';
+    }
+  };
+  if (!await unused(directory)) return false;
   const holder = await fs.mkdtemp(path.join(path.dirname(directory), 'import-'));
   const aside = path.join(holder, 'media');
   let removed = false;
   try {
     await fs.rename(directory, aside);
-    removed = await expected(aside);
+    removed = await unused(aside);
     if (removed) await fs.rm(aside, { recursive: true, force: true });
     else await fs.rename(aside, directory);
   } finally {
@@ -156,10 +165,6 @@ async function removeMediaIf(directory, expected) {
     await fs.rmdir(holder).catch(() => {});
   }
   return removed;
-}
-
-function identityOf(file) {
-  return fs.lstat(file, { bigint: true }).catch(() => null);
 }
 
 // own: the document this import has just staged on the same volume, so both
@@ -171,14 +176,11 @@ async function removeInterruptedMedia(directory, own, summaryFile) {
     throw error;
   }
   const staged = stat.isDirectory()
-    ? await fs.lstat(path.join(directory, STAGED_DOCUMENT)).catch(() => null) : null;
+    ? await fs.lstat(path.join(directory, STAGED_DOCUMENT), { bigint: true }).catch(() => null) : null;
   if (!staged?.isFile()) throw new StoreError('transfer_conflict');
   // Another computer sharing this library may be publishing right now.
-  if (own.mtimeMs - staged.mtimeMs < INTERRUPTED_AFTER_MS) throw new StoreError('import_unfinished');
-  const identity = await identityOf(path.join(directory, STAGED_DOCUMENT));
-  const abandoned = async candidate => sameIdentity(identity, await identityOf(path.join(candidate, STAGED_DOCUMENT)))
-    && !await fs.lstat(summaryFile).catch(error => { if (error.code !== 'ENOENT') throw error; });
-  if (!await removeMediaIf(directory, abandoned)) throw new StoreError('import_unfinished');
+  if (Number(own.mtimeMs - staged.mtimeMs) < INTERRUPTED_AFTER_MS) throw new StoreError('import_unfinished');
+  if (!await removeUnpublishedMedia(directory, staged, summaryFile)) throw new StoreError('import_unfinished');
 }
 
 function transcriptFingerprint(text) {
@@ -266,9 +268,8 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       const mediaDestination = path.join(root, mediaName);
       // Media without that document may belong to a pending deletion and is
       // never replaced implicitly.
-      const own = path.join(owned, STAGED_DOCUMENT);
-      await removeInterruptedMedia(mediaDestination, await fs.lstat(own), summaryFile);
-      stagedIdentity = await fs.lstat(own, { bigint: true });
+      stagedIdentity = await fs.lstat(path.join(owned, STAGED_DOCUMENT), { bigint: true });
+      await removeInterruptedMedia(mediaDestination, stagedIdentity, summaryFile);
       await fs.rename(owned, mediaDestination);
       owned = mediaDestination;
     }
@@ -293,9 +294,7 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       // An import that stalled after moving its media can find another
       // computer's import in its place, or its own document published by it.
       // That audio is not this import's to remove.
-      await removeMediaIf(owned, async candidate =>
-        sameIdentity(stagedIdentity, await identityOf(path.join(candidate, STAGED_DOCUMENT)))
-        && !sameIdentity(stagedIdentity, await identityOf(summaryFile))).catch(() => {});
+      await removeUnpublishedMedia(owned, stagedIdentity, summaryFile).catch(() => {});
     }
   }
 }

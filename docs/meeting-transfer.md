@@ -86,7 +86,9 @@ editor changes are not part of the export.
   meeting becomes visible. Existing destination files are never overwritten.
   Known limit: on a shared folder whose file system has no hard links, two
   computers importing the same meeting at the same moment can overwrite one
-  another's result. Import it on one of them first.
+  another's result. On any shared folder, with three or more importing it at
+  once, its audio can end up set aside in an `import-*` folder under
+  `.meeting-transfer`. Import it on one computer first.
   Failed imports remove their staging files. Deleting an imported meeting
   retains audio during Undo and removes its owned tracks when deletion commits.
 - File associations: macOS declares the `org.steno.meeting-transfer` type;

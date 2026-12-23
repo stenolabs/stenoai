@@ -298,7 +298,7 @@ test('audio another import puts in place or publishes during a cleanup survives 
     });
   }
   const audioIn = async output => {
-    assert.equal(meanwhile, null);
+    assert.equal(meanwhile, null, 'the race never ran');
     assert.deepEqual(await fs.readdir(path.join(output, '.meeting-transfer')), [name]);
     const summary = path.join(output, `${name}_summary.json`);
     return (await importedAudioSources(JSON.parse(await fs.readFile(summary, 'utf8')), summary)).length;
@@ -312,6 +312,26 @@ test('audio another import puts in place or publishes during a cleanup survives 
       throw Object.assign(new Error('disk'), { code: 'EIO' });
     };
     await assert.rejects(importIntoLibrary(pkg, output, { link: failing }), { code: 'EIO' });
+    assert.equal(await audioIn(output), 1);
+  });
+  await t.test('a failed import cannot tell whether its meeting was published', async () => {
+    const output = path.join(root, 'unreadable');
+    await fs.mkdir(output); media = path.join(await fs.realpath(output), '.meeting-transfer', name);
+    const summary = path.join(output, `${name}_summary.json`);
+    const lstat = fs.lstat;
+    let unreadable;
+    const failing = async (staged, target) => {
+      meanwhile = async () => {
+        await fs.link(staged, target);
+        unreadable = t.mock.method(fs, 'lstat', async (...args) => {
+          if (args[0] === summary) throw Object.assign(new Error('disk'), { code: 'EIO' });
+          return lstat.apply(fs, args);
+        });
+      };
+      throw Object.assign(new Error('disk'), { code: 'EIO' });
+    };
+    await assert.rejects(importIntoLibrary(pkg, output, { link: failing }), { code: 'EIO' });
+    unreadable.mock.restore();
     assert.equal(await audioIn(output), 1);
   });
   await t.test('a stalled import publishes just as another one clears it away', async () => {
