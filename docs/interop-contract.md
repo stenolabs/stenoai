@@ -235,7 +235,7 @@ repository consumes them from outside:
 | Location | Read by the Swift importer |
 |---|---|
 | `recordings/` | audio files `<stem>.<extension>` |
-| `transcripts/<stem>_transcript.txt` | header lines `Session`, `File`, `Date`, `Language setting`, `Detected language`, `Summary output language`, then a line of exactly 60 `=` (required), then the transcript text. It is read as speaker turns when every paragraph has the form `[m:ss] [Speaker] text` |
+| `transcripts/<stem>_transcript.txt` | header lines `Session`, `File`, `Date`, `Language setting`, `Detected language`, `Summary output language`, then a line of exactly 60 `=` (required), then the transcript text. It is read as speaker turns when every paragraph has the form `[mm:ss] [Speaker] text`, or `[h:mm:ss] [Speaker] text` from one hour on |
 | `output/<stem>_summary.json` | used only when there is no `_summary.md` for the stem. `session_info` is required; `name`, `summary`, `key_points`, `action_items`, `discussion_areas` (items with `title` and `analysis`), `participants`, `transcript`, `diarised_text`, `is_diarised`, `user_notes`, `folders`, `language`, `configured_language`, `detected_language`, `duration_seconds`, `audio_file`, `processed_at`, `updated_at`, `reprocessable` |
 | `output/<stem>_summary.md` | preferred over `_summary.json` when both exist. Front matter between `---` lines with `title`, `date`, `duration_seconds`, `folders`, `is_diarised`, `processing`, `summary_generated_at`, `transcript_corrected_at`, `updated_at`, and the `##` sections `Summary`, `Participants`, `Key Topics` (with `###` topic titles), `Key Points`, `Action Items`, `User Notes`, `Transcript` |
 | `output/<stem>_reports.json` | `reports[]` with `id`, `template_id`, `template_name`, `model`, `content`, `created_at`, and `active_report` |
@@ -252,8 +252,10 @@ The importer currently does not cover these cases:
   `storage_path`, so one root never holds both.
 - A note that was continued lists its later recordings in
   `continued_recordings`. Only the first one matches the note's stem.
-- Audio tracks that came with an imported package live under
-  `output/.meeting-transfer/`, referenced by `steno_transfer` in the summary.
+- A meeting needs both a summary and a separate transcript file; without
+  either one it is skipped. Meetings imported from a package keep their
+  transcript inside `_summary.json`, so they are skipped, and so are their
+  audio tracks under `output/.meeting-transfer/`.
 - `output/<stem>_original.json`, a note's generated text before any edit,
   is not read.
 
