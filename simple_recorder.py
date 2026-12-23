@@ -9075,14 +9075,11 @@ def _restore_participants(output_dir, meeting_stem: str) -> bool:
     try:
         names = []
         try:
-            from src.config import Config, get_config
+            from src.config import get_config
             from src.speaker_suggestions import confirmed_participant_names
             # Read from disk: the summary took minutes, and the config loaded
             # at the start misses a person renamed or confirmed meanwhile.
-            config = Config(get_config().config_path)
-            if config._load_failed:
-                raise ValueError("config.json could not be read")
-            names = confirmed_participant_names(meeting_stem, config.get_person_profiles())
+            names = confirmed_participant_names(meeting_stem, get_config().read_person_profiles())
         except Exception as e:
             logger.warning(f"Could not read the confirmed speakers of {meeting_stem}: {e}")
         if names:

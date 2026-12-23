@@ -132,11 +132,24 @@ class ReprocessParticipantsTests(unittest.TestCase):
                 {"name": "Erika Mustermann", "number": "+49301234567",
                  "started_at": "2026-12-01T10:00:00Z"},
             ]))
+            config = Path(tmp) / "config.json"
+            backup = Path(tmp) / "config.json.corrupt"
+            backup.write_text("last good backup", encoding="utf-8")
             self._reprocess(tmp, note, [_profile("Dana", "m1")],
-                            during=lambda: (Path(tmp) / "config.json").write_text("{broken", encoding="utf-8"))
+                            during=lambda: config.write_text("{broken", encoding="utf-8"))
+            self.assertEqual(config.read_text(encoding="utf-8"), "{broken")
+            self.assertEqual(backup.read_text(encoding="utf-8"), "last good backup")
             parsed = simple_recorder._parse_meeting_markdown(note)
             self.assertEqual(parsed["participants"], ["Erika Mustermann"])
             self.assertEqual(parsed["summary"], "New summary")
+
+    def test_a_missing_config_is_not_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            note = self._markdown_note(tmp)
+            config = Path(tmp) / "config.json"
+            self._reprocess(tmp, note, [_profile("Dana", "m1")], during=config.unlink)
+            self.assertFalse(config.exists())
+            self.assertEqual(simple_recorder._parse_meeting_markdown(note)["summary"], "New summary")
 
     def test_a_reply_without_a_summary_heading_leaves_my_notes_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -150,10 +163,13 @@ class ReprocessParticipantsTests(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
     def test_the_note_keeps_its_file_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
-            note = self._markdown_note(tmp)
-            note.chmod(0o600)
-            self._reprocess(tmp, note, [_profile("Dana", "m1")])
-            self.assertEqual(note.stat().st_mode & 0o777, 0o600)
+            # 0600 is also the temp file's own mode, so check a second one.
+            for mode in (0o600, 0o640):
+                with self.subTest(mode=oct(mode)):
+                    note = self._markdown_note(tmp)
+                    note.chmod(mode)
+                    self._reprocess(tmp, note, [_profile("Dana", "m1")])
+                    self.assertEqual(note.stat().st_mode & 0o777, mode)
 
 
 if __name__ == "__main__":
