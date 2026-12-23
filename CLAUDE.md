@@ -230,7 +230,8 @@ overrides an agent's own test-level defaults.
     was never processed a note that offers it for Re-transcribe, with the notes
     typed during it, without processing anything on its own; skips where renderer-driven capture is
     unsupported, on Linux it needs PipeWire's pw-record; also quit right after
-    Stop waits for that handoff and keeps the typed notes too, Try again on a failed recording moves the
+    Stop waits for that handoff and keeps the typed notes too, a Parakeet instant
+    note gets the notes flushed after Stop wrote it, Try again on a failed recording moves the
     marker to the copy, a recording that never reached Stop gets the notes
     left in its draft, and a deleted note's marker goes only when the delete
     commits),

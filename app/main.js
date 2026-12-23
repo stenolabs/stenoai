@@ -72,6 +72,7 @@ const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation } = require('./quit-confirmation');
 const pendingRecordings = require('./pending-recordings');
+const { syncInstantNoteNotes } = require('./instant-note-notes');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -7269,6 +7270,10 @@ function liveTranscriptForPlaceholder(sessionName) {
   return { text: (isDiarised ? diarisedText : plainText) || '', isDiarised };
 }
 
+// The notes each instant note got from Stop, by its summary file, until its
+// recording is handed to the queue (see instant-note-notes.js).
+const instantNoteNotes = new Map();
+
 // Write the instant-stop placeholder note atomically. `processing: true` marks
 // it as still upgrading; process-streaming rewrites it fresh on success (which
 // drops the flag), and a failure/startup sweep clears it otherwise. Always
@@ -7881,6 +7886,7 @@ async function stopRecordingUi(sender) {
             isDiarised,
             notesText,
           });
+          instantNoteNotes.set(activeSysAudioSummaryFile, notesText.trim());
           instantSummaryFile = activeSysAudioSummaryFile;
           sendDebugLog(`[instant-stop] wrote placeholder note: ${path.basename(activeSysAudioSummaryFile)}`);
         }
@@ -12234,9 +12240,11 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     // in the queue's finally.
     const notesFile = userNotesFilePath(getOutputDir(), actualSessionName);
     let notesPath;
+    let draftNotes;
     if (fs.existsSync(notesFile)) {
       try {
         const draft = fs.readFileSync(notesFile, 'utf-8');
+        draftNotes = draft;
         // Kept with the recording before the draft goes: a quit stops the job
         // below, and the next launch puts them in the note it shows for it.
         if (draft.trim()) {
@@ -12280,6 +12288,19 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
       : engine === 'parakeet'
         ? summaryFileForAudio(audioFilePath)
         : undefined;
+
+    // Stop wrote the instant note before the renderer flushed the notes typed
+    // last: they go into it now, before the job (which prefers its notes) starts.
+    const stopNotes = jobSummaryFile ? instantNoteNotes.get(jobSummaryFile) : undefined;
+    if (jobSummaryFile) instantNoteNotes.delete(jobSummaryFile);
+    if (stopNotes !== undefined && draftNotes !== undefined && !appendTo) {
+      try {
+        const done = syncInstantNoteNotes(jobSummaryFile, stopNotes, draftNotes);
+        if (done !== 'same') sendDebugLog(`[instant-stop] notes at handoff: ${done}`);
+      } catch (e) {
+        sendDebugLog(`[instant-stop] could not update the instant note's notes: ${e.message}`);
+      }
+    }
 
     // Use the existing processing queue to avoid concurrent Ollama/Whisper runs
     addToProcessingQueue(audioFilePath, actualSessionName, notesPath, liveTranscriptFile, appendTo, jobSummaryFile);

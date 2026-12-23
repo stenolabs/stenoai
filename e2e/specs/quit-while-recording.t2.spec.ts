@@ -158,6 +158,62 @@ test('Stop & quit keeps the recording, and the next launch shows it with a note'
   expect(queue.queueSize).toBe(0);
 });
 
+test('Stop & quit with Parakeet keeps the notes flushed after the instant note was written', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.setTimeout(120_000);
+  // Parakeet writes the instant note at Stop, from the draft on disk; without
+  // its model the live sidecar just fails, the recording itself goes on.
+  writeUserConfig(userDataDir, {
+    system_audio_enabled: true, transcription_engine: 'parakeet', privacy_notice_seen: true,
+  });
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const outputDir = path.join(userDataDir, 'output');
+
+  const first = await launchApp({ fakeAudio: true });
+  const support = await first.page.evaluate(() =>
+    (window as StenoWindow).stenoai.recording.getSystemAudioSupport(),
+  );
+  test.skip(!support?.supported, 'system-audio path unsupported on this runner');
+  await settleSetupGate(first.page);
+  const started = await first.page.evaluate(() =>
+    (window as StenoWindow).stenoai.recording.start('Late notes'),
+  );
+  expect(started.success, started.error).toBe(true);
+  await expect.poll(() => recordingsOf(recordingsDir).length, { timeout: 20_000 }).toBe(1);
+  await first.page.waitForTimeout(1_500);
+  // The autosaved draft Stop reads for the instant note.
+  await first.page.evaluate(() =>
+    (window as StenoWindow).stenoai.meetings.saveNotes('Late notes', 'Ask Dana'),
+  );
+  // The renderer's flush of the notes typed last, which lands after Stop
+  // wrote the instant note and before the recording is handed over.
+  await first.page.evaluate(() => {
+    const w = window as StenoWindow;
+    w.stenoai.on.recordingStopRequested(() => {
+      void w.stenoai.meetings.saveNotes('Late notes', 'Ask Dana about the budget');
+    });
+    window.location.hash = '#/meetings';
+  });
+
+  const exited = exitOf(first.app);
+  await first.app.evaluate(({ app }) => app.quit());
+  await first.page.getByRole('button', { name: 'Stop & quit' }).click();
+  expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
+
+  const [file] = recordingsOf(recordingsDir);
+  const note = path.join(outputDir, `${file.replace(/\.webm$/, '')}_summary.md`);
+  expect(existsSync(note), 'Stop wrote the instant note').toBe(true);
+  const notesOf = () => readFileSync(note, 'utf-8').split('\n## User Notes\n')[1]?.trim();
+  expect(notesOf(), 'the instant note has the notes typed last').toBe('Ask Dana about the budget');
+
+  // The next launch shows that note and drops the marker: the notes stay.
+  await launchApp();
+  await expect.poll(() => existsSync(path.join(recordingsDir, `.${file}.pending`)), { timeout: 15_000 }).toBe(false);
+  expect(notesOf()).toBe('Ask Dana about the budget');
+});
+
 // A marker as pending-recordings.js writes it: `.<audio file name>.pending`.
 const markerOf = (audio: string) => path.join(path.dirname(audio), `.${path.basename(audio)}.pending`);
 const writeMarker = (audio: string, info: Record<string, unknown>) =>

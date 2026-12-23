@@ -1,0 +1,152 @@
+'use strict';
+// Stop writes a Parakeet recording's instant note from the notes draft on
+// disk before the renderer flushed the notes typed last; the handoff that
+// follows (queueSystemAudioRecording) must put the flushed draft into that
+// note, which the pipeline and the next launch take the notes from. The last
+// tests run main.js's own queueSystemAudioRecording, extracted from the source.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+const pendingRecordings = require('./pending-recordings');
+const { userNotesFilePath } = require('./notes-file');
+
+// As writeInstantPlaceholderNote writes it.
+function instantNote(notes, { processing = true } = {}) {
+  return [
+    '---',
+    'title: "Weekly"',
+    'is_live_transcript: true',
+    ...(processing ? ['processing: true'] : []),
+    'notes_generated: false',
+    '---',
+    '',
+    '## Transcript',
+    '',
+    'live text',
+    ...(notes ? ['', '## User Notes', '', notes] : []),
+  ].join('\n') + '\n';
+}
+
+function tempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'instant-notes-'));
+}
+
+const sync = () => require('./instant-note-notes').syncInstantNoteNotes;
+
+test('the flushed draft replaces the notes Stop wrote', () => {
+  const dir = tempDir();
+  try {
+    const note = path.join(dir, 'a_summary.md');
+    fs.writeFileSync(note, instantNote('Ask Dana'));
+    assert.equal(sync()(note, 'Ask Dana', 'Ask Dana about the budget\n'), 'updated');
+    const raw = fs.readFileSync(note, 'utf-8');
+    assert.ok(raw.endsWith('## User Notes\n\nAsk Dana about the budget\n'), raw);
+    assert.ok(raw.includes('processing: true\n') && raw.includes('## Transcript\n\nlive text'), raw);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('notes cleared before Stop leave the note without notes', () => {
+  const dir = tempDir();
+  try {
+    const note = path.join(dir, 'a_summary.md');
+    fs.writeFileSync(note, instantNote('Ask Dana'));
+    assert.equal(sync()(note, 'Ask Dana', ''), 'updated');
+    const raw = fs.readFileSync(note, 'utf-8');
+    assert.ok(!raw.includes('## User Notes') && raw.endsWith('live text\n'), raw);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('notes typed only at the end get a notes section', () => {
+  const dir = tempDir();
+  try {
+    const note = path.join(dir, 'a_summary.md');
+    fs.writeFileSync(note, instantNote(''));
+    assert.equal(sync()(note, '', 'late'), 'updated');
+    assert.ok(fs.readFileSync(note, 'utf-8').endsWith('live text\n\n## User Notes\n\nlate\n'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a note edited since Stop, or already processed, is left alone', () => {
+  const dir = tempDir();
+  try {
+    const note = path.join(dir, 'a_summary.md');
+    const edited = instantNote('Edited on the note');
+    fs.writeFileSync(note, edited);
+    assert.equal(sync()(note, 'Ask Dana', 'Ask Dana about the budget'), 'edited');
+    assert.equal(fs.readFileSync(note, 'utf-8'), edited);
+    const done = instantNote('Ask Dana', { processing: false });
+    fs.writeFileSync(note, done);
+    assert.equal(sync()(note, 'Ask Dana', 'Ask Dana about the budget'), 'done');
+    assert.equal(fs.readFileSync(note, 'utf-8'), done);
+    assert.equal(sync()(path.join(dir, 'missing_summary.md'), 'Ask Dana', 'x'), 'missing');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ── main.js wiring ───────────────────────────────────────────────────────
+const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const queueFn = (function find(node) {
+  if (ts.isFunctionDeclaration(node) && node.name?.text === 'queueSystemAudioRecording') return node;
+  return ts.forEachChild(node, find);
+})(file);
+assert.ok(queueFn, 'queueSystemAudioRecording must exist');
+
+function handoff({ stopNotes, draft }) {
+  const dir = tempDir();
+  const outputDir = path.join(dir, 'output');
+  const recordingsDir = path.join(dir, 'recordings');
+  fs.mkdirSync(outputDir);
+  fs.mkdirSync(recordingsDir);
+  const audio = path.join(recordingsDir, 'sysaudio-1-Weekly.webm');
+  fs.writeFileSync(audio, 'webm');
+  const note = path.join(outputDir, 'sysaudio-1-Weekly_summary.md');
+  // What Stop did: the instant note from the draft as it was then.
+  fs.writeFileSync(note, instantNote(stopNotes));
+  // What the renderer's flush did a moment later.
+  fs.writeFileSync(userNotesFilePath(outputDir, 'Weekly'), draft);
+  const queued = [];
+  const sandbox = {
+    fs, path, os, pendingRecordings, userNotesFilePath,
+    instantNoteNotes: new Map([[note, stopNotes]]),
+    syncInstantNoteNotes: (...args) => sync()(...args),
+    sendDebugLog() {},
+    getAllowedBaseDirs: () => [dir],
+    validateSafeFilePath: () => true,
+    ALLOW_E2E_PATH_SEAMS: false,
+    getOutputDir: () => outputDir,
+    snapshotLiveTranscriptForFallback: async () => null,
+    currentRecordingAppendTarget: null,
+    loadTranscriptionEngine: () => 'parakeet',
+    summaryFileForAudio: (a) => path.join(outputDir, `${path.basename(a, path.extname(a))}_summary.md`),
+    addToProcessingQueue: (...args) => { queued.push(args); },
+    result: null,
+  };
+  vm.runInNewContext(`${queueFn.getText(file)}; result = queueSystemAudioRecording;`, sandbox);
+  return {
+    run: () => sandbox.result(audio, 'Weekly'),
+    note,
+    queued,
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('the handoff puts the notes typed last into the instant note', async () => {
+  const t = handoff({ stopNotes: 'Ask Dana', draft: 'Ask Dana about the budget' });
+  try {
+    assert.equal((await t.run()).success, true);
+    assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana about the budget\n'));
+    assert.equal(t.queued.length, 1);
+  } finally { t.cleanup(); }
+});
+
+test('the handoff drops notes cleared just before Stop from the instant note', async () => {
+  const t = handoff({ stopNotes: 'Ask Dana', draft: '' });
+  try {
+    assert.equal((await t.run()).success, true);
+    assert.ok(!fs.readFileSync(t.note, 'utf-8').includes('Ask Dana'));
+  } finally { t.cleanup(); }
+});
