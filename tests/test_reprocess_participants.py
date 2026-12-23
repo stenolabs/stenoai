@@ -124,6 +124,22 @@ class ReprocessParticipantsTests(unittest.TestCase):
                             during=lambda: _write_profiles(tmp, [_profile("Dana Smith", "m1")]))
             self.assertEqual(simple_recorder._parse_meeting_markdown(note)["participants"], ["Dana Smith"])
 
+    def test_a_read_refused_once_is_tried_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_profiles(tmp, [_profile("Dana", "m1")])
+            cfg = Config(config_path=Path(tmp) / "config.json")
+            text = cfg.config_path.read_text(encoding="utf-8")
+            with mock.patch("src.config.time.sleep"), \
+                 mock.patch.object(Path, "read_text", side_effect=[PermissionError("busy"), text]):
+                self.assertEqual([p["display_name"] for p in cfg.read_person_profiles()], ["Dana"])
+
+    def test_a_config_that_is_not_an_object_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(config_path=Path(tmp) / "config.json")
+            cfg.config_path.write_text("[]", encoding="utf-8")
+            with mock.patch("src.config.time.sleep"), self.assertRaises(ValueError):
+                cfg.read_person_profiles()
+
     def test_unreadable_profiles_keep_the_callers_and_the_saved_note(self):
         from src.call_info import normalize_calls, write_calls
         with tempfile.TemporaryDirectory() as tmp:

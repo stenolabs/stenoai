@@ -1753,10 +1753,18 @@ class Config:
         run whose loaded config may be out of date. Only reads: a new Config
         would create a missing file and replace an existing .corrupt backup.
         Raises OSError or ValueError when the file cannot be read."""
-        data = json.loads(self.config_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("config.json root is not an object")
-        return self._usable_person_profiles(data.get("person_profiles", []))
+        for attempt in range(2):
+            try:
+                data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("config.json root is not an object")
+                return self._usable_person_profiles(data.get("person_profiles", []))
+            except (OSError, ValueError):
+                # As in _load: Windows refuses a read while a writer replaces
+                # the file, which is over in milliseconds.
+                if attempt == 1:
+                    raise
+                time.sleep(0.2)
 
     def _usable_person_profiles(self, raw) -> list:
         profiles = []
