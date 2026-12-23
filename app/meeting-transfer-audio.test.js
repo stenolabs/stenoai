@@ -109,12 +109,17 @@ function nativeChild() {
   return child;
 }
 
-test('native converter passes only inherited FDs and parses success after close', async () => {
+test('native converter passes only inherited FDs and parses success after close', async t => {
+  const saved = process.env.STENOAI_ADAPTER_TOKEN;
+  process.env.STENOAI_ADAPTER_TOKEN = 'secret';
+  t.after(() => { if (saved === undefined) delete process.env.STENOAI_ADAPTER_TOKEN; else process.env.STENOAI_ADAPTER_TOKEN = saved; });
   const child = nativeChild();
   const promise = runNativeAudioConverter('helper', 12, 13, { spawnProcess: (binary, args, options) => {
     assert.equal(binary, 'helper');
     assert.deepEqual(args, ['--input-fd', '3', '--output-fd', '4']);
-    assert.deepEqual(options, { shell: false, stdio: ['ignore', 'pipe', 'pipe', 12, 13] });
+    const { env, ...rest } = options;
+    assert.deepEqual(rest, { shell: false, stdio: ['ignore', 'pipe', 'pipe', 12, 13] });
+    assert.ok(env && !('STENOAI_ADAPTER_TOKEN' in env));
     return child;
   } });
   child.stdout.write('{"codec":"aac"}\n');
@@ -298,4 +303,19 @@ test('Opus CAF accepts long recordings and still rejects inconsistent packet cou
     await fs.writeFile(target, bytes());
     await assert.rejects(inspectCAF(target), { code: 'unsupported_audio' });
   }
+});
+
+test('audio converter runs without the backend credentials', async t => {
+  const saved = process.env.STENOAI_OAI_API_KEY;
+  process.env.STENOAI_OAI_API_KEY = 'secret';
+  t.after(() => { if (saved === undefined) delete process.env.STENOAI_OAI_API_KEY; else process.env.STENOAI_OAI_API_KEY = saved; });
+  const child = new EventEmitter();
+  child.kill = () => {};
+  let seen;
+  const conversion = runAudioConverter('ffmpeg', [], { spawnProcess: (binary, args, options) => { seen = options; return child; } });
+  child.emit('close', 0);
+  await conversion;
+  assert.equal(seen.stdio, 'ignore');
+  assert.ok(seen.env && !('STENOAI_OAI_API_KEY' in seen.env));
+  assert.equal(seen.env.PATH, process.env.PATH);
 });

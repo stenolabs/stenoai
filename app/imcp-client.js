@@ -21,6 +21,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { withoutBackendCredentials } = require('./backend-cli');
 
 const IMCP_DOWNLOAD_URL = 'https://imcp.app/download';
 const IMCP_HOMEBREW = 'brew install --cask mattt/tap/iMCP';
@@ -62,10 +63,10 @@ function findImcpServer({ env = process.env, exists = fs.existsSync, home = os.h
 }
 
 /** Whether the iMCP app is running. With a test bridge configured, assume so. */
-function isImcpRunning({ env = process.env } = {}) {
+function isImcpRunning({ env = process.env, execFile: run = execFile } = {}) {
   if (env.STENOAI_IMCP_SERVER) return Promise.resolve(true);
   return new Promise((resolve) => {
-    execFile('/usr/bin/pgrep', ['-x', IMCP_PROCESS_NAME], (error) => resolve(!error));
+    run('/usr/bin/pgrep', ['-x', IMCP_PROCESS_NAME], { env: withoutBackendCredentials(env) }, (error) => resolve(!error));
   });
 }
 

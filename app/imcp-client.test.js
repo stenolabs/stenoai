@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { ImcpClient, STATUS, findImcpServer, personName, toolJson } = require('./imcp-client');
+const { ImcpClient, STATUS, findImcpServer, isImcpRunning, personName, toolJson } = require('./imcp-client');
 
 // Most tests run the real MCP SDK against the mock bridge the e2e tier uses, so
 // the handshake and tool calls are the ones Steno makes against iMCP. Data is
@@ -211,4 +211,15 @@ test('personName and toolJson', () => {
   assert.strictEqual(personName({}), null);
   assert.deepStrictEqual(toolJson({ content: [{ type: 'text', text: '[1]' }] }), [1]);
   assert.throws(() => toolJson({ isError: true, content: [{ type: 'text', text: 'Tool not found' }] }), /Tool not found/);
+});
+
+test('isImcpRunning asks pgrep without the backend credentials', async () => {
+  let seen;
+  const running = await isImcpRunning({
+    env: { PATH: '/bin', STENOAI_CLOUD_API_KEY: 'secret' },
+    execFile: (file, args, opts, done) => { seen = { file, args, opts }; done(null); },
+  });
+  assert.equal(running, true);
+  assert.equal(seen.file, '/usr/bin/pgrep');
+  assert.deepEqual(seen.opts.env, { PATH: '/bin' });
 });

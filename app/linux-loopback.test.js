@@ -105,3 +105,42 @@ test('queues are independent', async () => {
   released();
   await blocked;
 });
+
+test('PipeWire helpers run without the backend credentials', async (t) => {
+  const childProcess = require('node:child_process');
+  const { EventEmitter } = require('node:events');
+  const loopback = require('./linux-loopback');
+  const saved = process.env.STENOAI_CLOUD_API_KEY;
+  process.env.STENOAI_CLOUD_API_KEY = 'secret';
+  t.after(() => {
+    if (saved === undefined) delete process.env.STENOAI_CLOUD_API_KEY;
+    else process.env.STENOAI_CLOUD_API_KEY = saved;
+  });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  const envs = [];
+  const dump = JSON.stringify([{
+    type: 'PipeWire:Interface:Metadata',
+    props: { 'metadata.name': 'default' },
+    metadata: [{ key: 'default.audio.sink', value: { name: 'sink' } }],
+  }]);
+  t.mock.method(childProcess, 'spawnSync', (bin, args, opts) => {
+    envs.push(opts?.env);
+    return { status: 0, stdout: Buffer.from(bin === 'pw-dump' && !args.length ? dump : '') };
+  });
+  t.mock.method(childProcess, 'spawn', (bin, args, opts) => {
+    envs.push(opts?.env);
+    const proc = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    queueMicrotask(() => proc.emit('spawn'));
+    return proc;
+  });
+  assert.strictEqual(loopback.isLinuxLoopbackSupported(), true);
+  await loopback.startLoopbackCapture();
+  assert.strictEqual(envs.length, 4); // two --version probes, pw-dump, pw-record
+  for (const env of envs) {
+    assert.ok(env && !('STENOAI_CLOUD_API_KEY' in env));
+    assert.strictEqual(env.PATH, process.env.PATH);
+  }
+});

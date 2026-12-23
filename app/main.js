@@ -1126,6 +1126,7 @@ function linuxTrayCanShowSteno() {
   try {
     const probe = require('child_process').spawnSync('gdbus', linuxAutostart.STATUS_NOTIFIER_PROBE_ARGS, {
       encoding: 'utf8',
+      env: withoutBackendCredentials(process.env),
       timeout: 1500,
     });
     return linuxAutostart.parseHostRegistered(probe.stdout);

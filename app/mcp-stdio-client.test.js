@@ -13,7 +13,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  createStdioPool, resolveCommand, searchDirs, childEnv, LocalServerError,
+  createStdioPool, resolveCommand, searchDirs, childEnv, killTree, LocalServerError,
 } = require('./mcp-stdio-client');
 
 const FIXTURE = path.join(__dirname, '..', 'e2e', 'fixtures', 'mock-stdio-mcp-server.js');
@@ -198,4 +198,23 @@ test('childEnv is minimal plus the user variables', () => {
     env: { HOME: '/home/me', OPENAI_API_KEY: 'parent-secret', PATH: '/usr/bin' },
   });
   assert.deepEqual(env, { HOME: '/home/me', PATH: '/custom:/usr/bin', API_KEY: 'k' });
+});
+
+test('killTree runs taskkill without the backend credentials', () => {
+  const saved = process.env.STENOAI_OAI_API_KEY;
+  process.env.STENOAI_OAI_API_KEY = 'secret';
+  try {
+    const seen = [];
+    const record = (file, args, opts) => { seen.push(opts.env); };
+    for (const sync of [false, true]) {
+      killTree({ pid: 4242, exitCode: null, signalCode: null }, { platform: 'win32', sync, execFile: record, execFileSync: record });
+    }
+    assert.equal(seen.length, 2);
+    for (const env of seen) {
+      assert.ok(env && !('STENOAI_OAI_API_KEY' in env));
+      assert.equal(env.PATH, process.env.PATH);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.STENOAI_OAI_API_KEY; else process.env.STENOAI_OAI_API_KEY = saved;
+  }
 });
