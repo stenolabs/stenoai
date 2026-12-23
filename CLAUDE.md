@@ -177,7 +177,11 @@ overrides an agent's own test-level defaults.
     load there. Models aren't bundled (download on use), so it's tagged `@pipeline` and split
     out: `--grep @pipeline` runs it (CI's `t2-pipeline-macos` job caches a whisper model),
     `--grep-invert @pipeline` keeps the other T2 specs model-free. A dev machine without the
-    active engine's model **skips** it (loudly) rather than failing.
+    active engine's model **skips** it (loudly) rather than failing. In CI the
+    `t2-pipeline-*` jobs set `STENOAI_E2E_FAIL_ON_ALL_SKIPPED=1`, and
+    `e2e/fixtures/skip-guard-reporter.js` then fails a run in which every selected test
+    skipped (other lanes are left alone); the whisper model name in `e2e/fixtures/engine.ts`
+    must be a key of `SUPPORTED_WHISPER_MODELS` (an unknown name throws, it does not skip).
   - **`@perf` (a T1 spec)**: `live-transcript-perf.t1` is a measurement harness, not a
     gate - it drives paced synthetic partials into the live transcript panel and reports
     per-tick script/style/layout cost (CDP `Performance.getMetrics`), retained heap after a
@@ -224,7 +228,17 @@ overrides an agent's own test-level defaults.
     `quit-stops-backend-jobs.t2` (quitting with a note rewrite still running
     asks first - Cancel keeps app and job running, Quit anyway stops it: a
     reprocess held on a summariser that never answers leaves no backend
-    process behind; macOS and Linux, it reads the process table),
+    process behind; macOS and Linux, it reads the process table; on Linux
+    also closing the window under that dialog still quits and stops the job),
+    `quit-while-recording.t2` (Stop & quit in the quit dialog stops the recording
+    the way the Stop button does, and the next launch gives the recording that
+    was never processed a note that offers it for Re-transcribe, with the notes
+    typed during it, without processing anything on its own; skips where renderer-driven capture is
+    unsupported, on Linux it needs PipeWire's pw-record; also quit right after
+    Stop waits for that handoff and keeps the typed notes too, Try again on a failed recording moves the
+    marker to the copy, a recording that never reached Stop gets the notes
+    left in its draft, and a deleted note's marker goes only when the delete
+    commits),
     `quit-dialog-setup.t1` (the quit confirmation shows on Setup, which has no
     dialog host, and a quit confirmation hidden after main stops waiting does
     not reappear on another screen),
@@ -298,7 +312,8 @@ overrides an agent's own test-level defaults.
   Each shard uploads its own failure report (`e2e-<lane>-report-shard-<i>`).
   The PyInstaller backend bundles are **cached per OS** (`actions/cache`, key =
   `backend-bundle-<version>-<os>-<arch>-py311[-gpupruned]-img<runner image>-<hash of
-  simple_recorder.py, src/**, stenoai.spec, requirements.txt, scripts/**, and on macOS
+  simple_recorder.py, src/**, stenoai.spec, THIRD_PARTY_NOTICES.md,
+  requirements.txt, scripts/**, and on macOS
   diarize-sidecar/** + native-audio-helper/**>`); a hit skips the build and every T2 job
   restores from the cache, falling back to the uploaded artifact only on a miss. Bump
   `BACKEND_CACHE_VERSION` in `e2e.yml` to invalidate. The CI-only Linux bundle is built

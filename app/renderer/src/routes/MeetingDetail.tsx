@@ -1204,8 +1204,10 @@ function DetailContent({
             {/* Re-runs summarisation on the existing transcript. A
                 transcription-failure note has no transcript, so reprocess
                 would exit non-zero and strand the UI on a spinner — hide it
-                until a real re-transcribe-from-audio retry ships. */}
-            {!info.transcription_failed && (
+                until a real re-transcribe-from-audio retry ships. The same
+                for a note with no transcript at all (a recording the app quit
+                before processing, pending-recordings.js): Re-transcribe it. */}
+            {!info.transcription_failed && Boolean(meeting.transcript) && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <ActionIconButton

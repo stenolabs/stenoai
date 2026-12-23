@@ -51,7 +51,7 @@ const path = require('path');
 // Backend CLI seam (spawn wrapper, process-tree kill, bundled-backend paths,
 // runPythonScript), the debug-log sink, and the quit teardown registry are
 // carved out of this file (RFC #327, Phase 0); wired once below via factories.
-const { spawn, killProcessTree, createBackendCli, withoutOpenAiAsrKey } = require('./backend-cli');
+const { spawn, killProcessTree, createBackendCli, withoutBackendCredentials } = require('./backend-cli');
 const { takeOwnedOllamaPid, writeOllamaPid } = require('./ollama-pid');
 const {
   isEncryptedKeyCleared,
@@ -71,6 +71,7 @@ const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation } = require('./quit-confirmation');
+const pendingRecordings = require('./pending-recordings');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -112,6 +113,8 @@ const { buildTrayRecordingTitle, buildTrayTooltip } = require('./tray-indicator'
 const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
 const { isLinuxLoopbackSupported, startLoopbackCapture, createFrameAligner, createSerialQueue } = require('./linux-loopback');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
+const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
+const { withPdfRenderCsp } = require('./pdf-render-csp');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { userNotesFilePath } = require('./notes-file');
@@ -189,6 +192,7 @@ const { autoUpdater } = require('electron-updater');
 //                           the post-upgrade speaker-model re-download unless
 //                           STENOAI_E2E_SPEAKER_UPGRADE=1 opts a spec into it
 //   STENOAI_E2E_MOCK_IPC=1 — install deterministic mock IPC handlers
+//                           (unpackaged only)
 //   STENOAI_E2E_HEADLESS=1 - keep the main window rendered but never visible/focused
 //   STENOAI_E2E_MIC_EVENTS=1 - expose globalThis.__stenoE2EMicEvent(evt), which
 //                           feeds one mic-monitor line to handleMicEvent, so a
@@ -223,7 +227,7 @@ const IS_E2E = process.env.STENOAI_E2E === '1';
 // the dock, the scheduler and telemetry, and re-gating those on packaging would
 // be a far wider behavioural change than closing this hole.
 const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app.isPackaged;
-const IS_E2E_MOCK_IPC = process.env.STENOAI_E2E_MOCK_IPC === '1';
+const IS_E2E_MOCK_IPC = !app.isPackaged && process.env.STENOAI_E2E_MOCK_IPC === '1';
 const IS_E2E_HEADLESS = IS_E2E && process.env.STENOAI_E2E_HEADLESS === '1';
 
 // Carry chat history over from v0.8.0, the one release named "StenoAI".
@@ -2013,10 +2017,18 @@ function createWindow(options = {}) {
     }
     // Wait until React signals it has mounted. Fall back to showing after
     // 4s in case the signal never arrives.
-    const fallback = setTimeout(showWhenReady, 4000);
-    ipcMain.once('renderer-ready-to-show', () => {
+    const onRendererReady = () => {
       clearTimeout(fallback);
       showWhenReady();
+    };
+    const fallback = setTimeout(() => {
+      ipcMain.removeListener('renderer-ready-to-show', onRendererReady);
+      showWhenReady();
+    }, 4000);
+    ipcMain.once('renderer-ready-to-show', onRendererReady);
+    mainWindow.once('closed', () => {
+      clearTimeout(fallback);
+      ipcMain.removeListener('renderer-ready-to-show', onRendererReady);
     });
   });
 
@@ -2369,6 +2381,9 @@ if (!gotSingleInstanceLock) {
     });
   }
 
+  // One quit flow at a time, from the wait for a Stop's handoff and the
+  // question to the stop after Stop & quit and app.quit(): a second quit in
+  // that span must neither ask again nor skip or cut short that stop.
   let quitFlowRunning = false;
   app.on('before-quit', async (event) => {
     if (isQuitting) return;
@@ -2382,31 +2397,62 @@ if (!gotSingleInstanceLock) {
     // state change. Capture is renderer-driven on every platform now.
     // Quit stops every backend job, so ask before throwing any of them away
     // (quit-confirmation.js).
-    const ask = quitConfirmation({
+    const whatToAsk = () => quitConfirmation({
       recording: systemAudioRecordingActive,
       isProcessing,
       queueLength: processingQueue.length,
       noteJobs: activeReprocessJobs.size,
       backendJobs: backendJobs.size,
     });
-    if (!ask) {
+    // Stop, then quit straight away: the recording is not running any more but
+    // not handed over yet either. Wait for that the way Stop & quit does, then
+    // ask about the work it queued.
+    const stopping = pendingCaptureStop;
+    let ask = stopping ? null : whatToAsk();
+    if (!stopping && !ask) {
       isQuitting = true;
       return;
     }
     event.preventDefault();
     quitFlowRunning = true;
     try {
-      const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
-      if (!confirmed) return;
-      if (ask.type === 'recording') {
-        // Ask the renderer to finalise its WebM (incremental file is already on
-        // disk) and queue processing before we exit — best-effort.
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          try {
-            await mainWindow.webContents.executeJavaScript('stopSystemAudioRecording("quit")');
-          } catch {
-            // Best effort -- file is saved even if processing doesn't start
-          }
+      if (stopping) {
+        await Promise.race([
+          stopping.promise,
+          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+        ]);
+        ask = whatToAsk();
+      }
+      if (ask) {
+        const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
+        if (!confirmed) return;
+      }
+      // Also a recording started (hotkey, tray) while another question was open.
+      const recording = (ask && ask.type === 'recording') || systemAudioRecordingActive;
+      if (!recording && pendingCaptureStop && pendingCaptureStop !== stopping) {
+        // ...and stopped again before the answer: its Stop is still handing
+        // it over, so wait for that as above (not again for one waited for).
+        await Promise.race([
+          pendingCaptureStop.promise,
+          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+        ]);
+      }
+      if (recording) {
+        // Stop the way the Stop button does, so the renderer finalises its WebM,
+        // flushes the typed notes and hands the recording over (and a Parakeet
+        // recording gets its instant note) before the app goes. Bounded: a
+        // wedged renderer must not keep the app from quitting; the file is on
+        // disk either way (written as it was recorded) and the next launch
+        // shows a recording that was never processed (pending-recordings.js).
+        try {
+          await Promise.race([
+            // A Stop pressed while the dialog was open is still handing over.
+            stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
+              .then(() => pendingCaptureStop?.promise),
+            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+          ]);
+        } catch (err) {
+          sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
         }
         systemAudioRecordingActive = false;
         updateTrayIcon(false);
@@ -2739,8 +2785,8 @@ if (!gotSingleInstanceLock) {
     try {
       const keepPaths = new Set(
         processingQueue
-          .map((job) => job && job.liveTranscriptFile)
-          .concat(currentProcessingJob && currentProcessingJob.liveTranscriptFile)
+          .flatMap((job) => [job?.liveTranscriptFile, job?.notesFile])
+          .concat(currentProcessingJob?.liveTranscriptFile, currentProcessingJob?.notesFile)
           .filter(Boolean),
       );
       const { deleted } = sweepOrphanedLiveSnapshots({
@@ -2820,6 +2866,59 @@ if (!gotSingleInstanceLock) {
     // keys off _cachedCustomStoragePath, so sweeping earlier would scan the
     // default dir and miss a custom-storage user's recordings/ entirely.
     await sweepStaleImportMarkers();
+
+    // A recording the app went away from before processing it (quit while
+    // recording, quit or crash while it was queued or processed) is still on
+    // disk; give each one a note so it is visible and can be processed with
+    // Re-transcribe. Nothing is processed automatically: the quit dialog says
+    // quitting cancels processing. Same ordering reason as the sweep above
+    // (custom storage path); synchronous and small (only marker files).
+    try {
+      const recovered = pendingRecordings.surfaceUnprocessed({
+        recordingsDir: resolveRecordingsDir(),
+        summaryFileFor: summaryFileForAudio,
+        writeNote: (summaryFile, name, notesText) => {
+          fs.mkdirSync(path.dirname(summaryFile), { recursive: true });
+          writeInstantPlaceholderNote({
+            summaryFile,
+            name,
+            transcriptText: '',
+            isDiarised: false,
+            notesText,
+            processing: false,
+            isLiveTranscript: false,
+          });
+        },
+        // Defensive: nothing should record or process this early, but a
+        // recording of this launch (also one between Stop and its hand-over)
+        // must never get a note of its own here, nor a note whose delete waits
+        // for Undo get one back.
+        inUse: (audioFile) => audioFile === activeSysAudioFilePath
+          || Boolean(pendingCaptureStop || sysAudioHandoff)
+          || audioFile === currentProcessingJob?.audioFile
+          || processingQueue.some((job) => job.audioFile === audioFile)
+          || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
+        log: sendDebugLog,
+        // A recording that never reached Stop left its typed notes here. Not
+        // once a recording of this launch started: the draft may be its own.
+        draft: {
+          read: (name) => {
+            if (recordingStartCount > 0) return null;
+            const file = userNotesFilePath(getOutputDir(), name);
+            return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
+          },
+          drop: (name) => fs.rmSync(userNotesFilePath(getOutputDir(), name), { force: true }),
+        },
+      });
+      // The window may already have listed the notes; show the new ones.
+      if (recovered.surfaced.length && mainWindow && !mainWindow.isDestroyed()) {
+        for (const { summaryFile } of recovered.surfaced) {
+          mainWindow.webContents.send('note-updated', { summaryFile });
+        }
+      }
+    } catch (e) {
+      sendDebugLog(`[recovery] unprocessed-recording pass failed: ${e.message}`);
+    }
 
     // Instant-stop recovery: clear any `processing: true` left on a note by an
     // app quit mid-pipeline (the child died with it). No queue is active at
@@ -3136,7 +3235,33 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     // unlinks the source after a successful transcribe (keep_recordings
     // defaults off), so queueing the user's original path would delete it.
     const queuedFile = await copyImportIntoRecordings(realAudioFile);
-    addToProcessingQueue(queuedFile, sessionName, null);
+    // "Try again" on a failed recording re-imports it from recordings/: the
+    // copy carries the work from here on, the typed notes its marker kept
+    // included (the failed run's notes snapshot is gone), so once the copy is
+    // marked, the original must not also come back as unprocessed at the next
+    // launch.
+    const recordingsDir = resolveRecordingsDir();
+    const inRecordings = path.dirname(realAudioFile)
+      === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir));
+    const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
+    let notesFile = null;
+    if (typeof notesText === 'string') {
+      try {
+        notesFile = path.join(os.tmpdir(), `stenoai-notes-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`);
+        fs.writeFileSync(notesFile, notesText, 'utf-8');
+      } catch (e) {
+        notesFile = null;
+        sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
+      }
+    }
+    const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile);
+    // The original keeps its marker unless the copy's marker holds its notes
+    // (none, or the same text): a marker or snapshot that could not be read or
+    // written keeps them with the original.
+    if (copyMarked && inRecordings && notesText !== undefined
+      && pendingRecordings.pendingNotes(queuedFile) === notesText) {
+      pendingRecordings.clearPending(realAudioFile);
+    }
     return { success: true };
   } catch (error) {
     trackEvent('error_occurred', { error_type: 'process_recording', reason: classifyErrorReason(error) });
@@ -4029,7 +4154,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
     const runPlain = () => {
       const query = runChatQuery({
-        spawn: require('child_process').spawn,
+        spawn,
         backend: getBackendPath(), env: getBackendEnv(getAiEnv()), cwd: getBackendCwd(),
         payload, send, onFinish: cleanup,
       });
@@ -4292,8 +4417,14 @@ ipcMain.on('query-cancel', (_event, queryId) => {
 });
 
 ipcMain.on('query-transcript-stream', async (event, queryId, summaryFile, question) => {
-  console.log(`[QUERY] IPC received: question="${question.substring(0, 50)}" file="${summaryFile}"`);
-  sendDebugLog(`🤖 Streaming query (${String(question || '').length} chars)`);
+  if (typeof question !== 'string') {
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('query-done', { queryId, success: false, error: 'Invalid question' });
+    }
+    return;
+  }
+  console.log(`[QUERY] IPC received: question_len=${question.length} file="${summaryFile}"`);
+  sendDebugLog(`🤖 Streaming query (${question.length} chars)`);
   const env = getBackendEnv(getAiEnv());
 
   // chat_message_sent restores visibility into single-meeting chat (dormant
@@ -4378,10 +4509,9 @@ ipcMain.on('query-transcript-stream', async (event, queryId, summaryFile, questi
   let proc;
   try {
     const backendPath = getBackendPath();
-    proc = require('child_process').spawn(backendPath, ['query-streaming', validated.realPath, '-q', question], {
+    proc = spawn(backendPath, ['query-streaming', validated.realPath, '-q', question], {
       env,
       cwd: getBackendCwd(),
-      windowsHide: true,
     });
   } catch (err) {
     sendDone({ success: false, error: err.message });
@@ -4508,10 +4638,10 @@ ipcMain.on('chat-global-stream', (event, queryId, question, folderId) => {
 
   let proc;
   try {
-    proc = require('child_process').spawn(
+    proc = spawn(
       getBackendPath(),
       args,
-      { env, cwd: getBackendCwd(), windowsHide: true },
+      { env, cwd: getBackendCwd() },
     );
   } catch (err) {
     event.sender.send('query-done', { queryId, success: false, error: err.message });
@@ -4746,6 +4876,22 @@ ipcMain.handle('export-transcript', async (event, defaultFilename, content) => {
 // document's own `@page { size: A4; margin: … }` so page geometry lives with the
 // template, not here. Cross-platform: printToPDF is Chromium, identical on both.
 const PDF_RENDER_TIMEOUT_MS = 15000;
+const PDF_RENDER_PARTITION = 'pdf-render';
+let pdfRenderSessionHardened = false;
+
+function getHardenedPdfSession() {
+  const pdfSession = session.fromPartition(PDF_RENDER_PARTITION, { cache: false });
+  if (!pdfRenderSessionHardened) {
+    pdfRenderSessionHardened = true;
+    // Only data: loads get through. The content policy itself is injected
+    // into the document (withPdfRenderCsp), since header hooks never see a
+    // data: URL.
+    pdfSession.webRequest.onBeforeRequest((details, callback) => {
+      callback({ cancel: !details.url.startsWith('data:') });
+    });
+  }
+  return pdfSession;
+}
 
 async function renderHtmlToPdf(html) {
   const win = new BrowserWindow({
@@ -4754,6 +4900,7 @@ async function renderHtmlToPdf(html) {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      session: getHardenedPdfSession(),
       // No preload / IPC surface: this window only ever renders a static,
       // renderer-supplied document to PDF.
     },
@@ -4766,13 +4913,13 @@ async function renderHtmlToPdf(html) {
     const render = (async () => {
       // Load the HTML directly as a data URL (self-contained: CSS, font, and
       // logo are inlined), so there is no temp .html file to manage or clean up.
-      await win.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(html));
+      await win.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(withPdfRenderCsp(html)));
       // loadURL resolves on did-finish-load, but @font-face decoding (the
       // embedded Ovo woff2) is async and may not be done yet — printing now can
       // rasterise with the Georgia fallback, defeating the branded look. Wait
       // for the fonts to settle first. executeJavaScript runs in the render
       // window out-of-band (not subject to the document CSP), so this is safe
-      // even with scripts disabled by the page's own CSP.
+      // even with scripts disabled by the injected CSP (withPdfRenderCsp).
       await win.webContents.executeJavaScript('document.fonts.ready.then(() => true)');
       return win.webContents.printToPDF({
         printBackground: true,
@@ -5603,6 +5750,10 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
         for (const name of fs.readdirSync(recordingsDir)) {
           if (path.parse(name).name === stem) {
             ancillaryCandidates.push(path.join(recordingsDir, name));
+            // Its "waits for processing" marker goes with it at commit, so a
+            // deleted note does not come back at the next launch (an undone
+            // one keeps it).
+            ancillaryCandidates.push(pendingRecordings.markerPath(path.join(recordingsDir, name)));
           }
         }
       } catch (_) {
@@ -5996,8 +6147,9 @@ function spawnLiveTranscribe(sessionName) {
     liveTranscribeSessionName = null;
     liveTranscribeStdoutBuf = '';
   }
-  const aiEnv = { ...getAiEnv(), ...getTranscriptionEnv() };
-  const env = getBackendEnv(aiEnv);
+  // Local Parakeet + VAD only (spawned for the parakeet engine alone), so it
+  // needs neither the cloud key, the adapter token nor cloud ASR credentials.
+  const env = getBackendEnv();
   parakeetLoadStartedAt = Date.now();
   liveTranscribeProcess = spawn(getBackendPath(), ['transcribe-stream'], {
     cwd: getBackendCwd(),
@@ -6818,6 +6970,11 @@ async function processNextInQueue() {
                 refining: early,
               });
             }
+          } else if (line === 'CONTINUATION_SILENT') {
+            // Nobody spoke in this continued recording: the run is done with
+            // it, so the next launch must not show it as a note of its own.
+            // Only a continuation can be told so.
+            if (currentProcessingJob.appendTo) pendingRecordings.clearPending(currentProcessingJob.audioFile);
           } else if (line.startsWith('SAVED:')) {
             savedSummaryFile = line.slice(6).trim();
             sendDebugLog(`Summary saved: ${savedSummaryFile}`);
@@ -6884,6 +7041,8 @@ async function processNextInQueue() {
         watchdog.clear();
         if (code === 0) {
           console.log(`✅ Completed streaming processing: ${currentProcessingJob.sessionName}`);
+          // Its note is written: the recording no longer waits.
+          pendingRecordings.clearPending(currentProcessingJob.audioFile);
           const sessionNameAtClose = currentProcessingJob.sessionName;
           // Mirror the finished note into an Obsidian vault when sync is on
           // (#413). Best-effort — a vault write must never affect processing.
@@ -7153,7 +7312,9 @@ function liveTranscriptForPlaceholder(sessionName) {
 // drops the flag), and a failure/startup sweep clears it otherwise. Always
 // `notes_generated: false` — a valid transcript-only note is the correct
 // fallback if the batch pass never completes (the user can Generate notes).
-function writeInstantPlaceholderNote({ summaryFile, name, transcriptText, isDiarised, notesText }) {
+function writeInstantPlaceholderNote({
+  summaryFile, name, transcriptText, isDiarised, notesText, processing = true, isLiveTranscript = true,
+}) {
   const yamlQuote = (s) =>
     '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '') + '"';
   const lines = [
@@ -7161,8 +7322,8 @@ function writeInstantPlaceholderNote({ summaryFile, name, transcriptText, isDiar
     `title: ${yamlQuote(name)}`,
     `date: ${yamlQuote((recordingStartFromStem(summaryFile) || new Date()).toISOString())}`,
     `is_diarised: ${isDiarised ? 'true' : 'false'}`,
-    'is_live_transcript: true',
-    'processing: true',
+    `is_live_transcript: ${isLiveTranscript ? 'true' : 'false'}`,
+    ...(processing ? ['processing: true'] : []),
     'notes_generated: false',
     '---',
     '',
@@ -7265,9 +7426,19 @@ function sweepStuckProcessingFlags() {
 }
 
 function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile) {
+  // Until a run writes its note, the recording waits (pending-recordings.js),
+  // and its marker keeps the job's typed notes (else the ones it has).
+  let notesText;
+  try {
+    if (notesFile) notesText = fs.readFileSync(notesFile, 'utf-8');
+  } catch (_) { /* keep what the marker has */ }
+  const marked = pendingRecordings.markPending(audioFile, {
+    sessionName, appendTo: appendTo || null, notesText, queued: true,
+  });
   processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
+  return marked;
 }
 
 // Caller recognition (macOS, opt-in): finds who a phone or FaceTime recording
@@ -7663,7 +7834,15 @@ ipcMain.handle('resume-recording-ui', async () => {
   }
 });
 
-ipcMain.handle('stop-recording-ui', async (event) => {
+// How long quit while recording waits for that stop: the capture-stop waiter
+// in stopRecordingUi gives up after 8 s, plus room for the placeholder note.
+const QUIT_RECORDING_STOP_TIMEOUT_MS = 10_000;
+
+// The Stop button's path, also taken by quit while recording (before-quit):
+// the renderer finalises its WebM, flushes the typed notes and hands the file
+// to the queue, and this resolves once it reported that (bounded at 8 s by the
+// capture-stop waiter below). `sender` is the fallback owner of that waiter.
+async function stopRecordingUi(sender) {
   // Every stop ends the detected meeting it belonged to, so its pause and
   // auto-stop timers cannot act on a recording that no longer exists.
   clearAutoStartedSession();
@@ -7695,7 +7874,7 @@ ipcMain.handle('stop-recording-ui', async (event) => {
       }, 8000);
       const stop = {
         recordingId: stoppingId,
-        owner: captureOwnerWebContents || event.sender,
+        owner: captureOwnerWebContents || sender,
         promise: done,
         // A crashed renderer's settle can be deferred behind its processing
         // handoff; it must never clear a later waiter.
@@ -7789,7 +7968,9 @@ ipcMain.handle('stop-recording-ui', async (event) => {
     trackEvent('error_occurred', { error_type: 'stop_recording_ui', reason: classifyErrorReason(error) });
     return { success: false, error: error.message };
   }
-});
+}
+
+ipcMain.handle('stop-recording-ui', (event) => stopRecordingUi(event.sender));
 
 // Setup IPC handlers
 
@@ -9947,11 +10128,18 @@ ipcMain.handle('get-transcription-engine', async () => {
   } catch (e) { return { success: false, error: e.message }; }
 });
 
+const ALLOWED_TRANSCRIPTION_ENGINES = new Set(['parakeet', 'whisper', 'openai-asr']);
+
 ipcMain.handle('set-transcription-engine', async (event, engine) => {
+  if (typeof engine !== 'string' || !ALLOWED_TRANSCRIPTION_ENGINES.has(engine)) {
+    return { success: false, error: 'Unknown transcription engine' };
+  }
   try {
     const result = await runPythonScript('simple_recorder.py', ['set-transcription-engine', engine]);
     const jsonData = JSON.parse(result.trim());
-    trackEvent('model_changed', { model: engine, kind: 'transcription_engine' });
+    if (jsonData.success) {
+      trackEvent('model_changed', { model: engine, kind: 'transcription_engine' });
+    }
     return { success: true, ...jsonData };
   } catch (e) { return { success: false, error: e.message }; }
 });
@@ -10124,7 +10312,7 @@ ipcMain.handle('pull-whisper-model', (event, modelName, options) => {
 
 // Waits for a running download of modelName; never starts one.
 ipcMain.handle('join-whisper-pull', (event, modelName) => {
-  if (typeof modelName !== 'string' || !modelName) {
+  if (typeof modelName !== 'string' || !modelName.trim()) {
     return { success: false, error: 'Invalid model name' };
   }
   return whisperPulls.join(modelName);
@@ -11279,7 +11467,7 @@ function getAiEnv() {
 }
 
 function getBackendEnv(extra = {}) {
-  return { ...withoutOpenAiAsrKey(require('process').env), ...extra };
+  return { ...withoutBackendCredentials(require('process').env), ...extra };
 }
 
 // Env additions a transcription subprocess needs. Only when openai-asr is the
@@ -11857,6 +12045,12 @@ ipcMain.handle('open-system-audio-file', async (_event, sessionName, recordingId
     activeSysAudioFilePath = filePath;
     activeSysAudioFileRecordingId = recordingId || null;
     activeSysAudioSummaryFile = summaryFileForAudio(filePath);
+    // Until a run writes its note, this recording waits for processing; the
+    // next launch shows it if the app goes first (pending-recordings.js).
+    pendingRecordings.markPending(filePath, {
+      sessionName: sessionName || 'Note',
+      appendTo: currentRecordingAppendTarget || null,
+    });
     callerId?.recordingStarted(noteStem(currentRecordingAppendTarget || filePath));
     activeSysAudioBytesWritten = 0;
     sendDebugLog(`[sysaudio] opened ${filename} for incremental write`);
@@ -11926,6 +12120,7 @@ ipcMain.handle('close-system-audio-file', async (_event, recordingId) => {
     // empty recording or leave a stray .webm, and report no usable file.
     if (bytesWritten === 0) {
       try { fs.unlinkSync(filePath); } catch (_) { /* */ }
+      pendingRecordings.clearPending(filePath);
       sendDebugLog(`[sysaudio] closed empty recording, removed ${path.basename(filePath)}`);
       return { success: false, error: 'Empty recording (no audio captured)' };
     }
@@ -12087,6 +12282,13 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     if (fs.existsSync(notesFile)) {
       try {
         const draft = fs.readFileSync(notesFile, 'utf-8');
+        // Kept with the recording before the draft goes: a quit stops the job
+        // below, and the next launch puts them in the note it shows for it.
+        if (draft.trim()) {
+          pendingRecordings.markPending(audioFilePath, {
+            sessionName: actualSessionName, appendTo: currentRecordingAppendTarget || null, notesText: draft,
+          });
+        }
         fs.unlinkSync(notesFile);
         if (draft.trim()) {
           notesPath = path.join(
@@ -14770,9 +14972,10 @@ async function _ssoOpenLoopback() {
             const error = u.searchParams.get('error');
             sres.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
             if (error) {
+              const safeError = callbackErrorHtml(error);
               sres.end(
                 `<html><body style="font:14px -apple-system;padding:40px">` +
-                `Sign-in failed: <code>${String(error).slice(0, 80)}</code>. ` +
+                `Sign-in failed: <code>${safeError}</code>. ` +
                 `You can close this window.</body></html>`,
               );
               cleanup();
@@ -14838,8 +15041,13 @@ ipcMain.handle('org-sso-google-start', async (_event, payload) => {
       return { success: false, error: startBody.detail || `HTTP ${startRes.status}` };
     }
 
-    // 4. Open browser.
-    await shell.openExternal(startBody.authorize_url);
+    // 4. Validate and open browser.
+    const authorizeUrl = safeAuthorizeUrl(startBody.authorize_url);
+    if (!authorizeUrl) {
+      try { loopback.server.close(); } catch (_) {}
+      return { success: false, error: 'Adapter returned an invalid sign-in URL' };
+    }
+    await shell.openExternal(authorizeUrl);
 
     // 5. Wait for the callback (5-minute hard cap). waitForCallback closes
     //    the server itself on resolve/reject.
