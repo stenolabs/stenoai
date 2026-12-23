@@ -1944,7 +1944,7 @@ function titleBarThemeFile() {
 // A Windows contrast theme overrides the app's colours, as it did with the
 // native title bar.
 function titleBarOverlay(theme) {
-  const colors = nativeTheme.shouldUseHighContrastColors
+  const colors = nativeTheme.inForcedColorsMode
     ? { color: systemPreferences.getColor('window'), symbolColor: systemPreferences.getColor('window-text') }
     : TITLE_BAR_OVERLAY_COLORS[theme];
   return { ...colors, height: TITLE_BAR_OVERLAY_HEIGHT };
@@ -1984,26 +1984,17 @@ ipcMain.on('set-title-bar-theme', (event, theme) => {
 // Without a native title bar, Alt no longer reveals the menu bar on Windows.
 // Keep the keyboard route to the application menu (Help included): Alt
 // pressed and released on its own, or F10, opens it as a popup at the
-// window's top-left, where the menu bar used to be. Alt+<letter> opens the
-// menu with that mnemonic ('&File').
+// window's top-left, where the menu bar used to be.
 let windowsMenuAltAlone = false;
 function attachWindowsMenuKey(win) {
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown') {
       windowsMenuAltAlone = input.key === 'Alt' && !input.isAutoRepeat
         && !input.control && !input.shift && !input.meta;
-      if (input.control || input.shift || input.meta || input.isAutoRepeat) return;
-      if (input.key === 'F10' && !input.alt) {
+      if (input.key === 'F10' && !input.isAutoRepeat
+        && !input.alt && !input.control && !input.shift && !input.meta) {
         event.preventDefault();
         popupApplicationMenu(win);
-      } else if (input.alt && /^[a-z]$/i.test(input.key)) {
-        const mnemonic = `&${input.key.toLowerCase()}`;
-        const item = Menu.getApplicationMenu()?.items
-          .find(entry => entry.submenu && entry.label.toLowerCase().includes(mnemonic));
-        if (item) {
-          event.preventDefault();
-          popupApplicationMenu(win, item.submenu);
-        }
       }
       return;
     }
@@ -2019,7 +2010,8 @@ function attachWindowsMenuKey(win) {
   win.on('blur', () => { windowsMenuAltAlone = false; });
 }
 
-function popupApplicationMenu(win, menu = Menu.getApplicationMenu()) {
+function popupApplicationMenu(win) {
+  const menu = Menu.getApplicationMenu();
   if (!menu || win.isDestroyed()) return;
   menu.popup({ window: win, x: 8, y: TITLE_BAR_OVERLAY_HEIGHT });
 }
