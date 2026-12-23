@@ -156,6 +156,9 @@ export interface UpdateMeetingPatch {
    *  section of the .md (or the `user_notes` field of a legacy .json); an
    *  empty string removes the section. */
   user_notes?: string;
+  /** The My notes the editor last saw. Anything added below them on disk since
+   *  then (a continued recording's typed notes) is kept. */
+  base_user_notes?: string;
 }
 
 export interface ChatRequest {
@@ -479,6 +482,8 @@ export type UpdateMeetingResponse = Result<{
   /** Which generated sections the save rewrote. Markdown notes only: empty for
    *  a title/notes-only save and for the legacy .json format. */
   edited_fields?: string[];
+  /** My notes as stored, when the save said what it was based on. */
+  user_notes?: string;
 }>;
 // Soft-delete (#234): main hides only the summary and returns an `id` + a
 // MAIN-owned `deadline` (epoch ms) so the renderer can offer Undo. `message` is

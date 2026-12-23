@@ -231,15 +231,34 @@ export function useUpdateReportBody() {
  */
 export function useUpdateUserNotes() {
   const qc = useQueryClient();
+  // A refetch that read the note before the save must not bring old notes back.
+  // True when there was one: it may have carried other news, so it runs again.
+  const dropRefetch = async (summaryFile: string) => {
+    const queryKey = meetingsKeys.detail(summaryFile);
+    const running = qc.isFetching({ queryKey }) > 0;
+    await qc.cancelQueries({ queryKey });
+    return running;
+  };
   return useMutation({
-    mutationFn: async (args: { summaryFile: string; userNotes: string }) =>
-      unwrap(
-        await ipc().meetings.update(args.summaryFile, { user_notes: args.userNotes }),
-      ),
-    onSuccess: (_data, args) => {
-      qc.setQueryData<Meeting>(meetingsKeys.detail(args.summaryFile), (prev) =>
-        prev ? { ...prev, user_notes: args.userNotes } : prev,
+    /** Returns My notes as stored, which can hold more than was sent. */
+    mutationFn: async (args: { summaryFile: string; userNotes: string; baseNotes: string }) => {
+      const res = unwrap(
+        await ipc().meetings.update(args.summaryFile, {
+          user_notes: args.userNotes,
+          base_user_notes: args.baseNotes,
+        }),
       );
+      return res.user_notes ?? args.userNotes;
+    },
+    onMutate: (args) => dropRefetch(args.summaryFile),
+    onSuccess: async (stored, args, droppedBefore) => {
+      const dropped = await dropRefetch(args.summaryFile);
+      const queryKey = meetingsKeys.detail(args.summaryFile);
+      qc.setQueryData<Meeting>(queryKey, (prev) => (prev ? { ...prev, user_notes: stored } : prev));
+      if (dropped || droppedBefore) void qc.invalidateQueries({ queryKey });
+    },
+    onError: (_error, args, droppedBefore) => {
+      if (droppedBefore) void qc.invalidateQueries({ queryKey: meetingsKeys.detail(args.summaryFile) });
     },
   });
 }

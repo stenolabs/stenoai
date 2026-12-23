@@ -119,7 +119,7 @@ const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
-const { userNotesFilePath } = require('./notes-file');
+const { userNotesFilePath, setDraftAside, takeDraft } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const {
   setSummary,
@@ -130,6 +130,7 @@ const {
   normalizeMarkdownForParsing,
   userNotesLine,
   myNotesText,
+  withAddedNotes,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
@@ -5145,6 +5146,8 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
   // branch fills it: the legacy .json format has no snapshot sidecar and keeps
   // its previous behaviour, so it always reports an empty list.
   const changed = [];
+  // My notes as stored, when the caller said what it had last seen of them.
+  let storedNotes;
   try {
     // Security: the renderer is untrusted, so containment-check the summary path
     // (symlink-safe, output/ only) and operate exclusively on the canonical
@@ -5371,7 +5374,17 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
         // matching simple_recorder.py's write order), so replacing from the
         // header to EOF preserves the summary + transcript verbatim.
         if (updates.user_notes !== undefined) {
-          body = upsertUserNotesSection(body, updates.user_notes);
+          if (typeof updates.base_user_notes === 'string') {
+            const bodyLines = body.split('\n');
+            const notesAt = userNotesLine(bodyLines);
+            // All three as they are stored: an older note can hold the names as typed.
+            storedNotes = withAddedNotes(
+              myNotesText(updates.user_notes ?? ''),
+              myNotesText(updates.base_user_notes.trim()),
+              myNotesText((notesAt === -1 ? '' : bodyLines.slice(notesAt + 1).join('\n')).trim()),
+            );
+          }
+          body = upsertUserNotesSection(body, storedNotes ?? updates.user_notes);
         }
 
         // Snapshot BEFORE the first structural edit. For a note that predates
@@ -5483,7 +5496,10 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
         data.action_items = updates.action_items;
       }
       if (updates.user_notes !== undefined) {
-        data.user_notes = updates.user_notes;
+        if (typeof updates.base_user_notes === 'string') {
+          storedNotes = withAddedNotes(updates.user_notes ?? '', updates.base_user_notes, data.user_notes || '');
+        }
+        data.user_notes = storedNotes ?? updates.user_notes;
       }
 
       data.session_info.updated_at = new Date().toISOString();
@@ -5498,6 +5514,7 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       // Markdown notes only: which generated sections this call rewrote. Empty
       // for a title/notes-only save and for the legacy .json format.
       edited_fields: changed,
+      ...(storedNotes !== undefined && { user_notes: storedNotes }),
     };
   } catch (error) {
     console.error('Update meeting error:', error);
@@ -6796,7 +6813,10 @@ async function processNextInQueue() {
     const queueAiEnv = { ...getAiEnv(), ...getTranscriptionEnv() };
     const queueEnv = getBackendEnv(queueAiEnv);
     const processArgs = ['process-streaming', currentProcessingJob.audioFile, '--name', currentProcessingJob.sessionName];
-    if (currentProcessingJob.notesFile && fs.existsSync(currentProcessingJob.notesFile)) {
+    // A continuation without its file has to fail, so that the marker, which has
+    // a copy of the notes, stays.
+    if (currentProcessingJob.notesFile
+      && (currentProcessingJob.appendTo || fs.existsSync(currentProcessingJob.notesFile))) {
       processArgs.push('--notes', currentProcessingJob.notesFile);
     }
     // Live-transcript fallback (#207): hand Python the live transcript snapshot
@@ -6914,7 +6934,11 @@ async function processNextInQueue() {
             // Nobody spoke in this continued recording: the run is done with
             // it, so the next launch must not show it as a note of its own.
             // Only a continuation can be told so.
-            if (currentProcessingJob.appendTo) pendingRecordings.clearPending(currentProcessingJob.audioFile);
+            if (currentProcessingJob.appendTo) {
+              pendingRecordings.clearPending(currentProcessingJob.audioFile);
+              // Notes typed meanwhile are in the note now (#413).
+              try { obsidianSync.syncNoteBySummaryPath(currentProcessingJob.appendTo); } catch (_) {}
+            }
           } else if (line.startsWith('SAVED:')) {
             savedSummaryFile = line.slice(6).trim();
             sendDebugLog(`Summary saved: ${savedSummaryFile}`);
@@ -7114,12 +7138,12 @@ async function processNextInQueue() {
         }
       } catch (_) { /* best-effort cleanup */ }
     }
-    // Remove the per-job notes snapshot temp (only temps under tmpdir reach the
-    // job now; the shared draft was already deleted at queue time).
+    // Remove the per-job notes snapshot temp. A draft that was set aside because
+    // it could not be copied is not in the temp folder, and stays.
     if (
       currentProcessingJob &&
       currentProcessingJob.notesFile &&
-      currentProcessingJob.notesFile.startsWith(os.tmpdir())
+      path.dirname(currentProcessingJob.notesFile) === path.resolve(os.tmpdir())
     ) {
       try {
         if (fs.existsSync(currentProcessingJob.notesFile)) {
@@ -7547,13 +7571,15 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     // Clear any stale name-keyed draft notes before this recording starts, so a
     // PREVIOUS recording that was abandoned (never processed → never
     // consumed-and-cleared) can't leak its notes into this same-named one. The
-    // normal path clears it at processing; this covers the abandoned case. Not
-    // an append (which records into an existing note; its notes stay put).
-    if (!appendTo) {
-      try {
-        const staleDraft = userNotesFilePath(getOutputDir(), actualSessionName);
-        if (fs.existsSync(staleDraft)) fs.unlinkSync(staleDraft);
-      } catch (_) { /* best-effort */ }
+    // normal path clears it at processing; this covers the abandoned case. A
+    // continuation, whose draft goes into the note it continues, sets it aside
+    // instead: it can be the only copy of what was typed.
+    try {
+      const staleDraft = userNotesFilePath(getOutputDir(), actualSessionName);
+      if (appendTo && fs.existsSync(staleDraft)) setDraftAside(staleDraft);
+      else if (fs.existsSync(staleDraft)) fs.unlinkSync(staleDraft);
+    } catch (e) {
+      sendDebugLog(`[notes] could not clear an earlier draft: ${e.message}`);
     }
     // Whisper recordings use the post-stop pipeline (no live drawer, no
     // sidecar). Parakeet recordings spawn the VAD-gated live consumer
@@ -12250,20 +12276,19 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         // An empty draft reaches the instant note too: the user cleared the
         // notes, or never typed any and Stop saved none either.
         draftNotes = draft;
-        // Kept with the recording before the draft goes: a quit stops the job
-        // below, and the next launch puts them in the note it shows for it.
         if (draft.trim()) {
+          // Kept with the recording before the draft goes: a quit stops the job
+          // below, and the next launch puts them in the note it shows for it.
           pendingRecordings.markPending(audioFilePath, {
             sessionName: actualSessionName, appendTo: currentRecordingAppendTarget || null, notesText: draft,
           });
-        }
-        fs.unlinkSync(notesFile);
-        if (draft.trim()) {
           notesPath = path.join(
             os.tmpdir(),
             `stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
           );
-          fs.writeFileSync(notesPath, draft, 'utf-8');
+          notesPath = takeDraft(notesFile, notesPath);
+        } else {
+          fs.unlinkSync(notesFile);
         }
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);

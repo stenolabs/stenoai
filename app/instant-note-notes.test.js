@@ -12,7 +12,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const pendingRecordings = require('./pending-recordings');
-const { userNotesFilePath } = require('./notes-file');
+const { userNotesFilePath, takeDraft } = require('./notes-file');
 
 // As writeInstantPlaceholderNote writes it.
 function instantNote(notes, { processing = true } = {}) {
@@ -134,7 +134,7 @@ function handoff({ stopNotes, draft, engine = 'parakeet' }) {
   const queued = [];
   const debugLog = [];
   const sandbox = {
-    fs, path, os, pendingRecordings, userNotesFilePath,
+    fs, path, os, pendingRecordings, userNotesFilePath, takeDraft,
     instantNoteNotes: new Map([[note, stopNotes]]),
     syncInstantNoteNotes: (...args) => sync()(...args),
     sendDebugLog: (m) => { debugLog.push(m); },
@@ -169,6 +169,9 @@ test('the handoff puts the notes typed last into the instant note', async () => 
     assert.equal(r.success, true, `${r.error} ${t.debugLog.join(" | ")}`);
     assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana about the budget\n'));
     assert.equal(t.queued.length, 1);
+    const jobNotes = t.queued[0][2];
+    assert.equal(fs.readFileSync(jobNotes, 'utf-8'), 'Ask Dana about the budget');
+    fs.rmSync(jobNotes);
   } finally { t.cleanup(); }
 });
 

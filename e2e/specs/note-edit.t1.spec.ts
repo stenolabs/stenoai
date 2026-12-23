@@ -398,7 +398,7 @@ test('My notes saves level-two headings as typed', async ({ launchApp }) => {
   await input.fill(notes);
   await input.blur();
   await expect.poll(async () => (await updateCalls(app)).length).toBe(1);
-  expect((await updateCalls(app))[0].patch).toEqual({ user_notes: notes });
+  expect((await updateCalls(app))[0].patch).toEqual({ user_notes: notes, base_user_notes: 'Remember to send the deck.' });
   await releaseNoteSave(app, true);
   await expect.poll(async () => page.evaluate(async (file) => {
     const result = await window.stenoai.meetings.get(file);
