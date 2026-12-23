@@ -61,13 +61,15 @@ editor changes are not part of the export.
   audio stays opt-in. A recording that is already a CAF, and imported AAC and
   Opus tracks, are re-exported byte-identically, so a 24-bit or float PCM CAF
   stays as it is.
-  A recording that is recognisably cut short fails the audio export instead of
-  producing a shorter track: ffmpeg runs with `-v error` and any message it prints fails the
-  conversion (it exits 0 for a truncated WebM), and a WAV whose data chunk is
-  shorter than its header declares is refused before conversion, with the
-  converted length checked against the declared one. A WebM that was never
-  finalised and ends exactly between two clusters cannot be told from a
-  complete one, and gaps in WebM timestamps are not filled with silence.
+  Gaps of more than about a tenth of a second in the recording's timestamps
+  are filled with silence, so the track keeps its length. A recording that is
+  recognisably cut short fails the audio export: ffmpeg runs with `-v error`
+  and any message it prints fails the conversion (it exits 0 for a truncated
+  WebM), and a WAV whose data chunk is shorter than its header declares is
+  refused before conversion, with the converted length checked against the
+  declared one. Known limit: a WebM that was never finalised and ends exactly
+  between two clusters cannot be told from a complete one, so its export is
+  shorter than the original recording without an error.
   Imported tracks are retained for package export; the maintenance command
   `full-reprocess` rejects imported meetings to protect their source media.
   Normal note generation from an imported transcript remains available.
@@ -80,6 +82,9 @@ editor changes are not part of the export.
   space in addition to their destination data.
 - Hashes, schema, entry names, sizes and audio metadata are validated before a
   meeting becomes visible. Existing destination files are never overwritten.
+  Known limit: on a shared folder whose file system has no hard links, two
+  computers importing the same meeting at the same moment can overwrite one
+  another's result. Import it on one of them first.
   Failed imports remove their staging files. Deleting an imported meeting
   retains audio during Undo and removes its owned tracks when deletion commits.
 - File associations: macOS declares the `org.steno.meeting-transfer` type;
@@ -87,6 +92,10 @@ editor changes are not part of the export.
   `application/x-stenomeeting` MIME type and the AppImage desktop entry
   declares it. Windows and Linux pass an opened package on the command line,
   including to an already running Steno.
+- On Windows, a package named on the command line must be on a local drive;
+  network (UNC) paths are ignored there because other programs can supply them.
+  Double-clicking a package on a network share therefore does not import it.
+  The import dialog and drag and drop do, since you pick the file yourself.
 
 ## Tests
 
@@ -99,7 +108,7 @@ cover the UI and real application bridge, including audio, Undo and reimport.
 ```sh
 scripts/build-audio-helper.sh
 cd app
-node --test meeting-transfer-codec.test.js meeting-transfer-store.test.js meeting-transfer-ipc.test.js
+node --test meeting-transfer-*.test.js
 npm run test:e2e -- --project=t1 meeting-transfer.t1.spec.ts
 npm run test:e2e -- --project=t2 meeting-transfer.t2.spec.ts
 ```

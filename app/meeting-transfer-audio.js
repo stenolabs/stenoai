@@ -247,7 +247,10 @@ async function convertTransferAudio(input, target, {
     // a recording that was already lossy (Opus/WebM) or 16-bit (WAV).
     const codec = native ? 'pcm_f32le' : 'pcm_s16le';
     const declared = !native && extension === '.wav' ? await declaredWaveSeconds(input) : null;
-    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', '-c:a', codec, '-f', 'caf', pcm], { strict: !native, spawnProcess });
+    // A CAF has no timestamps, so a gap in the recording would shorten the
+    // track and shift everything after it. Fill it with silence instead.
+    const gaps = native ? [] : ['-af', 'aresample=async=1'];
+    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', ...gaps, '-c:a', codec, '-f', 'caf', pcm], { strict: !native, spawnProcess });
     if (!native) {
       const converted = await inspectCAF(target);
       if (declared !== null && Math.abs(converted.duration - declared) > 0.05) throw { code: 'unsupported_audio' };

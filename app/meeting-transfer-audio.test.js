@@ -376,6 +376,17 @@ test('a truncated WAV or WebM recording is refused rather than exported shorter'
   }
 });
 
+test('a gap in a recording becomes silence instead of shortening the export', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-gap-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const input = path.join(root, 'gap.webm');
+  await fs.writeFile(input, makeWebMOpus({ gap: 1000 }));
+  const result = await convertTransferAudio(input, path.join(root, 'gap.caf'), {
+    ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64',
+  });
+  assert.ok(Math.abs(result.duration - 3) < 0.05, `${result.duration}`);
+});
+
 test('the macOS path keeps tolerating recoverable ffmpeg messages', async () => {
   const { PassThrough } = require('node:stream');
   const child = new EventEmitter();
