@@ -114,6 +114,11 @@ def _json_args(raw):
         return {}
     return args if isinstance(args, dict) else {}
 
+def _needs_no_reasoning_for_tools(s):
+    # On Chat Completions, OpenAI's GPT-6 models reject function tools at the
+    # default reasoning effort (HTTP 400) and accept them with effort "none".
+    return getattr(s, 'cloud_provider', None) == 'openai' and str(s.model_name).startswith('gpt-6')
+
 def _openai_step(s, system, question, turns, tools, on_text):
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': question}]
     for turn in turns:
@@ -129,6 +134,8 @@ def _openai_step(s, system, question, turns, tools, on_text):
             messages.append({'role': 'tool', 'tool_call_id': turn['id'], 'content': _result_text(turn)})
     kwargs = {'model': s.model_name, 'messages': messages, 'timeout': 180, 'stream': True}
     if tools:
+        if _needs_no_reasoning_for_tools(s):
+            kwargs['reasoning_effort'] = 'none'
         kwargs['tools'] = [{'type': 'function', 'function': {
             'name': t['name'], 'description': t.get('description', ''), 'parameters': t.get('parameters') or {'type': 'object'},
         }} for t in tools]

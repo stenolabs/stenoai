@@ -30,4 +30,11 @@ describe('describeModel', () => {
       expect(RECOMMENDED_CLOUD_MODELS.anthropic).not.toContain(id);
     }
   });
+
+  it('suggests current OpenAI models, not the ones OpenAI has shut down', () => {
+    expect(RECOMMENDED_CLOUD_MODELS.openai).toContain(DEFAULT_CLOUD_MODEL.openai);
+    for (const id of ['gpt-5', 'gpt-5-mini', 'gpt-4o-mini', 'gpt-4.1', 'gpt-4.1-mini']) {
+      expect(RECOMMENDED_CLOUD_MODELS.openai).not.toContain(id);
+    }
+  });
 });

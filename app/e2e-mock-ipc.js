@@ -1569,7 +1569,7 @@ function install({ ipcMain }) {
     // global.__cloudKeyTests counts test calls.
     'set-cloud-provider': async (_event, provider) => {
       const defaults = {
-        openai: 'gpt-4o-mini',
+        openai: 'gpt-6-luna',
         anthropic: 'claude-haiku-4-5-20251001',
         bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
         custom: 'gpt-4o-mini',
@@ -1604,7 +1604,7 @@ function install({ ipcMain }) {
       }
       if (key.includes('offline')) return { success: false, error: 'Connection error.', error_code: 'network' };
       const models = {
-        openai: ['gpt-4o-mini', 'gpt-4o'],
+        openai: ['gpt-6-luna', 'gpt-6.2-sol'],
         anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6'],
         openrouter: ['google/gemini-2.5-flash', 'anthropic/claude-sonnet-4.5'],
       }[state.cloudProvider] || [];
