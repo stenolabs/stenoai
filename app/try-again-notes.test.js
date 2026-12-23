@@ -21,6 +21,7 @@ function find(node, match) {
   return ts.forEachChild(node, (child) => find(child, match));
 }
 
+const writePrivateTemp = file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === 'writePrivateTemp');
 const handlerCall = find(file, (node) =>
   ts.isCallExpression(node) && node.expression.getText(file) === 'ipcMain.handle' &&
   node.arguments[0].text === 'process-recording');
@@ -52,7 +53,7 @@ function load({ queue, unreadable = false }) {
     classifyErrorReason: () => 'x',
     ipcMain: { handle: (_name, fn) => { sandbox.handler = fn; } },
   };
-  vm.runInNewContext(`${handlerCall.getText(file)};`, sandbox);
+  vm.runInNewContext(`${writePrivateTemp.getText(file)}\n${handlerCall.getText(file)};`, sandbox);
   return { sandbox, original, copy, queued, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 

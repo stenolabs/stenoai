@@ -59,12 +59,12 @@ async function handOff({ writeTemp } = {}) {
     console: { log() {}, error() {}, warn() {} },
   };
   vm.runInNewContext(
-    `${functionText('addToProcessingQueue')}\n${functionText('queueSystemAudioRecording')}`,
+    `${functionText('writePrivateTemp')}\n${functionText('addToProcessingQueue')}\n${functionText('queueSystemAudioRecording')}`,
     sandbox,
   );
   const result = await sandbox.queueSystemAudioRecording(audio, 'Weekly');
   assert.equal(result.success, true, result.error);
-  return { audio, draft, writes, job: queue[0], cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { audio, draft, tmp, writes, job: queue[0], cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
 const assertPrivate = ({ target, options }) => {
@@ -92,6 +92,11 @@ test('a notes snapshot cut off half way leaves the job and the marker the whole 
   try {
     assert.equal(pendingRecordings.pendingNotes(t.audio), 'typed during the meeting');
     assert.equal(fs.readFileSync(t.job.notesFile, 'utf-8'), 'typed during the meeting');
+    // Not the shared draft: the next recording of this name starts a new one.
+    assert.notEqual(t.job.notesFile, t.draft);
+    assert.equal(fs.existsSync(t.draft), false);
+    // The cut-off copy is gone from the temp dir.
+    assert.deepEqual(fs.readdirSync(t.tmp), []);
   } finally { t.cleanup(); }
 });
 

@@ -3235,7 +3235,7 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     if (typeof notesText === 'string') {
       try {
         notesFile = path.join(os.tmpdir(), `stenoai-notes-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`);
-        fs.writeFileSync(notesFile, notesText, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+        if (!writePrivateTemp(notesFile, notesText)) throw new Error('could not write the copy');
       } catch (e) {
         notesFile = null;
         sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
@@ -6487,6 +6487,19 @@ let currentRecordingSessionName = null;  // Surfaced in get-queue-status so rend
 // Counts recordings started, so a deferred auto-stop can tell that the
 // recording it was meant for has been replaced (#262).
 let recordingStartCount = 0;
+/** Write `text` to a new file only the user can read. False when it could not
+ *  be written whole; a part this call wrote is removed again. */
+function writePrivateTemp(filePath, text) {
+  try {
+    fs.writeFileSync(filePath, text, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+    return true;
+  } catch (e) {
+    if (e.code !== 'EEXIST') { try { fs.rmSync(filePath, { force: true }); } catch (_) { /* best effort */ } }
+    sendDebugLog(`[notes] could not write ${path.basename(filePath)}: ${e.message}`);
+    return false;
+  }
+}
+
 // Draft stems recorded under in this launch. On macOS and Windows the disk
 // ignores case, so `Weekly` and `weekly` share a draft file; on Linux they don't.
 const startedDraftStems = new Set();
@@ -7143,12 +7156,13 @@ async function processNextInQueue() {
         }
       } catch (_) { /* best-effort cleanup */ }
     }
-    // Remove the per-job notes snapshot temp (only temps under tmpdir reach the
-    // job now; the shared draft was already deleted at queue time).
+    // Remove the per-job notes snapshot: a temp under tmpdir, or a draft moved
+    // aside when no temp could be written. The shared draft itself is gone.
     if (
       currentProcessingJob &&
       currentProcessingJob.notesFile &&
-      currentProcessingJob.notesFile.startsWith(os.tmpdir())
+      (currentProcessingJob.notesFile.startsWith(os.tmpdir())
+        || currentProcessingJob.notesFile.endsWith('.queued'))
     ) {
       try {
         if (fs.existsSync(currentProcessingJob.notesFile)) {
@@ -12257,17 +12271,22 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
           });
         }
         if (draft.trim()) {
-          // The job gets the draft itself unless its copy is written whole: a
-          // half-written one would replace the complete notes in the marker.
-          notesPath = notesFile;
           const snapshot = path.join(
             os.tmpdir(),
             `stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
           );
-          fs.writeFileSync(snapshot, draft, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-          notesPath = snapshot;
+          if (writePrivateTemp(snapshot, draft)) {
+            notesPath = snapshot;
+          } else {
+            // No whole copy (a half-written one would replace the complete
+            // notes in the marker). Move the draft aside under its own name, so
+            // the next recording of this name can't delete or overwrite it.
+            const aside = `${notesFile}.${Date.now()}-${Math.random().toString(36).slice(2, 8)}.queued`;
+            fs.renameSync(notesFile, aside);
+            notesPath = aside;
+          }
         }
-        fs.unlinkSync(notesFile);
+        fs.rmSync(notesFile, { force: true });
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);
       }
