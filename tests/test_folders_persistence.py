@@ -12,6 +12,8 @@ tests pin the distinction the fix draws:
 """
 
 import json
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -164,6 +166,176 @@ class FoldersSaveTests(unittest.TestCase):
             self.assertTrue(mgr.rename_folder("aaa", "Neuer Name"))
             on_disk = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(on_disk["folders"][0]["name"], "Neuer Name")
+
+
+class MarkdownFolderFrontmatterTests(unittest.TestCase):
+    """_update_md_folders rewrites a note's frontmatter; the body is the user's note."""
+
+    def _mgr(self, tmp_dir: str) -> FoldersManager:
+        return FoldersManager(Path(tmp_dir))
+
+    def test_note_without_frontmatter_keeps_body_off_the_closing_fence(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "note.md"
+            note.write_text("# Heading\nBody\n", encoding="utf-8")
+            self.assertTrue(self._mgr(tmp_dir).add_meeting_to_folder(note, "aaa"))
+            self.assertEqual(
+                note.read_text(encoding="utf-8"),
+                '---\nfolders: ["aaa"]\n---\n# Heading\nBody\n',
+            )
+
+    def test_existing_frontmatter_body_is_written_back_verbatim(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "note.md"
+            original = '---\ntitle: "A"\nfolders: []\n---\n# Heading\nBody\n'
+            note.write_text(original, encoding="utf-8")
+            mgr = self._mgr(tmp_dir)
+            self.assertTrue(mgr.add_meeting_to_folder(note, "aaa"))
+            self.assertTrue(mgr.remove_meeting_from_folder(note, "aaa"))
+            self.assertEqual(note.read_text(encoding="utf-8"), original)
+
+    def test_folder_value_with_regex_escapes_is_written_literally(self):
+        # The replacement is a lambda, so a backslash in the JSON is not
+        # interpreted as a regex group reference.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "note.md"
+            note.write_text('---\nfolders: []\n---\nBody\n', encoding="utf-8")
+            self.assertTrue(self._mgr(tmp_dir).add_meeting_to_folder(note, "a\\1b"))
+            self.assertIn('folders: ["a\\\\1b"]', note.read_text(encoding="utf-8"))
+
+
+    def test_value_containing_dashes_does_not_end_the_frontmatter(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "note.md"
+            note.write_text('---\ntitle: "Q3 --- Planning"\nfolders: []\n---\nBody\n', encoding="utf-8")
+            self.assertTrue(self._mgr(tmp_dir).add_meeting_to_folder(note, "aaa"))
+            self.assertEqual(
+                note.read_text(encoding="utf-8"),
+                '---\ntitle: "Q3 --- Planning"\nfolders: ["aaa"]\n---\nBody\n',
+            )
+
+class SummaryFileModeTests(unittest.TestCase):
+    """Rewriting a note in place keeps the access the user gave it."""
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_json_summary_keeps_its_mode_through_add_and_remove(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            summary = Path(tmp_dir) / "a_summary.json"
+            summary.write_text('{"folders": []}', encoding="utf-8")
+            os.chmod(summary, 0o644)
+            mgr = FoldersManager(Path(tmp_dir))
+            self.assertTrue(mgr.add_meeting_to_folder(summary, "aaa"))
+            self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
+            self.assertTrue(mgr.remove_meeting_from_folder(summary, "aaa"))
+            self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
+
+    def test_mode_is_not_copied_where_file_modes_are_not_posix(self):
+        # On Windows the mode is only the read-only flag. Copying it onto the
+        # temp file would make a failed replace unable to delete the temp.
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "a.json"
+            target.write_text("{}", encoding="utf-8")
+            with patch.object(config_module, "_PRESERVE_FILE_MODE", False), \
+                 patch.object(config_module.os, "chmod") as chmod, \
+                 patch.object(config_module.os, "fchmod", create=True) as fchmod:
+                config_module._atomic_write_json(target, {"a": 1})
+            chmod.assert_not_called()
+            fchmod.assert_not_called()
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"a": 1})
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_mode_is_not_copied_when_the_new_file_has_another_group(self):
+        # The same bits under a different owner or group would give access to
+        # other people, so the rewrite keeps the private temp mode instead.
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "a.json"
+            target.write_text("{}", encoding="utf-8")
+            os.chmod(target, 0o664)
+            real_lstat = os.lstat
+
+            def foreign_group(path, *args, **kwargs):
+                st = real_lstat(path, *args, **kwargs)
+                if Path(path) == target:
+                    fields = list(st)
+                    fields[stat.ST_GID] = st.st_gid + 1
+                    return os.stat_result(fields)
+                return st
+
+            with patch.object(config_module.os, "lstat", side_effect=foreign_group):
+                config_module._atomic_write_json(target, {"a": 1})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_new_file_stays_private(self):
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "new.json"
+            config_module._atomic_write_json(target, {"a": 1})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_symlink_destination_does_not_lend_its_target_mode(self):
+        # os.replace swaps the link for a regular file, so the target's mode
+        # says nothing about who should read the new file.
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            real = Path(tmp_dir) / "real.json"
+            real.write_text("{}", encoding="utf-8")
+            os.chmod(real, 0o644)
+            link = Path(tmp_dir) / "link.json"
+            link.symlink_to(real)
+            config_module._atomic_write_json(link, {"a": 1})
+            self.assertFalse(link.is_symlink())
+            self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_special_mode_bits_are_not_copied(self):
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "a.json"
+            target.write_text("{}", encoding="utf-8")
+            os.chmod(target, 0o2644)
+            if stat.S_IMODE(target.stat().st_mode) != 0o2644:
+                self.skipTest("cannot set the setgid bit here")
+            config_module._atomic_write_json(target, {"a": 1})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_mode_is_set_before_the_fsync(self):
+        # Set on the open file before fsync, so a crash right after the
+        # replace cannot bring the note back as 0600.
+        from src import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "a.json"
+            target.write_text("{}", encoding="utf-8")
+            os.chmod(target, 0o644)
+            seen = []
+            real_fsync = os.fsync
+
+            def record(fd):
+                seen.append(stat.S_IMODE(os.fstat(fd).st_mode))
+                return real_fsync(fd)
+
+            with patch.object(config_module.os, "fsync", side_effect=record):
+                config_module._atomic_write_json(target, {"a": 1})
+            self.assertEqual(seen, [0o644])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_markdown_note_keeps_its_mode(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "note.md"
+            note.write_text('---\nfolders: []\n---\nBody\n', encoding="utf-8")
+            os.chmod(note, 0o640)
+            self.assertTrue(FoldersManager(Path(tmp_dir)).add_meeting_to_folder(note, "aaa"))
+            self.assertEqual(stat.S_IMODE(note.stat().st_mode), 0o640)
 
 
 if __name__ == "__main__":
