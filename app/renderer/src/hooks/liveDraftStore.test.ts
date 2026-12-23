@@ -115,4 +115,25 @@ describe('renameByHand', () => {
     await expect(first).rejects.toThrow('first failed');
     expect(takeManualRename('twice_summary.md', 0)).toBe(true);
   });
+
+  test('a failed rename keeps the mark of an earlier rename that went through', async () => {
+    await renameByHand('kept_summary.md', async () => {});
+    await expect(
+      renameByHand('kept_summary.md', async () => { throw new Error('second failed'); }),
+    ).rejects.toThrow('second failed');
+    expect(takeManualRename('kept_summary.md', 0)).toBe(true);
+  });
+
+  test('two renames that both fail leave no mark, whatever order they fail in', async () => {
+    let failFirst: (e: Error) => void = () => {};
+    let failSecond: (e: Error) => void = () => {};
+    const first = renameByHand('both_summary.md', () => new Promise<void>((_, reject) => { failFirst = reject; }));
+    const second = renameByHand('both_summary.md', () => new Promise<void>((_, reject) => { failSecond = reject; }));
+    failFirst(new Error('first failed'));
+    await expect(first).rejects.toThrow('first failed');
+    failSecond(new Error('second failed'));
+    await expect(second).rejects.toThrow('second failed');
+    expect(takeManualRename('both_summary.md', 0)).toBe(false);
+  });
 });
+

@@ -148,9 +148,15 @@ export function bindDraft(sessionName: string, recordingId: string): void {
 // Keyed by file name: the note page holds the resolved path (get-meeting
 // realpaths it) while a completion carries the path the backend saved under,
 // and the two differ when the storage path crosses a symlink.
-// Each entry is its own object, so a failed rename can tell whether a later
-// rename of the same note has replaced its mark.
-const manualRenames = new Map<string, { at: number }>();
+// Each mark is its own object, so a failed rename can tell whether a later
+// rename of the same note has replaced it, and links the mark it replaced, so
+// the failure can put back the last rename that did not fail.
+interface RenameMark {
+  at: number;
+  previous?: RenameMark;
+  failed?: boolean;
+}
+const manualRenames = new Map<string, RenameMark>();
 const renameKey = (summaryFile: string) => summaryFile.split(/[\\/]/).pop() ?? summaryFile;
 
 export function noteManualRename(summaryFile: string): void {
@@ -158,16 +164,23 @@ export function noteManualRename(summaryFile: string): void {
 }
 
 /** Run a rename by hand. It is marked before the request goes out, because a
- *  completion can land while the request runs, and forgotten if the request
- *  fails, so a rename that did not happen does not block the live title. */
+ *  completion can land while the request runs, and undone if the request
+ *  fails, so a rename that did not happen does not block the live title. An
+ *  earlier rename's mark comes back; a later rename's mark is left alone. */
 export async function renameByHand<T>(summaryFile: string, run: () => Promise<T>): Promise<T> {
   const key = renameKey(summaryFile);
-  const mark = { at: Date.now() };
+  const mark: RenameMark = { at: Date.now(), previous: manualRenames.get(key) };
   manualRenames.set(key, mark);
   try {
     return await run();
   } catch (err) {
-    if (manualRenames.get(key) === mark) manualRenames.delete(key);
+    mark.failed = true;
+    if (manualRenames.get(key) === mark) {
+      let back = mark.previous;
+      while (back?.failed) back = back.previous;
+      if (back) manualRenames.set(key, back);
+      else manualRenames.delete(key);
+    }
     throw err;
   }
 }
