@@ -3,6 +3,8 @@ import {
   draftBelongsTo,
   draftNotesFor,
   getLiveDraft,
+  renameByHand,
+  takeManualRename,
   useLiveDraftStore,
   type DraftEntry,
 } from './liveDraftStore';
@@ -85,5 +87,32 @@ describe('draftNotesFor', () => {
     setNotes('Note', 'typed in the first second');
     expect(draftNotesFor('Note', 'rec-1')).toBe('typed in the first second');
     expect(draftNotesFor('Other', 'rec-1')).toBeUndefined();
+  });
+});
+
+describe('renameByHand', () => {
+  test('the rename counts while its request is still in flight', async () => {
+    let answer: () => void = () => {};
+    const pending = renameByHand('inflight_summary.md', () => new Promise<void>((r) => { answer = r; }));
+    // A completion landing now must already see the rename.
+    expect(takeManualRename('inflight_summary.md', 0)).toBe(true);
+    answer();
+    await pending;
+  });
+
+  test('a failed rename is forgotten and its error passed on', async () => {
+    await expect(
+      renameByHand('failed_summary.md', async () => { throw new Error('disk full'); }),
+    ).rejects.toThrow('disk full');
+    expect(takeManualRename('failed_summary.md', 0)).toBe(false);
+  });
+
+  test('a failed rename does not forget a later rename of the same note', async () => {
+    let fail: (e: Error) => void = () => {};
+    const first = renameByHand('twice_summary.md', () => new Promise<void>((_, reject) => { fail = reject; }));
+    await renameByHand('twice_summary.md', async () => {});
+    fail(new Error('first failed'));
+    await expect(first).rejects.toThrow('first failed');
+    expect(takeManualRename('twice_summary.md', 0)).toBe(true);
   });
 });

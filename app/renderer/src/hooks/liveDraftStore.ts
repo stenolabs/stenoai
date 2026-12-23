@@ -148,11 +148,28 @@ export function bindDraft(sessionName: string, recordingId: string): void {
 // Keyed by file name: the note page holds the resolved path (get-meeting
 // realpaths it) while a completion carries the path the backend saved under,
 // and the two differ when the storage path crosses a symlink.
-const manualRenames = new Map<string, number>();
+// Each entry is its own object, so a failed rename can tell whether a later
+// rename of the same note has replaced its mark.
+const manualRenames = new Map<string, { at: number }>();
 const renameKey = (summaryFile: string) => summaryFile.split(/[\\/]/).pop() ?? summaryFile;
 
 export function noteManualRename(summaryFile: string): void {
-  manualRenames.set(renameKey(summaryFile), Date.now());
+  manualRenames.set(renameKey(summaryFile), { at: Date.now() });
+}
+
+/** Run a rename by hand. It is marked before the request goes out, because a
+ *  completion can land while the request runs, and forgotten if the request
+ *  fails, so a rename that did not happen does not block the live title. */
+export async function renameByHand<T>(summaryFile: string, run: () => Promise<T>): Promise<T> {
+  const key = renameKey(summaryFile);
+  const mark = { at: Date.now() };
+  manualRenames.set(key, mark);
+  try {
+    return await run();
+  } catch (err) {
+    if (manualRenames.get(key) === mark) manualRenames.delete(key);
+    throw err;
+  }
 }
 
 /** Whether `summaryFile` was renamed by hand at or after `sinceMs` (the start
@@ -162,5 +179,5 @@ export function takeManualRename(summaryFile: string, sinceMs: number): boolean 
   const key = renameKey(summaryFile);
   const renamedAt = manualRenames.get(key);
   manualRenames.delete(key);
-  return renamedAt !== undefined && renamedAt >= sinceMs;
+  return renamedAt !== undefined && renamedAt.at >= sinceMs;
 }
