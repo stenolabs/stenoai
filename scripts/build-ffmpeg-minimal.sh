@@ -152,9 +152,10 @@ cd "$WORK/ffmpeg-$FFMPEG_VERSION"
 DEMUXERS="wav,w64,aiff,caf,mp3,aac,mov,matroska,ogg,flac,pcm_s16le,pcm_f32le"
 # Audio codecs those containers carry, including the less common ones: ADPCM
 # WAV (dictation devices), GSM and MP2 WAV (phone and broadcast recordings),
-# 8-bit AIFF, AC-3 in mp4/mov and Speex in ogg.
+# 8-bit and 64-bit AIFF, AC-3 and AMR (old phones) in mp4/mov, the codecs of
+# old QuickTime files (QDesign, MACE, GSM) and Speex in ogg.
 # aac_at uses macOS AudioToolbox only.
-DECODERS="pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,mp3,mp3float,aac,alac,flac,opus,vorbis,adpcm_ima_qt,adpcm_ima_wav,adpcm_ms,adpcm_yamaha,gsm_ms,mp2,pcm_s8,ac3,eac3,speex"
+DECODERS="pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_u8,pcm_alaw,pcm_mulaw,mp3,mp3float,aac,alac,flac,opus,vorbis,adpcm_ima_qt,adpcm_ima_wav,adpcm_ms,adpcm_yamaha,gsm_ms,mp2,pcm_s8,ac3,eac3,speex,amrnb,amrwb,qdm2,qdmc,mace3,mace6,gsm"
 PARSERS="aac,mpegaudio,opus,vorbis,flac,ac3"
 ENCODERS="pcm_s16le,pcm_f32le"
 MUXERS="wav,caf,pcm_s16le,pcm_f32le,null"
@@ -295,12 +296,12 @@ if [ "$TARGET" = "windows" ]; then
             WINPTHREADS_NOTICE="$DEBIAN_MINGW_COPYRIGHT"
         fi
     fi
-    if [ -z "$MINGW_NOTICE" ]; then
-        echo "mingw-w64 runtime licence notice not found; the static Windows ffmpeg cannot ship without it" >&2
+    if [ ! -s "$MINGW_NOTICE" ]; then
+        echo "mingw-w64 runtime licence notice not found or empty; the static Windows ffmpeg cannot ship without it" >&2
         exit 1
     fi
-    if [ -n "$LINKS_WINPTHREADS" ] && [ -z "$WINPTHREADS_NOTICE" ]; then
-        echo "ffmpeg.exe links winpthreads but its licence notice was not found" >&2
+    if [ -n "$LINKS_WINPTHREADS" ] && [ ! -s "$WINPTHREADS_NOTICE" ]; then
+        echo "ffmpeg.exe links winpthreads but its licence notice was not found or is empty" >&2
         exit 1
     fi
     mkdir -p "$LICENSE_DIR/mingw-w64"

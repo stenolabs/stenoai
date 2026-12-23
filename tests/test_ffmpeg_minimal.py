@@ -55,6 +55,7 @@ LINUX_REFERENCE_ENCODED = [
     ("tone_gsm.wav", ["-ar", "8000", "-ac", "1", "-c:a", "libgsm_ms"]),
     ("tone_mp2.wav", ["-c:a", "mp2", "-b:a", "128k"]),
     ("tone_s8.aiff", ["-c:a", "pcm_s8", "-f", "aiff"]),
+    ("tone_f64.aiff", ["-c:a", "pcm_f64be", "-f", "aiff"]),
     ("tone_ac3.mp4", ["-ar", "48000", "-c:a", "ac3"]),
     ("tone_eac3.mov", ["-ar", "48000", "-c:a", "eac3"]),
     ("tone_speex.ogg", ["-c:a", "libspeex"]),
@@ -92,7 +93,8 @@ class ReferenceFfmpegDiscoveryTests(unittest.TestCase):
 # or app/meeting-transfer-audio.js, or required for an import format.
 REQUIRED = {
     "-decoders": ["pcm_s16le", "pcm_f32le", "mp3", "aac", "alac", "flac", "opus", "vorbis",
-                  "adpcm_ms", "adpcm_ima_wav", "adpcm_yamaha", "gsm_ms", "mp2", "pcm_s8", "ac3", "eac3", "speex"],
+                  "adpcm_ms", "adpcm_ima_wav", "adpcm_yamaha", "gsm_ms", "mp2", "pcm_s8", "pcm_f64be", "ac3", "eac3", "speex",
+                  "amrnb", "amrwb", "qdm2", "qdmc", "mace3", "mace6", "gsm"],
     "-filters": ["pan", "highpass", "loudnorm", "volume", "aresample"],
     "-demuxers": ["wav", "aiff", "caf", "mp3", "aac", "mov", "matroska", "ogg", "flac"],
     "-muxers": ["wav", "caf", "s16le", "null"],
