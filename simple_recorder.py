@@ -62,6 +62,7 @@ except ImportError:
 
 from src.language_detect import detect_transcript_language
 from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
+from src.note_sections import user_notes_line
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -1367,10 +1368,10 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         # 2. Append to the Transcript section: insert before a trailing
         #    "## User Notes" section if one follows the transcript, else at
         #    the end of the file.
-        t_idx = content.find('\n## Transcript')
-        notes_idx = content.find('\n## User Notes')
-        if t_idx != -1 and notes_idx > t_idx:
-            content = content[:notes_idx] + segment + '\n' + content[notes_idx:]
+        lines = content.split('\n')
+        notes_at = user_notes_line(lines)
+        if '\n## Transcript' in content and notes_at < len(lines):
+            content = '\n'.join(lines[:notes_at]) + segment + '\n\n' + '\n'.join(lines[notes_at:])
         else:
             content = content.rstrip('\n') + segment + '\n'
         _atomic_write_text(target, content)
@@ -1413,12 +1414,8 @@ def _read_existing_user_notes(summary_path: Path):
         content = summary_path.read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError):
         return None
-    idx = content.find('\n## User Notes')
-    if idx == -1:
-        return None
-    section = content[idx + len('\n## User Notes'):].lstrip('\n')
-    text = section.strip()
-    return text or None
+    lines = content.split('\n')
+    return '\n'.join(lines[user_notes_line(lines) + 1:]).strip() or None
 
 
 def _read_note_edits(summary_path: Path) -> dict:
@@ -3586,24 +3583,6 @@ def test():
         return
 
 
-def _user_notes_line(lines) -> int:
-    """Index of the '## User Notes' heading that opens My notes, or len(lines).
-
-    My notes is the last section and runs to the end of the note, so a '## '
-    line below this one is the user's own text, not a section. One above the
-    transcript is not it (a model wrote it into the summary). Mirrors
-    userNotesLine in app/note-sections.js and app/steno-mcp/store.mjs.
-    """
-    def heading(line):
-        return line[3:].strip().lower() if line.startswith('## ') else None
-
-    transcript = next((i for i, line in enumerate(lines) if heading(line) == 'transcript'), -1)
-    return next(
-        (i for i in range(transcript + 1, len(lines)) if heading(lines[i]) == 'user notes'),
-        len(lines),
-    )
-
-
 def _parse_meeting_markdown(md_path):
     """Parse a .md meeting file into the standard meeting dict.
 
@@ -3658,7 +3637,7 @@ def _parse_meeting_markdown(md_path):
     current_lines = []
 
     lines = body.split('\n')
-    notes_at = _user_notes_line(lines)
+    notes_at = user_notes_line(lines)
     for i, line in enumerate(lines):
         if line.startswith('## ') and i <= notes_at:
             if current_section:
@@ -9291,7 +9270,7 @@ def _splice_participants(lines: list, participant_names: list) -> list:
     summary_end = None  # line AFTER "## Summary"'s body, for insertion when no Participants section exists
     transcript_start = None  # the "## Transcript" line, the insertion point without a Summary
     i = 0
-    notes_at = _user_notes_line(lines)  # headings in My notes are the user's
+    notes_at = user_notes_line(lines)  # headings in My notes are the user's
     while i < notes_at:
         m = _MD_SECTION_HEADER_RE.match(lines[i])
         if m:

@@ -27,6 +27,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { userNotesLine } = require('./note-sections');
 
 const SUMMARY_SUFFIX = '_summary.md';
 const STATE_VERSION = 1;
@@ -115,8 +116,9 @@ function sectionText(body, heading) {
   const lines = body.split('\n');
   const out = [];
   let inside = false;
-  for (const line of lines) {
-    const m = line.match(/^##\s+(.+?)\s*$/);
+  const notesAt = userNotesLine(lines);
+  for (const [i, line] of lines.entries()) {
+    const m = (notesAt === -1 || i <= notesAt) && line.match(/^##\s+(.+?)\s*$/);
     if (m) {
       if (inside) break;
       if (m[1] === heading) { inside = true; continue; }
@@ -133,8 +135,9 @@ function stripSection(body, heading) {
   const lines = body.split('\n');
   const out = [];
   let dropping = false;
-  for (const line of lines) {
-    const m = line.match(/^##\s+(.+?)\s*$/);
+  const notesAt = userNotesLine(lines);
+  for (const [i, line] of lines.entries()) {
+    const m = (notesAt === -1 || i <= notesAt) && line.match(/^##\s+(.+?)\s*$/);
     if (m) {
       dropping = m[1] === heading;
       if (dropping) continue;

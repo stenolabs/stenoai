@@ -9,6 +9,8 @@ report feature works on both formats without touching the canonical note file.
 import json
 from pathlib import Path
 
+from src.note_sections import user_notes_line
+
 
 def sidecar_path(meeting_path) -> Path:
     p = Path(meeting_path)
@@ -91,12 +93,10 @@ def _split_on_heading(body: str, heading: str):
 
 def _split_md_sections(body: str):
     """Return (summary_markdown, transcript, notes) from a meeting .md body."""
-    notes = None
-    before_notes, notes_part = _split_on_heading(body, "## User Notes")
-    if notes_part is not None:
-        body = before_notes
-        notes = notes_part.strip() or None
-    summary_part, transcript_part = _split_on_heading(body, "## Transcript")
+    lines = body.split("\n")
+    notes_at = user_notes_line(lines)
+    notes = "\n".join(lines[notes_at + 1:]).strip() or None
+    summary_part, transcript_part = _split_on_heading("\n".join(lines[:notes_at]), "## Transcript")
     transcript = transcript_part.strip() if transcript_part is not None else ""
     return summary_part.strip(), transcript, notes
 

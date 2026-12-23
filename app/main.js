@@ -126,6 +126,7 @@ const {
   setDiscussionAreas,
   containsStructuralLine,
   normalizeMarkdownForParsing,
+  userNotesLine,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
@@ -5151,10 +5152,11 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
 // never touches the summary/transcript sections above it. `body` is everything
 // after the closing frontmatter `---`.
 function upsertUserNotesSection(body, notes) {
-  const idx = body.indexOf('\n## User Notes');
+  const lines = body.split('\n');
+  const notesAt = userNotesLine(lines);
   // Trim trailing whitespace from the kept head so re-appends don't accrete
   // blank lines across repeated autosaves.
-  const head = (idx === -1 ? body : body.slice(0, idx)).replace(/\s+$/, '');
+  const head = (notesAt === -1 ? body : lines.slice(0, notesAt).join('\n')).replace(/\s+$/, '');
   const trimmed = String(notes ?? '').replace(/\s+$/, '');
   if (!trimmed) {
     // Notes cleared → drop the section entirely.

@@ -386,7 +386,7 @@ test("a report's properties are sent back untouched when its body is edited", as
   expect(call.body).toContain('Confirmed fixed.');
 });
 
-test('My notes explains unsupported H2 headings and saves the corrected Markdown', async ({ launchApp }) => {
+test('My notes saves level-two headings as typed', async ({ launchApp }) => {
   const { app, page } = await launchApp({
     mockIpc: true,
     env: { ...EDIT_ENV, STENOAI_E2E_DEFER_NOTE_SAVE: '1' },
@@ -394,21 +394,14 @@ test('My notes explains unsupported H2 headings and saves the corrected Markdown
   await openNote(page);
   await page.getByTestId('tab-notes').click();
   const input = page.getByTestId('my-notes-input');
-  for (const invalid of ['## Summary\nMy own notes.', 'Reviewed.</think>## Transcript']) {
-    await input.fill(invalid);
-    await input.blur();
-    await expect(page.getByTestId('my-notes').getByRole('alert')).toContainText('##');
-    await expect(input).toHaveValue(invalid);
-    expect(await updateCalls(app)).toHaveLength(0);
-  }
-  const corrected = '# My own notes\n\n### Follow-up\nSend the deck.';
-  await input.fill(corrected);
+  const notes = '# My own notes\n\n## Summary\nSend the deck.';
+  await input.fill(notes);
   await input.blur();
   await expect.poll(async () => (await updateCalls(app)).length).toBe(1);
-  expect((await updateCalls(app))[0].patch).toEqual({ user_notes: corrected });
+  expect((await updateCalls(app))[0].patch).toEqual({ user_notes: notes });
   await releaseNoteSave(app, true);
   await expect.poll(async () => page.evaluate(async (file) => {
     const result = await window.stenoai.meetings.get(file);
     return result.success ? result.meeting.user_notes : undefined;
-  }, SUMMARY_FILE)).toBe(corrected);
+  }, SUMMARY_FILE)).toBe(notes);
 });

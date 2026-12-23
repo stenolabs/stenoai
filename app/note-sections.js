@@ -57,8 +57,8 @@ function canonicalRank(heading) {
 // The line of the '## User Notes' heading that opens My notes, or -1. My notes
 // is the last section and runs to the end of the note, so a '## ' line below
 // this one is the user's own text, not a section. One above the transcript is
-// not it (a model wrote it into the summary). Mirrors _user_notes_line in
-// simple_recorder.py and userNotesLine in steno-mcp/store.mjs.
+// not it (a model wrote it into the summary). Mirrors user_notes_line in
+// src/note_sections.py and userNotesLine in steno-mcp/store.mjs.
 function userNotesLine(lines) {
   const isHeading = (line, name) => line.startsWith('## ')
     && line.slice(3).trim().toLowerCase() === name;

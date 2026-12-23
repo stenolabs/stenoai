@@ -146,6 +146,15 @@ test('My notes preserves Markdown formatting while refusing wrong-typed input', 
   expect(await update(summaryPath, null)).toMatchObject({ success: true });
   expect(readFileSync(summaryPath, 'utf8')).not.toContain('## User Notes');
 
+  // A model's own "## User Notes" above the transcript is not My notes:
+  // saving must not drop the transcript below it.
+  const madeUp = NOTE.replace('## Transcript', '## User Notes\n\nmade up\n\n## Transcript');
+  writeFileSync(summaryPath, madeUp, 'utf8');
+  expect(await update(summaryPath, 'Mine.')).toMatchObject({ success: true });
+  expect(await page.evaluate((file) => window.stenoai.meetings.get(file), summaryPath)).toMatchObject({
+    meeting: { user_notes: 'Mine.', transcript: 'Alice: we ship Friday.' },
+  });
+
   // JSON keeps user_notes in a separate field.
   const jsonPath = path.join(outputDir, 'my-notes-json_summary.json');
   writeFileSync(jsonPath, JSON.stringify({ session_info: { name: 'JSON note' }, summary: 'Unchanged.' }));

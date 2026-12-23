@@ -65,6 +65,14 @@ test('transformNote strips transcript, lifts participants, adds Obsidian props',
   assert.ok(!/we ship Friday/.test(vaultBody), 'transcript content removed');
 });
 
+test('transformNote keeps the headings inside My notes', () => {
+  const mine = 'Follow up Monday.\n\n## Participants\n\nMe\n\n## Transcript\n\nmine too';
+  const { vaultBody } = transformNote(NOTE.replace('Follow up Monday.', mine), { stem: 's' });
+  assert.ok(vaultBody.trimEnd().endsWith(mine), vaultBody);
+  assert.match(vaultBody, /participants:\n {2}- "Alice"\n {2}- "Bob"\nsource/);
+  assert.ok(!/we ship Friday/.test(vaultBody));
+});
+
 test('sanitizeFilename strips fs-hostile chars and falls back to stem', () => {
   assert.equal(sanitizeFilename('A/B: C?', 'stemx'), 'A B C');
   assert.equal(sanitizeFilename('///', 'stemx'), 'stemx');
