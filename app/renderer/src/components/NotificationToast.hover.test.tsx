@@ -43,8 +43,9 @@ describe('NotificationToast button hover', () => {
   it('action buttons and the close button use --surface-active on hover', () => {
     show({ title: 'Recording paused', actions: [{ id: 'resume', text: 'Resume' }] });
     const buttons = screen.getAllByRole('button');
-    expect(buttons.length).toBeGreaterThan(1);
-    for (const button of buttons.filter((b) => b.className.includes('hover:bg-'))) {
+    // The close button and the Resume action.
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
       expect(button.className).toContain('hover:bg-[color:var(--surface-active)]');
     }
     expect(screen.getByText('Resume').className).toContain(
