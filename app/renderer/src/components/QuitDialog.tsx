@@ -5,6 +5,8 @@ import { ipc } from '@/lib/ipc';
 import { t } from '@/i18n';
 
 interface DialogState {
+  /** Which question this is; goes back to main with the answer. */
+  id: number;
   type: 'recording' | 'processing' | 'noteJobs';
   jobCount?: number;
   noteJobCount?: number;
@@ -13,7 +15,8 @@ interface DialogState {
 export function QuitDialog() {
   const [mounted, setMounted] = React.useState(false);
   const [visible, setVisible] = React.useState(false);
-  const [state, setState] = React.useState<DialogState>({ type: 'recording' });
+  const [state, setState] = React.useState<DialogState>({ id: 0, type: 'recording' });
+  const answeredId = React.useRef<number | undefined>(undefined);
   const unmountTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const close = () => {
@@ -25,8 +28,11 @@ export function QuitDialog() {
   React.useEffect(() => {
     if (typeof window === 'undefined' || !window.stenoai) return;
     return ipc().on.showQuitDialog((payload) => {
+      // Another quit brings the open question back. If its answer is already on its
+      // way to main, nobody would wait for a second one.
+      if (payload.id === answeredId.current) return;
       clearTimeout(unmountTimer.current);
-      setState({ type: payload.type, jobCount: payload.jobCount, noteJobCount: payload.noteJobCount });
+      setState({ id: payload.id, type: payload.type, jobCount: payload.jobCount, noteJobCount: payload.noteJobCount });
       setMounted(true);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => setVisible(true));
@@ -39,9 +45,18 @@ export function QuitDialog() {
     return ipc().on.hideQuitDialog(close);
   }, []);
 
+  // Each question sets a new state object, so a repeated one is reported too.
+  React.useEffect(() => {
+    if (mounted) ipc().dialog.quitShown(state.id);
+  }, [mounted, state]);
+
   const dismiss = (confirmed: boolean) => {
+    // A second click or key press on a question that is on its way out. By now the
+    // next one may be open, and this must not close it.
+    if (answeredId.current === state.id) return;
     close();
-    ipc().dialog.respondQuit(confirmed);
+    answeredId.current = state.id;
+    ipc().dialog.respondQuit(state.id, confirmed);
   };
 
   const handleCancel = () => dismiss(false);
@@ -54,7 +69,7 @@ export function QuitDialog() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [mounted]);
+  }, [mounted, state]);
 
   if (!mounted) return null;
 
@@ -132,7 +147,9 @@ export function QuitDialog() {
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <CancelButton onClick={handleCancel} />
-          <ConfirmButton onClick={handleConfirm} label={confirmLabel} />
+          {/* A new button for each question, so that a key held down on one does not
+              go on to answer the next. */}
+          <ConfirmButton key={state.id} onClick={handleConfirm} label={confirmLabel} />
         </div>
       </div>
     </div>,
@@ -172,7 +189,8 @@ function ConfirmButton({ onClick, label }: { onClick: () => void; label: string 
   return (
     <button
       type="button"
-      onClick={onClick}
+      // The second click of a double click may already meet the next question.
+      onClick={(e) => { if (e.detail < 2) onClick(); }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       style={{

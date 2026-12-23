@@ -240,7 +240,12 @@ overrides an agent's own test-level defaults.
     commits),
     `quit-dialog-setup.t1` (the quit confirmation shows on Setup, which has no
     dialog host, and a quit confirmation hidden after main stops waiting does
-    not reappear on another screen),
+    not reappear on another screen), `quit-dialog-answer.t1` (the quit
+    confirmation has no time limit: it stays open and its answer counts after
+    more than the 5 s main allows for drawing it, a second quit brings back the
+    same question, after a reload with it open the next quit asks anew, a double
+    click answers one question only, and on Windows and Linux closing the window
+    with it open quits),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while

@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, act } from '@testing-library/react';
+import { render, act, fireEvent, screen } from '@testing-library/react';
 import { QuitDialog } from '@/components/QuitDialog';
 
 /**
@@ -8,10 +8,11 @@ import { QuitDialog } from '@/components/QuitDialog';
  * sentence for note rewrites that a quit would stop as well.
  */
 
-type Payload = { type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number };
+type Payload = { id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number };
 let show: ((payload: Payload) => void) | null = null;
 let hide: (() => void) | null = null;
 const respondQuit = vi.fn();
+const quitShown = vi.fn();
 
 vi.mock('@/lib/ipc', () => ({
   ipc: () => ({
@@ -25,7 +26,10 @@ vi.mock('@/lib/ipc', () => ({
         return () => { hide = null; };
       },
     },
-    dialog: { respondQuit: (confirmed: boolean) => respondQuit(confirmed) },
+    dialog: {
+      quitShown: (id: number) => quitShown(id, document.body.textContent),
+      respondQuit: (id: number, confirmed: boolean) => respondQuit(id, confirmed),
+    },
   }),
 }));
 
@@ -42,14 +46,14 @@ describe('QuitDialog copy', () => {
   });
 
   test('a note rewrite on its own', () => {
-    const text = open({ type: 'noteJobs', jobCount: 2 });
+    const text = open({ id: 1, type: 'noteJobs', jobCount: 2 });
     expect(text).toContain('Note update in progress');
     expect(text).toContain('2 notes are still being updated. Quitting will cancel the updates.');
     expect(text).toContain('Quit anyway');
   });
 
   test('processing names a note rewrite running beside the queue', () => {
-    const text = open({ type: 'processing', jobCount: 1, noteJobCount: 1 });
+    const text = open({ id: 1, type: 'processing', jobCount: 1, noteJobCount: 1 });
     expect(text).toContain('Processing in progress');
     expect(text).toContain(
       '1 recording is still being processed. Quitting will cancel processing. ' +
@@ -58,13 +62,13 @@ describe('QuitDialog copy', () => {
   });
 
   test('processing without a note rewrite has no extra sentence', () => {
-    const text = open({ type: 'processing', jobCount: 3 });
+    const text = open({ id: 1, type: 'processing', jobCount: 3 });
     expect(text).toContain('3 recordings are still being processed. Quitting will cancel processing.');
     expect(text).not.toContain('being updated');
   });
 
   test('a recording on its own', () => {
-    const text = open({ type: 'recording' });
+    const text = open({ id: 1, type: 'recording' });
     expect(text).toContain('Recording in progress');
     expect(text).toContain('Quitting will stop and save the current recording.');
     expect(text).not.toContain('being processed');
@@ -72,7 +76,7 @@ describe('QuitDialog copy', () => {
   });
 
   test('a recording names the processing and note rewrites the quit would stop', () => {
-    const text = open({ type: 'recording', jobCount: 2, noteJobCount: 1 });
+    const text = open({ id: 1, type: 'recording', jobCount: 2, noteJobCount: 1 });
     expect(text).toContain('Recording in progress');
     expect(text).toContain(
       'Quitting will stop and save the current recording. ' +
@@ -86,6 +90,7 @@ describe('QuitDialog closing', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     respondQuit.mockClear();
+    quitShown.mockClear();
     document.body.innerHTML = '';
     (window as unknown as { stenoai: object }).stenoai = {};
   });
@@ -96,13 +101,26 @@ describe('QuitDialog closing', () => {
 
   test('draws into the page when there is no dialog host', () => {
     render(<QuitDialog />);
-    act(() => show!({ type: 'recording' }));
+    act(() => show!({ id: 1, type: 'recording' }));
     expect(document.body.textContent).toContain('Recording in progress');
+  });
+
+  test('reports each question once it is drawn, and nothing else', () => {
+    render(<QuitDialog />);
+    expect(quitShown).not.toHaveBeenCalled();
+    act(() => show!({ id: 1, type: 'recording' }));
+    expect(quitShown).toHaveBeenCalledTimes(1);
+    expect(quitShown).toHaveBeenLastCalledWith(1, expect.stringContaining('Recording in progress'));
+    act(() => show!({ id: 1, type: 'recording' }));
+    expect(quitShown).toHaveBeenCalledTimes(2);
+    act(() => hide!());
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(quitShown).toHaveBeenCalledTimes(2);
   });
 
   test('closes when main stops waiting, without answering it', () => {
     render(<QuitDialog />);
-    act(() => show!({ type: 'recording' }));
+    act(() => show!({ id: 1, type: 'recording' }));
     act(() => hide!());
     act(() => { vi.advanceTimersByTime(200); });
     expect(document.body.textContent).not.toContain('Recording in progress');
@@ -111,11 +129,61 @@ describe('QuitDialog closing', () => {
 
   test('a dialog shown just after one closed stays open', () => {
     render(<QuitDialog />);
-    act(() => show!({ type: 'recording' }));
+    act(() => show!({ id: 1, type: 'recording' }));
     act(() => hide!());
     act(() => { vi.advanceTimersByTime(100); });
-    act(() => show!({ type: 'processing', jobCount: 1 }));
+    act(() => show!({ id: 1, type: 'processing', jobCount: 1 }));
     act(() => { vi.advanceTimersByTime(300); });
     expect(document.body.textContent).toContain('Processing in progress');
+  });
+
+  test('answers the question on screen, whichever way it is answered', () => {
+    render(<QuitDialog />);
+    act(() => show!({ id: 1, type: 'processing', jobCount: 1 }));
+    act(() => show!({ id: 2, type: 'recording' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(respondQuit).toHaveBeenLastCalledWith(2, false);
+    act(() => show!({ id: 3, type: 'recording' }));
+    fireEvent.click(screen.getByText('Stop & quit'));
+    expect(respondQuit).toHaveBeenLastCalledWith(3, true);
+  });
+
+  test('a double click or a held key on one question does not answer the next', () => {
+    render(<QuitDialog />);
+    act(() => show!({ id: 1, type: 'processing', jobCount: 1 }));
+    const button = screen.getByText('Quit anyway');
+    button.focus();
+    fireEvent.click(button, { detail: 1 });
+    act(() => show!({ id: 2, type: 'recording' }));
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getByText('Stop & quit'), { detail: 2 });
+    expect(respondQuit.mock.calls).toEqual([[1, true]]);
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(document.body.textContent).toContain('Recording in progress');
+  });
+
+  test('an answer given twice does not close the next question', () => {
+    render(<QuitDialog />);
+    act(() => show!({ id: 1, type: 'processing', jobCount: 1 }));
+    act(() => {
+      const button = screen.getByText('Quit anyway');
+      button.click();
+      show!({ id: 2, type: 'recording' });
+      button.click(); // before the next question is drawn
+    });
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(respondQuit.mock.calls).toEqual([[1, true]]);
+    expect(document.body.textContent).toContain('Recording in progress');
+  });
+
+  test('a question brought back just after its answer stays closed', () => {
+    render(<QuitDialog />);
+    act(() => show!({ id: 1, type: 'recording' }));
+    fireEvent.click(screen.getByText('Cancel'));
+    act(() => show!({ id: 1, type: 'recording' }));
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(document.body.textContent).not.toContain('Recording in progress');
+    act(() => show!({ id: 2, type: 'recording' }));
+    expect(document.body.textContent).toContain('Recording in progress');
   });
 });
