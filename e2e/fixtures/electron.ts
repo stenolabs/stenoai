@@ -4,6 +4,7 @@ import {
   expect,
   type ElectronApplication,
   type Page,
+  type TestInfo,
 } from '@playwright/test';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -40,7 +41,7 @@ type LaunchResult = { app: ElectronApplication; page: Page };
 // Every live descendant of `pid`, children first collected breadth-first. Read
 // before the app goes away: once Electron exits its children are reparented to
 // launchd/init and can no longer be traced back to the test that started them.
-function descendantPids(pid: number): number[] {
+export function descendantPids(pid: number): number[] {
   const found: number[] = [];
   const queue = [pid];
   while (queue.length) {
@@ -127,7 +128,7 @@ function killLeftover(pid: number, why: string, queries: string[]): void {
 // finds them even after Electron has exited and they were reparented - which
 // the tree walk above cannot do for an app the spec closed itself.
 // execFileSync, not execSync: a shell's own command line would match too.
-function pidsMentioning(dir: string): number[] {
+export function pidsMentioning(dir: string): number[] {
   let out = '';
   try {
     out = execFileSync('pgrep', ['-f', path.basename(dir)], {
@@ -143,12 +144,29 @@ function pidsMentioning(dir: string): number[] {
     .filter((pid) => pid > 0 && pid !== process.pid);
 }
 
+// When each test started, for helpers that must finish inside its timeout
+// (runBackend). Playwright does not expose the start time itself.
+const testStarts = new WeakMap<TestInfo, number>();
+
+export function testStartedAt(info: TestInfo): number | undefined {
+  return testStarts.get(info);
+}
+
 type Fixtures = {
+  testClock: void;
   userDataDir: string;
   launchApp: (opts?: LaunchOptions) => Promise<LaunchResult>;
 };
 
 export const test = base.extend<Fixtures>({
+  testClock: [
+    async ({}, use, testInfo) => {
+      testStarts.set(testInfo, Date.now());
+      await use();
+    },
+    { auto: true },
+  ],
+
   // Per-test isolated user-data dir. The keystone (STENOAI_USER_DATA_DIR) routes
   // every app + backend write here instead of the real ~/Library/... dir, so a
   // test can never corrupt real user data. Removed after the test.
@@ -252,8 +270,51 @@ export const test = base.extend<Fixtures>({
       // Several of those stacked up across specs and starved the macOS runner
       // until most later specs timed out (#598). Snapshot the tree now and kill
       // whatever is left once the app is gone.
-      if (proc.exitCode !== null || proc.signalCode !== null) continue;
+      // A non-zero exit is an app that ended without quitting (a main-process
+      // crash ends through process.exit(1), skipping its own teardown); say
+      // so, since leftovers are then expected and the crash is the finding.
+      // A death by signal is reported too, unless it is this fixture's own
+      // kill below (already reported as such).
+      let killedHere = false;
+      const reportExit = () => {
+        if (killedHere) return;
+        if (proc.exitCode !== null && proc.exitCode !== 0) {
+          console.warn(`[e2e teardown] the app exited with code ${proc.exitCode} instead of quitting`);
+        } else if (proc.signalCode !== null) {
+          console.warn(`[e2e teardown] the app was killed by ${proc.signalCode} instead of quitting`);
+        }
+      };
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        reportExit();
+        continue;
+      }
       const children = process.platform !== 'win32' && proc.pid ? descendantPids(proc.pid) : [];
+      // Answer the in-app quit dialog with "quit". A test that ends while a
+      // recording runs or its processing is queued gets that dialog from
+      // app.close(); unanswered, it counts as "cancel" after 5 s, the app
+      // stays open and is killed below, and the app's own quit teardown
+      // (which stops its backend jobs) never runs. Answered, every close goes
+      // the way a user's confirmed quit does, so a process still listed below
+      // is a real leak. Installed only now, so a spec about the dialog itself
+      // is unaffected.
+      // Bounded: a wedged renderer must not keep teardown from reaching the
+      // close timeout and force-kill below, so each registration gets 2 s.
+      for (const win of app.windows()) {
+        const registered = win
+          .evaluate(() => {
+            const steno = (window as unknown as {
+              stenoai?: {
+                on?: { showQuitDialog?: (cb: () => void) => unknown };
+                dialog?: { respondQuit?: (confirmed: boolean) => void };
+              };
+            }).stenoai;
+            steno?.on?.showQuitDialog?.(() => steno.dialog?.respondQuit?.(true));
+          })
+          .catch(() => {
+            /* window gone or no bridge (mock IPC): nothing to answer */
+          });
+        await Promise.race([registered, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+      }
       try {
         await Promise.race([
           app.close(),
@@ -261,10 +322,18 @@ export const test = base.extend<Fixtures>({
             setTimeout(() => reject(new Error('close-timeout')), 10_000),
           ),
         ]);
-      } catch {
+      } catch (err) {
+        console.warn(
+          (err as Error)?.message === 'close-timeout'
+            ? '[e2e teardown] the app did not close within 10 s; killing it'
+            : `[e2e teardown] closing the app failed (${(err as Error)?.message}); killing it`,
+        );
         try {
           const pid = proc?.pid;
           if (pid) {
+            // Only a kill of a running app is this fixture's own; a death
+            // before it is still reported.
+            killedHere = proc.exitCode === null && proc.signalCode === null;
             if (process.platform === 'win32') {
               execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
             } else {
@@ -275,6 +344,7 @@ export const test = base.extend<Fixtures>({
           /* already gone */
         }
       }
+      reportExit();
       for (const child of children) killLeftover(child, 'outlived the app', queries);
     }
     // An app the spec closed itself (a restart spec) was skipped above, and its

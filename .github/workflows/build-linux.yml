@@ -85,8 +85,8 @@ jobs:
       # PyInstaller or vendored in the pip wheel like on macOS/Windows.
       # Without this, setup-check crashes with "OSError: PortAudio library
       # not found" (also declared as a runtime .deb dependency below).
-      - name: Install system audio deps (PortAudio)
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2
+      - name: Install system audio and ffmpeg build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libportaudio2 musl-tools binutils build-essential ffmpeg
 
       - name: Install Python dependencies
         run: |
@@ -100,6 +100,11 @@ jobs:
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
+
+      - name: Verify Linux ffmpeg build and audio formats
+        env:
+          STENOAI_REF_FFMPEG: /usr/bin/ffmpeg
+        run: python -m unittest tests.test_download_ffmpeg tests.test_ffmpeg_minimal -v
 
       - name: List bin/ contents
         run: find bin -maxdepth 3 -type f -exec ls -lh {} \;
@@ -266,6 +271,42 @@ jobs:
           set -euo pipefail
           APPIMAGE=$(ls app/dist/*.AppImage | head -1)
           chmod +x "$APPIMAGE"
+          # The AppImage must carry the static type2 runtime
+          # (build.toolsets.appimage in app/package.json), not the legacy one
+          # that dlopen()s libfuse.so.2: Fedora, Arch and Ubuntu 24.04+ no
+          # longer install FUSE 2, and there the legacy runtime refuses to
+          # start. The static runtime only needs a fusermount binary on PATH.
+          # --appimage-offset works without FUSE for both runtimes, so this
+          # fails loudly if the setting stops taking effect.
+          RUNTIME=$(mktemp)
+          trap 'rm -f "$RUNTIME"' EXIT
+          OFFSET=$("$APPIMAGE" --appimage-offset)
+          head -c "$OFFSET" "$APPIMAGE" > "$RUNTIME"
+          file "$RUNTIME"
+          # A dynamically linked runtime has a PT_INTERP program header.
+          if readelf -lW "$RUNTIME" | grep -q 'INTERP'; then
+            echo "::error::The AppImage runtime is dynamically linked; it would need libfuse.so.2 on the user's system"
+            exit 1
+          fi
+          status=0
+          LC_ALL=C grep -aFq 'libfuse.so.2' "$RUNTIME" || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "::error::The AppImage runtime still references libfuse.so.2"
+            exit 1
+          elif [ "$status" -ne 1 ]; then
+            echo "::error::Could not read the AppImage runtime (grep exit $status)"
+            exit 1
+          fi
+          # GitHub rejects release assets of 2 GiB or more, and the release
+          # step below then skips the file with only a warning. v0.9.1's
+          # AppImage was 1.96 GB, so fail here, where a PR sees it.
+          SIZE=$(stat --format=%s "$APPIMAGE")
+          LIMIT=2147483648
+          echo "AppImage size: $SIZE bytes (limit $LIMIT)"
+          if [ "$SIZE" -ge "$LIMIT" ]; then
+            echo "::error::The AppImage is $SIZE bytes, over GitHub's 2 GiB release asset limit"
+            exit 1
+          fi
           # No FUSE on the runner, so extract rather than execute.
           "$APPIMAGE" --appimage-extract > /dev/null
           test -x squashfs-root/stenoai

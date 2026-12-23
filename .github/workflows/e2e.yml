@@ -1237,6 +1237,10 @@ jobs:
           path: build
           key: pyinstaller-${{ runner.os }}-gpupruned-${{ hashFiles('stenoai.spec', 'requirements.txt') }}
 
+      - name: Install Linux ffmpeg build and test deps
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools binutils build-essential ffmpeg
+
       - name: Install Python dependencies
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         run: |
@@ -1249,6 +1253,14 @@ jobs:
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
+
+      # The Linux ffmpeg is built from pinned source by download-ollama.sh above;
+      # only on a cache miss, since a hit restores the bundle without building.
+      - name: Verify Linux ffmpeg build and audio formats
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        env:
+          STENOAI_REF_FFMPEG: /usr/bin/ffmpeg
+        run: python -m unittest tests.test_download_ffmpeg tests.test_ffmpeg_minimal -v
 
       - name: Build backend with PyInstaller (GPU runners pruned, CI only)
         if: steps.bundle-cache.outputs.cache-hit != 'true'

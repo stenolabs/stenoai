@@ -27,6 +27,9 @@ const KNOWN: Record<string, KnownModel> = {
   'claude-3-5-haiku-latest': { name: 'Claude Haiku 3.5', tier: 'fast' },
   'claude-sonnet-4-5-20250929': { name: 'Claude Sonnet 4.5', tier: 'balanced' },
   'claude-3-7-sonnet-latest': { name: 'Claude Sonnet 3.7', tier: 'balanced' },
+  'claude-sonnet-5-6': { name: 'Claude Sonnet 5.6', tier: 'balanced' },
+  'claude-opus-5-6': { name: 'Claude Opus 5.6', tier: 'best' },
+  'claude-opus-5-5': { name: 'Claude Opus 5.5', tier: 'best' },
   'claude-opus-4-1-20250805': { name: 'Claude Opus 4.1', tier: 'best' },
   // AWS Bedrock (SUPPORTED_BEDROCK_MODELS in src/config.py)
   'anthropic.claude-haiku-4-5-20251001-v1:0': { name: 'Claude Haiku 4.5', tier: 'fast' },
@@ -55,7 +58,7 @@ const KNOWN: Record<string, KnownModel> = {
  *  Settings picker before any connection test. Custom endpoints have none. */
 export const RECOMMENDED_CLOUD_MODELS: Record<CloudProvider, readonly string[]> = {
   openai: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-5-mini', 'gpt-4.1', 'gpt-5'],
-  anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-4-5-20250929', 'claude-opus-4-1-20250805'],
+  anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6', 'claude-opus-5-6'],
   bedrock: [],
   custom: [],
   openrouter: [
