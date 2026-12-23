@@ -38,7 +38,8 @@ def _placeholder(title):
 
 class KeepManualTitleTests(unittest.TestCase):
     def _run(self, *, rename_at_stop=None, rename_during=None, auto_summarize=True,
-             early=False, batch=BATCH, live_transcript=True):
+             early=False, batch=BATCH, live_transcript=True,
+             rename_in_title_gen=None, name="Note", keep_existing_note=False):
         from click.testing import CliRunner
         import simple_recorder
         from simple_recorder import MeetingPipeline
@@ -61,14 +62,23 @@ class KeepManualTitleTests(unittest.TestCase):
         recorder.summarizer.summarize_transcript_streaming.side_effect = (
             lambda *_a, **_k: iter([SUMMARY])
         )
-        recorder.summarizer.generate_title.return_value = "Budget sync"
+        def _rename(title):
+            text = note.read_text(encoding="utf-8")
+            start = text.index("title: ")
+            end = text.index("\n", start)
+            note.write_text(f'{text[:start]}title: "{title}"{text[end:]}', encoding="utf-8")
+
+        def _generate_title(*_a, **_k):
+            if rename_in_title_gen:
+                # The user renames while the AI title is being generated.
+                _rename(rename_in_title_gen)
+            return "Budget sync"
+
+        recorder.summarizer.generate_title.side_effect = _generate_title
 
         async def _transcribe(_audio, _name):
             if rename_during:
-                text = note.read_text(encoding="utf-8")
-                start = text.index("title: ")
-                end = text.index("\n", start)
-                note.write_text(f'{text[:start]}title: "{rename_during}"{text[end:]}', encoding="utf-8")
+                _rename(rename_during)
             return dict(batch)
 
         recorder.transcribe_audio = _transcribe
@@ -76,7 +86,7 @@ class KeepManualTitleTests(unittest.TestCase):
         config.get_language.return_value = "en"
         config.get_auto_summarize_enabled.return_value = auto_summarize
         config.get_keep_recordings.return_value = True
-        args = [str(audio), "--name", "Note"]
+        args = [str(audio), "--name", name]
         if live_transcript:
             args += ["--live-transcript", str(live)]
         if early:
@@ -87,8 +97,15 @@ class KeepManualTitleTests(unittest.TestCase):
             mock.patch("src.config.get_config", return_value=config),
             mock.patch("simple_recorder.generate_default_template_report"),
         ):
-            result = CliRunner().invoke(simple_recorder.process_streaming, args)
-        self.assertEqual(result.exit_code, 0, result.output + repr(result.exception))
+            if keep_existing_note:
+                simple_recorder.process_streaming.callback(
+                    str(audio), name, None, None, None, keep_existing_note=True,
+                )
+                result = None
+            else:
+                result = CliRunner().invoke(simple_recorder.process_streaming, args)
+        if result is not None:
+            self.assertEqual(result.exit_code, 0, result.output + repr(result.exception))
         title = simple_recorder._parse_meeting_markdown(note)["session_info"]["name"]
         return result, title, recorder.summarizer.generate_title
 
@@ -97,6 +114,31 @@ class KeepManualTitleTests(unittest.TestCase):
         self.assertEqual(title, "Q3 budget review")
         generate_title.assert_not_called()
         self.assertNotIn("TITLE:", result.output)
+
+    def test_rename_during_title_generation_wins_and_is_not_announced(self):
+        result, title, _ = self._run(rename_in_title_gen="Q3 budget review")
+        self.assertEqual(title, "Q3 budget review")
+        self.assertNotIn("TITLE:", result.output)
+
+    def test_rename_during_early_title_generation_wins_and_is_not_announced(self):
+        result, title, _ = self._run(rename_in_title_gen="Q3 budget review", early=True)
+        self.assertIn("EARLY_SAVED:", result.output)
+        self.assertEqual(title, "Q3 budget review")
+        self.assertNotIn("TITLE:", result.output)
+
+    def test_full_reprocess_writes_the_title_it_was_given(self):
+        # full-reprocess passes the meeting's title (a .json note wins over an
+        # older .md at the same path), so a different .md title is no rename.
+        _result, title, _ = self._run(
+            rename_at_stop="Outdated MD", name="Actual JSON", keep_existing_note=True,
+        )
+        self.assertEqual(title, "Actual JSON")
+
+    def test_rename_to_another_auto_name_is_kept(self):
+        # "Meeting" matches the auto-name pattern too, but it is the user's.
+        result, title, generate_title = self._run(rename_during="Meeting")
+        self.assertEqual(title, "Meeting")
+        generate_title.assert_not_called()
 
     def test_rename_survives_with_auto_summarize_off(self):
         result, title, _ = self._run(rename_during="Q3 budget review", auto_summarize=False)

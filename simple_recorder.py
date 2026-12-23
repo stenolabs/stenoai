@@ -1509,9 +1509,11 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
                 streamed_md, snapshot.transcript_text, language=output_language
             ))
             if generated_title:
-                session_name = generated_title
-                title_generated = True
-                print(f"TITLE:{session_name}", flush=True)
+                # Announce it only if no rename landed during generation.
+                session_name = refresh_title(generated_title)
+                title_generated = session_name == generated_title
+                if title_generated:
+                    print(f"TITLE:{session_name}", flush=True)
         except Exception as e:
             logger.warning(f"Early title generation failed: {e}")
     session_name = refresh_title(session_name)
@@ -1623,8 +1625,10 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # The title counterpart: main wrote the placeholder with `title: name`,
         # so a different title on disk is a rename the user made while this
         # pass ran (or the early note's own title). Re-read before each write.
+        # Not for full-reprocess: its title comes from the meeting's own note,
+        # which may be a .json beside an older .md at this path.
         def _refresh_edited_title(current):
-            if placeholder_note is None:
+            if placeholder_note is None or keep_existing_note:
                 return current
             on_disk = _read_note_edits(placeholder_note).get('title')
             if isinstance(on_disk, str) and on_disk.strip() and on_disk != name:
@@ -1957,8 +1961,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         print("STREAM_COMPLETE", flush=True)
 
         # Step 3: Generate title (an early note already generated one)
-        session_name = _refresh_edited_title(name)
-        if early is not None:
+        if early is None:
+            session_name = _refresh_edited_title(name)
+        else:
             session_name = early['session_name']
             # The early note was on screen for the whole refine pass: keep a
             # rename the user made there instead of restoring the early title.
@@ -1977,8 +1982,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 )
                 generated_title = _apply_chinese_variant(generated_title)
                 if generated_title:
-                    session_name = generated_title
-                    print(f"TITLE:{session_name}", flush=True)
+                    session_name = _refresh_edited_title(generated_title)
+                    if session_name == generated_title:
+                        print(f"TITLE:{session_name}", flush=True)
             except Exception as e:
                 logger.warning(f"Title generation failed: {e}")
 
