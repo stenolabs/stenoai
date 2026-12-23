@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { writeUserConfig, writeMeetingSummary } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
+import { settleSetupGate } from '../fixtures/setup-gate';
 import { readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import type { ChatRequest } from '../../app/renderer/src/lib/ipc';
@@ -29,6 +30,9 @@ test('Whisper recording allows general chat in the default meeting context', asy
       auto_summarize_enabled: false, privacy_notice_seen: true,
     });
     const { page, app } = await launchApp({ fakeAudio: true });
+    // No ASR model in the model-free bundle: let the one-shot setup redirect
+    // land before recording, or it can replace the home screen and its Ask bar.
+    await settleSetupGate(page);
     await app.evaluate(({ ipcMain }) => {
       ipcMain.on('system-audio-recording-state', (_event: unknown, active: boolean) => { (global as any).__chatCaptureActive = active; });
     });
@@ -104,6 +108,10 @@ test(`live context, saved notes and general chat work during capture and persist
     // Direct bridge mutation bypasses React Query invalidation; reload to read it.
     await page.reload();
     await page.waitForSelector('[data-app-ready]');
+    // The reload runs the setup gate again. Parakeet is not installed in the
+    // model-free bundle, so it sends the app to the setup wizard ("Welcome to
+    // Steno"), which has no chat textbox for the composer step below.
+    await settleSetupGate(page);
     await page.evaluate(() => window.stenoai.recording.start('Note'));
     await expect.poll(async () => {
       const queue = await page.evaluate(() => window.stenoai.recording.getQueue());
