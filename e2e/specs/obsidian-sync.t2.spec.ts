@@ -246,6 +246,42 @@ test('a delete still pending from another vault never removes a file in the curr
     .toEqual({ pendingDeletes: [pending(oldVault, 'Shared name.md', 'my own note')], stale: undefined });
 });
 
+test('a launch without the drive some notes are on keeps their vault copies', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.skip(!existsSync(BACKEND), 'backend bundle not built');
+  // Long form on Windows, as in the tests around this one.
+  const dataDir = process.platform === 'win32' ? realpathSync.native(userDataDir) : userDataDir;
+  const outputDir = path.join(dataDir, 'output');
+  const vault = path.join(dataDir, 'obs-vault');
+  mkdirSync(outputDir, { recursive: true });
+  mkdirSync(vault, { recursive: true });
+  writeFileSync(path.join(outputDir, `${STEM}_summary.md`), NOTE_MD, 'utf8');
+  writeUserConfig(dataDir, { obsidian_sync_enabled: true, obsidian_vault_path: vault });
+  // Both copies are what Steno wrote and neither note is found at launch: one was
+  // deleted from the default folder, the other one's drive is not connected.
+  const exported = (vaultRelPath: string, sourceDir: string) => {
+    writeFileSync(path.join(vault, vaultRelPath), vaultRelPath, 'utf8');
+    const lastWrittenHash = createHash('sha256').update(vaultRelPath).digest('hex');
+    return { vaultRelPath, lastWrittenHash, sourceDir, lastSyncedAt: '2026-07-20T10:00:00.000Z' };
+  };
+  writeFileSync(path.join(dataDir, '.obsidian-sync-state.json'), JSON.stringify({
+    version: 1, conflicts: {}, failures: {}, failureVaultPath: vault, pendingDeletes: [],
+    notes: {
+      // Steno records the folder with links resolved; on macOS the temp folder is one.
+      gone: exported('Deleted note.md', realpathSync.native(outputDir)),
+      away: exported('Note on the drive.md', path.join(dataDir, 'missing-drive', 'output')),
+    },
+  }));
+
+  await launchApp({ env: { STENOAI_USER_DATA_DIR: dataDir } });
+  // The launch reconcile exports the present note after it has cleaned up.
+  await expect
+    .poll(() => vaultFiles(vault).sort(), { timeout: 20_000, intervals: [250] })
+    .toEqual(['2026-07-20 Quarterly Planning.md', 'Note on the drive.md']);
+});
+
 test("a call recording's caller reaches the vault copy by name, its number nowhere", async ({
   launchApp,
   userDataDir,

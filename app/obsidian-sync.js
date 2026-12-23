@@ -309,9 +309,17 @@ function registerObsidianSync({
     // At once, since the caller may still find that it has nothing to sync.
     if (idx.pendingDeletes.length < queued.length) saveIndex(idx);
   }
+  // One spelling per folder, so that a link to it, or on Windows and macOS another
+  // way to write its path, still counts as the same one.
+  const realDir = (dir) => {
+    try { return fs.realpathSync.native(dir); } catch (_) { return dir; }
+  };
   // The note's copy is in place, so nothing older is left to delete there.
-  function trackNote(idx, stem, vaultRelPath, lastWrittenHash) {
-    idx.notes[stem] = { vaultRelPath, lastWrittenHash, lastSyncedAt: new Date().toISOString() };
+  // `sourceDir` is where the note itself lies, see reconcileOnLaunch.
+  function trackNote(idx, stem, vaultRelPath, lastWrittenHash, sourceDir) {
+    idx.notes[stem] = {
+      vaultRelPath, lastWrittenHash, sourceDir, lastSyncedAt: new Date().toISOString(),
+    };
     idx.pendingDeletes = idx.pendingDeletes.filter((d) => !isQueuedFor(d, vaultRelPath));
   }
 
@@ -437,6 +445,7 @@ function registerObsidianSync({
       const vaultRelPath = path.join(sub, filename);
       const absDest = path.join(cached.vaultPath, vaultRelPath);
       const newHash = sha256(Buffer.from(vaultBody));
+      const sourceDir = realDir(path.dirname(summaryPath));
 
       // Rename: the note moved (title or folder changed) since we last wrote it.
       // Remove the old-name copy (unless the user edited it) — the normal write
@@ -465,7 +474,7 @@ function registerObsidianSync({
       // it stale (M1). A first write lands on a free path (see takenBy), so this
       // never mistakes a pre-existing user file for our own.
       if (destHash === newHash) {
-        trackNote(idx, stem, vaultRelPath, newHash);
+        trackNote(idx, stem, vaultRelPath, newHash, sourceDir);
         delete idx.conflicts[stem];
         clearFailure(idx, stem);
         if (ownIdx) saveIndex(idx);
@@ -483,7 +492,7 @@ function registerObsidianSync({
         return { status: 'conflict' };
       }
 
-      trackNote(idx, stem, vaultRelPath, newHash);
+      trackNote(idx, stem, vaultRelPath, newHash, sourceDir);
       delete idx.conflicts[stem];
       clearFailure(idx, stem);
       if (ownIdx) saveIndex(idx);
@@ -591,12 +600,27 @@ function registerObsidianSync({
     // one is treated as untrustworthy — skip deletes rather than wipe the vault
     // (H2 + cubic: a partially-failed scan must not delete another dir's notes).
     const trustDeletes = scan.complete && onDisk.size > 0;
+    // The same goes for each folder. Notes can lie in several (the default one and
+    // a chosen storage folder), and a drive that is not connected takes only its
+    // own along; that folder is then missing or empty. So a note counts as gone
+    // only if the folder it was last seen in still has others. An entry that does
+    // not name a folder is kept; older versions did not record it.
+    const realDirs = new Map();
+    for (const p of scan.files) {
+      const dir = path.dirname(p);
+      if (!realDirs.has(dir)) realDirs.set(dir, realDir(dir));
+      const entry = idx.notes[stemFromSummaryPath(p)];
+      // Not left to the sync below, which may not get as far as this note.
+      if (entry) entry.sourceDir = realDirs.get(dir);
+    }
+    const dirsWithNotes = new Set(realDirs.values());
+    const isGone = (stem) => !onDisk.has(stem) && dirsWithNotes.has(idx.notes[stem].sourceDir);
     try {
       // 1. Index entries whose source note is gone → remove the vault copy,
       //    UNLESS it was edited in Obsidian (preserve + flag the conflict).
       if (trustDeletes) {
         for (const stem of Object.keys(idx.notes)) {
-          if (!onDisk.has(stem)) {
+          if (isGone(stem)) {
             const entry = idx.notes[stem];
             const abs = path.join(cached.vaultPath, entry.vaultRelPath);
             if (deleteCopy(idx, entry) === 'edited') {
