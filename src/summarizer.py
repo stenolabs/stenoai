@@ -612,6 +612,7 @@ class OllamaSummarizer:
                 self._summarize_chunk(half, chunk_num, total_chunks,
                                       report_prompt=report_prompt, max_tokens=half_tokens)
                 for half in (chunk[:mid], chunk[mid:])
+                if half.strip() or not report_prompt  # blank: nothing to extract
             )
         result = (response.get("message", {}).get("content") or "").strip()
         if report_prompt and response.get("done_reason") == "length":
@@ -747,7 +748,7 @@ class OllamaSummarizer:
         length by chance is only split needlessly.
         """
         excess = (response.get("prompt_eval_count") or 0) - resolve_num_ctx(self.model_name) // 2
-        return -2 <= excess <= 128
+        return -2 <= excess <= 129  # 129: num_keep 256 plus a BOS token
 
     def _report_fits_one_call(self, prompt: str) -> bool:
         """True if the active provider can take the report prompt in one call.

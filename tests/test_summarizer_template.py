@@ -265,7 +265,7 @@ class LongTemplateReportTests(unittest.TestCase):
         self.assertGreaterEqual(sum(map(len, OllamaSummarizer._split_report_material(unbroken, 1000))), 5000)
 
     def test_an_extract_read_only_in_part_is_halved(self):
-        for num_keep in (4, 128):
+        for excess in (2, 129):  # num_keep 4 (default) and 256 plus a BOS token
             s = _s("gemma4:e2b-it-qat")
             read = []
 
@@ -273,12 +273,12 @@ class LongTemplateReportTests(unittest.TestCase):
                 prompt = kwargs["messages"][0]["content"]
                 tokens = int(len(prompt) / 1.6)
                 if tokens >= 32_768:  # cut silently, the call still succeeds
-                    return {"message": {"content": "- cut"}, "prompt_eval_count": 16_384 + num_keep // 2}
+                    return {"message": {"content": "- cut"}, "prompt_eval_count": 16_384 + excess}
                 read.append(prompt.split("\nMATERIAL:\n")[1].split("\n\nEND OF MATERIAL")[0])
                 return {"message": {"content": "- read"}, "prompt_eval_count": tokens}
 
             numbers = [str(n) for n in range(10_000, 19_501)]  # only tabs between them
-            with self.subTest(num_keep=num_keep), \
+            with self.subTest(excess=excess), \
                     mock.patch.object(s, "_ensure_ollama_ready"), \
                     mock.patch.object(s.client, "chat", side_effect=fake_chat):
                 out = s._summarize_chunk("\t".join(numbers), 1, 1,
@@ -286,6 +286,16 @@ class LongTemplateReportTests(unittest.TestCase):
                 self.assertEqual(out, "- read\n\n- read")
                 self.assertEqual("".join(read).split(), numbers)
                 self.assertTrue(all(set(part.split()) <= set(numbers) for part in read))
+
+    def test_a_blank_half_is_skipped(self):
+        s = _s()
+        replies = [{"message": {"content": "- cut"}, "prompt_eval_count": 4098},
+                   {"message": {"content": "- read"}, "prompt_eval_count": 900}]
+        with mock.patch.object(s, "_ensure_ollama_ready"), \
+                mock.patch.object(s.client, "chat", side_effect=replies):
+            out = s._summarize_chunk("Speaker: start." + " " * 9000, 1, 1,
+                                     report_prompt=self._extract_prompt(s), max_tokens=1000)
+        self.assertEqual(out, "- read")
 
     def test_halving_does_not_split_off_only_the_heading(self):
         s = _s()
