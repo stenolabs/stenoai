@@ -8456,7 +8456,8 @@ def _find_recording_file(recordings_dir, stem, extension=None):
     # Imported names can contain [ ] * ?, which must not act as a pattern.
     # `<stem>.*` also matches `<stem>.en.webm`, another meeting's recording.
     matches = sorted(
-        p for p in recordings_dir.glob(f"{glob.escape(stem)}.*") if p.stem == stem
+        p for p in recordings_dir.glob(f"{glob.escape(stem)}.*")
+        if os.path.normcase(p.stem) == os.path.normcase(stem)
     )
     return matches[0] if matches else None
 
