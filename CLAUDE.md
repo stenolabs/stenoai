@@ -23,7 +23,7 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 ### Backend (Python)
 - Build the bundled backend: `source venv/bin/activate && pyinstaller stenoai.spec --noconfirm`
 - Inspect CLI surface: `dist/stenoai/stenoai --help`
-- Most relevant CLI commands for debugging: `status`, `setup-check`, `list-failed`, `reprocess path/to/summary.json`, `query transcript.txt -q "question"`, `process-streaming copy-of-recording.wav` (pass a copy under a new name: it deletes the audio file afterwards unless `keep_recordings` is on, and overwrites the transcript and note of a recording with the same file name)
+- Most relevant CLI commands for debugging: `status`, `setup-check`, `list-failed`, `reprocess path/to/summary.json`, `query transcript.txt -q "question"`, `process-streaming copy-of-recording.wav` (pass a copy under a new name: it deletes the audio file afterwards unless `keep_recordings` is on, and overwrites the transcript and note of a recording with the same name, even if the extension differs)
 - Ad-hoc Python lint: `ruff check .`
 - Lint and type-check setup requires Python 3.10+ (the application runtime remains Python 3.9+).
 - Enforced Python lint ratchet: `python -m pip install -r requirements-lint.txt && python scripts/ruff_ratchet.py`
@@ -453,7 +453,7 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
    (If using `-m` instead of `-F`, pass `--cleanup=whitespace` anyway — the comment-stripping default applies to both.)
 9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. A `.deb` of 2 GiB or more is skipped with a warning (GitHub's asset limit); an AppImage that large fails the build. `build-release.yml`:
    - Builds the signed + notarized macOS arm64 DMG and ZIP; the release workflow is Apple-Silicon-only
-   - Creates a GitHub Release with the tag message (without its subject line) in the body
+   - Creates a GitHub Release with the tag message in the body (see step 6 for the subject)
    - Uploads the DMG, ZIP, stable download alias, and `latest-mac.yml` update manifest as release assets
    - Posts a release announcement to Discord (summary + a few headline features + the contributor thank-you), via the `Announce release on Discord` step (`scripts/discord-release-announce.mjs`). This is automatic and requires no manual Discord post. It no-ops unless the `DISCORD_WEBHOOK_URL` repo secret is set (an incoming webhook for the announcements channel), and is `continue-on-error` so a Discord hiccup never fails the release.
 10. Do NOT build DMGs locally for releases, do NOT use `gh release create` manually. Do NOT post the Discord release announcement by hand — the workflow does it.
