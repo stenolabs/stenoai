@@ -250,7 +250,7 @@ overrides an agent's own test-level defaults.
     `setup-check.t2` (the setup-wizard allGood + checks contract), and the Steno MCP pair
     `connect.t1` (Connect page: assistant cards, install sheets, scope controls via
     the `connect` bridge) / `windows-title-bar.t1` (Windows' caption-button overlay: toolbar
-    controls stay clear of it, toolbar-less pages get a drag strip, macOS/Linux unchanged) / `whisper-download-rejoin.t1` (a Whisper download
+    controls and the transcript panel stay clear of it, also in a narrow zoomed window, toolbar-less pages get a drag strip, macOS/Linux unchanged) / `whisper-download-rejoin.t1` (a Whisper download
     started in Settings outlives the page: it is rejoined on return and switched to
     when done) / `steno-mcp.t2` (spawns the server the app advertises over
     stdio and calls `search_meetings`/`get_note` on seeded notes; its settings

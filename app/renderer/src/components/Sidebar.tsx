@@ -15,7 +15,7 @@ import {
   Settings as SettingsIcon,
 } from 'lucide-react';
 import { navigate, rememberNonSettingsRoute, toggleSettings } from '@/lib/router';
-import { cn, shortcut } from '@/lib/utils';
+import { cn, isWindows, shortcut } from '@/lib/utils';
 import { ipc } from '@/lib/ipc';
 import { LucideIcon, IconPicker } from '@/components/IconPicker';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
@@ -129,6 +129,16 @@ export function useSidebarCollapsed() {
   return { sidebarCollapsed, toggleSidebar };
 }
 
+/**
+ * The CSS width for a chosen sidebar width. On Windows the caption buttons take
+ * the window's top-right corner, so on a narrow or zoomed window the sidebar
+ * gives way (globals.css --sidebar-room) before it pushes the toolbar's
+ * controls under them.
+ */
+export function sidebarCssWidth(width: number): number | string {
+  return isWindows ? `min(${width}px, var(--sidebar-room))` : width;
+}
+
 export function useSidebarWidth() {
   const width = React.useSyncExternalStore(
     widthStore.subscribe,
@@ -218,7 +228,8 @@ export function Sidebar({
     (e: React.MouseEvent) => {
       e.preventDefault();
       const startX = e.clientX;
-      const startWidth = width;
+      // The displayed width, which can be below the chosen one (sidebarCssWidth).
+      const startWidth = e.currentTarget.closest('[data-sidebar]')?.getBoundingClientRect().width ?? width;
       isDraggingRef.current = true;
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
@@ -248,7 +259,7 @@ export function Sidebar({
       data-sidebar
       className="fixed inset-y-0 left-0 z-20 flex flex-col"
       style={{
-        width,
+        width: sidebarCssWidth(width),
         // Disable pointer events on the collapsed aside so clicks reach the
         // content behind it. sb-top overrides this below to stay interactive.
         pointerEvents: collapsed ? 'none' : undefined,

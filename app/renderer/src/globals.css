@@ -437,6 +437,20 @@
   html.has-title-bar-overlay [data-radix-popper-content-wrapper] {
     -webkit-app-region: no-drag;
   }
+  /* What the sidebar may take: the rest of the window's width after the caption
+     buttons and the toolbar's controls while recording (their widest state). */
+  html.has-title-bar-overlay {
+    --sidebar-room: max(180px, calc(100vw - var(--title-bar-overlay-right) - 235px));
+  }
+  /* The transcript and chat panels grow up from the bottom dock. In a short or
+     zoomed window they stop below the caption buttons, or their header's
+     buttons could not be clicked. 180px / 140px: dock and panel header. */
+  html.has-title-bar-overlay .mv-panel-body {
+    height: min(260px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 180px)));
+  }
+  html.has-title-bar-overlay .mv-chat-body {
+    max-height: min(300px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 140px)));
+  }
   html.has-title-bar-overlay .update-toast {
     right: calc(1rem + var(--title-bar-overlay-right));
   }
@@ -757,6 +771,9 @@
     text-align: left;
     color: var(--fg-1);
   }
+
+  .mv-panel-body { height: 260px; }
+  .mv-chat-body { max-height: 300px; }
 
   .mv-transcript-label {
     flex: 1;

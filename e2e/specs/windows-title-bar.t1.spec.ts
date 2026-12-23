@@ -35,6 +35,62 @@ test('Windows: toolbar controls stay clear of the caption buttons', async ({ lau
   expect(box!.x + box!.width).toBeLessThanOrEqual(width - 138);
 });
 
+test('Windows: a narrow, zoomed window keeps every control out of the caption buttons', async ({ launchApp }) => {
+  const { page, app } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_RENDERER_PLATFORM: 'win32',
+      STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1',
+      STENOAI_E2E_SEED_MEETING: '1',
+    },
+  });
+  // The widest sidebar a user can drag.
+  await page.evaluate(() => localStorage.setItem('steno-sidebar-width', '480'));
+  await page.reload();
+  await page.evaluate(() => {
+    window.location.hash = `#/meetings/${encodeURIComponent('epsilon_summary.json')}`;
+  });
+  // The caption buttons keep their size on screen, so page zoom shrinks them in
+  // CSS pixels. Stand in for what env(titlebar-area-*) reports on Windows.
+  const resize = async (height: number, zoom: number) => {
+    // Not getAllWindows()[0]: a notification toast is a window too.
+    await (await app.browserWindow(page)).evaluate((win, a) => {
+      win.setContentSize(1000, a.height);
+      win.webContents.setZoomFactor(a.zoom);
+    }, { height, zoom });
+    await page.evaluate((z) => {
+      const style = document.documentElement.style;
+      style.setProperty('--title-bar-overlay-right', `${138 / z}px`);
+      style.setProperty('--title-bar-overlay-height', `${40 / z}px`);
+    }, zoom);
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(Math.round(1000 / zoom));
+  };
+  // Polled: the sidebar animates its width.
+  const expectClear = (selector: string, name: string) =>
+    expect.poll(() => page.evaluate((s) => {
+      const box = document.querySelector(s)!.getBoundingClientRect();
+      const root = getComputedStyle(document.documentElement);
+      const left = window.innerWidth - parseFloat(root.getPropertyValue('--title-bar-overlay-right'));
+      const bottom = parseFloat(root.getPropertyValue('--title-bar-overlay-height'));
+      return (box.right <= left || box.top >= bottom) && box.top >= 0 && box.right <= window.innerWidth;
+    }, selector), { message: name }).toBe(true);
+
+  const views: Array<[number, number]> = [[640, 1], [640, 1.5], [600, 1.5], [640, 1.75]];
+  await page.getByTestId('transcript-toggle').click();
+  await expect(page.locator('[data-transcript-bar]')).toBeVisible();
+  for (const [height, zoom] of views) {
+    await resize(height, zoom);
+    await expectClear('[data-transcript-bar] .mv-transcript-head button:last-child', `transcript at ${height}px, ${zoom}`);
+    await expectClear('.record-btn', `new note at ${height}px, ${zoom}`);
+  }
+  await page.evaluate(() => (window as any).stenoai.recording.start('Note', 'manual', null));
+  await expect(page.locator('.record-btn.is-recording')).toBeVisible();
+  for (const [height, zoom] of views) {
+    await resize(height, zoom);
+    await expectClear('.record-btn', `recording at ${height}px, ${zoom}`);
+  }
+});
+
 test('Windows: setup gets a drag strip above its own scroll area', async ({ launchApp }) => {
   // No model installed, so the first-run gate opens setup, a page without the
   // toolbar. The strip must not float over scrolling content: a drag region

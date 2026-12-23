@@ -71,6 +71,7 @@ const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation } = require('./quit-confirmation');
+const { createWindowsMenuKey } = require('./windows-menu-key');
 const pendingRecordings = require('./pending-recordings');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
@@ -257,8 +258,8 @@ let registeredRecordAccel = null;
 // both bind the exact same behaviour.
 function handleRecordHotkey() {
   // An Alt+<key> shortcut never reaches the window, so releasing Alt after it
-  // must not count as Alt pressed on its own (attachWindowsMenuKey).
-  windowsMenuAltAlone = false;
+  // must not count as Alt pressed on its own (windows-menu-key.js).
+  windowsMenuKey.cancel();
   console.log('Global hotkey triggered: toggle recording');
   if (mainWindow) {
     mainWindow.webContents.send('toggle-recording-hotkey');
@@ -1985,34 +1986,9 @@ ipcMain.on('set-title-bar-theme', (event, theme) => {
   } catch (_) { /* cosmetic only */ }
 });
 
-// Without a native title bar, Alt no longer reveals the menu bar on Windows.
-// Keep the keyboard route to the application menu (Help included): Alt
-// pressed and released on its own, or F10, opens it as a popup at the
+// Alt or F10 opens the application menu (Help included) as a popup at the
 // window's top-left, where the menu bar used to be.
-let windowsMenuAltAlone = false;
-function attachWindowsMenuKey(win) {
-  win.webContents.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown') {
-      windowsMenuAltAlone = input.key === 'Alt' && !input.isAutoRepeat
-        && !input.control && !input.shift && !input.meta;
-      if (input.key === 'F10' && !input.isAutoRepeat
-        && !input.alt && !input.control && !input.shift && !input.meta) {
-        event.preventDefault();
-        popupApplicationMenu(win);
-      }
-      return;
-    }
-    if (input.type === 'keyUp' && input.key === 'Alt' && windowsMenuAltAlone) {
-      windowsMenuAltAlone = false;
-      event.preventDefault();
-      popupApplicationMenu(win);
-    }
-  });
-  win.webContents.on('before-mouse-event', (_event, mouse) => {
-    if (mouse.type === 'mouseDown') windowsMenuAltAlone = false;
-  });
-  win.on('blur', () => { windowsMenuAltAlone = false; });
-}
+const windowsMenuKey = createWindowsMenuKey(popupApplicationMenu);
 
 function popupApplicationMenu(win) {
   const menu = Menu.getApplicationMenu();
@@ -2053,7 +2029,7 @@ function createWindow(options = {}) {
     // Windows/Linux render the Electron application menu as an in-window menu
     // bar (File/Edit/View/…); macOS puts it in the global bar. Hide it off-mac
     // so the app keeps its clean custom-toolbar look (Alt reveals it on
-    // Linux; on Windows see attachWindowsMenuKey).
+    // Linux; on Windows see windows-menu-key.js).
     autoHideMenuBar: true,
     show: false,
     backgroundColor: '#FAF9F5',
@@ -2082,7 +2058,7 @@ function createWindow(options = {}) {
 
   mainWindow = new BrowserWindow(windowOpts);
   hardenWindow(mainWindow, { allowExternalLinks: true });
-  if (process.platform === 'win32') attachWindowsMenuKey(mainWindow);
+  if (process.platform === 'win32') windowsMenuKey.attach(mainWindow);
   const recordingWebContents = mainWindow.webContents;
   recordingWebContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) abandonCaptureForRenderer(recordingWebContents);
@@ -2647,7 +2623,7 @@ if (!gotSingleInstanceLock) {
     // (services/hide/unhide). Windows/Linux get a slimmer, platform-correct
     // menu — kept (editing accelerators, Settings, Help) but hidden by default
     // via autoHideMenuBar so it doesn't clash with the app's custom toolbar;
-    // Alt reveals it (on Windows as a popup, see attachWindowsMenuKey).
+    // Alt reveals it (on Windows as a popup, see windows-menu-key.js).
     const settingsItem = {
       label: 'Settings…',
       accelerator: 'CmdOrCtrl+,',

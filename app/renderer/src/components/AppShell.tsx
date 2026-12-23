@@ -3,6 +3,7 @@ import { MainToolbar } from '@/components/MainToolbar';
 import { TitleBarSpacer } from '@/components/TitleBarSpacer';
 import { UpdateToast } from '@/components/UpdateToast';
 import { UndoDeleteToast } from '@/components/UndoDeleteToast';
+import { sidebarCssWidth } from '@/components/Sidebar';
 import { cn } from '@/lib/utils';
 import type { RecordingStatus } from '@/hooks/useRecording';
 
@@ -52,7 +53,8 @@ export function AppShell({
   settingsMode = false,
   children,
 }: AppShellProps) {
-  const effectiveWidth = sidebarCollapsed ? 0 : sidebarWidth;
+  // Settings has its own navigation of a fixed width, not the resizable sidebar.
+  const effectiveWidth = sidebarCollapsed ? 0 : settingsMode ? sidebarWidth : sidebarCssWidth(sidebarWidth);
   const useBleed = hideToolbar || bleed;
 
   return (
