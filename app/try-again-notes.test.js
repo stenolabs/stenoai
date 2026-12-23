@@ -71,6 +71,22 @@ test('the notes go with the copy and the original marker goes', async () => {
   } finally { t.cleanup(); }
 });
 
+test('the notes snapshot for the copy is private', async () => {
+  let mode;
+  const t = load({
+    queue: (audioFile, sessionName, notesFile) => {
+      mode = fs.statSync(notesFile).mode & 0o777;
+      fs.rmSync(notesFile);
+      return pendingRecordings.markPending(audioFile, { sessionName });
+    },
+  });
+  try {
+    pendingRecordings.markPending(t.original, { sessionName: 'Weekly', notesText: 'typed' });
+    assert.equal((await t.sandbox.handler({}, t.original, 'Weekly')).success, true);
+    if (process.platform !== 'win32') assert.equal(mode, 0o600);
+  } finally { t.cleanup(); }
+});
+
 test('when the copy was marked without the notes the original keeps them', async () => {
   // The copy's marker was written, but its notes could not be read back.
   const t = load({

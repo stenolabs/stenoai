@@ -3234,7 +3234,7 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     if (typeof notesText === 'string') {
       try {
         notesFile = path.join(os.tmpdir(), `stenoai-notes-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`);
-        fs.writeFileSync(notesFile, notesText, 'utf-8');
+        fs.writeFileSync(notesFile, notesText, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
       } catch (e) {
         notesFile = null;
         sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
@@ -7240,7 +7240,7 @@ async function snapshotLiveTranscriptForFallback(sessionName) {
     // name is kept so the orphan sweep (live-snapshot-sweep.js) still matches.
     const fileName = `stenoai-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`;
     const filePath = path.join(os.tmpdir(), fileName);
-    fs.writeFileSync(filePath, buildLiveSnapshot(finals), 'utf-8');
+    fs.writeFileSync(filePath, buildLiveSnapshot(finals), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
     sendDebugLog(`Captured live transcript fallback (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
     return filePath;
   } catch (e) {
@@ -12253,7 +12253,7 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
             os.tmpdir(),
             `stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
           );
-          fs.writeFileSync(notesPath, draft, 'utf-8');
+          fs.writeFileSync(notesPath, draft, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
         }
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);

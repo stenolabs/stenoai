@@ -1,0 +1,107 @@
+'use strict';
+// The notes snapshots Stop writes to the temp dir, run from main.js's own
+// functions.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+const pendingRecordings = require('./pending-recordings');
+
+const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const functionText = (name) => {
+  const node = file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === name);
+  assert.ok(node, `${name} must exist`);
+  return node.getText(file);
+};
+
+// Runs the Stop handoff of a recording with typed notes. `writeTemp` stands in
+// for writes into the temp dir.
+async function handOff({ writeTemp } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-handoff-'));
+  const tmp = path.join(dir, 'tmp');
+  fs.mkdirSync(tmp);
+  const audio = path.join(dir, 'sysaudio-1700000000000-Weekly.webm');
+  fs.writeFileSync(audio, 'x');
+  const draft = path.join(dir, 'Weekly_notes.txt');
+  fs.writeFileSync(draft, 'typed during the meeting');
+  const writes = [];
+  const queue = [];
+  const sandbox = {
+    path, process: { env: {} }, pendingRecordings,
+    os: { tmpdir: () => tmp },
+    fs: {
+      ...fs,
+      writeFileSync: (target, data, options) => {
+        if (path.dirname(target) !== tmp) return fs.writeFileSync(target, data, options);
+        writes.push({ target, options });
+        return (writeTemp || fs.writeFileSync)(target, data, options);
+      },
+    },
+    ALLOW_E2E_PATH_SEAMS: false,
+    getAllowedBaseDirs: () => [dir],
+    validateSafeFilePath: () => true,
+    getOutputDir: () => dir,
+    userNotesFilePath: () => draft,
+    currentRecordingAppendTarget: null,
+    snapshotLiveTranscriptForFallback: async () => null,
+    loadTranscriptionEngine: () => 'whisper',
+    summaryFileForAudio: () => null,
+    activeSysAudioSummaryFile: null,
+    processingQueue: queue,
+    processNextInQueue() {},
+    sendDebugLog() {},
+    trackEvent() {},
+    classifyErrorReason: () => 'x',
+    console: { log() {}, error() {}, warn() {} },
+  };
+  vm.runInNewContext(
+    `${functionText('addToProcessingQueue')}\n${functionText('queueSystemAudioRecording')}`,
+    sandbox,
+  );
+  const result = await sandbox.queueSystemAudioRecording(audio, 'Weekly');
+  assert.equal(result.success, true, result.error);
+  return { audio, draft, writes, job: queue[0], cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+const assertPrivate = ({ target, options }) => {
+  assert.equal(options?.mode, 0o600);
+  assert.equal(options?.flag, 'wx');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+};
+
+test('the notes snapshot of a stopped recording is private and never overwrites a file', async () => {
+  const t = await handOff();
+  try {
+    assert.equal(t.writes.length, 1);
+    assertPrivate(t.writes[0]);
+    assert.equal(t.job.notesFile, t.writes[0].target);
+  } finally { t.cleanup(); }
+});
+
+test('the live transcript snapshot is private and never overwrites a file', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-snapshot-'));
+  const writes = [];
+  const sandbox = {
+    path,
+    os: { tmpdir: () => tmp },
+    fs: { writeFileSync: (target, data, options) => { writes.push({ target, options }); fs.writeFileSync(target, data, options); } },
+    liveTranscriptState: { sessionName: 'Weekly', segments: [] },
+    waitForLiveTranscribeDrain: async () => {},
+    finalLiveSegments: (segments) => segments,
+    formatLiveTranscript: () => ({ plainText: 'what was said' }),
+    buildLiveSnapshot: () => 'what was said',
+    LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS: 1,
+    loadTranscriptionEngine: () => 'parakeet',
+    currentLiveTranscribeProcess: null,
+    sendDebugLog() {},
+  };
+  try {
+    vm.runInNewContext(functionText('snapshotLiveTranscriptForFallback'), sandbox);
+    assert.equal(await sandbox.snapshotLiveTranscriptForFallback('Weekly'), writes[0]?.target);
+    assertPrivate(writes[0]);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
