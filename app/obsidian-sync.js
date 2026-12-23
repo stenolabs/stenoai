@@ -409,8 +409,12 @@ function registerObsidianSync({
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
+  // `One.md` and `one.md` are the same file on most drives, and a vault may be shared
+  // with one of them, so this does not depend on the system.
+  const sameFile = (a, b) => typeof a === 'string'
+    && a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase();
   const belongsToAnother = (idx, stem, vaultRelPath) => Object.entries(idx.notes)
-    .some(([other, entry]) => other !== stem && entry?.vaultRelPath === vaultRelPath);
+    .some(([other, entry]) => other !== stem && sameFile(entry?.vaultRelPath, vaultRelPath));
 
   // The conflicts in this vault, each with the `path` of its file. An entry that
   // does not name a file inside the vault is left out: the state on disk may be
@@ -688,6 +692,10 @@ function registerObsidianSync({
         for (const stem of Object.keys(idx.notes)) {
           if (isGone(stem)) {
             const entry = idx.notes[stem];
+            // An edited copy in another vault is for the launch with that vault. A
+            // file of the same name in this one has nothing to do with it.
+            const conflict = idx.conflicts[stem];
+            if (conflict && (conflict.vaultPath ?? currentVaultPath()) !== currentVaultPath()) continue;
             const abs = path.join(cached.vaultPath, entry.vaultRelPath);
             const result = deleteCopy(idx, entry);
             if (result === 'edited') {
@@ -695,11 +703,9 @@ function registerObsidianSync({
               continue; // keep the file + entry so the conflict stays visible
             }
             // A conflict ends with its file. A locked file or a vault that is not
-            // connected does not tell, nor does this vault about another one. The
-            // entry then stays too, so that the next launch looks again.
-            const conflict = idx.conflicts[stem];
-            if (conflict && (result === 'blocked' || !fs.existsSync(currentVaultPath())
-              || (conflict.vaultPath ?? currentVaultPath()) !== currentVaultPath())) continue;
+            // connected does not tell. The entry then stays too, so that the next
+            // launch looks again.
+            if (conflict && (result === 'blocked' || !fs.existsSync(currentVaultPath()))) continue;
             try { fs.rmdirSync(path.dirname(abs)); } catch (_) {}
             delete idx.notes[stem];
             delete idx.conflicts[stem];
