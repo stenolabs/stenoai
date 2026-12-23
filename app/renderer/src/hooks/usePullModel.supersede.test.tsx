@@ -135,4 +135,70 @@ describe('usePullModel and a later model choice', () => {
     await finish('a:1b');
     expect(h.set).not.toHaveBeenCalled();
   });
+
+  test('a model chosen while the completion is still saving is saved last', async () => {
+    await startPull('a:1b');
+    let saved!: (r: PullResult) => void;
+    h.set.mockReturnValueOnce(new Promise<PullResult>((resolve) => (saved = resolve)));
+    let completing!: Promise<unknown>;
+    act(() => {
+      completing = Promise.all([...h.complete].map((cb) => cb({ model: 'a:1b', success: true })));
+    });
+    const choose = renderHook(() => useSetCurrentModel(), { wrapper });
+    let chosen!: Promise<unknown>;
+    await act(async () => {
+      chosen = choose.result.current.mutateAsync('b:1b');
+      await tick();
+    });
+    // Each save is its own backend process; a second one must not overtake.
+    expect(h.set.mock.calls).toEqual([['a:1b']]);
+
+    await act(async () => {
+      saved({ success: true });
+      await Promise.all([completing, chosen]);
+    });
+    expect(h.set.mock.calls).toEqual([['a:1b'], ['b:1b']]);
+  });
+
+  test('a selection applied while Settings is closed refreshes the chat model', async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(['ai', 'provider'], { ai_provider: 'local', model: 'old:1b' });
+    const hook = renderHook(() => usePullModel(), {
+      wrapper: ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+    await act(async () => {
+      void hook.result.current.mutateAsync({ name: 'a:1b', pullTarget: 'a:1b' }).catch(() => {});
+      await tick();
+    });
+    hook.unmount();
+
+    await finish('a:1b');
+    expect(qc.getQueryState(['ai', 'provider'])?.isInvalidated).toBe(true);
+  });
+
+  test('a superseded download finishing with Settings closed still refreshes the list', async () => {
+    const qc = new QueryClient();
+    const shared = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const hook = renderHook(
+      () => ({ pull: usePullModel(), choose: useSetCurrentModel() }),
+      { wrapper: shared }
+    );
+    await act(async () => {
+      void hook.result.current.pull
+        .mutateAsync({ name: 'a:1b', pullTarget: 'a:1b' })
+        .catch(() => {});
+      await tick();
+      await hook.result.current.choose.mutateAsync('b:1b');
+    });
+    hook.unmount();
+    qc.setQueryData(['models', 'list'], { models: [] });
+
+    await finish('a:1b');
+    expect(h.set.mock.calls).toEqual([['b:1b']]);
+    expect(qc.getQueryState(['models', 'list'])?.isInvalidated).toBe(true);
+  });
 });

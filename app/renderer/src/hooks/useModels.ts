@@ -9,6 +9,7 @@ import {
   type SpeakerModelsProgressEvent,
 } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
+import { aiKeys } from '@/hooks/useAi';
 import { speakerModelsStatusKey } from '@/hooks/useSpeakerModels';
 import { PARAKEET_LANGUAGE_CODES } from '@/lib/transcription-languages';
 
@@ -125,10 +126,21 @@ function takeOllamaSelect(pullTarget: string) {
   return pending;
 }
 
+// Every models.set() is its own backend process, so a choice made while a
+// completed download is still being saved could be written first and then
+// overwritten. Saving one at a time keeps the latest choice last.
+let lastModelWrite: Promise<unknown> = Promise.resolve();
+
+function saveSummaryModel(name: string) {
+  const write = lastModelWrite.then(() => ipc().models.set(name));
+  lastModelWrite = write.catch(() => {});
+  return write;
+}
+
 export function useSetCurrentModel() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (name: string) => unwrap(await ipc().models.set(name)),
+    mutationFn: async (name: string) => unwrap(await saveSummaryModel(name)),
     onMutate: async (name) => {
       // Before the first await, so a download completing now cannot undo this.
       ollamaSelect.pending = null;
@@ -201,7 +213,7 @@ export function usePullModel() {
       // models.set() for a selection change nothing asked for.
       const pending = takeOllamaSelect(model);
       if (pending && success) {
-        await ipc().models.set(pending.name);
+        await saveSummaryModel(pending.name);
       }
       qc.invalidateQueries({ queryKey: modelsKeys.all });
     });
@@ -229,9 +241,11 @@ export function usePullModel() {
       // (Settings is closed), so the request that started the pull applies it.
       const pending = takeOllamaSelect(pullTarget);
       if (pending) {
-        await ipc().models.set(pending.name);
-        void qc.invalidateQueries({ queryKey: modelsKeys.all });
+        await saveSummaryModel(pending.name);
+        // The chat model indicator reads the model from this query.
+        void qc.invalidateQueries({ queryKey: aiKeys.provider() });
       }
+      void qc.invalidateQueries({ queryKey: modelsKeys.all });
     } catch (err) {
       // main's refusal of a duplicate means a pull of this tag is running,
       // started by an earlier mount of this hook (Settings was left and
