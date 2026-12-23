@@ -49,6 +49,12 @@ LINUX_REFERENCE_ENCODED = [
     ("tone.m4a", ["-c:a", "aac", "-f", "ipod"]),
     ("tone.aiff", ["-c:a", "pcm_s16be", "-f", "aiff"]),
     ("tone.caf", ["-c:a", "pcm_f32le", "-f", "caf"]),
+    ("tone_ms.wav", ["-c:a", "adpcm_ms"]),
+    ("tone_ima.wav", ["-c:a", "adpcm_ima_wav"]),
+    ("tone_s8.aiff", ["-c:a", "pcm_s8", "-f", "aiff"]),
+    ("tone_ac3.mp4", ["-ar", "48000", "-c:a", "ac3"]),
+    ("tone_eac3.mov", ["-ar", "48000", "-c:a", "eac3"]),
+    ("tone_speex.ogg", ["-c:a", "libspeex"]),
 ]
 
 
@@ -82,7 +88,8 @@ class ReferenceFfmpegDiscoveryTests(unittest.TestCase):
 # Components named explicitly by an ffmpeg invocation in src/, simple_recorder.py
 # or app/meeting-transfer-audio.js, or required for an import format.
 REQUIRED = {
-    "-decoders": ["pcm_s16le", "pcm_f32le", "mp3", "aac", "alac", "flac", "opus", "vorbis"],
+    "-decoders": ["pcm_s16le", "pcm_f32le", "mp3", "aac", "alac", "flac", "opus", "vorbis",
+                  "adpcm_ms", "adpcm_ima_wav", "pcm_s8", "ac3", "eac3", "speex"],
     "-filters": ["pan", "highpass", "loudnorm", "volume", "aresample"],
     "-demuxers": ["wav", "aiff", "caf", "mp3", "aac", "mov", "matroska", "ogg", "flac"],
     "-muxers": ["wav", "caf", "s16le", "null"],

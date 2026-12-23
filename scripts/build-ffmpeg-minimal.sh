@@ -19,9 +19,11 @@
 # "Unknown decoder/filter", and scripts/test-ffmpeg-minimal.sh checks the
 # formats the app accepts.
 #
-# Usage: scripts/build-ffmpeg-minimal.sh [output-path]   (default: bin/ffmpeg)
+# Usage: scripts/build-ffmpeg-minimal.sh [output-path]
+#   (default: bin/ffmpeg, bin/ffmpeg.exe on Windows)
 #   FFMPEG_TARGET=windows-x86_64  cross-compile ffmpeg.exe on Linux x86_64
-#                                 (Debian/Ubuntu mingw-w64, msvcrt runtime)
+#                                 (Debian/Ubuntu mingw-w64, msvcrt runtime);
+#                                 default build/ffmpeg-windows-x86_64/ffmpeg.exe
 #   FFMPEG_TARBALL=<path>         use an already downloaded source tarball
 #                                 (still checked against FFMPEG_SHA256)
 
@@ -32,12 +34,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=ffmpeg-source.sh
 . "$SCRIPT_DIR/ffmpeg-source.sh"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-OUTPUT="${1:-$ROOT_DIR/bin/ffmpeg}"
-# Absolute before the cd below, or a relative path would land in the temp
-# source tree and be deleted by the exit trap.
-mkdir -p "$(dirname "$OUTPUT")"
-OUTPUT="$(cd "$(dirname "$OUTPUT")" && pwd)/$(basename "$OUTPUT")"
-
 HOST_OS="$(uname -s)"
 HOST_ARCH="$(uname -m)"
 # TARGET is what the binary runs on: darwin, linux or windows.
@@ -70,6 +66,22 @@ if { [ "$TARGET" != "darwin" ] || [ "$HOST_ARCH" != "arm64" ]; } &&
     echo "build-ffmpeg-minimal.sh supports macOS arm64, Linux x86_64 and Windows x86_64 (MSYS2 MINGW64 or a Linux cross-compile); got $HOST_OS $HOST_ARCH" >&2
     exit 1
 fi
+
+# A cross-build must not replace the host's own bin/ffmpeg and its notices, and
+# stenoai.spec bundles everything below bin/, so it goes to build/ instead.
+DEFAULT_OUTPUT="$ROOT_DIR/bin/ffmpeg"
+if [ "$TARGET" = "windows" ]; then
+    DEFAULT_OUTPUT="$ROOT_DIR/bin/ffmpeg.exe"
+    if [ -n "$CROSS_PREFIX" ]; then
+        DEFAULT_OUTPUT="$ROOT_DIR/build/ffmpeg-windows-x86_64/ffmpeg.exe"
+    fi
+fi
+OUTPUT="${1:-$DEFAULT_OUTPUT}"
+# Absolute before the cd below, or a relative path would land in the temp
+# source tree and be deleted by the exit trap.
+mkdir -p "$(dirname "$OUTPUT")"
+OUTPUT="$(cd "$(dirname "$OUTPUT")" && pwd)/$(basename "$OUTPUT")"
+
 if [ "$TARGET" = "linux" ]; then
     for tool in musl-gcc readelf nproc sha256sum; do
         if ! command -v "$tool" >/dev/null; then
@@ -132,9 +144,11 @@ cd "$WORK/ffmpeg-$FFMPEG_VERSION"
 # Containers the app imports (app/main.js IMPORT_AUDIO_EXTENSIONS) plus the
 # raw PCM formats the pipeline round-trips through.
 DEMUXERS="wav,w64,aiff,caf,mp3,aac,mov,matroska,ogg,flac,pcm_s16le,pcm_f32le"
-# Audio codecs those containers carry. aac_at uses macOS AudioToolbox only.
-DECODERS="pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,mp3,mp3float,aac,alac,flac,opus,vorbis,adpcm_ima_qt"
-PARSERS="aac,mpegaudio,opus,vorbis,flac"
+# Audio codecs those containers carry, including the less common ones: ADPCM
+# WAV (dictation devices), 8-bit AIFF, AC-3 in mp4/mov and Speex in ogg.
+# aac_at uses macOS AudioToolbox only.
+DECODERS="pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,mp3,mp3float,aac,alac,flac,opus,vorbis,adpcm_ima_qt,adpcm_ima_wav,adpcm_ms,pcm_s8,ac3,eac3,speex"
+PARSERS="aac,mpegaudio,opus,vorbis,flac,ac3"
 ENCODERS="pcm_s16le,pcm_f32le"
 MUXERS="wav,caf,pcm_s16le,pcm_f32le,null"
 # Filters invoked explicitly, plus the ones ffmpeg inserts on its own to
@@ -148,7 +162,8 @@ if [ "$TARGET" = "darwin" ]; then
     PLATFORM_FLAGS=(--enable-audiotoolbox --extra-cflags=-mmacosx-version-min=13.0 --extra-ldflags=-mmacosx-version-min=13.0)
 elif [ "$TARGET" = "windows" ]; then
     # Static ffmpeg.exe: no mingw or libgcc DLL beside it. Native Windows
-    # threads (w32threads), so no winpthreads library is linked in.
+    # threads (w32threads); the compiler runtime can still pull in winpthreads,
+    # which is checked after the build.
     FFMPEG_BIN="ffmpeg.exe"
     PLATFORM_FLAGS=(--target-os=mingw32 --arch=x86_64 --enable-w32threads --extra-ldflags=-static)
     if [ -n "$CROSS_PREFIX" ]; then

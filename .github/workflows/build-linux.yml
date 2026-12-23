@@ -30,6 +30,7 @@ on:
       - '.github/workflows/build-linux.yml'
       - 'scripts/download-ollama.sh'
       - 'scripts/build-ffmpeg-minimal.sh'
+      - 'scripts/ffmpeg-source.sh'
       - 'scripts/verify_ollama_gpu_bundle.py'
       - 'scripts/thin-macos-bin.sh'
       - 'scripts/diarize_bundle_guard.py'
