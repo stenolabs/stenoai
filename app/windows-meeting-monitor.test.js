@@ -91,19 +91,42 @@ test('browser calendar recheck survives a Windows helper outage', () => {
   assert.deepEqual(evaluated, [evt.app_id]);
 });
 
-test('cancelled quit preserves detection and confirmed quit disposes it', () => {
+test('cancelled quit preserves detection and confirmed quit disposes it', async () => {
   const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 'utf8');
   const normalized = source.replace(/\r\n/g, '\n');
+  const beforeQuitStart = normalized.indexOf('  let quitFlowRunning = false;');
+  const beforeQuitEnd = normalized.indexOf("  app.on('open-url'", beforeQuitStart);
   const start = normalized.indexOf("app.on('will-quit', () => {\n  stopMicMonitor();");
-  assert.ok(start >= 0);
-  const app = new EventEmitter(); let stopped = 0, closed = 0;
-  vm.runInNewContext(normalized.slice(start, normalized.indexOf('\n});', start) + 4), {
+  assert.ok(beforeQuitStart >= 0 && beforeQuitEnd > beforeQuitStart && start >= 0);
+  const app = new EventEmitter(); let stopped = 0, closed = 0, confirmed = false, asked = 0, quits = 0;
+  app.quit = () => { quits++; app.emit('will-quit'); };
+  const context = {
     app, stopMicMonitor: () => stopped++, windowsMeetings: { close: () => closed++ },
     premeetingRescheduleTimer: null, clearPreMeetingTimers() {},
-  });
-  app.emit('before-quit', { preventDefault() {} });
+    isQuitting: false, systemAudioRecordingActive: true, isProcessing: false,
+    processingQueue: [], activeReprocessJobs: new Map(), backendJobs: new Map(),
+    pendingCaptureStop: null, quitConfirmation: require('./quit-confirmation').quitConfirmation,
+    showCustomQuitDialog: async type => { assert.equal(type, 'recording'); asked++; return confirmed; },
+    mainWindow: { isDestroyed: () => false, webContents: {} },
+    stopRecordingUi: async () => {}, updateTrayIcon() {}, sendDebugLog() {},
+    QUIT_RECORDING_STOP_TIMEOUT_MS: 10000, setTimeout() {},
+  };
+  vm.runInNewContext(normalized.slice(beforeQuitStart, beforeQuitEnd) +
+    normalized.slice(start, normalized.indexOf('\n});', start) + 4), context);
+  let prevented = 0;
+  const event = { preventDefault() { prevented++; } };
+  app.emit('before-quit', event);
+  assert.equal(prevented, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked, 1); assert.equal(quits, 0);
+  assert.equal(context.isQuitting, false);
+  assert.equal(context.systemAudioRecordingActive, true);
   assert.equal(stopped, 0); assert.equal(closed, 0);
-  app.emit('will-quit');
+  confirmed = true;
+  app.emit('before-quit', event);
+  assert.equal(prevented, 2);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked, 2); assert.equal(quits, 1);
   assert.equal(stopped, 1); assert.equal(closed, 1);
 });
 test('crashes back off, preserve established meeting presence, and stop cancels restart', () => {
