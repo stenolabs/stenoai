@@ -4122,7 +4122,7 @@
         "{{…}} note edited in Obsidian wasn't overwritten.",
         "{{…}} notes edited in Obsidian weren't overwritten.",
         "“{{…}}” is in the trash, but Steno could not write its version. It tries again at the next start.",
-        "“{{…}}” was not replaced. The drive may be unavailable or have no trash."
+        "“{{…}}” was not replaced. Check that the vault folder is writable and its drive has a trash, then try again."
       ]
     },
     "renderer/src/routes/connect/RecentActions.tsx": {

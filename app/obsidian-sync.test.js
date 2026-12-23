@@ -1246,6 +1246,27 @@ test('only the file the user was asked about goes to the trash', async (t) => {
   assert.deepEqual(s.trashed, []);
 });
 
+test('another vault chosen while the copy goes to the trash is left alone', async (t) => {
+  const s = editedCopy(t, async (file) => {
+    fs.unlinkSync(file);
+    s.eng.setCachedConfig({ enabled: true, vaultPath: other });
+  });
+  const other = path.join(s.root, 'other');
+  fs.mkdirSync(other);
+  assert.deepEqual(await s.replace(), { status: 'trashed' });
+  assert.deepEqual(fs.readdirSync(other), []);
+});
+
+test('a conflict from an older version is offered once the sync has named its vault', async (t) => {
+  const s = editedCopy(t);
+  const idx = s.eng.loadIndex();
+  delete idx.conflicts.n1.vaultPath;
+  s.eng.saveIndex(idx);
+  assert.deepEqual(Object.keys(s.eng.listConflicts()), []);
+  await s.eng.reconcileOnLaunch();
+  assert.equal(s.eng.listConflicts().n1.path, s.copy);
+});
+
 test('a damaged state offers nothing outside the vault, nor the vault itself', async (t) => {
   const s = editedCopy(t);
   const idx = s.eng.loadIndex();
@@ -1267,11 +1288,22 @@ test('the edited copy stays if the note cannot be written, and a late failure is
   assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
   s.writeNote('n1', NOTE);
 
-  const write = fs.writeFileSync;
-  t.mock.method(fs, 'writeFileSync', (p, ...rest) => {
-    if (String(p).startsWith(s.vault)) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-    return write(p, ...rest);
-  });
+  const failInVault = (name, pathArg) => {
+    const real = fs[name];
+    t.mock.method(fs, name, (...args) => {
+      if (String(args[pathArg]).startsWith(s.vault)) {
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      }
+      return real(...args);
+    });
+  };
+  failInVault('writeFileSync', 0);
+  assert.deepEqual(await s.replace(), { status: 'error' }, 'full before anything went away');
+  t.mock.restoreAll();
+  assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
+  assert.deepEqual(fs.readdirSync(path.dirname(s.copy)), [path.basename(s.copy)], 'nothing left over');
+
+  failInVault('renameSync', 1);
   assert.deepEqual(await s.replace(), { status: 'trashed' });
   t.mock.restoreAll();
   assert.deepEqual(s.trashed, ['my edit']);

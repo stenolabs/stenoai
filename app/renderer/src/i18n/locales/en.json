@@ -546,7 +546,7 @@
   "connect.obsidian.conflicts.replaceTitle": "Replace the copy in Obsidian?",
   "connect.obsidian.conflicts.replaceDescription": "{{path}} holds text that Steno did not write. The file goes to the trash, and Steno writes its version of the note in its place.",
   "connect.obsidian.conflicts.replaceConfirm": "Replace",
-  "connect.obsidian.conflicts.replaceFailed": "“{{name}}” was not replaced. The drive may be unavailable or have no trash.",
+  "connect.obsidian.conflicts.replaceFailed": "“{{name}}” was not replaced. Check that the vault folder is writable and its drive has a trash, then try again.",
   "connect.obsidian.conflicts.replaceUnwritten": "“{{name}}” is in the trash, but Steno could not write its version. It tries again at the next start.",
   "connect.obsidian.failures.count.one": "{{count}} note failed to sync to your Obsidian vault.",
   "connect.obsidian.failures.count.other": "{{count}} notes failed to sync to your Obsidian vault.",

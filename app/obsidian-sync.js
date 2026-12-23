@@ -411,15 +411,16 @@ function registerObsidianSync({
 
   // The conflicts in this vault, each with the `path` of its file. An entry that
   // does not name a file inside the vault is left out: the state on disk may be
-  // damaged, and the user can send what is listed here to the trash. Entries from
-  // an older version do not say which vault they are from.
+  // damaged, and the user can send what is listed here to the trash. So is one
+  // from an older version, which does not name its vault, until the sync at launch
+  // has recorded it anew.
   function listConflicts() {
     const vault = currentVaultPath();
     const listed = Object.create(null); // a stem may be any name, `toString` too
     if (!vault) return listed;
     for (const [stem, conflict] of Object.entries(loadIndex().conflicts)) {
       if (!conflict || typeof conflict.vaultRelPath !== 'string') continue;
-      if (conflict.vaultPath !== undefined && conflict.vaultPath !== vault) continue;
+      if (conflict.vaultPath !== vault) continue;
       const abs = path.join(vault, conflict.vaultRelPath);
       const rel = path.relative(vault, abs);
       if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
@@ -622,11 +623,16 @@ function registerObsidianSync({
       if (!conflict || conflict.path !== confirmedPath || !summaryPath) return { status: 'skipped' };
       fs.accessSync(currentVaultPath()); // writing would create it anew
       // Throws for a note that cannot be written, before its copy is gone.
-      transformNote(fs.readFileSync(summaryPath, 'utf8'), { stem, resolveFolderName });
+      const { vaultBody } =
+        transformNote(fs.readFileSync(summaryPath, 'utf8'), { stem, resolveFolderName });
       if (fs.existsSync(conflict.path)) {
         if (!fs.statSync(conflict.path).isFile()) return { status: 'skipped' };
+        // So does this for a vault that is full or read-only: it writes all of the
+        // new text next to the copy, but does not put it in place.
+        atomicWriteFileSync(conflict.path, vaultBody, () => false);
         await trashItem(conflict.path);
         trashed = true;
+        if (!isActive() || currentVaultPath() !== conflict.vaultPath) return { status: 'trashed' };
       }
       const result = syncNoteBySummaryPath(summaryPath);
       return trashed && result.status !== 'synced' ? { status: 'trashed' } : result;
