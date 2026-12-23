@@ -705,7 +705,7 @@ export function Home({ mode }: HomeProps) {
                           searchInputRef.current?.focus();
                         }}
                         aria-label={t('home.search.clear')}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex size-4 items-center justify-center rounded transition-colors hover:bg-[color:var(--surface-hover)]"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex size-4 items-center justify-center rounded transition-colors hover:bg-[color:var(--surface-active)]"
                         style={{ color: 'var(--fg-muted)' }}
                       >
                         <X className="size-[11px]" />

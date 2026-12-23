@@ -163,12 +163,15 @@ function UndoDeleteToastItem({
       {/* Countdown bar depleting over the undo window. */}
       <div
         aria-hidden
+        className="undo-countdown"
         style={{
+          // Read by the reduced-motion exemption in globals.css.
+          ['--undo-countdown-ms' as string]: `${Math.max(1, remainingAtMount)}ms`,
           height: 2,
           width: `${progress * 100}%`,
           background: 'var(--fg-2)',
           opacity: 0.35,
-          transition: `width ${Math.max(1, remainingAtMount)}ms linear`,
+          transition: 'width var(--undo-countdown-ms) linear',
         }}
       />
     </div>
