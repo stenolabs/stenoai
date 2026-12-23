@@ -199,6 +199,21 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     expect(h.micOnly.mock.calls).toEqual([[{ permissionDenied: false }]]);
   });
 
+  test('a recording that has ended does not ask for the setting again', async () => {
+    let fail: (v: unknown) => void = () => {};
+    h.getSystemAudio.mockImplementationOnce(() => new Promise((resolve) => { fail = resolve; }));
+    record('a');
+    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(2_000);
+    h.rec = { status: 'processing', sessionName: 'Note', recordingId: null };
+    rerender();
+    await advance(0);
+    fail({ success: false, error: 'did not answer' });
+    await advance(100);
+    expect(h.getSystemAudio).toHaveBeenCalledTimes(1);
+    expect(h.micOnly).not.toHaveBeenCalled();
+  });
+
   test('a recording that joins a failing settings read asks again itself', async () => {
     let failFirst: (v: unknown) => void = () => {};
     h.getSystemAudio.mockImplementationOnce(() => new Promise((resolve) => { failFirst = resolve; }));

@@ -270,7 +270,10 @@ export function useSystemAudioCapture() {
         const settingVeto: Promise<LoopbackResult | null> = isMac && loopbackSupportedRef.current
           // Asked once more here rather than by the query: the first call may
           // have joined a read that was already failing.
-          ? readSetting().catch(readSetting).then(
+          ? readSetting().catch((error: unknown) => {
+              if (cancelled() || startFailed) throw error;
+              return readSetting();
+            }).then(
               (on) => (on ? null : { kind: 'off' }),
               (error: unknown) => ({ kind: 'failed', error }),
             )

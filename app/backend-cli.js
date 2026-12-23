@@ -298,7 +298,8 @@ function createBackendCli({
       const timer = timeoutMs > 0
         ? setTimeout(() => {
           reject(new Error(`Python script did not answer within ${timeoutMs} ms`));
-          killProcessTree(process.pid);
+          // Through the handle, which never signals a reused pid.
+          process.kill('SIGKILL');
         }, timeoutMs)
         : null;
 
