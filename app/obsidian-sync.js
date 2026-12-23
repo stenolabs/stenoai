@@ -326,6 +326,10 @@ function registerObsidianSync({
     // Without its drive no file is there, and a name alone proves nothing.
     if (!shared.size || !fs.existsSync(currentVaultPath())) return idx;
     for (const stem of shared) {
+      // A delete still queued for the file would take it away after all.
+      const { vaultRelPath } = idx.notes[stem];
+      idx.pendingDeletes = idx.pendingDeletes.filter((d) =>
+        d?.vaultPath !== currentVaultPath() || isOneFile(d.vaultRelPath, vaultRelPath) === false);
       delete idx.notes[stem];
       delete idx.conflicts[stem];
     }

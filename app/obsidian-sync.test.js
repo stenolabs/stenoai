@@ -1471,11 +1471,35 @@ test('deleting a note leaves a file alone that another note names too', async (t
     const text = fs.readFileSync(theirs, 'utf8');
     const file = path.join(s.output, 'n1_summary.md');
     fs.unlinkSync(file);
-    if (!closed) s.eng.removeNoteBySummaryPath(file);
+    if (!closed) assert.equal(s.eng.removeNoteBySummaryPath(file).status, 'absent');
     await s.eng.reconcileOnLaunch();
     assert.deepEqual(Object.keys(s.eng.loadIndex().notes), ['n2']);
     assert.deepEqual(s.eng.loadIndex().conflicts, {});
     assert.equal(fs.readFileSync(theirs, 'utf8'), text);
+    t.mock.restoreAll();
+  }
+});
+
+test('a delete still queued for a file that two notes name does not take it away', async (t) => {
+  for (const spelling of ['Acme Q3 Planning', 'ACME Q3 PLANNING', 'acme q3 planning']) {
+    const s = editedCopy(t);
+    oneFilePerName(t, s.root);
+    fs.unlinkSync(s.copy);
+    const theirs = syncBesideOf(s, 'ACME Q3 PLANNING');
+    const text = fs.readFileSync(theirs, 'utf8');
+    const statePath = path.join(s.dataDir, '.obsidian-sync-state.json');
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    const { vaultRelPath, lastWrittenHash } = state.notes.n2;
+    const elsewhere = { vaultPath: path.join(s.root, 'other'), vaultRelPath, lastWrittenHash };
+    state.pendingDeletes = [elsewhere, {
+      vaultPath: s.vault,
+      vaultRelPath: path.join(path.dirname(vaultRelPath), `2026-07-15 ${spelling}.md`),
+      lastWrittenHash,
+    }];
+    fs.writeFileSync(statePath, JSON.stringify(state));
+    await s.eng.reconcileOnLaunch();
+    assert.equal(fs.readFileSync(theirs, 'utf8'), text, spelling);
+    assert.deepEqual(s.eng.loadIndex().pendingDeletes, [elsewhere]);
     t.mock.restoreAll();
   }
 });
