@@ -114,13 +114,21 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
 
     expectSuccessfulNote(summaryPath);
 
-    // The note is written before the cleanup, so wait for the copy to go.
+    // The note is written before the cleanup, so wait until the job has left
+    // the queue (the backend process has exited after its unlink) and the copy
+    // is gone. Waiting on the queue too keeps the guard honest if the copy is
+    // never made: then the copy check alone would pass at once.
     await expect
-      .poll(() => existsSync(path.join(recordingsDir!, 'imported.wav')), {
-        timeout: 30_000,
-        intervals: [500],
-      })
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const q = await (window as StenoWindow).stenoai.recording.getQueue();
+            return Boolean(q?.isProcessing) || (q?.queueSize ?? 0) > 0;
+          }),
+        { timeout: 30_000, intervals: [500] },
+      )
       .toBe(false);
+    expect(existsSync(path.join(recordingsDir!, 'imported.wav'))).toBe(false);
 
     // The regression guard: process-streaming has run its post-success cleanup
     // (the unlink). The

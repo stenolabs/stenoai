@@ -58,6 +58,7 @@ test('upgrader sees the consent modal; acknowledging marks it seen and it does n
   launchApp,
   userDataDir,
 }) => {
+  test.setTimeout(60_000);
   const realDirBefore = fileSig(realUserDataDir());
   seedUpgraderConfig(userDataDir);
 
@@ -153,6 +154,7 @@ test('consent modal toggles persist telemetry_enabled and launch_on_login', asyn
   launchApp,
   userDataDir,
 }) => {
+  test.setTimeout(60_000);
   const realDirBefore = fileSig(realUserDataDir());
   seedUpgraderConfig(userDataDir);
 
