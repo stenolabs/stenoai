@@ -234,7 +234,11 @@ export function Sidebar({
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
 
+      const narrowed = startWidth < width - 1;
       const onMove = (ev: MouseEvent) => {
+        // Already as wide as the window allows: keep the chosen width for when
+        // there is room again.
+        if (narrowed && ev.clientX >= startX) return;
         onWidthChange(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startWidth + ev.clientX - startX)));
       };
       const onUp = () => {

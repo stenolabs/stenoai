@@ -451,6 +451,11 @@
   html.has-title-bar-overlay .mv-chat-body {
     max-height: min(300px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 140px)));
   }
+  /* The menu of saved chats is clipped by the panel, so it scrolls instead. */
+  html.has-title-bar-overlay .mv-chat-sessions {
+    max-height: min(288px, max(48px, calc(100vh - var(--title-bar-overlay-height) - 152px)));
+    overflow-y: auto;
+  }
   html.has-title-bar-overlay .update-toast {
     right: calc(1rem + var(--title-bar-overlay-right));
   }

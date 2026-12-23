@@ -665,7 +665,7 @@ function SessionDropdown({ sessions, activeId, onPick, onDelete }: SessionDropdo
     <div
       role="menu"
       data-ask-bar-sessions
-      className="absolute left-0 top-[calc(100%+4px)] z-30 min-w-[240px] overflow-hidden rounded-xl border p-1.5 shadow-lg"
+      className="mv-chat-sessions absolute left-0 top-[calc(100%+4px)] z-30 min-w-[240px] overflow-hidden rounded-xl border p-1.5 shadow-lg"
       style={{ background: 'var(--surface-raised)', borderColor: 'var(--border-subtle)' }}
     >
       {sessions.length === 0 ? (

@@ -63,7 +63,8 @@ test('Windows: a narrow, zoomed window keeps every control out of the caption bu
       style.setProperty('--title-bar-overlay-right', `${138 / z}px`);
       style.setProperty('--title-bar-overlay-height', `${40 / z}px`);
     }, zoom);
-    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(Math.round(1000 / zoom));
+    await expect.poll(() => page.evaluate(([w, h]) => Math.abs(window.innerWidth - w) <= 1
+      && Math.abs(window.innerHeight - h) <= 1, [1000 / zoom, height / zoom])).toBe(true);
   };
   // Polled: the sidebar animates its width.
   const expectClear = (selector: string, name: string) =>
