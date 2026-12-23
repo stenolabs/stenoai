@@ -56,9 +56,14 @@ test('@pipeline a re-import of a same-basename file is deduped end-to-end and ke
   killOllama();
   const ollama = await startMockOllama({ chatReply: PIPELINE_SUMMARY_REPLY });
 
-  // Off by default: without it the run stops at a transcript-only note and
-  // never calls the summariser.
-  writeUserConfig(userDataDir, { auto_summarize_enabled: true });
+  // Auto-summarize is off by default: without it the run stops at a
+  // transcript-only note. The engine is seeded too, because the backend reads a
+  // config without one as an upgrade and moves it to whisper.
+  writeUserConfig(userDataDir, {
+    auto_summarize_enabled: true,
+    transcription_engine: E2E_ENGINE,
+    privacy_notice_seen: true,
+  });
 
   const realDirBefore = fileSig(realUserDataDir());
 

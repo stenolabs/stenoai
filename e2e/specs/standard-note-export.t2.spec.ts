@@ -6,6 +6,8 @@ import { writeMeetingMarkdown, writeUserConfig } from '../fixtures/user-config';
 import { settleSetupGate } from '../fixtures/setup-gate';
 
 test('Standard note exports use the saved summary language', async ({ launchApp, userDataDir }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const note = writeMeetingMarkdown(userDataDir, 'planning', {
     name: 'Projektplanung',
     frontmatter: { language: 'de-DE' },

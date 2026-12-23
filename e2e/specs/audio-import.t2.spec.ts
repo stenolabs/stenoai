@@ -52,9 +52,14 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
   killOllama();
   const ollama = await startMockOllama({ chatReply: PIPELINE_SUMMARY_REPLY });
 
-  // Off by default: without it the run stops at a transcript-only note and
-  // never calls the summariser.
-  writeUserConfig(userDataDir, { auto_summarize_enabled: true });
+  // Auto-summarize is off by default: without it the run stops at a
+  // transcript-only note. The engine is seeded too, because the backend reads a
+  // config without one as an upgrade and moves it to whisper.
+  writeUserConfig(userDataDir, {
+    auto_summarize_enabled: true,
+    transcription_engine: E2E_ENGINE,
+    privacy_notice_seen: true,
+  });
 
   const realDirBefore = fileSig(realUserDataDir());
 
@@ -109,8 +114,16 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
 
     expectSuccessfulNote(summaryPath);
 
-    // The regression guard: transcription succeeded, so process-streaming has
-    // run its post-success cleanup (the unlink). The
+    // The note is written before the cleanup, so wait for the copy to go.
+    await expect
+      .poll(() => existsSync(path.join(recordingsDir!, 'imported.wav')), {
+        timeout: 30_000,
+        intervals: [500],
+      })
+      .toBe(false);
+
+    // The regression guard: process-streaming has run its post-success cleanup
+    // (the unlink). The
     // user's ORIGINAL file must still be on disk — it would be gone here on the
     // pre-fix code, which fed the original straight to the pipeline.
     expect(existsSync(srcPath)).toBe(true);

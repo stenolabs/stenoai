@@ -108,13 +108,15 @@ test('@pipeline stereo LIVE_SEG carries correct per-channel speaker, no cross-ch
   // below is a failure.
   const status = await runBackend(['parakeet-status'], userDataDir);
   expect(status.code, status.stderr).toBe(0);
-  const installed = /"installed":\s*true/.test(status.stdout);
+  // Parse the reply: anything but a clear yes or no fails instead of skipping.
+  const { installed } = JSON.parse(status.stdout.trim().split('\n').pop()!) as { installed?: unknown };
+  expect(typeof installed, status.stdout).toBe('boolean');
   if (!installed) {
     // eslint-disable-next-line no-console
     console.warn('[t2:@pipeline] SKIPPED live-transcript-speaker: parakeet model not installed on this runner.');
     test.info().annotations.push({ type: 'skip-reason', description: 'parakeet model not installed' });
   }
-  test.skip(!installed, 'parakeet model not installed');
+  test.skip(installed === false, 'parakeet model not installed');
 
   const realDirBefore = fileSig(realUserDataDir());
   const { buffer } = makeSequentialStereoSpeech();

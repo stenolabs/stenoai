@@ -253,6 +253,8 @@ test('Advanced-tab Reset button clears the custom storage path (#304); real dir 
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const realDirBefore = fileSig(realUserDataDir());
   const { page } = await launchApp({ releaseHighlightsSeen: true });
   // Settle the setup redirect before leaving '#/', or it can replace Settings.

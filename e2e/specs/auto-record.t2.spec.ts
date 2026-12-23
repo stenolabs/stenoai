@@ -53,6 +53,8 @@ test('a detected call records without asking, leaves the view alone, and its toa
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   configure(userDataDir);
   const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
   // The one-shot setup redirect would change the route on its own; settle it

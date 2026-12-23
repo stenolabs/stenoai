@@ -58,6 +58,8 @@ test('People settings sorts profiles and deletes one through the real backend', 
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const realDirBefore = fileSig(realUserDataDir());
   const configPath = path.join(userDataDir, 'config.json');
   const { page } = await launchApp({ releaseHighlightsSeen: true });

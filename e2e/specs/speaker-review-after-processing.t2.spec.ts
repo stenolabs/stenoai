@@ -25,6 +25,8 @@ test('the Speakers section appears in the open note when processing completes', 
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const stem = 'e2e-speakers-after-processing';
   enableSpeakerIdentification(userDataDir);
   writeUserConfig(userDataDir, { privacy_notice_seen: true });
@@ -98,6 +100,8 @@ test('processing completion refreshes cached speaker suggestions in the open not
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const stem = 'e2e-speakers-refreshed-analysis';
   enableSpeakerIdentification(userDataDir);
   writeUserConfig(userDataDir, { privacy_notice_seen: true });

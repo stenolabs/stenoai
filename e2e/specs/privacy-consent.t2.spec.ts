@@ -113,13 +113,16 @@ test('a config that already has the marker never shows the modal', async ({
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   // Fresh installs are seeded privacy_notice_seen: true by the backend
   // migration; simulate that (and any already-acknowledged install) directly.
   writeUserConfig(userDataDir, { user_name: 'Seen', privacy_notice_seen: true });
 
   const { page } = await launchApp();
-  // A model-free bundle auto-redirects to /setup once; the gate is one-shot so
-  // forcing #/ then sticks on the neutral route the modal would appear on.
+  // A model-free bundle auto-redirects to /setup once. Settle it, so the forced
+  // #/ below sticks on the neutral route the modal would appear on.
+  await settleSetupGate(page);
   await page.evaluate(() => {
     window.location.hash = '#/';
   });
