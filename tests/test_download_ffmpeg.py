@@ -23,7 +23,7 @@ def _copy_dispatch_scripts(scripts):
 
 @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'needs bash')
 class LinuxFfmpegBuildDispatchTests(unittest.TestCase):
-    def run_stage(self, mode):
+    def run_stage(self, mode, prebuilt=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             scripts = root / 'scripts'
@@ -31,6 +31,7 @@ class LinuxFfmpegBuildDispatchTests(unittest.TestCase):
             stubs = root / 'stubs'
             stubs.mkdir()
             script = _copy_dispatch_scripts(scripts)
+            (root / 'build-calls').touch()
             builder = scripts / 'build-ffmpeg-minimal.sh'
             builder.write_text('''#!/bin/bash
 echo "$1" >> "$FIXTURE_ROOT/build-calls"
@@ -47,6 +48,15 @@ yes '#' | head -c 1000000 >> "$1"
 chmod +x "$1"
 ''')
             builder.chmod(0o755)
+            if prebuilt and prebuilt != 'missing':
+                # What a CI cache restore leaves in bin/: run the stub builder
+                # once up front, outside the script under test.
+                (root / 'prebuild').mkdir()
+                subprocess.run(
+                    ['bash', str(builder), str(root / 'bin/ffmpeg')], check=True,
+                    env={**os.environ, 'FIXTURE_ROOT': str(root / 'prebuild'),
+                         'FIXTURE_MODE': prebuilt, 'FIXTURE_VERSION': FFMPEG_VERSION},
+                )
             for name, body in {
                 'uname': '#!/bin/sh\necho Linux\n',
                 'curl': '#!/bin/sh\necho unexpected curl >&2; exit 99\n',
@@ -60,7 +70,8 @@ chmod +x "$1"
                      'FIXTURE_ROOT': str(root), 'FIXTURE_MODE': mode,
                      # Left over from a cross-build; bin/ still gets the native ffmpeg.
                      'FFMPEG_TARGET': 'windows-x86_64',
-                     'FIXTURE_VERSION': FFMPEG_VERSION}, timeout=30,
+                     'FIXTURE_VERSION': FFMPEG_VERSION,
+                     'STENOAI_FFMPEG_PREBUILT': 'true' if prebuilt else ''}, timeout=30,
             )
             calls = (root / 'build-calls').read_text().splitlines()
             return result, calls, (root / 'bin/ffmpeg').exists()
@@ -84,6 +95,24 @@ chmod +x "$1"
         self.assertEqual(len(calls), 1)
         self.assertTrue(built)
         self.assertIn(f'not {FFMPEG_VERSION}', result.stderr)
+
+    def test_cached_build_is_checked_not_rebuilt(self):
+        result, calls, built = self.run_stage('valid', prebuilt='valid')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertTrue(built)
+
+    def test_cached_build_with_wrong_version_stops(self):
+        result, calls, _ = self.run_stage('valid', prebuilt='bad-version')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertIn(f'not {FFMPEG_VERSION}', result.stderr)
+
+    def test_missing_cached_build_stops(self):
+        result, calls, built = self.run_stage('valid', prebuilt='missing')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertFalse(built)
 
 
 WINDOWS_FFMPEG_STUB = '''#!/bin/bash
@@ -109,7 +138,7 @@ chmod +x "$1"
 class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
     """The Git Bash branch builds ffmpeg.exe through MSYS2 and checks its licence."""
 
-    def run_stage(self, extra_env=None, with_msys2=True):
+    def run_stage(self, extra_env=None, with_msys2=True, prebuilt=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             scripts = root / 'scripts'
@@ -120,6 +149,14 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
             builder = scripts / 'build-ffmpeg-minimal.sh'
             builder.write_text(WINDOWS_FFMPEG_STUB)
             builder.chmod(0o755)
+            if prebuilt:
+                # What a CI cache restore leaves in bin/.
+                (root / 'prebuild').mkdir()
+                subprocess.run(
+                    ['bash', str(builder), str(root / 'bin/ffmpeg.exe')], check=True,
+                    env={**os.environ, 'FIXTURE_ROOT': str(root / 'prebuild')},
+                )
+                extra_env = {'STENOAI_FFMPEG_PREBUILT': 'true', **(extra_env or {})}
             msys2_root = root / 'msys64'
             if with_msys2:
                 (msys2_root / 'usr/bin').mkdir(parents=True)
@@ -189,6 +226,16 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
     def test_license_output_from_a_failing_binary_is_not_trusted(self):
         result, _, _ = self.run_stage({'FIXTURE_LICENSE_EXIT': '9'})
         self.assertNotEqual(result.returncode, 0)
+
+    def test_cached_ffmpeg_exe_needs_no_msys2_but_is_checked(self):
+        result, calls, msystems = self.run_stage(with_msys2=False, prebuilt=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(msystems, [])
+        result, _, _ = self.run_stage(
+            {'FIXTURE_CONFIG': '--enable-gpl'}, with_msys2=False, prebuilt=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not an LGPL-2.1 build', result.stderr)
 
     def test_missing_toolchain_is_reported_not_installed(self):
         # Without gcc in the MSYS2 shell the script stops with the pacman
