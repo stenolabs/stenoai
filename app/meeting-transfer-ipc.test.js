@@ -8,7 +8,7 @@ const { EventEmitter } = require('node:events');
 const { writePackage, readPackage } = require('./meeting-transfer-codec');
 const { registerMeetingTransferIpc } = require('./meeting-transfer-ipc');
 const ID = '11111111-2222-4333-8444-555555555555';
-async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio, whenStorageReady } = {}) {
+async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio, whenStorageReady, isDeletePending } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'steno-transfer-ipc-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const handlers = {};
@@ -36,7 +36,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
       showSaveDialog: async () => { if (onSave) await onSave(); return { canceled: false, filePath: destination }; },
     },
     getMainWindow: () => win, exposeMainWindow() {}, isBusy: () => busy,
-    getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root, whenStorageReady,
+    getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root, whenStorageReady, isDeletePending,
     readMeeting: async () => ({ realPath: path.join(root, 'output', 'original_summary.json'), fingerprint: fingerprint ? fingerprint() : 'same',
       meeting }),
     findAudioSource: findAudio || (async () => source),
@@ -96,6 +96,25 @@ test('same-document meeting navigation and subframe loads keep the import listen
   ctx.service.openFile(ctx.file);
   await until(() => ctx.events.length === 2);
   assert.equal(ctx.events[1].value.duplicate, true);
+});
+test('a meeting in its undo window is not imported a second time', async t => {
+  let pending = true;
+  const asked = [];
+  const ctx = await setup(t, { isDeletePending: file => { asked.push(file); return pending; } });
+  const refused = await ctx.invoke('import-meeting-package', ctx.file);
+  assert.equal(refused.error_code, 'delete_pending');
+  assert.deepEqual(asked, [path.join(ctx.root, 'output', `transfer_${ID}_summary.json`)]);
+  await assert.rejects(fs.stat(asked[0]), { code: 'ENOENT' });
+  pending = false;
+  const imported = await ctx.invoke('import-meeting-package', ctx.file);
+  assert.equal(imported.success, true);
+  assert.equal(imported.summaryFile, asked[0]);
+});
+test('a continued note offers no audio, since only its first recording would be found', async t => {
+  const ctx = await setup(t, { findAudio: async () => assert.fail('no audio lookup expected') });
+  ctx.meeting.continued_recordings = ['later'];
+  assert.equal((await ctx.invoke('export-meeting-package', 'synthetic')).success, true);
+  assert.equal(ctx.boxes[0].checkboxLabel, undefined);
 });
 test('import cancellation leaves no library, and busy states reject before dialogs', async t => {
   const ctx = await setup(t);

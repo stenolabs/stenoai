@@ -7,7 +7,6 @@ import {
   symlinkSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   statSync,
   readdirSync,
   writeFileSync,
@@ -251,11 +250,11 @@ test.describe("meeting transfer", () => {
 
     const imported = await importPackage(page);
     expect(imported).toMatchObject({ success: true, duplicate: false });
-    // The app resolves paths with the native realpath, which expands Windows
-    // 8.3 short names (RUNNER~1) that the JavaScript realpathSync keeps.
+    // Spelled like the library path the app was given: the native realpath would
+    // expand Windows 8.3 short names (RUNNER~1), and delete would refuse the note.
     expect(imported.summaryFile).toBe(
       path.join(
-        realpathSync.native(path.join(userDataDir, "output")),
+        path.join(userDataDir, "output"),
         `transfer_${UUID.toLowerCase()}_summary.json`,
       ),
     );
@@ -426,7 +425,7 @@ test.describe("meeting transfer", () => {
       .poll(() => page.evaluate(() => (globalThis as any).__argvTransferEvents.length))
       .toBe(1);
     const summaryFile = path.join(
-      realpathSync.native(path.join(userDataDir, "output")),
+      path.join(userDataDir, "output"),
       `transfer_${UUID.toLowerCase()}_summary.json`,
     );
     expect(await page.evaluate(() => (globalThis as any).__argvTransferEvents))
@@ -466,6 +465,44 @@ test.describe("meeting transfer", () => {
     expect(JSON.stringify(detail.meeting)).not.toContain(
       "changed synthetic text",
     );
+    expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+  });
+
+  test("a deleted import can be undone, and is not imported again meanwhile", async ({
+    launchApp,
+    userDataDir,
+  }) => {
+    const realDirBefore = fileSig(realUserDataDir());
+    const fixtureDir = path.join(userDataDir, "transfer-fixtures");
+    mkdirSync(fixtureDir, { recursive: true });
+    const file = path.join(fixtureDir, "deleted.stenomeeting");
+    await codec.writePackage(file, payload());
+
+    const { app, page } = await launchApp();
+    await stubNativeDialogs(app, {});
+    const imported = await importPackage(page, file);
+    expect(imported.success).toBe(true);
+    const list = () =>
+      page.evaluate(() => (window as StenoWindow).stenoai.meetings.list());
+    const [meeting] = (await list()).meetings;
+
+    const deleted = await page.evaluate(
+      (m) => (window as StenoWindow).stenoai.meetings.delete(m),
+      meeting,
+    );
+    expect(deleted.success, deleted.error).toBe(true);
+    expect(existsSync(imported.summaryFile!)).toBe(false);
+    const again = await importPackage(page, file);
+    expect(again.success).toBe(false);
+    expect(again.error).toMatch(/just deleted/i);
+
+    const undone = await page.evaluate(
+      (id) => (window as StenoWindow).stenoai.meetings.undoDelete(id),
+      deleted.id!,
+    );
+    expect(undone.success, undone.error).toBe(true);
+    expect((await list()).meetings).toHaveLength(1);
+    expect(existsSync(imported.summaryFile!)).toBe(true);
     expect(fileSig(realUserDataDir())).toBe(realDirBefore);
   });
 
@@ -745,7 +782,7 @@ test.describe("meeting transfer", () => {
       `transfer_${sourceID}_summary.json`,
     );
     expect(path.dirname(expectedSummary)).toBe(
-      realpathSync.native(path.join(userDataDir, "output")),
+      path.join(userDataDir, "output"),
     );
 
     const mediaFile = path.join(

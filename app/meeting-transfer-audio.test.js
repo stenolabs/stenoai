@@ -394,6 +394,34 @@ test('a gap in a recording becomes silence instead of shortening the export', { 
   assert.ok(Math.abs(kept.duration - 2) < 0.05, `${kept.duration}`);
 });
 
+test('tags of the recording stay out of the exported track', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-tags-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const input = path.join(root, 'tagged.wav');
+  makeWav(input, { seconds: 0.5, sampleRate: 48000, channels: 1 });
+  const wav = await fs.readFile(input);
+  const note = Buffer.from('PrivateNote\0');
+  const list = Buffer.alloc(20);
+  list.write('LIST'); list.writeUInt32LE(12 + note.length, 4); list.write('INFOICMT', 8); list.writeUInt32LE(note.length, 16);
+  const tagged = Buffer.concat([wav, list, note]);
+  tagged.writeUInt32LE(tagged.length - 8, 4);
+  await fs.writeFile(input, tagged);
+  const target = path.join(root, 'tagged.caf');
+  await convertTransferAudio(input, target, { ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64' });
+  assert.equal((await fs.readFile(target)).includes('PrivateNote'), false);
+});
+
+test('a conversion that would eat the free-space reserve is refused, not cut short', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-space-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const input = path.join(root, 'long.wav');
+  makeWav(input, { seconds: 20, sampleRate: 48000, channels: 2 });
+  const options = { ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64' };
+  await assert.rejects(convertTransferAudio(input, path.join(root, 'cut.caf'), { ...options, maxBytes: 2 * 1024 * 1024 }), { code: 'insufficient_space' });
+  const full = await convertTransferAudio(input, path.join(root, 'full.caf'), { ...options, maxBytes: 100 * 1024 * 1024 });
+  assert.ok(Math.abs(full.duration - 20) < 0.05, `${full.duration}`);
+});
+
 test('the macOS path keeps tolerating recoverable ffmpeg messages', async () => {
   const { PassThrough } = require('node:stream');
   const child = new EventEmitter();

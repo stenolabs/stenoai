@@ -232,6 +232,24 @@ test('an empty reservation left by an interrupted import does not block a retry'
   assert.equal(await fs.readFile(summary, 'utf8'), '{"broken"');
 });
 
+test('media of an import that never published is replaced, any other media is kept', async t => {
+  const root = await setup(t);
+  const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));
+  t.after(pkg.cleanup);
+  const output = path.join(root, 'output');
+  const media = path.join(output, '.meeting-transfer', `transfer_${pkg.manifest.sourceMeetingID.toLowerCase()}`);
+  await fs.mkdir(media, { recursive: true });
+  await fs.writeFile(path.join(media, 'track-1.caf'), 'retained');
+  await assert.rejects(importIntoLibrary(pkg, output), { code: 'transfer_conflict' });
+  assert.equal(await fs.readFile(path.join(media, 'track-1.caf'), 'utf8'), 'retained');
+  await fs.writeFile(path.join(media, 'meeting.json'), '{}');
+  const result = await importIntoLibrary(pkg, output);
+  assert.equal(result.duplicate, false);
+  assert.deepEqual(await fs.readdir(media), ['track-1.caf']);
+  const meeting = JSON.parse(await fs.readFile(result.summaryFile, 'utf8'));
+  assert.equal((await importedAudioSources(meeting, result.summaryFile)).length, 1);
+});
+
 test('other hard-link failures are not mistaken for a missing feature', async t => {
   const root = await setup(t);
   const output = path.join(root, 'output');
@@ -247,6 +265,7 @@ test('the launch sweep removes only abandoned export scratch, never through a li
   const root = path.join(base, 'meeting-transfer');
   const elsewhere = path.join(base, 'elsewhere');
   await fs.mkdir(path.join(root, 'export-audio-Ab12Cd'), { recursive: true });
+  await fs.mkdir(path.join(root, 'import-audio-Mn78Op'));
   await fs.mkdir(path.join(root, 'audio-backup'));
   await fs.mkdir(path.join(elsewhere, 'export-audio-Ab12Cd'), { recursive: true });
   await fs.writeFile(path.join(root, 'export-audio-Ab12Cd', 'track.caf'), 'x');

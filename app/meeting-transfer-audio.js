@@ -44,7 +44,7 @@ async function findAudioSource(summaryFile, baseDirs, extensions) {
 // previous tolerance (ffmpeg also prints for recoverable MP3 header damage).
 function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120000, graceMs = 1000, stderrLimit = 65536, strict = false } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawnProcess(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const proc = spawnProcess(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let failed = false;
     let reported = false;
     let escalation;
@@ -199,9 +199,12 @@ async function waveLayout(input) {
       }
       if (length > size - offset - 8) return null;
       if (id === 'fmt ' && length >= 16) {
-        const fmt = Buffer.alloc(16);
-        if ((await handle.read(fmt, 0, 16, offset + 8)).bytesRead !== 16) return null;
-        format = { tag: fmt.readUInt16LE(0), channels: fmt.readUInt16LE(2), sampleRate: fmt.readUInt32LE(4), blockAlign: fmt.readUInt16LE(12) };
+        const fmt = Buffer.alloc(26);
+        const wanted = Math.min(26, length);
+        if ((await handle.read(fmt, 0, wanted, offset + 8)).bytesRead !== wanted) return null;
+        // An extensible header names the real format in its SubFormat GUID.
+        const extensible = fmt.readUInt16LE(0) === 0xfffe && wanted === 26;
+        format = { tag: fmt.readUInt16LE(extensible ? 24 : 0), channels: fmt.readUInt16LE(2), sampleRate: fmt.readUInt32LE(4), blockAlign: fmt.readUInt16LE(12) };
       }
       offset += 8 + length + (length & 1);
     }
@@ -220,9 +223,9 @@ async function waveChannelCount(input) {
 // finalised; ffmpeg then reads to the end of the file, which is all there is.
 async function declaredWaveSeconds(input) {
   const layout = await waveLayout(input);
-  // Only PCM, float and extensible WAV store one frame per block; for
+  // Only PCM and float WAV store one frame per block; for
   // compressed WAV (ADPCM, GSM) the length cannot be derived this way.
-  if (!layout || ![1, 3, 0xfffe].includes(layout.tag) || !layout.blockAlign || !layout.sampleRate) return null;
+  if (!layout || ![1, 3].includes(layout.tag) || !layout.blockAlign || !layout.sampleRate) return null;
   if (layout.dataBytes === 0 || layout.dataBytes === 0xffffffff) return null;
   if (layout.dataBytes > layout.availableBytes) throw { code: 'unsupported_audio' };
   return Math.floor(layout.dataBytes / layout.blockAlign) / layout.sampleRate;
@@ -230,7 +233,7 @@ async function declaredWaveSeconds(input) {
 
 // Input is already an exclusively created, identity-checked private copy.
 async function convertTransferAudio(input, target, {
-  nativeHelper, ffmpeg, platform = process.platform, arch = process.arch, spawnProcess = spawn,
+  nativeHelper, ffmpeg, maxBytes, platform = process.platform, arch = process.arch, spawnProcess = spawn,
 } = {}) {
   const extension = path.extname(input).toLowerCase();
   const native = platform === 'darwin' && arch === 'arm64';
@@ -254,7 +257,15 @@ async function convertTransferAudio(input, target, {
     // a recording that was already lossy (Opus/WebM) or 16-bit (WAV).
     const codec = native ? 'pcm_f32le' : 'pcm_s16le';
     const declared = !native && extension === '.wav' ? await declaredWaveSeconds(input) : null;
-    const convert = (...extra) => runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', ...extra, '-c:a', codec, '-f', 'caf', pcm], { strict: !native, spawnProcess });
+    // Tags of the recording (artist, comment) are not part of what the user
+    // chose to share. -fs stops at the free space the caller allows; it exits 0,
+    // so a file that reached the limit is refused instead of shipped short.
+    const limit = maxBytes === undefined ? [] : ['-fs', String(maxBytes)];
+    const convert = async (...extra) => {
+      const result = await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', '-map_metadata', '-1', ...extra, '-c:a', codec, ...limit, '-f', 'caf', pcm], { strict: !native, spawnProcess });
+      if (maxBytes !== undefined && (await fs.stat(pcm)).size > maxBytes - 1024 * 1024) throw { code: 'insufficient_space' };
+      return result;
+    };
     const { endSeconds } = await convert(...(native ? [] : ['-progress', 'pipe:1']));
     if (!native) {
       let converted = await inspectCAF(target);

@@ -6,7 +6,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { sameAudioSource, sameFileIdentity } = require('./meeting-transfer-audio');
 const { readPackage, writePackage } = require('./meeting-transfer-codec');
-const { importIntoLibrary, makeExportContent, importedAudioSources } = require('./meeting-transfer-store');
+const { importIntoLibrary, transferSummaryPath, makeExportContent, importedAudioSources, privateDirectory } = require('./meeting-transfer-store');
 
 const COPY = {
   invalid_package: 'This Steno package is damaged or invalid.',
@@ -20,6 +20,7 @@ const COPY = {
   transfer_conflict: 'A different version of this meeting has already been imported. The existing meeting was kept.',
   unsafe_storage: 'Steno could not safely access the meeting storage.',
   empty_package: 'This meeting has no notes, transcript, or selected audio to export.',
+  delete_pending: 'This meeting was just deleted. Undo the deletion, or wait a few seconds and import the package again.',
   busy: 'Wait until recording and processing have finished, then try again.',
   transfer_failed: 'The Steno package could not be transferred. Check available disk space and try again.',
 };
@@ -38,7 +39,7 @@ function safeFailure(error, copy = COPY) {
 
 function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, exposeMainWindow,
   isBusy, getOutputDir, getUserDataDir, readMeeting, findAudioSource, prepareAudio,
-  makeShareMenu, whenStorageReady = async () => {}, platform = process.platform }) {
+  makeShareMenu, isDeletePending = () => false, whenStorageReady = async () => {}, platform = process.platform }) {
   const pendingFiles = [];
   let readyContents = null;
   const observedContents = new WeakSet();
@@ -77,7 +78,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || path.extname(filePath).toLowerCase() !== '.stenomeeting') {
         throw { code: 'invalid_package' };
       }
-      pkg = await readPackage(filePath);
+      pkg = await readPackage(filePath, { scratchRoot: await privateDirectory(getUserDataDir(), 'meeting-transfer') });
       const selection = await dialog.showMessageBox(win, {
         type: 'question', title: 'Import Steno package', message: pkg.meeting.title,
         detail: `Includes ${pkg.manifest.capabilities.join(', ')}. This creates a local meeting. Existing meetings will not be overwritten.`,
@@ -88,6 +89,9 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       // location is known; until then getOutputDir() is the default library.
       await whenStorageReady();
       guard();
+      // During the undo window the deleted meeting is hidden, not gone. A second
+      // copy under its name would block Undo and lose the edited original.
+      if (isDeletePending(transferSummaryPath(getOutputDir(), pkg.manifest.sourceMeetingID))) throw { code: 'delete_pending' };
       const result = await importIntoLibrary(pkg, getOutputDir());
       currentWindow().webContents.send('meeting-transfer-imported', result);
       return { success: true, ...result };
@@ -103,7 +107,10 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       const snapshot = await readMeeting(summaryFile);
       const hasImportedAudio = Array.isArray(snapshot.meeting.steno_transfer?.audio)
         && snapshot.meeting.steno_transfer.audio.length > 0;
-      const sourceAudio = hasImportedAudio ? null : await findAudioSource(snapshot.realPath).catch(() => null);
+      // Only the first recording of a continued note is found by its name. Offer
+      // no audio rather than a part of it next to the whole transcript.
+      const continued = snapshot.meeting.continued_recordings?.length > 0;
+      const sourceAudio = hasImportedAudio || continued ? null : await findAudioSource(snapshot.realPath).catch(() => null);
       const canIncludeAudio = hasImportedAudio || !!sourceAudio;
       const buttons = canShare ? ['Save and share…', 'Save…', 'Cancel'] : ['Save…', 'Cancel'];
       const cancelId = buttons.length - 1;
@@ -143,7 +150,9 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       const content = await makeExportContent(snapshot.meeting, snapshot.realPath, getUserDataDir(), audio, app.getVersion());
       // Linux save dialogs return the typed name without adding the extension.
       const chosen = path.resolve(selected.filePath);
-      const destination = path.extname(chosen).toLowerCase() === '.stenomeeting' ? chosen : `${chosen}.stenomeeting`;
+      const destination = platform === 'linux' && path.extname(chosen).toLowerCase() !== '.stenomeeting'
+        ? `${chosen}.stenomeeting` : chosen;
+      if (path.extname(destination).toLowerCase() !== '.stenomeeting') throw { code: 'invalid_package' };
       // The writer uses exclusive create: even a save-dialog overwrite
       // confirmation never allows us to truncate a pre-existing package.
       await writePackage(destination, content);

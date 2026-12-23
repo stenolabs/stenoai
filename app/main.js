@@ -2315,6 +2315,7 @@ if (!gotSingleInstanceLock) {
     whenStorageReady: async () => {
       if (!(await storageReady) && !(await loadCustomStoragePath())) throw { code: 'unsafe_storage' };
     },
+    isDeletePending: summaryFile => pendingDeleteBySummary.has(canonicalPathForCompare(summaryFile)),
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
     findAudioSource: findMeetingTransferAudio,
@@ -3298,12 +3299,22 @@ async function findMeetingTransferAudio(summaryFile) {
 async function prepareMeetingTransferAudio(source) {
   const { sourcePath, identity } = source;
   const { privateDirectory } = require('./meeting-transfer-store');
+  const { LIMITS } = require('./meeting-transfer-codec');
   const root = await privateDirectory(getUserDataDir(), 'meeting-transfer');
   const scratch = await fs.promises.mkdtemp(path.join(root, 'export-audio-'));
   const cleanup = () => fs.promises.rm(scratch, { recursive: true, force: true });
   try {
     const input = path.join(scratch, 'source' + path.extname(sourcePath));
+    // Copy and conversion both land on the user data volume, whatever the
+    // destination of the package: keep the free-space reserve there too.
+    const spare = async () => {
+      const stat = await fs.promises.statfs(scratch, { bigint: true });
+      return Number(stat.bavail * stat.bsize) - LIMITS.reserve;
+    };
+    if (await spare() < Number(identity.size)) throw { code: 'insufficient_space' };
     await copyRegularFile(sourcePath, input, identity);
+    const maxBytes = await spare();
+    if (maxBytes <= 0) throw { code: 'insufficient_space' };
     const target = path.join(scratch, 'track.caf');
     const backendDir = path.dirname(getBackendPath());
     const candidates = name => [path.join(backendDir, '_internal', name), path.join(backendDir, name)];
@@ -3315,6 +3326,7 @@ async function prepareMeetingTransferAudio(source) {
     const values = await require('./meeting-transfer-audio').convertTransferAudio(input, target, {
       nativeHelper: helperCandidates.find(candidate => fs.existsSync(candidate)),
       ffmpeg: ffmpegCandidates.find(candidate => fs.existsSync(candidate)),
+      maxBytes,
       spawnProcess: (...args) => transferJobs.track(spawn(...args)),
     });
     await fs.promises.chmod(target, 0o600);

@@ -9,6 +9,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { inspectCAF, LIMITS, TransferError } = require('./meeting-transfer-codec');
 const STORE_DOCUMENT_LIMIT = 100 * 1024 * 1024;
+const STAGED_DOCUMENT = 'meeting.json';
 const EPOCH = Date.UTC(2001, 0, 1) / 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Windows reports a volume without them (FAT, exFAT) as EISDIR or UNKNOWN.
@@ -18,13 +19,13 @@ class StoreError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
 
-// Audio copies of an export that quit or a crash cut short. Only the export's own
-// mkdtemp directories are removed, and never through a link.
+// Audio copies of an export or import that quit or a crash cut short. Only their
+// own mkdtemp directories are removed, and never through a link.
 function sweepTransferScratch(root) {
   try {
     if (!lstatSync(root).isDirectory()) return;
     for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !/^export-audio-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+      if (!entry.isDirectory() || !/^(?:export|import)-audio-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
       try { rmSync(path.join(root, entry.name), { recursive: true, force: true }); } catch (_) { /* next launch */ }
     }
   } catch (_) { /* nothing exported yet, or unreadable: cosmetic only */ }
@@ -134,8 +135,24 @@ async function existingImport(summaryFile, sourceID, digest, { recover = false }
   return { summaryFile, duplicate: true };
 }
 
+async function removeInterruptedMedia(directory) {
+  let stat;
+  try { stat = await fs.lstat(directory); } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  const staged = stat.isDirectory()
+    ? await fs.lstat(path.join(directory, STAGED_DOCUMENT)).catch(() => null) : null;
+  if (!staged?.isFile()) throw new StoreError('transfer_conflict');
+  await fs.rm(directory, { recursive: true, force: true });
+}
+
 function transcriptFingerprint(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function transferSummaryPath(outputDir, sourceID) {
+  return path.join(outputDir, `transfer_${sourceID.toLowerCase()}_summary.json`);
 }
 
 async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT, link = fs.link, rename = fs.rename } = {}) {
@@ -148,7 +165,10 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
   const output = await fs.realpath(outputDir);
   const sourceID = pkg.manifest.sourceMeetingID;
   if (!UUID.test(sourceID)) throw new StoreError('invalid_package');
-  const summaryFile = path.join(output, `transfer_${sourceID.toLowerCase()}_summary.json`);
+  // Spelled the way the caller spells its library, like every other note's path:
+  // the native realpath expands Windows 8.3 names (RUNNER~1), which the
+  // realpathSync containment checks on delete and reveal do not.
+  const summaryFile = transferSummaryPath(path.resolve(outputDir), sourceID);
   const duplicate = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest, { recover: true });
   if (duplicate) return duplicate;
   const root = await privateDirectory(output, '.meeting-transfer');
@@ -203,18 +223,19 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
         throw new StoreError('invalid_package');
       }
     }
+    // Staged before the media moves: a media directory that still holds this
+    // document belongs to an import that never published its meeting.
+    const handle = await fs.open(path.join(owned, STAGED_DOCUMENT), 'wx', 0o600);
+    try { await handle.writeFile(serialized); await handle.sync(); } finally { await handle.close(); }
     if (audio.length) {
       const mediaDestination = path.join(root, mediaName);
-      // A pending deletion or an interrupted earlier import must never be
-      // replaced implicitly. Leave its retained media for explicit recovery.
-      try { await fs.lstat(mediaDestination); throw new StoreError('transfer_conflict'); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      // Media without that document may belong to a pending deletion and is
+      // never replaced implicitly.
+      await removeInterruptedMedia(mediaDestination);
       await fs.rename(owned, mediaDestination);
       owned = mediaDestination;
     }
-    const staged = path.join(owned, 'meeting.json');
-    const handle = await fs.open(staged, 'wx', 0o600);
-    try { await handle.writeFile(serialized); await handle.sync(); } finally { await handle.close(); }
+    const staged = path.join(owned, STAGED_DOCUMENT);
     try {
       await link(staged, summaryFile);
     } catch (error) {
@@ -316,4 +337,4 @@ async function makeExportContent(meeting, summaryFile, userDataDir, audio = [], 
   };
 }
 
-module.exports = { importIntoLibrary, makeExportContent, importedAudioSources, privateDirectory, sweepTransferScratch, transcriptText, StoreError, STORE_DOCUMENT_LIMIT };
+module.exports = { importIntoLibrary, transferSummaryPath, makeExportContent, importedAudioSources, privateDirectory, sweepTransferScratch, transcriptText, StoreError, STORE_DOCUMENT_LIMIT };
