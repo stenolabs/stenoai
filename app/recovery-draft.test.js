@@ -77,8 +77,16 @@ test('a recording started this launch keeps only its own notes draft from the re
   }
 });
 
-test('a draft whose name differs only in case is still rescued', async () => {
-  const { dir, sandbox, start } = load();
+test('on a disk that keeps case, a draft whose name differs only in case is still rescued', async () => {
+  // Stand-in for such a disk, whatever the test machine's disk does: a path
+  // exists only under its exact name.
+  const exact = (p) => fs.readdirSync(path.dirname(p)).includes(path.basename(p));
+  const missing = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+  const cs = { ...fs,
+    existsSync: (p) => exact(p),
+    statSync: (p, o) => { if (!exact(p)) throw missing(p); return fs.statSync(p, o); },
+    readFileSync: (p, o) => { if (!exact(p)) throw missing(p); return fs.readFileSync(p, o); } };
+  const { dir, sandbox, start } = load({ fsImpl: cs });
   try {
     await start('weekly sync');
     fs.writeFileSync(userNotesFilePath(dir, 'Weekly Sync'), 'from the crashed one');
