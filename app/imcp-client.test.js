@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { ImcpClient, STATUS, findImcpServer, isImcpRunning, personName, toolJson } = require('./imcp-client');
+const { ImcpClient, STATUS, findImcpServer, isImcpRunning, personName, toolJson, transportEnv } = require('./imcp-client');
 
 // Most tests run the real MCP SDK against the mock bridge the e2e tier uses, so
 // the handshake and tool calls are the ones Steno makes against iMCP. Data is
@@ -222,4 +222,12 @@ test('isImcpRunning asks pgrep without the backend credentials', async () => {
   assert.equal(running, true);
   assert.equal(seen.file, '/usr/bin/pgrep');
   assert.deepEqual(seen.opts.env, { PATH: '/bin' });
+});
+
+test('transportEnv keeps the test bridge fixture env but drops the backend credentials', () => {
+  assert.equal(transportEnv({ PATH: '/bin', STENOAI_CLOUD_API_KEY: 'secret' }), undefined);
+  assert.deepEqual(
+    transportEnv({ PATH: '/bin', STENOAI_IMCP_SERVER: '/x', MOCK_IMCP_TOOLS: 'a', STENOAI_CLOUD_API_KEY: 'secret', STENOAI_ADAPTER_TOKEN: 't' }),
+    { PATH: '/bin', STENOAI_IMCP_SERVER: '/x', MOCK_IMCP_TOOLS: 'a' },
+  );
 });

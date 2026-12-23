@@ -91,12 +91,20 @@ function defaultCreateClient(clientInfo) {
   return new Client(clientInfo, { capabilities: {} });
 }
 
+/**
+ * The real imcp-server gets the SDK's minimal default environment (undefined
+ * here). A test bridge (STENOAI_IMCP_SERVER) inherits the environment for its
+ * fixture settings, minus the backend credentials.
+ */
+function transportEnv(env = process.env) {
+  return env.STENOAI_IMCP_SERVER ? withoutBackendCredentials(env) : undefined;
+}
+
 function defaultCreateTransport(command, env = process.env) {
   const { StdioClientTransport } = require('@modelcontextprotocol/client/stdio');
   const options = { command, args: [], stderr: 'ignore' };
-  // The real imcp-server gets the SDK's minimal default environment. A test
-  // bridge (STENOAI_IMCP_SERVER) gets everything, for its fixture settings.
-  if (env.STENOAI_IMCP_SERVER) options.env = { ...env };
+  const bridgeEnv = transportEnv(env);
+  if (bridgeEnv) options.env = bridgeEnv;
   return new StdioClientTransport(options);
 }
 
@@ -301,4 +309,5 @@ module.exports = {
   isImcpRunning,
   personName,
   toolJson,
+  transportEnv,
 };
