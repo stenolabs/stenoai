@@ -722,6 +722,8 @@ class OllamaSummarizer:
 
         Every part is a contiguous piece of ``text`` that starts and ends at
         whitespace where there is any, so no number or name is cut or joined.
+        Blank parts are left out: a model has nothing to say about them, and an
+        empty answer counts as a failure.
         """
         overlap = int(budget * _OVERLAP_RATIO)
         size = budget - overlap
@@ -729,16 +731,17 @@ class OllamaSummarizer:
         start = pos = 0  # start includes the overlap with the previous part
         while len(text) - pos > size:
             end = pos + size
-            cut = text.rfind("\n", end - size // 5, end)
-            if cut < 0:
-                cut = text.rfind(" ", end - size // 5, end)
+            floor = end - size // 5
+            cut = text.rfind("\n", floor, end)
+            if cut < 0:  # any other whitespace, e.g. the tabs of a pasted table
+                cut = max((floor + m.start() for m in re.finditer(r"\s", text[floor:end])), default=-1)
             cut = cut + 1 if cut >= 0 else end
             parts.append(text[start:cut])
             boundary = re.search(r"\s", text[cut - overlap:cut])
             start = cut - overlap + (boundary.end() if boundary else 0)
             pos = cut
         parts.append(text[start:])
-        return parts
+        return [part for part in parts if part.strip()]
 
     def _report_in_parts(self, transcript: str, template_prompt: str, language: str = "en",
                          notes: str = None, progress_callback=None):
@@ -774,6 +777,9 @@ class OllamaSummarizer:
         if parts_of_notes:
             parts = [notes_label + part for part in self._split_report_material(parts_of_notes, budget)] + parts
 
+        if not parts:
+            raise ValueError("There is no transcript to report on")
+
         for _ in range(_REPORT_MAX_CONDENSE_ROUNDS):
             if room < _REPORT_PART_MIN_TOKENS + 10:
                 break  # not even one extract would fit next to the instructions
@@ -804,7 +810,8 @@ class OllamaSummarizer:
                         raise
                     # The instructions or notes are denser than assumed.
                     logger.warning("Extracts exceeded the model context; condensing them further")
-                    room //= 2
+                    # Halve what was used, which can be less than the room.
+                    room = min(room, n * (max_tokens + 10)) // 2
                 else:
                     yield first
                     yield from stream
@@ -1960,6 +1967,7 @@ TRANSCRIPT:
         """
         transcript = _strip_leading_timestamps(transcript)
         if template_prompt:
+            notes = (notes or "").strip() or None  # blank notes must not count as length
             prompt = self._create_template_report_prompt(transcript, template_prompt, language, notes)
             # The template takes up context like the transcript does.
             too_long = self._needs_chunking(transcript + template_prompt, notes)

@@ -207,7 +207,7 @@ class LongTemplateReportTests(unittest.TestCase):
         self.assertIn(self.TEMPLATE, calls[1]["messages"][0]["content"])
 
     def test_split_never_cuts_or_joins_a_number(self):
-        for sep in ("\n", " "):
+        for sep in ("\n", " ", "\t", "\r\n"):
             text = sep.join(str(n) for n in range(10_000, 14_000))
             parts = OllamaSummarizer._split_report_material(text, 1000)
             self.assertGreater(len(parts), 1)
@@ -253,12 +253,25 @@ class LongTemplateReportTests(unittest.TestCase):
 
         with mock.patch.object(s, "_stream_direct", side_effect=merge), \
                 mock.patch.object(s, "_summarize_chunk", side_effect=extract):
-            out = "".join(s._report_in_parts("Speaker: hi.\n" * 1000, "T" * MAX_PROMPT_LEN))
+            # One short part: its extract is held by the cap, not by the room.
+            out = "".join(s._report_in_parts("Speaker: hi.", self.TEMPLATE))
         self.assertEqual(out, "report")
         self.assertEqual(len(merges), 2)
-        # Two parts share the room, then one extract gets half of it.
-        self.assertEqual(len(caps), 3)
-        self.assertLessEqual(caps[2], (caps[0] + caps[1]) // 2 + 10)
+        self.assertEqual(caps, [1024, (1024 + 10) // 2 - 10])
+
+    def test_blank_material_is_skipped(self):
+        s = _s()
+        blank = " " * 40_000
+        for transcript, notes in (("Speaker: start." + blank + "Speaker: end.", None),
+                                  (blank, "note\n" * 2000)):
+            _, calls, _ = self._run(s, transcript, notes=notes)
+            material = [c["messages"][0]["content"].split("MATERIAL:\n")[1] for c in calls if not c["stream"]]
+            self.assertTrue(material and all(m.strip() for m in material))
+        self.assertIn("note", material[0])
+
+    def test_blank_notes_do_not_force_parts(self):
+        _, calls, _ = self._run(_s(), "Speaker: hi.", notes="\n" * 40_000)
+        self.assertEqual([c["stream"] for c in calls], [True])
 
     def test_no_calls_when_the_instructions_leave_no_room(self):
         s = _s()
