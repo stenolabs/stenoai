@@ -65,6 +65,17 @@ def _build_transcriber(main_model) -> WhisperTranscriber:
 
 
 class RegistryTests(unittest.TestCase):
+    def setUp(self):
+        # The download path checks the CA override first; a stale
+        # SSL_CERT_FILE in the environment must not decide these tests.
+        for target, kwargs in (
+            ("src.tls_bootstrap.configure", {}),
+            ("src.tls_bootstrap.missing_ca_variables", {"return_value": ()}),
+        ):
+            patcher = patch(target, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_language_models_are_not_selectable_as_the_main_model(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             config = Config(config_path=Path(tmp_dir) / "config.json")
