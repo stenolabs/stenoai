@@ -37,7 +37,7 @@ Anything not listed here is internal to one codebase and may change freely.
 ### Versioning
 
 The manifest carries `formatMajor` and `formatMinor`. The current version is
-**1.0**. Both readers reject any `formatMajor` other than 1 and accept any
+**1.0**. Both readers reject any `formatMajor` other than 1 and accept any valid
 `formatMinor`.
 
 Both readers ignore unknown JSON fields, but both reject unknown entry names,
@@ -57,9 +57,10 @@ read without a major bump and a coordinated release.
 ### Writers must, readers may
 
 Every rule below is a requirement on writers. The two readers do not enforce
-all of them equally: the Node reader checks every rule in this document, while
-the Swift reader relies on Apple's AppleArchive parser plus its own preflight
-and decodes JSON with a standard `JSONDecoder`. Rules marked **(Node only)**
+all of them equally: the Node reader checks the rules in this document, except
+that it also accepts a `TYP` of width 2, 4 or 8, while the Swift reader relies
+on Apple's AppleArchive parser plus its own preflight and decodes JSON with a
+standard `JSONDecoder`. Rules marked **(Node only)**
 are currently not checked by the Swift reader, so a package that Swift accepts
 can still be rejected here. Treat that gap as a reason to keep both writers
 strict, not as room to relax them.
@@ -114,13 +115,13 @@ ever produce the names in the table above, which satisfy both.
 | Field | Type |
 |---|---|
 | `formatMajor` | integer, `1` |
-| `formatMinor` | non-negative integer (sign checked by Node only) |
+| `formatMinor` | integer from 0 to 9007199254740991 (2^53 - 1; range checked by Node only) |
 | `sourceMeetingID` | UUID, equal to `meeting.json` |
 | `sourceRevisionID` | UUID, optional |
 | `exportedAt` | date |
 | `sourceAppVersion` | string, optional |
 | `capabilities` | values from `notes`, `transcript`, `audio`, exactly matching the entries present, each once (Node rejects duplicates, Swift collapses them) |
-| `localeIdentifier` | string, optional, no whitespace or control characters |
+| `localeIdentifier` | non-empty string, optional, no whitespace or control characters |
 | `localeOrigin` | `explicit`, `estimated`, or `absent` (`absent` exactly when there is no identifier) |
 | `entries` | array of `{ path, mediaType, byteCount, sha256 }` for every entry except the manifest |
 | `contentDigest` | lowercase hex SHA-256, defined below |
@@ -180,8 +181,12 @@ a speaker. Limits: 10,000 speakers, 200,000 turns, 2,000,000 words.
   frames add up exactly.
 - Opus: 48 kHz, at most two channels, with a packet table and a 19-byte
   `OpusHead` magic cookie: version 1, the same channel count, an input sample
-  rate of 0 or 48000, output gain 0 and mapping family 0. The table's priming
-  frames equal the cookie's pre-skip.
+  rate of 0 or 48000, output gain 0 and mapping family 0. The description
+  declares 0 bytes and 0 frames per packet, so the table lists both for every
+  packet, the byte count first: 1 to 1048576 bytes and 1 to 5760 frames,
+  matching the packet's own Opus header. The table's priming frames equal the
+  cookie's pre-skip, its remainder frames are at most the last packet's frames,
+  and valid, priming and remainder frames add up to the frames of all packets.
 
 Writers stay within this subset. The Node reader inspects the audio itself and
 rejects anything outside it rather than trying to decode it **(Node only)**:
@@ -249,7 +254,9 @@ The importer currently does not cover these cases:
 - With a custom storage location (`storage_path` in `config.json`), the
   recordings, transcripts, output and `folders.json` live there, while
   `config.json` stays in the user data directory. The importer does not follow
-  `storage_path`, so one root never holds both.
+  `storage_path`, so one root never holds both. Changing the location moves
+  nothing: earlier meetings stay in the default location. Steno lists both, and
+  the custom location wins when a stem exists in both.
 - A note that was continued lists its later recordings in
   `continued_recordings`. Only the first one matches the note's stem.
 - A meeting needs both a summary and a separate transcript file; without
