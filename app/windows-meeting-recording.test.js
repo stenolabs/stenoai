@@ -56,6 +56,15 @@ test('a Windows queued request expires while waiting for previous capture to clo
 test('a stale token cannot record a later occurrence of the same process', async () => {
   const h = harness(); h.autoStartedSession.meetingToken = 'call-b';
   assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
+  assert.equal(h.autoStartedSession.meetingToken, 'call-b');
+});
+
+test('an expired owned Windows start immediately releases pending auto-record state', async () => {
+  const h = harness(); let failed = 0;
+  h.autoStarts.startFailed = () => failed++;
+  h.micActiveApps.clear();
+  assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
+  assert.equal(h.autoStartedSession, null); assert.equal(failed, 1);
 });
 
 test('snapshot handling uses cached detection consent and disabling it expires queued requests', async () => {
@@ -86,7 +95,7 @@ test('persisted consent is rechecked at queued start and resume decision boundar
   assert.equal(h.windowsMeetingStillActive({ app_id: 'a' }), false);
   assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
   h.STENO_BUNDLE_ID = 'steno'; h.callerId = null; h.lastNotifiedAt = new Map();
-  h.autoStartedSession.paused = true;
+  h.autoStartedSession = { windowsMeeting: true, app_id: 'a', paused: true };
   await h.handleMicEvent(JSON.stringify({ event: 'start', app_id: 'b', meetingKey: 'native:42', windowsMeeting: true }), true);
   assert.equal(h.micActiveApps.has('b'), true);
   assert.equal(reads, 3);
@@ -153,6 +162,40 @@ for (const pid of [42, 43]) test(`Windows resumes during grace with a new occurr
   assert.deepEqual(sent, ['auto-resume-requested']);
 });
 
+for (const process of ['chrome', 'msedge', 'firefox', 'brave']) {
+  for (const inEvent of [false, true]) test(`${process} prompts only during a calendar event`, async () => {
+    const h = harness(), actions = [];
+    const app_id = `windows:${process}.exe:family:1`;
+    h.micActiveApps.add(app_id);
+    Object.assign(h, {
+      lastNotifiedAt: new Map(), MIC_NOTIFICATION_DEBOUNCE_MS: 1000,
+      sendDebugLog() {}, humanizeAppName: () => 'Browser',
+      configJsonPath: () => 'synthetic-config', loadAutoRecordMeetingsEnabled: () => true,
+      getCalendarEventForNow: async () => inEvent ? { start: new Date(Date.now() - 1000).toISOString(), end: new Date(Date.now() + 60000).toISOString() } : null,
+      isCalendarEventInProgress: require('./calendar-now').isCalendarEventInProgress,
+      msUntilEventStart: require('./calendar-now').msUntilEventStart,
+      showMeetingDetectedNotification: () => actions.push('prompt'),
+    });
+    await h.evaluateMicStart({ app_id, windowsMeeting: true, detectionKind: 'browser', confidence: 'medium' });
+    assert.deepEqual(actions, inEvent ? ['prompt'] : []);
+  });
+}
+
+test('a new browser tab occurrence cannot resume a paused recording', async () => {
+  const h = harness(), sent = [];
+  Object.assign(h, { STENO_BUNDLE_ID: 'steno', callerId: null, lastNotifiedAt: new Map(),
+    systemAudioRecordingActive: true, sendDebugLog() {},
+    mainWindow: { isDestroyed: () => false, webContents: { send: message => sent.push(message) } },
+  });
+  h.autoStartedSession = { windowsMeeting: true, app_id: 'windows:chrome.exe:family:1',
+    meetingKey: 'chrome.exe:family', paused: true, recordingAtPause: 1 };
+  await h.handleMicEvent(JSON.stringify({ event: 'start', windowsMeeting: true, detectionKind: 'browser',
+    app_id: 'windows:chrome.exe:family:2', meetingKey: 'chrome.exe:family', pid: 200 }), true);
+  assert.equal(h.autoStartedSession.paused, true);
+  assert.equal(h.autoStartedSession.app_id, 'windows:chrome.exe:family:1');
+  assert.deepEqual(sent, []);
+});
+
 for (const scenario of ['native', 'ambiguous', 'ended-during-lookup']) {
   test(`merged calendar lookup preserves Windows ${scenario} recording policy`, async () => {
     const h = harness(), actions = [];
@@ -170,7 +213,7 @@ for (const scenario of ['native', 'ambiguous', 'ended-during-lookup']) {
       return null;
     };
     await h.evaluateMicStart({ app_id: 'a', windowsMeeting: true,
-      confidence: scenario === 'ambiguous' ? 'ambiguous' : 'high' });
+      confidence: scenario === 'ambiguous' ? 'medium' : 'high' });
     assert.deepEqual(actions, scenario === 'native' ? ['record'] : scenario === 'ambiguous' ? ['prompt'] : []);
   });
 }

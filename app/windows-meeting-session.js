@@ -1,6 +1,6 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
-const { WindowsMeetingDetector, validateSnapshot } = require('./windows-meeting-detect');
+const { APPS, WindowsMeetingDetector, validateSnapshot } = require('./windows-meeting-detect');
 
 // Windows-only recording ownership and observer policy. The shared main process
 // keeps notification/recording effects; all methods are inert on other platforms.
@@ -8,9 +8,9 @@ class WindowsMeetingSession {
   constructor({ platform = () => process.platform, enabled = true, onEvent = () => {},
     getSession = () => null, getRecordingId = () => null, activeApps = new Set(),
     clearRecording = () => {}, log = () => {}, now = () => performance.now(),
-    timers = { setTimeout, clearTimeout, setInterval, clearInterval }, detector } = {}) {
+    timers = { setTimeout, clearTimeout, setInterval, clearInterval }, detector, timing } = {}) {
     Object.assign(this, { platform, enabled, getSession, getRecordingId, activeApps, clearRecording, log, now, timers });
-    this.detector = detector || new WindowsMeetingDetector({ onEvent, now });
+    this.detector = detector || new WindowsMeetingDetector({ onEvent, now, timing });
   }
   get isWindows() { return this.platform() === 'win32'; }
   watchConfig(fs, file, readEnabled, changed) {
@@ -48,6 +48,10 @@ class WindowsMeetingSession {
   resume(evt) {
     const session = this.getSession();
     if (!this.isWindows || !session?.windowsMeeting) return false;
+    // A new browser-family occurrence can belong to another tab. Only native
+    // and optimized VDI meetings may transfer consent to a new occurrence.
+    const kind = APPS[session.meetingKey?.split(':')[0]]?.[1];
+    if (evt.app_id !== session.app_id && !['native', 'vdi'].includes(kind)) return false;
     const grace = (session.paused || session.pauseTimer) &&
       this.detector.replacementFor(session.meetingKey, session.app_id)?.app_id === evt.app_id;
     if (evt.app_id !== session.app_id && evt.meetingKey !== session.meetingKey && !grace) return false;

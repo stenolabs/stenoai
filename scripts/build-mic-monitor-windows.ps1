@@ -18,3 +18,14 @@ $defines = if ($TestTools) { '/DSTENOAI_MONITOR_TEST' } else { '' }
 $compile = 'call "{0}" {1} && cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /DUNICODE /D_UNICODE {5} "{2}" /Fo"{3}" /Fe"{4}" /link ole32.lib uuid.lib' -f $vcvars, $target, (Join-Path $repo 'mic-monitor\windows\mic_monitor.cpp'), (Join-Path $objects 'mic-monitor.obj'), $exe, $defines
 & $env:ComSpec /d /s /c $compile
 if ($LASTEXITCODE -ne 0) { throw "Native helper compilation failed ($LASTEXITCODE)" }
+if ($TestTools) {
+    $contractExe = Join-Path $objects 'mic-monitor-contract-test.exe'
+    $contractCompile = 'call "{0}" {1} && cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /DUNICODE /D_UNICODE "{2}" /Fo"{3}" /Fe"{4}" /link ole32.lib uuid.lib' -f $vcvars, $target, (Join-Path $repo 'mic-monitor\windows\contract.test.cpp'), (Join-Path $objects 'contract-test.obj'), $contractExe
+    & $env:ComSpec /d /s /c $contractCompile
+    if ($LASTEXITCODE -ne 0) { throw "Native contract test compilation failed ($LASTEXITCODE)" }
+    if ($Architecture -eq 'x64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+        & $contractExe
+        if ($LASTEXITCODE -ne 0) { throw "Native production contract test failed ($LASTEXITCODE)" }
+        Write-Output 'Native production allowlist and rediscovery contract passed (no audio devices required).'
+    }
+}

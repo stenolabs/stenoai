@@ -59,6 +59,53 @@ test('supervisor launches once, frames split lines, and hides the Windows child'
   child.stdout.emit('data', 'x'.repeat(200000));
   assert.equal(h.context.windowsDetector.suspended, true);
 });
+
+test('spawn error releases the watchdog and schedules only one recovery', () => {
+  const h = supervisor(); h.context.startMicMonitor();
+  const child = h.children[0];
+  child.emit('error', new Error('spawn failed'));
+  assert.equal(h.context.micMonitorProc, null);
+  assert.equal([...h.timers.values()].filter(t => t.repeat).length, 0);
+  child.emit('close', -1, null);
+  h.advance(1000);
+  assert.equal(h.children.length, 2);
+});
+
+test('browser calendar recheck survives a Windows helper outage', () => {
+  const h = supervisor(), evaluated = [];
+  Object.assign(h.context, {
+    micSourceKey: require('./mic-activity').micSourceKey,
+    BROWSER_RECHECK_MARGIN_MS: 0, autoStartedSession: null,
+    windowsMeetingStillActive: () => true, humanizeAppName: () => 'Browser',
+    evaluateMicStart: evt => evaluated.push(evt.app_id),
+  });
+  const evt = { windowsMeeting: true, app_id: 'windows:chrome.exe:family:1', pid: 42 };
+  h.context.startMicMonitor();
+  h.context.scheduleBrowserRecheck(evt, 1500);
+  h.children[0].emit('close', 1, null);
+  h.advance(1500);
+  assert.deepEqual(evaluated, [evt.app_id]);
+  h.context.scheduleBrowserRecheck(evt, 1500);
+  h.context.windowsMeetingStillActive = () => false;
+  h.advance(1500);
+  assert.deepEqual(evaluated, [evt.app_id]);
+});
+
+test('cancelled quit preserves detection and confirmed quit disposes it', () => {
+  const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 'utf8');
+  const normalized = source.replace(/\r\n/g, '\n');
+  const start = normalized.indexOf("app.on('will-quit', () => {\n  stopMicMonitor();");
+  assert.ok(start >= 0);
+  const app = new EventEmitter(); let stopped = 0, closed = 0;
+  vm.runInNewContext(normalized.slice(start, normalized.indexOf('\n});', start) + 4), {
+    app, stopMicMonitor: () => stopped++, windowsMeetings: { close: () => closed++ },
+    premeetingRescheduleTimer: null, clearPreMeetingTimers() {},
+  });
+  app.emit('before-quit', { preventDefault() {} });
+  assert.equal(stopped, 0); assert.equal(closed, 0);
+  app.emit('will-quit');
+  assert.equal(stopped, 1); assert.equal(closed, 1);
+});
 test('crashes back off, preserve established meeting presence, and stop cancels restart', () => {
   const h = supervisor(); h.context.startMicMonitor(); h.children[0].emit('close', 1, null);
   assert.equal(h.context.micActiveApps.has('established'), true);

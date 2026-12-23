@@ -10,7 +10,8 @@ const { replayTrace } = require('../../dev/windows-meeting/windows-meeting-trace
 const supported = process.platform === 'win32' && fs.existsSync(helperPath());
 test('standalone live diagnostics discover idle processes, sanitize identities and replay without recordings',
   { skip: !supported && 'Requires Windows helper', timeout: 15000 }, async t => {
-    const idle = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "[Console]::Out.WriteLine('ready'); Start-Sleep -Seconds 20"], { windowsHide: true });
+    const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const idle = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', "[Console]::Out.WriteLine('ready'); Start-Sleep -Seconds 20"], { windowsHide: true });
     t.after(() => idle.kill());
     await new Promise((resolve, reject) => { idle.once('error', reject); idle.stdout.once('data', resolve); idle.once('close', () => reject(new Error('Idle process exited before capture'))); });
     const result = await captureTrace({ seconds: 5 });

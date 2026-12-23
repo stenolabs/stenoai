@@ -228,6 +228,8 @@ const IS_E2E = process.env.STENOAI_E2E === '1';
 // the dock, the scheduler and telemetry, and re-gating those on packaging would
 // be a far wider behavioural change than closing this hole.
 const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app.isPackaged;
+const WINDOWS_MEETING_E2E_FAST = ALLOW_E2E_PATH_SEAMS && process.platform === 'win32' &&
+  process.env.STENOAI_E2E_WINDOWS_MEETING_FAST === '1';
 const IS_E2E_MOCK_IPC = !app.isPackaged && process.env.STENOAI_E2E_MOCK_IPC === '1';
 const IS_E2E_HEADLESS = IS_E2E && process.env.STENOAI_E2E_HEADLESS === '1';
 
@@ -7515,6 +7517,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo, m
         pendingRecordingStarts--;
       }
       if (requestVersion !== recordingRequestVersion) {
+        windowsMeetings.failed(meetingToken);
         return { success: false, cancelled: true, error: 'Recording start cancelled' };
       }
       if (pendingCaptureStop) {
@@ -7546,6 +7549,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo, m
       }
     }
     if (requestVersion !== recordingRequestVersion) {
+      windowsMeetings.failed(meetingToken);
       return { success: false, cancelled: true, error: 'Recording start cancelled' };
     }
     // A second start can pass the first guard while the append-path check is
@@ -7556,6 +7560,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo, m
     // A Windows detection may have ended while capture handoff or validation
     // awaited I/O. Only that occurrence can authorize its queued start.
     if (!windowsRecordingRequestActive(meetingToken)) {
+      windowsMeetings.failed(meetingToken);
       return { success: false, cancelled: true, error: 'Meeting recording request expired' };
     }
     windowsMeetings.starting(meetingToken);
@@ -8469,7 +8474,7 @@ const MEETING_END_DEBOUNCE_MS = 3_000;
 // brief device switch — since auto-resume cancels the auto-stop if the mic
 // returns within it. Because a released mic reliably means the call ended (not
 // mute), we finalize automatically after this rather than prompting the user.
-const MEETING_END_AUTOSTOP_GRACE_MS = 10_000;
+const MEETING_END_AUTOSTOP_GRACE_MS = WINDOWS_MEETING_E2E_FAST ? 200 : 10_000;
 
 // After the monitor exits, how long its stdout may take to close.
 const MIC_MONITOR_CLOSE_WAIT_MS = 3000;
@@ -8501,6 +8506,7 @@ let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, paused,
 // toast belongs to exactly one recording and its Stop to that recording only.
 const autoStarts = createAutoStarts();
 const windowsMeetings = new WindowsMeetingSession({
+  timing: WINDOWS_MEETING_E2E_FAST ? { start: 100, end: 300, gap: 10000 } : undefined,
   enabled: process.platform === 'win32' ? loadAutoDetectMeetingsEnabled() : false,
   getSession: () => autoStartedSession,
   getRecordingId: () => recordingRuntimeState.startedAtMs,
@@ -8598,7 +8604,7 @@ function startMicMonitor() {
       // Windows retains established presence until healthy snapshots prove an end.
       if (!windowsMeetings.isWindows) micActiveApps.clear();
       pendingMicStarts.reset();
-      clearBrowserRechecks();
+      if (!windowsMeetings.isWindows) clearBrowserRechecks();
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -8613,6 +8619,7 @@ function startMicMonitor() {
   });
   proc.on('error', (err) => {
     sendDebugLog(windowsMeetings.isWindows ? '[auto-detect] Windows audio monitor could not start' : `[auto-detect] spawn error: ${err.message}`);
+    finish(null, null);
   });
 }
 
@@ -8654,7 +8661,7 @@ function scheduleBrowserRecheck(evt, waitMs) {
   const timer = setTimeout(() => {
     browserRechecks.delete(key);
     pendingMicStarts.prune();
-    if (!pendingMicStarts.isOpen(key)) return;
+    if (evt.windowsMeeting ? !windowsMeetingStillActive(evt) : !pendingMicStarts.isOpen(key)) return;
     sendDebugLog(`[auto-detect] calendar event started; checking the open browser mic again: ${humanizeAppName(evt)}`);
     // Its own recording's app is a resume (the next meeting in the same
     // browser while the recording is still paused), not a new meeting.
@@ -9167,7 +9174,7 @@ function setupAutoMeetingDetector() {
   startMicMonitor();
 }
 
-app.on('before-quit', () => {
+app.on('will-quit', () => {
   stopMicMonitor();
   windowsMeetings.close();
   if (premeetingRescheduleTimer) {

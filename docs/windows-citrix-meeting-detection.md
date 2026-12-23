@@ -64,10 +64,15 @@ npx playwright test -c ../e2e/playwright.config.ts --project=t2 windows-meeting-
 
 This tests existing preferences, confirmation, opt-in recording, mute tolerance
 and end handling through the real backend, with isolated profiles. The existing
-E2E injection seam is disabled in packaged applications. Unit tests use fake time;
+E2E injection seam is disabled in packaged applications. The spec enables
+capture-only mode and short detector/grace timings only for unpackaged Windows
+E2E runs; stopping never starts model processing. Unit tests use fake time to
+verify the production four-second start and sixty-second end thresholds;
 native tests use real Core Audio and synthetic silence, PowerShell playback and
 an installed Edge or Chrome browser when available. Browser tests skip if neither
 is installed; tests report missing audio endpoints explicitly.
+The `-TestTools` build also runs a production-mode native contract test for the
+allowlist and rediscovery rate limit without requiring an audio device.
 
 ## Developer metadata replay
 

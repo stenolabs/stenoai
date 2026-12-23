@@ -200,7 +200,9 @@ overrides an agent's own test-level defaults.
     through the real `live-transcript-chunk` channel via `e2e/fixtures/live-transcript.ts`),
     `windows-meeting-detection.t2` (Windows-only existing preference persistence,
     consent, native PID handoff, mute/end lifecycle and recording ownership using
-    synthetic Core Audio snapshots and isolated real-backend profiles),
+    synthetic Core Audio snapshots and isolated real-backend profiles;
+    capture-only accelerated timing, cancelled-quit continuity and browser
+    calendar gating),
     `org-lock-lifecycle.t2`,
     `config-corruption.t2`, the core-loop trio `recording-lifecycle.t2` /
     `meetings-crud.t2` / `folders-crud.t2`, the config trio `settings-roundtrip.t2` /

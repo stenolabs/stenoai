@@ -170,6 +170,10 @@ static bool discover(IMMDeviceEnumerator* enumerator, std::vector<std::unique_pt
     return healthy && (count == 0 || (captureAvailable && renderAvailable));
 }
 
+static bool shouldRediscover(ULONGLONG now, ULONGLONG refreshed, bool dirty) {
+    return !refreshed || now - refreshed >= 30000 || (dirty && now - refreshed >= 1000);
+}
+
 class Devices final : public IMMNotificationClient {
     std::atomic<ULONG> refs{1};
 public:
@@ -334,7 +338,10 @@ int wmain(int argc, wchar_t** argv) {
                             if (read >= 4 && std::string(command, read).find("stop") != std::string::npos) break;
                         }
                     }
-                    if (devices->dirty.exchange(false) || GetTickCount64() - refresh >= 30000) {
+                    // Coalesce property-change storms without losing the pending
+                    // refresh; state/default-device notifications also use this gate.
+                    if (shouldRediscover(GetTickCount64(), refresh, devices->dirty.load())) {
+                        devices->dirty = false;
                         healthy = discover(enumerator.Get(), endpoints); refresh = GetTickCount64();
                     }
                     if (!snapshot(endpoints, healthy
