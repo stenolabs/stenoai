@@ -12251,14 +12251,18 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
             sessionName: actualSessionName, appendTo: currentRecordingAppendTarget || null, notesText: draft,
           });
         }
-        fs.unlinkSync(notesFile);
         if (draft.trim()) {
-          notesPath = path.join(
+          // The job gets the draft itself unless its copy is written whole: a
+          // half-written one would replace the complete notes in the marker.
+          notesPath = notesFile;
+          const snapshot = path.join(
             os.tmpdir(),
             `stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
           );
-          fs.writeFileSync(notesPath, draft, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+          fs.writeFileSync(snapshot, draft, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+          notesPath = snapshot;
         }
+        fs.unlinkSync(notesFile);
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);
       }

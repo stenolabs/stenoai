@@ -82,6 +82,19 @@ test('the notes snapshot of a stopped recording is private and never overwrites 
   } finally { t.cleanup(); }
 });
 
+test('a notes snapshot cut off half way leaves the job and the marker the whole notes', async () => {
+  const t = await handOff({
+    writeTemp: (target, data, options) => {
+      fs.writeFileSync(target, data.slice(0, 5), options);
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    },
+  });
+  try {
+    assert.equal(pendingRecordings.pendingNotes(t.audio), 'typed during the meeting');
+    assert.equal(fs.readFileSync(t.job.notesFile, 'utf-8'), 'typed during the meeting');
+  } finally { t.cleanup(); }
+});
+
 test('the live transcript snapshot is private and never overwrites a file', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-snapshot-'));
   const writes = [];
