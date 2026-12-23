@@ -17,4 +17,5 @@ MSYS2 UCRT64 shell, or on Linux with `FFMPEG_TARGET=windows-x86_64`).
 
 Not listed here: the libraries inside the Ollama archive (such as llama.cpp and
 ggml, MLX on macOS and the NVIDIA CUDA runtime on Linux), the FluidAudio package
-in the macOS speaker detection helper, and the Python and JavaScript dependencies.
+in the macOS speaker detection helper, the Silero VAD model weights, and the Python
+and JavaScript dependencies.
