@@ -238,7 +238,10 @@ export function Sidebar({
       const onMove = (ev: MouseEvent) => {
         // Already as wide as the window allows: keep the chosen width for when
         // there is room again.
-        if (narrowed && ev.clientX >= startX) return;
+        if (narrowed && ev.clientX >= startX) {
+          onWidthChange(width);
+          return;
+        }
         onWidthChange(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startWidth + ev.clientX - startX)));
       };
       const onUp = () => {
