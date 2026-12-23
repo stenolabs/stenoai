@@ -4341,9 +4341,9 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
             )
-            # The caller first, so the snapshot is the note as written,
-            # caller included, the same order as the recording pipeline.
-            _add_callers_to_participants(summary_path.parent, _summary_stem(summary_path))
+            # Participants first, so the snapshot is the note as written,
+            # the same order as the recording pipeline.
+            _restore_participants(summary_path.parent, _summary_stem(summary_path))
             _write_original_snapshot(summary_path)
         else:
             # JSON format: parse streamed markdown into structured fields
@@ -4364,7 +4364,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
             )
-            _add_callers_to_participants(summary_path.parent, _summary_stem(summary_path))
+            _restore_participants(summary_path.parent, _summary_stem(summary_path))
 
         # Signal completion only AFTER the note file is fully written. The
         # renderer reads the note the instant it sees STREAM_COMPLETE, so
@@ -9065,6 +9065,23 @@ def _add_callers_to_participants(output_dir, meeting_stem: str) -> bool:
         logger.warning(f"Could not read participants for {meeting_stem}: {e}")
         return False
     return _update_summary_participants(output_dir, meeting_stem, current)
+
+
+def _restore_participants(output_dir, meeting_stem: str) -> bool:
+    """Put the people a rewrite of the note dropped back into Participants:
+    the speakers confirmed in this meeting (as full-reprocess does) and its
+    callers. With nobody confirmed, whoever the new note lists stays.
+    Best-effort: the note is already saved, so nothing here may fail the run."""
+    from src.config import get_config
+    from src.speaker_suggestions import confirmed_participant_names
+    try:
+        names = confirmed_participant_names(meeting_stem, get_config().get_person_profiles())
+        if names:
+            return _update_summary_participants(output_dir, meeting_stem, names)
+        return _add_callers_to_participants(output_dir, meeting_stem)
+    except Exception as e:
+        logger.warning(f"Could not restore participants for {meeting_stem}: {e}")
+        return False
 
 
 def _update_summary_participants(
