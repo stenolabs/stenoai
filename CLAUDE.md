@@ -227,7 +227,20 @@ overrides an agent's own test-level defaults.
     `quit-stops-backend-jobs.t2` (quitting with a note rewrite still running
     asks first - Cancel keeps app and job running, Quit anyway stops it: a
     reprocess held on a summariser that never answers leaves no backend
-    process behind; macOS and Linux, it reads the process table),
+    process behind; macOS and Linux, it reads the process table; on Linux
+    also closing the window under that dialog still quits and stops the job),
+    `quit-while-recording.t2` (Stop & quit in the quit dialog stops the recording
+    the way the Stop button does, and the next launch gives the recording that
+    was never processed a note that offers it for Re-transcribe, with the notes
+    typed during it, without processing anything on its own; skips where renderer-driven capture is
+    unsupported, on Linux it needs PipeWire's pw-record; also quit right after
+    Stop waits for that handoff and keeps the typed notes too, Try again on a failed recording moves the
+    marker to the copy, a recording that never reached Stop gets the notes
+    left in its draft, and a deleted note's marker goes only when the delete
+    commits),
+    `quit-dialog-setup.t1` (the quit confirmation shows on Setup, which has no
+    dialog host, and a quit confirmation hidden after main stops waiting does
+    not reappear on another screen),
     `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
     `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
     title too - red dot + timer while recording, pause mark and frozen time while

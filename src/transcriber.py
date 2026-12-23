@@ -201,10 +201,16 @@ OPENAI_ASR_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 OPENAI_ASR_TIMESTAMP_TOLERANCE_SECONDS = 0.25
 OPENAI_ASR_MAX_API_KEY_LENGTH = 4096
 
-_OPENAI_ASR_CREDENTIAL_ENV_NAMES = {
+# Credentials Electron injects into a backend process for one job: the cloud
+# ASR upload, the cloud summariser key and the org adapter JWT. No helper
+# process the backend starts (ffmpeg, the diarize sidecar) needs any of them.
+# src/ollama_manager.get_ollama_env strips the same names for ollama serve.
+_SUBPROCESS_CREDENTIAL_ENV_NAMES = {
     "STENOAI_OAI_API_KEY",
     "STENOAI_OAI_API_ORIGIN",
     "STENOAI_OAI_API_URL",
+    "STENOAI_CLOUD_API_KEY",
+    "STENOAI_ADAPTER_TOKEN",
 }
 
 _OPENAI_ASR_UPLOAD_FORMATS = {
@@ -221,12 +227,16 @@ _OPENAI_ASR_UPLOAD_FORMATS = {
 
 
 def _non_asr_subprocess_env(extra_env: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """Return inherited subprocess state without cloud-ASR credentials."""
+    """Return inherited subprocess state without the backend's credentials.
+
+    Strips every name in _SUBPROCESS_CREDENTIAL_ENV_NAMES: the cloud-ASR key
+    and endpoint, the cloud summariser key and the org adapter token.
+    """
     combined = {**os.environ, **(extra_env or {})}
     return {
         name: value
         for name, value in combined.items()
-        if name.upper() not in _OPENAI_ASR_CREDENTIAL_ENV_NAMES
+        if name.upper() not in _SUBPROCESS_CREDENTIAL_ENV_NAMES
     }
 
 
@@ -3468,7 +3478,7 @@ class WhisperTranscriber:
                 except Exception as e:
                     logger.warning("Could not read duration from converted WAV: %s", e)
                 return converted_path, duration_seconds
-            logger.error("ffmpeg conversion failed: %s", result.stderr.decode())
+            logger.error("ffmpeg conversion failed: %s", result.stderr.decode(errors="replace"))
         except Exception as e:
             logger.error("Audio conversion error: %s", e)
         # Clean up the (empty or partial) temp output before falling back.
@@ -3839,7 +3849,7 @@ class WhisperTranscriber:
                         env=_non_asr_subprocess_env(),
                     )
                 if result.returncode != 0:
-                    logger.error(f"Channel {ch_idx} extraction failed: {result.stderr.decode()}")
+                    logger.error(f"Channel {ch_idx} extraction failed: {result.stderr.decode(errors='replace')}")
                     _discard_channel_temps()
                     return None, None, None
 
