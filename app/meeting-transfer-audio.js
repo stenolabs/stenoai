@@ -44,7 +44,7 @@ async function findAudioSource(summaryFile, baseDirs, extensions) {
 // previous tolerance (ffmpeg also prints for recoverable MP3 header damage).
 function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120000, graceMs = 1000, stderrLimit = 65536, strict = false } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawnProcess(binary, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    const proc = spawnProcess(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let failed = false;
     let reported = false;
     let escalation;
@@ -60,6 +60,11 @@ function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120
       // A flood of messages is drained, not stored; it already means failure.
       if (received > stderrLimit) reported = true;
     });
+    // With -progress, the last out_time_us is where the recording's own
+    // timestamps end. Only the tail is kept.
+    let progress = '';
+    proc.stdout?.on('data', bytes => { progress = (progress + bytes.toString('utf8')).slice(-4096); });
+    proc.stdout?.on('error', () => { failed = true; });
     proc.stderr?.on('error', () => { failed = true; });
     // Even spawn errors are followed by close. Never release the scratch
     // directory until the process and its stdio have actually closed.
@@ -69,7 +74,7 @@ function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120
       clearTimeout(escalation);
       if (failed) reject({ code: 'transfer_failed' });
       else if (code !== 0 || (strict && reported)) reject({ code: 'unsupported_audio' });
-      else resolve();
+      else resolve({ endSeconds: Number([...progress.matchAll(/^out_time_us=(\d+)$/gm)].pop()?.[1] ?? 0) / 1e6 });
     });
   });
 }
@@ -247,12 +252,20 @@ async function convertTransferAudio(input, target, {
     // a recording that was already lossy (Opus/WebM) or 16-bit (WAV).
     const codec = native ? 'pcm_f32le' : 'pcm_s16le';
     const declared = !native && extension === '.wav' ? await declaredWaveSeconds(input) : null;
-    // A CAF has no timestamps, so a gap in the recording would shorten the
-    // track and shift everything after it. Fill it with silence instead.
-    const gaps = native ? [] : ['-af', 'aresample=async=1'];
-    await runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', ...gaps, '-c:a', codec, '-f', 'caf', pcm], { strict: !native, spawnProcess });
+    const convert = (...extra) => runAudioConverter(ffmpeg, ['-nostdin', '-v', 'error', '-n', '-i', input, '-vn', ...extra, '-c:a', codec, '-f', 'caf', pcm], { strict: !native, spawnProcess });
+    const { endSeconds } = await convert(...(native ? [] : ['-progress', 'pipe:1']));
     if (!native) {
-      const converted = await inspectCAF(target);
+      let converted = await inspectCAF(target);
+      // A CAF has no timestamps, so a gap in the recording shortens the track
+      // and shifts everything after it. Convert again with silence in the gap.
+      // Not done always: the filter also drops audio where timestamps overlap.
+      if (endSeconds - converted.duration > 0.1) {
+        await fs.unlink(target);
+        await convert('-af', 'aresample=async=1');
+        const filled = await inspectCAF(target);
+        if (filled.duration < converted.duration) throw { code: 'unsupported_audio' };
+        converted = filled;
+      }
       if (declared !== null && Math.abs(converted.duration - declared) > 0.05) throw { code: 'unsupported_audio' };
       return converted;
     }

@@ -385,6 +385,13 @@ test('a gap in a recording becomes silence instead of shortening the export', { 
     ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64',
   });
   assert.ok(Math.abs(result.duration - 3) < 0.05, `${result.duration}`);
+  // Overlapping timestamps lose nothing: all two seconds stay.
+  const overlap = path.join(root, 'overlap.webm');
+  await fs.writeFile(overlap, makeWebMOpus({ gap: -500 }));
+  const kept = await convertTransferAudio(overlap, path.join(root, 'overlap.caf'), {
+    ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64',
+  });
+  assert.ok(Math.abs(kept.duration - 2) < 0.05, `${kept.duration}`);
 });
 
 test('the macOS path keeps tolerating recoverable ffmpeg messages', async () => {

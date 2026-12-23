@@ -92,10 +92,11 @@ editor changes are not part of the export.
   `application/x-stenomeeting` MIME type and the AppImage desktop entry
   declares it. Windows and Linux pass an opened package on the command line,
   including to an already running Steno.
-- On Windows, a package named on the command line must be on a local drive;
-  network (UNC) paths are ignored there because other programs can supply them.
-  Double-clicking a package on a network share therefore does not import it.
-  The import dialog and drag and drop do, since you pick the file yourself.
+- On Windows, a package named on the command line needs a drive letter. UNC
+  paths (`\\server\share`) are ignored there because other programs can supply
+  them, so double-clicking a package in such a folder does not import it. The
+  import dialog and drag and drop accept it, since you pick the file yourself,
+  and so does a share mapped to a drive letter.
 
 ## Tests
 

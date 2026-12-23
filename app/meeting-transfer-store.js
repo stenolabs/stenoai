@@ -24,7 +24,7 @@ function sweepTransferScratch(root) {
   try {
     if (!lstatSync(root).isDirectory()) return;
     for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !/^audio-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+      if (!entry.isDirectory() || !/^export-audio-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
       try { rmSync(path.join(root, entry.name), { recursive: true, force: true }); } catch (_) { /* next launch */ }
     }
   } catch (_) { /* nothing exported yet, or unreadable: cosmetic only */ }

@@ -3299,7 +3299,7 @@ async function prepareMeetingTransferAudio(source) {
   const { sourcePath, identity } = source;
   const { privateDirectory } = require('./meeting-transfer-store');
   const root = await privateDirectory(getUserDataDir(), 'meeting-transfer');
-  const scratch = await fs.promises.mkdtemp(path.join(root, 'audio-'));
+  const scratch = await fs.promises.mkdtemp(path.join(root, 'export-audio-'));
   const cleanup = () => fs.promises.rm(scratch, { recursive: true, force: true });
   try {
     const input = path.join(scratch, 'source' + path.extname(sourcePath));

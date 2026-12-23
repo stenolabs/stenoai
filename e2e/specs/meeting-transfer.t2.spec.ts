@@ -598,7 +598,7 @@ test.describe("meeting transfer", () => {
         expect(exported).toMatchObject({ success: false, error_code: "unsupported_audio" });
         expect(existsSync(destination)).toBe(false);
         expect(readFileSync(wavFile)).toEqual(original);
-        expect(readdirSync(path.join(userDataDir, "meeting-transfer")).filter(name => name.startsWith("audio-"))).toEqual([]);
+        expect(readdirSync(path.join(userDataDir, "meeting-transfer")).filter(name => name.startsWith("export-audio-"))).toEqual([]);
         expect(fileSig(realUserDataDir())).toBe(realDirBefore);
         return;
       }
