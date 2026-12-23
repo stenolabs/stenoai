@@ -18,7 +18,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import filelock
+from click.testing import CliRunner
 
+from simple_recorder import cli
 from src.config import Config
 
 
@@ -131,6 +133,44 @@ class CorruptConfigTests(unittest.TestCase):
             self.assertEqual(on_disk["ai_provider"], "cloud")
             # The pre-wipe original stays available for recovery.
             self.assertTrue((Path(tmp_dir) / "config.json.corrupt").exists())
+
+    def test_system_audio_choice_survives_a_corrupt_file(self):
+        for saved in (True, False):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as tmp_dir:
+                path = Path(tmp_dir) / "config.json"
+                path.write_text(f'{{"system_audio_enabled": {json.dumps(saved)}, "model": "llam')
+                with patch("src.config.time.sleep"):
+                    config = Config(config_path=path)
+                self.assertIs(config.get_system_audio_enabled(), saved)
+                # The file the next save writes keeps it too.
+                self.assertTrue(config.set_ai_provider("cloud"))
+                self.assertIs(json.loads(path.read_text())["system_audio_enabled"], saved)
+
+    def test_system_audio_is_unknown_when_the_corrupt_file_does_not_show_it(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._write_corrupt(tmp_dir)
+            with patch("src.config.time.sleep"):
+                config = Config(config_path=path)
+            self.assertIsNone(config.get_system_audio_enabled())
+            self.assertTrue(config.set_system_audio_enabled(False))
+            self.assertIs(config.get_system_audio_enabled(), False)
+
+    def test_a_system_audio_value_that_is_no_boolean_is_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            path.write_text(json.dumps({"system_audio_enabled": "false"}))
+            self.assertIsNone(Config(config_path=path).get_system_audio_enabled())
+
+
+class SystemAudioCliTests(unittest.TestCase):
+    def test_get_system_audio_fails_when_the_choice_is_unknown(self):
+        for value, code in ((True, 0), (False, 0), (None, 1)):
+            with self.subTest(value=value), \
+                    patch("src.config.get_config") as get_config:
+                get_config.return_value.get_system_audio_enabled.return_value = value
+                result = CliRunner().invoke(cli, ["get-system-audio"])
+                self.assertEqual(result.exit_code, code)
+                self.assertEqual('"system_audio_enabled"' in result.output, code == 0)
 
 
 class MigrationStillRunsOnHealthyLoadTests(unittest.TestCase):

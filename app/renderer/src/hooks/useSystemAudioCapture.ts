@@ -262,22 +262,24 @@ export function useSystemAudioCapture() {
         // only once the saved value is known to be "on"; a value that cannot be
         // read counts as unavailable, never as "on". The microphone does not
         // wait for any of this. Null means go ahead.
-        const loopbackSupportedNow = loopbackSupportedRef.current;
-        const loopbackVeto: Promise<LoopbackResult | null> =
-          isMac && loopbackSupportedNow
-            ? withTimeLimit(
-                qc.ensureQueryData({
-                  queryKey: settingsKeys.systemAudio(),
-                  queryFn: async () =>
-                    unwrap(await bridge.settings.getSystemAudio()).system_audio_enabled,
-                }),
-                SYSTEM_AUDIO_SETTING_TIMEOUT_MS,
-                'system audio setting could not be read in time',
-              ).then(
-                (on) => (on ? null : { kind: 'off' }),
-                (error: unknown) => ({ kind: 'failed', error }),
-              )
-            : Promise.resolve(loopbackSupportedNow ? null : { kind: 'off' });
+        const settingVeto: Promise<LoopbackResult | null> = isMac
+          ? withTimeLimit(
+              qc.ensureQueryData({
+                queryKey: settingsKeys.systemAudio(),
+                queryFn: async () =>
+                  unwrap(await bridge.settings.getSystemAudio()).system_audio_enabled,
+              }),
+              SYSTEM_AUDIO_SETTING_TIMEOUT_MS,
+              'system audio setting could not be read in time',
+            ).then(
+              (on) => (on ? null : { kind: 'off' }),
+              (error: unknown) => {
+                // Drop a read that hangs, or the next recording waits for it too.
+                void qc.cancelQueries({ queryKey: settingsKeys.systemAudio(), exact: true });
+                return { kind: 'failed', error };
+              },
+            )
+          : Promise.resolve(null);
         try {
           pinnedDeviceId = (
             await qc.ensureQueryData({
@@ -385,7 +387,7 @@ export function useSystemAudioCapture() {
         //    aborts the start instead.
         try {
           if (isLinux) {
-            if (!loopbackSupportedNow) throw LOOPBACK_OFF;
+            if (!loopbackSupportedRef.current) throw LOOPBACK_OFF;
             // Bypasses getDisplayMedia — see lib/linuxLoopbackStream.ts.
             const linuxLoopback = await startLinuxLoopbackStream({
               // pw-record died mid-recording: the track is already closed, so
@@ -446,7 +448,11 @@ export function useSystemAudioCapture() {
               // the start has to wait, so it asks only once more.
               ...(noInputDeviceErr ? { retryDelaysMs: LOOPBACK_RETRY_DELAYS_MS.slice(0, 1) } : {}),
             });
-            const pending = loopbackVeto.then((veto) => veto ?? acquire()).then((result) => {
+            const pending = settingVeto.then((veto): LoopbackResult | Promise<LoopbackResult> => {
+              // Read this late because the answer may still be loading at first.
+              if (!loopbackSupportedRef.current) return { kind: 'off' };
+              return veto ?? acquire();
+            }).then((result) => {
               // Own the stream from the moment it exists: whoever ends this
               // capture tears down what the refs hold.
               if (result.kind !== 'stream') return result;

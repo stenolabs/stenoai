@@ -11,6 +11,8 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/reac
 
 const h = vi.hoisted(() => ({
   rec: { status: 'idle', sessionName: 'Note', recordingId: null as string | null },
+  systemAudioOn: true,
+  supported: true,
   getSystemAudio: vi.fn(),
   openFile: vi.fn(),
   micOnly: vi.fn(async (_payload?: unknown) => ({ success: true })),
@@ -33,8 +35,8 @@ vi.mock('./useSettings', () => ({
     systemAudio: () => ['settings', 'systemAudio'],
   },
   useMicrophoneSetting: () => ({ data: { device_id: null, label: null } }),
-  useSystemAudioSetting: () => ({ data: true }),
-  useSystemAudioSupport: () => ({ data: { supported: true } }),
+  useSystemAudioSetting: () => ({ data: h.systemAudioOn }),
+  useSystemAudioSupport: () => ({ data: { supported: h.supported } }),
   useSilenceAutoStopSetting: () => ({ data: { enabled: false, minutes: 15 } }),
 }));
 vi.mock('@/lib/ipc', () => ({
@@ -125,6 +127,8 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    h.systemAudioOn = true;
+    h.supported = true;
     FakeMediaRecorder.failStart = false;
     h.getSystemAudio.mockImplementation(async () => ({ success: true, system_audio_enabled: true }));
     h.openFile.mockImplementation(async () => ({ success: true }));
@@ -198,6 +202,37 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     expect(h.micOnly.mock.calls).toEqual([[{ permissionDenied: false }]]);
   });
 
+  test('a hanging settings read is asked again by the next recording', async () => {
+    h.getSystemAudio.mockImplementationOnce(() => new Promise(() => {}));
+    h.getDisplayMedia.mockImplementation(async () => fakeStream('system'));
+    record('a');
+    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(20_000);
+    expect(h.micOnly).toHaveBeenCalledTimes(1);
+    h.rec = { status: 'processing', sessionName: 'Note', recordingId: null };
+    rerender();
+    await advance(0);
+    record('b');
+    rerender();
+    await advance(100);
+    expect(sources).toHaveBeenCalledWith('system');
+  });
+
+  test('"not supported" that arrives during the start is respected', async () => {
+    let grantMic: (s: unknown) => void = () => {};
+    h.getUserMedia.mockImplementation(() => new Promise((resolve) => { grantMic = resolve; }));
+    record('a');
+    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(100);
+    h.supported = false;
+    rerender();
+    grantMic(fakeStream());
+    await advance(2_000);
+    expect(isLive('a')).toBe(true);
+    expect(h.getDisplayMedia).not.toHaveBeenCalled();
+    expect(h.micOnly).not.toHaveBeenCalled();
+  });
+
   test('the switch no longer matters once the recording has started', async () => {
     let grantMic: (s: unknown) => void = () => {};
     h.getUserMedia.mockImplementation(() => new Promise((resolve) => { grantMic = resolve; }));
@@ -208,6 +243,7 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
       { wrapper: Wrapper },
     );
     await advance(100);
+    h.systemAudioOn = false;
     qc!.setQueryData(['settings', 'systemAudio'], false);
     rerender();
     grantMic(fakeStream());
