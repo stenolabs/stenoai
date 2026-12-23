@@ -60,4 +60,20 @@ describe('useTheme', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     expect(mqListeners.size).toBe(1);
   });
+
+  test('a theme that cannot be saved still applies', async () => {
+    const { useTheme } = await import('./useTheme');
+    const a = renderHook(() => useTheme());
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    try {
+      act(() => a.result.current.setTheme('dark'));
+      expect(setItem).toHaveBeenCalled();
+    } finally {
+      setItem.mockRestore();
+    }
+    expect(a.result.current.theme).toBe('dark');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+  });
 });

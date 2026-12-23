@@ -87,10 +87,12 @@ export function useTheme() {
   const snapshot = React.useSyncExternalStore(subscribe, current, current);
 
   const setTheme = React.useCallback((next: Theme) => {
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(STORAGE_KEY, next);
-    }
     publish(next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // Not saved (e.g. storage full): the theme still applies until restart.
+    }
   }, []);
 
   return { theme: snapshot.theme, setTheme, resolved: snapshot.resolved };
