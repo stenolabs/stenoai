@@ -1,0 +1,139 @@
+import { beforeEach, describe, expect, test } from 'vitest';
+import {
+  draftBelongsTo,
+  draftNotesFor,
+  getLiveDraft,
+  renameByHand,
+  takeManualRename,
+  useLiveDraftStore,
+  type DraftEntry,
+} from './liveDraftStore';
+
+const draft = (recordingId: string | null | undefined): DraftEntry => ({
+  title: 'Budget review',
+  notes: '',
+  startedAtMs: 0,
+  recordingId,
+});
+
+describe('draftBelongsTo', () => {
+  test('matches the recording the draft was typed in', () => {
+    expect(draftBelongsTo(draft('rec-1'), 'rec-1')).toBe(true);
+  });
+
+  test('does not match another recording', () => {
+    expect(draftBelongsTo(draft('rec-1'), 'rec-2')).toBe(false);
+    expect(draftBelongsTo(draft('rec-1'), null)).toBe(false);
+  });
+
+  test('a missing id on either side is not ownership', () => {
+    // A reprocess or import completion carries no recordingId; a draft whose id
+    // has not arrived yet must not be taken or cleared by it.
+    expect(draftBelongsTo(draft(null), undefined)).toBe(false);
+    expect(draftBelongsTo(draft(undefined), null)).toBe(false);
+    expect(draftBelongsTo(draft(null), 'rec-1')).toBe(false);
+  });
+
+  test('no draft is never ownership', () => {
+    expect(draftBelongsTo(undefined, 'rec-1')).toBe(false);
+  });
+});
+
+describe('ensure', () => {
+  beforeEach(() => {
+    useLiveDraftStore.setState({ drafts: {} });
+  });
+
+  test('binds the recording id that arrives after the optimistic start', () => {
+    const { ensure, setTitle } = useLiveDraftStore.getState();
+    ensure('Note', { startedAtMs: 1, recordingId: null });
+    setTitle('Note', 'Budget review');
+    ensure('Note', { startedAtMs: 1, recordingId: 'rec-1' });
+    expect(getLiveDraft('Note')).toMatchObject({ title: 'Budget review', recordingId: 'rec-1' });
+  });
+
+  test("a later recording with the same name does not type into an earlier one's draft", () => {
+    // A start that bypasses startRecording (the calendar toast) does not clear
+    // the earlier recording's draft. The later recording must get its own, or
+    // its title would be applied to the earlier recording's note.
+    const { ensure, setTitle } = useLiveDraftStore.getState();
+    ensure('Team sync', { startedAtMs: 1, recordingId: 'rec-a' });
+    setTitle('Team sync', 'Title typed in A');
+    ensure('Team sync', { startedAtMs: 2, recordingId: 'rec-b' });
+    const d = getLiveDraft('Team sync');
+    expect(d).toMatchObject({ title: 'Team sync', notes: '', startedAtMs: 2, recordingId: 'rec-b' });
+    expect(draftBelongsTo(d, 'rec-a')).toBe(false);
+  });
+});
+
+describe('draftNotesFor', () => {
+  beforeEach(() => {
+    useLiveDraftStore.setState({ drafts: {} });
+  });
+
+  test("a stopping recording does not flush another recording's notes", () => {
+    // B was started from the calendar toast and stopped without its editor
+    // ever opening, so the only draft under the name is still A's.
+    const { ensure, setNotes } = useLiveDraftStore.getState();
+    ensure('Team sync', { startedAtMs: 1, recordingId: 'rec-a' });
+    setNotes('Team sync', 'private notes typed in A');
+    expect(draftNotesFor('Team sync', 'rec-b')).toBeUndefined();
+    expect(draftNotesFor('Team sync', 'rec-a')).toBe('private notes typed in A');
+  });
+
+  test('a draft whose id has not arrived yet is flushed', () => {
+    const { ensure, setNotes } = useLiveDraftStore.getState();
+    ensure('Note', { startedAtMs: 1, recordingId: null });
+    setNotes('Note', 'typed in the first second');
+    expect(draftNotesFor('Note', 'rec-1')).toBe('typed in the first second');
+    expect(draftNotesFor('Other', 'rec-1')).toBeUndefined();
+  });
+});
+
+describe('renameByHand', () => {
+  test('the rename counts while its request is still in flight', async () => {
+    let answer: () => void = () => {};
+    const pending = renameByHand('inflight_summary.md', () => new Promise<void>((r) => { answer = r; }));
+    // A completion landing now must already see the rename.
+    expect(takeManualRename('inflight_summary.md', 0)).toBe(true);
+    answer();
+    await pending;
+  });
+
+  test('a failed rename is forgotten and its error passed on', async () => {
+    await expect(
+      renameByHand('failed_summary.md', async () => { throw new Error('disk full'); }),
+    ).rejects.toThrow('disk full');
+    expect(takeManualRename('failed_summary.md', 0)).toBe(false);
+  });
+
+  test('a failed rename does not forget a later rename of the same note', async () => {
+    let fail: (e: Error) => void = () => {};
+    const first = renameByHand('twice_summary.md', () => new Promise<void>((_, reject) => { fail = reject; }));
+    await renameByHand('twice_summary.md', async () => {});
+    fail(new Error('first failed'));
+    await expect(first).rejects.toThrow('first failed');
+    expect(takeManualRename('twice_summary.md', 0)).toBe(true);
+  });
+
+  test('a failed rename keeps the mark of an earlier rename that went through', async () => {
+    await renameByHand('kept_summary.md', async () => {});
+    await expect(
+      renameByHand('kept_summary.md', async () => { throw new Error('second failed'); }),
+    ).rejects.toThrow('second failed');
+    expect(takeManualRename('kept_summary.md', 0)).toBe(true);
+  });
+
+  test('two renames that both fail leave no mark, whatever order they fail in', async () => {
+    let failFirst: (e: Error) => void = () => {};
+    let failSecond: (e: Error) => void = () => {};
+    const first = renameByHand('both_summary.md', () => new Promise<void>((_, reject) => { failFirst = reject; }));
+    const second = renameByHand('both_summary.md', () => new Promise<void>((_, reject) => { failSecond = reject; }));
+    failFirst(new Error('first failed'));
+    await expect(first).rejects.toThrow('first failed');
+    failSecond(new Error('second failed'));
+    await expect(second).rejects.toThrow('second failed');
+    expect(takeManualRename('both_summary.md', 0)).toBe(false);
+  });
+});
+
