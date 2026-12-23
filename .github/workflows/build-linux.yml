@@ -33,6 +33,7 @@ on:
       - 'scripts/verify_ollama_gpu_bundle.py'
       - 'scripts/thin-macos-bin.sh'
       - 'scripts/diarize_bundle_guard.py'
+      - 'scripts/license_bundle_guard.py'
       - 'stenoai.spec'
       - 'THIRD_PARTY_NOTICES.md'
       - 'requirements.txt'
