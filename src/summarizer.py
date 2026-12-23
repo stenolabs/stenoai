@@ -256,6 +256,11 @@ _MAX_CHARS_PER_TOKEN = 5
 _MIN_SPLIT_CHUNK_CHARS = 2000
 
 
+def _last_whitespace(text: str, start: int, end: int) -> int:
+    """Index of the last whitespace character in ``text[start:end]``, or -1."""
+    return max((start + m.start() for m in re.finditer(r"\s", text[start:end])), default=-1)
+
+
 def _is_context_overflow(exc: Exception) -> bool:
     """True if Ollama rejected the prompt for exceeding num_ctx.
 
@@ -581,9 +586,13 @@ class OllamaSummarizer:
                 messages=[{"role": "user", "content": prompt}],
                 options=options,
             )
+            too_long = (report_prompt is not None and len(chunk) >= _MIN_SPLIT_CHUNK_CHARS
+                        and self._prompt_was_cut(response))
         except Exception as e:
             if not _is_context_overflow(e) or len(chunk) < _MIN_SPLIT_CHUNK_CHARS:
                 raise
+            too_long = True
+        if too_long:
             # The chunk was denser in tokens than the budget assumed. Halve it at
             # a line break and extract each half; the reduce step merges them.
             # A report's part may be one long line under a heading: there, only a
@@ -591,7 +600,7 @@ class OllamaSummarizer:
             lowest = len(chunk) // 4 if report_prompt else 0
             mid = chunk.rfind("\n", lowest, len(chunk) // 2 + 1)
             if mid <= 0 and report_prompt:
-                mid = chunk.rfind(" ", lowest, len(chunk) // 2 + 1)
+                mid = _last_whitespace(chunk, lowest, len(chunk) // 2 + 1)
             if mid <= 0:
                 mid = len(chunk) // 2
             logger.warning(
@@ -729,6 +738,17 @@ class OllamaSummarizer:
             f"{self._report_language_instruction(language)}"
         )
 
+    def _prompt_was_cut(self, response) -> bool:
+        """True if Ollama read only a part of the prompt, judging by its length.
+
+        For most models Ollama does not reject an oversized prompt but silently
+        cuts it to num_ctx / 2 + num_keep / 2 tokens and reports that length. The
+        margin covers a num_keep of up to 256 (default 4); a prompt that has this
+        length by chance is only split needlessly.
+        """
+        excess = (response.get("prompt_eval_count") or 0) - resolve_num_ctx(self.model_name) // 2
+        return -2 <= excess <= 128
+
     def _report_fits_one_call(self, prompt: str) -> bool:
         """True if the active provider can take the report prompt in one call.
 
@@ -760,12 +780,9 @@ class OllamaSummarizer:
                 return False
             raise
         count = response.get("prompt_eval_count") or 0
-        # For most models Ollama does not reject an oversized prompt but silently
-        # cuts it to about half the window, and then reports that length.
-        was_cut = abs(count - num_ctx // 2) <= 32
         # A server that leaves cached tokens out of the count reports far too few.
         plausible = count >= len(prompt) / (2 * _MAX_CHARS_PER_TOKEN)
-        return plausible and not was_cut and count <= limit
+        return plausible and not self._prompt_was_cut(response) and count <= limit
 
     @staticmethod
     def _split_report_material(text: str, budget: int) -> list[str]:
@@ -785,7 +802,7 @@ class OllamaSummarizer:
             floor = end - size // 5
             cut = text.rfind("\n", floor, end)
             if cut < 0:  # any other whitespace, e.g. the tabs of a pasted table
-                cut = max((floor + m.start() for m in re.finditer(r"\s", text[floor:end])), default=-1)
+                cut = _last_whitespace(text, floor, end)
             cut = cut + 1 if cut >= 0 else end
             parts.append(text[start:cut])
             boundary = re.search(r"\s", text[cut - overlap:cut])

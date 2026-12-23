@@ -259,9 +259,33 @@ class LongTemplateReportTests(unittest.TestCase):
                 numbers = p.split()
                 seen += [n for n in numbers if not seen or n > seen[-1]]
                 self.assertEqual(numbers, sorted(numbers))
+                self.assertLessEqual(set(numbers), set(text.split()))  # no fragments
             self.assertEqual(seen, text.split())
         unbroken = "x" * 5000
         self.assertGreaterEqual(sum(map(len, OllamaSummarizer._split_report_material(unbroken, 1000))), 5000)
+
+    def test_an_extract_read_only_in_part_is_halved(self):
+        for num_keep in (4, 128):
+            s = _s("gemma4:e2b-it-qat")
+            read = []
+
+            def fake_chat(**kwargs):
+                prompt = kwargs["messages"][0]["content"]
+                tokens = int(len(prompt) / 1.6)
+                if tokens >= 32_768:  # cut silently, the call still succeeds
+                    return {"message": {"content": "- cut"}, "prompt_eval_count": 16_384 + num_keep // 2}
+                read.append(prompt.split("\nMATERIAL:\n")[1].split("\n\nEND OF MATERIAL")[0])
+                return {"message": {"content": "- read"}, "prompt_eval_count": tokens}
+
+            numbers = [str(n) for n in range(10_000, 19_501)]  # only tabs between them
+            with self.subTest(num_keep=num_keep), \
+                    mock.patch.object(s, "_ensure_ollama_ready"), \
+                    mock.patch.object(s.client, "chat", side_effect=fake_chat):
+                out = s._summarize_chunk("\t".join(numbers), 1, 1,
+                                         report_prompt=self._extract_prompt(s), max_tokens=1000)
+                self.assertEqual(out, "- read\n\n- read")
+                self.assertEqual("".join(read).split(), numbers)
+                self.assertTrue(all(set(part.split()) <= set(numbers) for part in read))
 
     def test_halving_does_not_split_off_only_the_heading(self):
         s = _s()
