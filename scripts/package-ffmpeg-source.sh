@@ -38,7 +38,7 @@ else
     # This runs after the signed build: bounded, and with a fresh download on a
     # checksum mismatch, as in build-ffmpeg-minimal.sh.
     for attempt in 1 2 3; do
-        if curl --fail --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -L \
+        if curl --fail --connect-timeout 20 --max-time 300 -L \
             "$FFMPEG_SOURCE_URL" -o "$TARBALL" && verify_source; then
             break
         fi
