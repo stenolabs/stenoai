@@ -1357,7 +1357,7 @@ test('a conflict goes away with its note and its file, even while the app is clo
 // as on macOS. A name reaches the file that is there under any spelling of it.
 function oneFilePerName(t, root) {
   const { readdirSync } = fs;
-  const same = (name) => name.normalize('NFD').toUpperCase();
+  const same = (name) => name.normalize('NFD').toLowerCase().toUpperCase();
   const asStored = (file) => {
     if (typeof file !== 'string' || !file.startsWith(root + path.sep)) return file;
     return path.relative(root, file).split(path.sep).reduce((dir, name) => {
@@ -1369,8 +1369,12 @@ function oneFilePerName(t, root) {
   for (const name of ['accessSync', 'existsSync', 'mkdirSync', 'readFileSync', 'rmSync',
     'rmdirSync', 'statSync', 'unlinkSync', 'writeFileSync', 'renameSync']) {
     const real = fs[name];
-    t.mock.method(fs, name, (file, ...rest) => (name === 'renameSync'
-      ? real(asStored(file), asStored(rest[0])) : real(asStored(file), ...rest)));
+    t.mock.method(fs, name, (file, ...rest) => {
+      if (name !== 'renameSync') return real(asStored(file), ...rest);
+      const [from, to] = [asStored(file), asStored(rest[0])];
+      // Onto itself, a file takes the new spelling.
+      return real(from, from === to ? path.join(path.dirname(to), path.basename(rest[0])) : to);
+    });
   }
 }
 
@@ -1415,63 +1419,72 @@ test('a conflict stays while nobody can tell whether its file is gone, and ends 
   }
 });
 
-// Syncs n2 the way older versions did, which gave it a name that n1 already had in
-// another spelling.
+// Syncs n2 the way older versions did, which could give it the file that n1 had.
 function syncBesideOf(s, title) {
+  const statePath = path.join(s.dataDir, '.obsidian-sync-state.json');
   s.writeNote('n2', NOTE.replace('Acme Q3 Planning', title));
   const idx = s.eng.loadIndex();
-  const { n1 } = idx.notes;
+  const { notes: { n1 }, conflicts } = idx;
   delete idx.notes.n1;
   s.eng.saveIndex(idx);
   s.syncNote('n2');
-  const after = s.eng.loadIndex();
+  const after = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   after.notes.n1 = n1;
-  s.eng.saveIndex(after);
+  after.conflicts = { ...conflicts, ...after.conflicts };
+  fs.writeFileSync(statePath, JSON.stringify(after));
   return path.join(s.vault, after.notes.n2.vaultRelPath);
 }
 
-for (const [first, second] of [['Weekly', 'Weekly'], ['Weekly', 'WEEKLY'], ['Straße', 'Strasse']]) {
-  test(`a file that another note wrote since is not offered: ${first}, ${second}`, async (t) => {
-    for (const edited of [false, true]) {
+for (const [first, second] of [['Weekly', 'Weekly'], ['Weekly', 'WEEKLY'], ['Straße', 'Strasse'], ['Straße', 'STRAẞE']]) {
+  test(`a file that two notes name is neither's: ${first}, ${second}`, async (t) => {
+    for (const order of [['n1', 'n2'], ['n2', 'n1'], []]) {
       const s = editedCopy(t, undefined, { title: first });
       oneFilePerName(t, s.root);
       fs.unlinkSync(s.copy);
       const theirs = syncBesideOf(s, second);
-      if (edited) fs.writeFileSync(theirs, 'my edit of n2');
-      s.syncNote('n2');
-      const offered = () => Object.keys(s.eng.listConflicts());
-      assert.deepEqual(offered(), edited ? ['n2'] : []);
-      assert.deepEqual(await s.eng.replaceEditedCopy('n1', s.copy), { status: 'skipped' });
-      assert.deepEqual(s.trashed, []);
+      fs.writeFileSync(theirs, 'my edit of n2');
+      assert.deepEqual(Object.keys(s.eng.listConflicts()), []);
+      for (const stem of ['n1', 'n2']) {
+        assert.deepEqual(await s.eng.replaceEditedCopy(stem, theirs), { status: 'skipped' });
+      }
 
-      // n1 gets a file of its own, and the other one stays as it is.
-      const text = fs.readFileSync(theirs, 'utf8');
-      assert.equal(s.syncNote('n1'), 'synced');
-      assert.equal(fs.readFileSync(theirs, 'utf8'), text);
-      assert.equal(fs.readdirSync(path.dirname(theirs)).length, 2);
+      // The file stays as it is, and each note gets one of its own.
+      for (const stem of order) assert.equal(s.syncNote(stem), 'synced');
       await s.eng.reconcileOnLaunch();
-      assert.deepEqual(offered(), edited ? ['n2'] : []);
-      assert.equal(fs.readdirSync(path.dirname(theirs)).length, 2);
+      assert.equal(fs.readFileSync(theirs, 'utf8'), 'my edit of n2');
+      assert.deepEqual(fs.readdirSync(path.dirname(theirs)).sort(), [
+        path.basename(theirs), `2026-07-15 ${first} (n1).md`, `2026-07-15 ${second} (n2).md`,
+      ].sort());
+      assert.deepEqual(Object.keys(s.eng.listConflicts()), []);
+      assert.deepEqual(s.trashed, []);
       t.mock.restoreAll();
     }
   });
 }
 
-test('deleting a note leaves the file alone that another note wrote since', async (t) => {
+test('deleting a note leaves a file alone that another note names too', async (t) => {
   for (const closed of [false, true]) {
     const s = editedCopy(t);
     oneFilePerName(t, s.root);
     fs.unlinkSync(s.copy);
     const theirs = syncBesideOf(s, 'ACME Q3 PLANNING');
+    const text = fs.readFileSync(theirs, 'utf8');
     const file = path.join(s.output, 'n1_summary.md');
     fs.unlinkSync(file);
-    if (closed) await s.eng.reconcileOnLaunch();
-    else assert.equal(s.eng.removeNoteBySummaryPath(file).status, 'removed');
+    if (!closed) s.eng.removeNoteBySummaryPath(file);
+    await s.eng.reconcileOnLaunch();
     assert.deepEqual(Object.keys(s.eng.loadIndex().notes), ['n2']);
     assert.deepEqual(s.eng.loadIndex().conflicts, {});
-    assert.ok(fs.existsSync(theirs));
+    assert.equal(fs.readFileSync(theirs, 'utf8'), text);
     t.mock.restoreAll();
   }
+});
+
+test('notes keep the files they name while the vault is not connected', async (t) => {
+  const s = editedCopy(t);
+  syncBesideOf(s, 'acme q3 planning');
+  fs.renameSync(s.vault, `${s.vault}-away`);
+  assert.deepEqual(Object.keys(s.eng.loadIndex().notes).sort(), ['n1', 'n2']);
 });
 
 test('two files that differ only in case are two conflicts where the drive keeps both', async (t) => {
@@ -1486,15 +1499,64 @@ test('two files that differ only in case are two conflicts where the drive keeps
     [path.basename(s.copy), path.basename(theirs)].sort());
 });
 
-test('a new spelling of the title renames the file once', (t) => {
-  const s = editedCopy(t);
-  oneFilePerName(t, s.root);
-  s.writeNote('n2', NOTE);
-  assert.equal(s.syncNote('n2'), 'synced');
-  s.writeNote('n2', NOTE.replace('Acme Q3 Planning', 'ACME Q3 planning'));
-  assert.equal(s.syncNote('n2'), 'synced');
-  assert.deepEqual(fs.readdirSync(path.dirname(s.copy)).sort(),
-    ['2026-07-15 ACME Q3 planning (n2).md', '2026-07-15 Acme Q3 Planning.md']);
+test('a new spelling of the title renames the file once', async (t) => {
+  for (const what of ['free', 'locked', 'edited']) {
+    const s = editedCopy(t);
+    oneFilePerName(t, s.root);
+    s.writeNote('n2', NOTE);
+    assert.equal(s.syncNote('n2'), 'synced');
+    const folder = path.dirname(s.copy);
+    const old = path.join(folder, '2026-07-15 Acme Q3 Planning (n2).md');
+    const files = (name) => ['2026-07-15 Acme Q3 Planning.md', name].sort();
+    if (what === 'edited') fs.writeFileSync(old, 'my edit of n2');
+    s.writeNote('n2', NOTE.replace('Acme Q3 Planning', 'ACME Q3 planning'));
+    if (what === 'locked') {
+      // Can be replaced, but not deleted right now.
+      const { unlinkSync } = fs;
+      t.mock.method(fs, 'unlinkSync', (file) => {
+        if (file.startsWith(s.vault)) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+        unlinkSync(file);
+      });
+    }
+    assert.equal(s.syncNote('n2'), what === 'edited' ? 'conflict' : 'synced');
+    if (what === 'edited') {
+      assert.equal(s.eng.listConflicts().n2.path, old);
+      assert.deepEqual(fs.readdirSync(folder).sort(), files(path.basename(old)));
+    } else {
+      s.syncNote('n1');
+      assert.deepEqual(s.eng.loadIndex().pendingDeletes, []);
+      assert.deepEqual(fs.readdirSync(folder).sort(), files('2026-07-15 ACME Q3 planning (n2).md'));
+      assert.match(fs.readFileSync(path.join(folder, '2026-07-15 ACME Q3 planning (n2).md'), 'utf8'), /ACME Q3 planning/);
+    }
+    t.mock.restoreAll();
+  }
+});
+
+test("a file of the user is not taken for the note's where the drive does not tell", (t) => {
+  for (const what of ['no file numbers', 'hard link']) {
+    const s = editedCopy(t);
+    if (fs.existsSync(path.join(s.vault, 'SALES'))) return t.skip('this drive keeps one file per name');
+    fs.writeFileSync(s.copy, s.written);
+    const own = path.join(path.dirname(s.copy), '2026-07-15 acme q3 planning.md');
+    if (what === 'hard link') fs.linkSync(s.copy, own);
+    else {
+      fs.writeFileSync(own, 'my own file');
+      const { statSync } = fs;
+      t.mock.method(fs, 'statSync', (...args) => {
+        const stat = statSync(...args);
+        if (stat && args[1]?.bigint) stat.ino = 0n;
+        return stat;
+      });
+    }
+    const text = fs.readFileSync(own, 'utf8');
+    s.writeNote('n1', NOTE.replace('Acme Q3 Planning', 'acme q3 planning'));
+    assert.equal(s.sync(), 'synced');
+    assert.equal(fs.readFileSync(own, 'utf8'), text);
+    assert.deepEqual(Object.keys(s.eng.listConflicts()), []);
+    assert.deepEqual(fs.readdirSync(path.dirname(own)).sort(),
+      [path.basename(own), '2026-07-15 acme q3 planning (n1).md'].sort());
+    t.mock.restoreAll();
+  }
 });
 
 test('a conflict in one vault does not touch the same name in another', async (t) => {
