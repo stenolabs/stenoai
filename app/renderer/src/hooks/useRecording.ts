@@ -199,7 +199,9 @@ export function useRecordingActions() {
       // whatever route the user is on; /recording stays reachable as an
       // optional live-note editor but is never forced.
       try {
-        const response = await ipc().recording.start(name, trigger, appendTo);
+        // Send the trimmed name: main keeps what it gets, and the draft, the
+        // queue and the completion must all use the same key.
+        const response = await ipc().recording.start(optimisticName, trigger, appendTo);
         if (!response.success && response.cancelled) {
           // A Stop cancelled this start before it began, so the draft cleared
           // above still belongs to the previous session. Restore it even when

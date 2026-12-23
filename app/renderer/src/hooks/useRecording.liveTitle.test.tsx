@@ -57,11 +57,11 @@ function wrapper({ children }: { children: React.ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
-function complete(recordingId: string, summaryFile: string) {
+function complete(recordingId: string, summaryFile: string, sessionName = 'Note') {
   act(() => {
     h.onComplete?.({
       success: true,
-      sessionName: 'Note',
+      sessionName,
       recordingId,
       summaryFile,
       message: 'Processing completed successfully',
@@ -109,9 +109,65 @@ describe('live title applied at processing-complete', () => {
     await waitFor(() =>
       expect(h.update).toHaveBeenCalledWith('a_summary.md', { name: 'Budget review' }),
     );
-    // Done with: a later recording started without clearing the name must
-    // not pick up this title.
+    // Done with: the draft is dropped, so a later recording under the same
+    // name starts without this title.
     expect(useLiveDraftStore.getState().drafts.Note).toBeUndefined();
+  });
+
+  test("an earlier recording finishing leaves a later same-named recording's draft alone", async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    // rec-a stopped and is still processing; rec-b started under the same
+    // default name and the user typed its title.
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: 'rec-b' });
+      s.setTitle('Note', 'Second meeting');
+    });
+
+    complete('rec-a', 'a_summary.md');
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.update).not.toHaveBeenCalled();
+    expect(useLiveDraftStore.getState().drafts.Note).toMatchObject({
+      recordingId: 'rec-b',
+      title: 'Second meeting',
+    });
+  });
+
+  test('a name with surrounding spaces gets its live title', async () => {
+    let answer: (v: unknown) => void = () => {};
+    h.start.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+
+    let started: Promise<unknown> = Promise.resolve();
+    act(() => {
+      started = result.current.startRecording('  Standup  ');
+    });
+    await waitFor(() => expect(h.start).toHaveBeenCalled());
+    // Main keeps the name it was sent: the queue, the editor's draft and the
+    // completion all carry it.
+    const sessionName = h.start.mock.calls[0][0] as string;
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure(sessionName, { startedAtMs: Date.now(), recordingId: null });
+      s.setTitle(sessionName, 'Daily standup');
+    });
+    await act(async () => {
+      answer({ success: true, recordingId: 'rec-s' });
+      await started;
+    });
+
+    complete('rec-s', 's_summary.md', sessionName);
+
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('s_summary.md', { name: 'Daily standup' }),
+    );
   });
 
   test('a rename by hand made before the recording started does not block its live title', async () => {
