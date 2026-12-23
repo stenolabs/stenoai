@@ -4,6 +4,10 @@ import { readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import type { ElectronApplication, Page } from '@playwright/test';
 
+// Model-free Windows T2: preference persistence, browser calendar gating,
+// consent, mute/end lifecycle, native PID handoff and cancelled-quit continuity.
+// Uses isolated real-backend profiles, injected Core Audio snapshots, capture-only
+// mode and accelerated timings gated to explicit unpackaged Windows E2E runs.
 test.skip(process.platform !== 'win32', 'Windows Core Audio detection integration');
 const env = { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_WINDOWS_MEETING_FAST: '1', STENOAI_E2E_CAPTURE_ONLY: '1' };
 const rows = (process: string, pid = 4242) => ['capture', 'render'].map(direction => ({ pid, process, direction, active: true }));
