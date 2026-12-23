@@ -10,6 +10,7 @@ import {
   type TelemetryToggleSource,
 } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
+import { readSystemAudioSetting } from '@/lib/displayLoopback';
 import { DEFAULT_RECORD_ACCELERATOR } from '@/lib/accelerator';
 import { isLinux } from '@/lib/utils';
 
@@ -227,7 +228,7 @@ export function useSetShowMenuBarIcon() {
 export function useSystemAudioSetting() {
   return useQuery({
     queryKey: settingsKeys.systemAudio(),
-    queryFn: async () => unwrap(await ipc().settings.getSystemAudio()).system_audio_enabled,
+    queryFn: readSystemAudioSetting,
   });
 }
 

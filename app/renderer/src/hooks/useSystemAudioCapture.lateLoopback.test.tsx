@@ -218,6 +218,37 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     expect(sources).toHaveBeenCalledWith('system');
   });
 
+  test("a recording that ended while waiting does not spoil the next one's read", async () => {
+    let answer: (v: unknown) => void = () => {};
+    h.getSystemAudio
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    h.getDisplayMedia.mockImplementation(async () => fakeStream('system'));
+    record('a');
+    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(2_000);
+    h.rec = { status: 'processing', sessionName: 'Note', recordingId: null };
+    rerender();
+    await advance(8_000);
+    record('b');
+    rerender();
+    await advance(6_000); // past the first recording's limit
+    answer({ success: true, system_audio_enabled: true });
+    await advance(100);
+    expect(sources).toHaveBeenCalledWith('system');
+    expect(h.micOnly).not.toHaveBeenCalled();
+  });
+
+  test('a Mac without support does not wait for the setting', async () => {
+    h.supported = false;
+    h.getSystemAudio.mockImplementation(() => new Promise(() => {}));
+    record('a');
+    renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(100);
+    expect(isLive('a')).toBe(true);
+    expect(h.micOnly).not.toHaveBeenCalled();
+  });
+
   test('"not supported" that arrives during the start is respected', async () => {
     let grantMic: (s: unknown) => void = () => {};
     h.getUserMedia.mockImplementation(() => new Promise((resolve) => { grantMic = resolve; }));

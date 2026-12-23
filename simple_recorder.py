@@ -10062,10 +10062,6 @@ def get_system_audio():
 
     config = get_config()
     enabled = config.get_system_audio_enabled()
-    if enabled is None:
-        # Fails so that the app records the microphone only and says so.
-        print("ERROR: The saved system audio setting cannot be read", file=sys.stderr)
-        sys.exit(1)
 
     print(json.dumps({"system_audio_enabled": enabled}))
 

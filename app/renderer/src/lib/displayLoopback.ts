@@ -1,3 +1,6 @@
+import { ipc } from './ipc';
+import { unwrap } from './result';
+
 /**
  * System-audio loopback through getDisplayMedia (macOS and Windows; Linux uses
  * lib/linuxLoopbackStream.ts).
@@ -17,9 +20,14 @@ export const LOOPBACK_START_GRACE_MS = 1_500;
 /** Pauses between attempts; one more attempt than there are entries. */
 export const LOOPBACK_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000];
 
-/** How long to wait for the saved "Record system audio" value. Generous, since
- *  a cold backend start takes seconds and the microphone records meanwhile. */
+/** How long a recording waits for the saved "Record system audio" value.
+ *  Generous, since a cold backend start takes seconds and the microphone
+ *  records meanwhile. */
 export const SYSTEM_AUDIO_SETTING_TIMEOUT_MS = 15_000;
+
+/** Limit for a single read, so that one that hangs ends and is asked again
+ *  instead of holding up every later recording. */
+const SYSTEM_AUDIO_READ_TIMEOUT_MS = 7_000;
 
 export type LoopbackResult =
   | { kind: 'stream'; stream: MediaStream }
@@ -35,6 +43,16 @@ export function withTimeLimit<T>(promise: Promise<T>, ms: number, message: strin
     timer = setTimeout(() => reject(new Error(message)), ms);
   });
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
+/** The saved "Record system audio" value; rejects when it cannot be read. */
+export async function readSystemAudioSetting(): Promise<boolean> {
+  const response = await withTimeLimit(
+    ipc().settings.getSystemAudio(),
+    SYSTEM_AUDIO_READ_TIMEOUT_MS,
+    'system audio setting could not be read in time',
+  );
+  return unwrap(response).system_audio_enabled;
 }
 
 export const isPermissionDenied = (e: unknown): boolean =>

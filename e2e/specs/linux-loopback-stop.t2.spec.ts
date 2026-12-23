@@ -35,7 +35,9 @@ test('stopping an older capture leaves the newer one running', async ({ launchAp
   script('pw-dump', `echo '${DUMP}'`);
   script('pw-record', `echo $$ >> '${pidFile}'\nexec sleep 300`);
   const pids = () =>
-    fs.existsSync(pidFile) ? fs.readFileSync(pidFile, 'utf8').trim().split('\n').map(Number) : [];
+    fs.existsSync(pidFile)
+      ? fs.readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number)
+      : [];
 
   const { page } = await launchApp({ env: { PATH: `${bin}:${process.env.PATH}` } });
   const start = () =>

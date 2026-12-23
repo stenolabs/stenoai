@@ -9,6 +9,7 @@ import {
   isPermissionDenied,
   LOOPBACK_RETRY_DELAYS_MS,
   LOOPBACK_START_GRACE_MS,
+  readSystemAudioSetting,
   SYSTEM_AUDIO_SETTING_TIMEOUT_MS,
   withTimeLimit,
   type LoopbackResult,
@@ -262,22 +263,17 @@ export function useSystemAudioCapture() {
         // only once the saved value is known to be "on"; a value that cannot be
         // read counts as unavailable, never as "on". The microphone does not
         // wait for any of this. Null means go ahead.
-        const settingVeto: Promise<LoopbackResult | null> = isMac
+        const settingVeto: Promise<LoopbackResult | null> = isMac && loopbackSupportedRef.current
           ? withTimeLimit(
               qc.ensureQueryData({
                 queryKey: settingsKeys.systemAudio(),
-                queryFn: async () =>
-                  unwrap(await bridge.settings.getSystemAudio()).system_audio_enabled,
+                queryFn: readSystemAudioSetting,
               }),
               SYSTEM_AUDIO_SETTING_TIMEOUT_MS,
               'system audio setting could not be read in time',
             ).then(
               (on) => (on ? null : { kind: 'off' }),
-              (error: unknown) => {
-                // Drop a read that hangs, or the next recording waits for it too.
-                void qc.cancelQueries({ queryKey: settingsKeys.systemAudio(), exact: true });
-                return { kind: 'failed', error };
-              },
+              (error: unknown) => ({ kind: 'failed', error }),
             )
           : Promise.resolve(null);
         try {

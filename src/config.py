@@ -653,9 +653,6 @@ class Config:
         # Migrations check it so a corrupt (or torn, mid-write) read never
         # gets its in-memory defaults persisted over the recoverable file.
         self._load_failed = False
-        # Set with it when the broken file did not reveal the saved
-        # system-audio choice either.
-        self._system_audio_unknown = False
         self._config: Dict[str, Any] = self._load()
         # Snapshot of exactly what was read from disk (or the defaults on a
         # fresh/corrupt load). _save() diffs self._config against this to write
@@ -1068,24 +1065,7 @@ class Config:
         # defaults (every meeting, transcripts included) are for a fresh
         # install, not for a config the user had already narrowed.
         defaults.update(self._salvage_mcp_scope(self.config_path))
-        # Nor may a saved "system audio off" turn into the macOS default "on".
-        system_audio = self._salvage_system_audio(self.config_path)
-        if system_audio is None:
-            self._system_audio_unknown = True
-        else:
-            defaults["system_audio_enabled"] = system_audio
         return defaults
-
-    @staticmethod
-    def _salvage_system_audio(path: Path) -> Optional[bool]:
-        """The saved system-audio choice, read textually from a config.json
-        that failed to parse. None when the file does not show one."""
-        try:
-            text = Path(path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return None
-        found = re.search(r'"system_audio_enabled"\s*:\s*(true|false)\b', text)
-        return found.group(1) == "true" if found else None
 
     # What the Steno MCP server may read after a corrupt config: nothing,
     # until the user chooses again. The server itself refuses to run on a
@@ -2922,17 +2902,9 @@ class Config:
         self._config["openai_asr_model"] = clean_model
         return self._save()
 
-    def get_system_audio_enabled(self) -> Optional[bool]:
-        """Get whether system audio capture is enabled.
-
-        None when the saved choice cannot be read: a broken config.json that
-        does not show it, or a value that is not a boolean. Callers must not
-        take that as "on".
-        """
-        if self._system_audio_unknown:
-            return None
-        enabled = self._config.get("system_audio_enabled", True)
-        return enabled if isinstance(enabled, bool) else None
+    def get_system_audio_enabled(self) -> bool:
+        """Get whether system audio capture is enabled."""
+        return self._config.get("system_audio_enabled", True)
 
     def set_system_audio_enabled(self, enabled: bool) -> bool:
         """
@@ -2945,7 +2917,6 @@ class Config:
             True if saved successfully, False otherwise
         """
         self._config["system_audio_enabled"] = enabled
-        self._system_audio_unknown = False
         return self._save()
 
     def get_auto_detect_meetings_enabled(self) -> bool:
