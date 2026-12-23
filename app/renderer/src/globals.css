@@ -430,8 +430,11 @@
   }
   /* A modal's backdrop covers the toolbar's drag region, but Chromium hit-
      tests drag regions, not paint order: without this a click on the
-     backdrop's top strip would move the window instead of closing the modal. */
-  html.has-title-bar-overlay [data-modal-backdrop] {
+     backdrop's top strip would move the window instead of closing the modal.
+     The same goes for menus, pickers and tips that open over the strip. */
+  html.has-title-bar-overlay [data-modal-backdrop],
+  html.has-title-bar-overlay [data-floating-surface],
+  html.has-title-bar-overlay [data-radix-popper-content-wrapper] {
     -webkit-app-region: no-drag;
   }
   html.has-title-bar-overlay .update-toast {

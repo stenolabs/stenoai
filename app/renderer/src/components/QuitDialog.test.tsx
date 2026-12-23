@@ -57,6 +57,11 @@ describe('QuitDialog copy', () => {
     expect(text).not.toContain('being updated');
   });
 
+  test('the backdrop is marked so a click on it does not drag the window', () => {
+    open({ type: 'recording' });
+    expect(document.querySelector('#dialog-host > [data-modal-backdrop]')).not.toBeNull();
+  });
+
   test('a recording on its own', () => {
     const text = open({ type: 'recording' });
     expect(text).toContain('Recording in progress');

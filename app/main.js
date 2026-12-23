@@ -252,6 +252,9 @@ let registeredRecordAccel = null;
 // startup registration and the live-apply set-record-hotkey IPC handler so
 // both bind the exact same behaviour.
 function handleRecordHotkey() {
+  // An Alt+<key> shortcut never reaches the window, so releasing Alt after it
+  // must not count as Alt pressed on its own (attachWindowsMenuKey).
+  windowsMenuAltAlone = false;
   console.log('Global hotkey triggered: toggle recording');
   if (mainWindow) {
     mainWindow.webContents.send('toggle-recording-hotkey');
@@ -1938,6 +1941,26 @@ function titleBarThemeFile() {
   return path.join(getUserDataDir(), 'window-theme.json');
 }
 
+// A Windows contrast theme overrides the app's colours, as it did with the
+// native title bar.
+function titleBarOverlay(theme) {
+  const colors = nativeTheme.shouldUseHighContrastColors
+    ? { color: systemPreferences.getColor('window'), symbolColor: systemPreferences.getColor('window-text') }
+    : TITLE_BAR_OVERLAY_COLORS[theme];
+  return { ...colors, height: TITLE_BAR_OVERLAY_HEIGHT };
+}
+
+let titleBarTheme = null;
+function applyTitleBarOverlay() {
+  if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.setTitleBarOverlay(titleBarOverlay(titleBarTheme || initialTitleBarTheme()));
+  } catch (e) {
+    sendDebugLog(`setTitleBarOverlay failed: ${e.message}`);
+  }
+}
+if (process.platform === 'win32') nativeTheme.on('updated', applyTitleBarOverlay);
+
 function initialTitleBarTheme() {
   try {
     const saved = JSON.parse(fs.readFileSync(titleBarThemeFile(), 'utf8')).theme;
@@ -1951,11 +1974,8 @@ ipcMain.on('set-title-bar-theme', (event, theme) => {
   if (theme !== 'light' && theme !== 'dark') return;
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win || win.isDestroyed() || win !== mainWindow) return;
-  try {
-    win.setTitleBarOverlay({ ...TITLE_BAR_OVERLAY_COLORS[theme], height: TITLE_BAR_OVERLAY_HEIGHT });
-  } catch (e) {
-    sendDebugLog(`setTitleBarOverlay failed: ${e.message}`);
-  }
+  titleBarTheme = theme;
+  applyTitleBarOverlay();
   try {
     fs.writeFileSync(titleBarThemeFile(), JSON.stringify({ theme }));
   } catch (_) { /* cosmetic only */ }
@@ -1964,30 +1984,42 @@ ipcMain.on('set-title-bar-theme', (event, theme) => {
 // Without a native title bar, Alt no longer reveals the menu bar on Windows.
 // Keep the keyboard route to the application menu (Help included): Alt
 // pressed and released on its own, or F10, opens it as a popup at the
-// window's top-left, where the menu bar used to be.
+// window's top-left, where the menu bar used to be. Alt+<letter> opens the
+// menu with that mnemonic ('&File').
+let windowsMenuAltAlone = false;
 function attachWindowsMenuKey(win) {
-  let altAlone = false;
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown') {
-      altAlone = input.key === 'Alt' && !input.isAutoRepeat
+      windowsMenuAltAlone = input.key === 'Alt' && !input.isAutoRepeat
         && !input.control && !input.shift && !input.meta;
-      if (input.key === 'F10' && !input.alt && !input.control && !input.shift && !input.meta) {
+      if (input.control || input.shift || input.meta || input.isAutoRepeat) return;
+      if (input.key === 'F10' && !input.alt) {
         event.preventDefault();
         popupApplicationMenu(win);
+      } else if (input.alt && /^[a-z]$/i.test(input.key)) {
+        const mnemonic = `&${input.key.toLowerCase()}`;
+        const item = Menu.getApplicationMenu()?.items
+          .find(entry => entry.submenu && entry.label.toLowerCase().includes(mnemonic));
+        if (item) {
+          event.preventDefault();
+          popupApplicationMenu(win, item.submenu);
+        }
       }
       return;
     }
-    if (input.type === 'keyUp' && input.key === 'Alt' && altAlone) {
-      altAlone = false;
+    if (input.type === 'keyUp' && input.key === 'Alt' && windowsMenuAltAlone) {
+      windowsMenuAltAlone = false;
       event.preventDefault();
       popupApplicationMenu(win);
     }
   });
-  win.on('blur', () => { altAlone = false; });
+  win.webContents.on('before-mouse-event', (_event, mouse) => {
+    if (mouse.type === 'mouseDown') windowsMenuAltAlone = false;
+  });
+  win.on('blur', () => { windowsMenuAltAlone = false; });
 }
 
-function popupApplicationMenu(win) {
-  const menu = Menu.getApplicationMenu();
+function popupApplicationMenu(win, menu = Menu.getApplicationMenu()) {
   if (!menu || win.isDestroyed()) return;
   menu.popup({ window: win, x: 8, y: TITLE_BAR_OVERLAY_HEIGHT });
 }
@@ -2024,7 +2056,8 @@ function createWindow(options = {}) {
     },
     // Windows/Linux render the Electron application menu as an in-window menu
     // bar (File/Edit/View/…); macOS puts it in the global bar. Hide it off-mac
-    // so the app keeps its clean custom-toolbar look (Alt still reveals it).
+    // so the app keeps its clean custom-toolbar look (Alt reveals it on
+    // Linux; on Windows see attachWindowsMenuKey).
     autoHideMenuBar: true,
     show: false,
     backgroundColor: '#FAF9F5',
@@ -2043,10 +2076,7 @@ function createWindow(options = {}) {
             // space via the titlebar-area-* CSS env() values and recolours
             // them on theme changes (set-title-bar-theme).
             titleBarStyle: 'hidden',
-            titleBarOverlay: {
-              ...TITLE_BAR_OVERLAY_COLORS[initialTitleBarTheme()],
-              height: TITLE_BAR_OVERLAY_HEIGHT,
-            },
+            titleBarOverlay: titleBarOverlay(titleBarTheme || initialTitleBarTheme()),
           }
         : {}),
   };
@@ -2570,7 +2600,7 @@ if (!gotSingleInstanceLock) {
     // (services/hide/unhide). Windows/Linux get a slimmer, platform-correct
     // menu — kept (editing accelerators, Settings, Help) but hidden by default
     // via autoHideMenuBar so it doesn't clash with the app's custom toolbar;
-    // Alt reveals it (standard Windows behaviour).
+    // Alt reveals it (on Windows as a popup, see attachWindowsMenuKey).
     const settingsItem = {
       label: 'Settings…',
       accelerator: 'CmdOrCtrl+,',
