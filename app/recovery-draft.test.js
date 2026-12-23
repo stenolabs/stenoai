@@ -27,13 +27,14 @@ const draftOption = find(recovery, (node) =>
   ts.isPropertyAssignment(node) && node.name.getText(file) === 'draft');
 // The top-level state the start handler and the recovery share.
 const shared = file.statements.filter((s) => ts.isVariableStatement(s) &&
-  s.declarationList.declarations.some((d) => d.name.getText(file) === 'startedDraftStems'));
+  s.declarationList.declarations.some((d) => ['startedDraftStems', 'draftStemKey'].includes(d.name.getText(file))));
 
-test('a recording started this launch keeps only its own notes draft from the recovery', async () => {
+function load(platform) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recovery-draft-'));
   let handler;
   const sandbox = {
     fs, safeSessionStem, userNotesFilePath,
+    process: { platform },
     getOutputDir: () => dir,
     ipcMain: { handle: (_name, fn) => { handler = fn; } },
     recordingRequestVersion: 0,
@@ -57,8 +58,13 @@ test('a recording started this launch keeps only its own notes draft from the re
     + `draft = ${draftOption.initializer.getText(file)};`,
     sandbox,
   );
+  return { dir, sandbox, start: (name) => handler({}, name) };
+}
+
+test('a recording started this launch keeps only its own notes draft from the recovery', async () => {
+  const { dir, sandbox, start } = load('darwin');
   try {
-    await handler({}, 'Weekly Sync');
+    await start('Weekly Sync');
     assert.equal(sandbox.recordingStartCount, 1, 'the start was counted');
     fs.writeFileSync(userNotesFilePath(dir, 'Crashed call'), 'from the crashed one');
     fs.writeFileSync(userNotesFilePath(dir, 'Weekly Sync'), 'from this one');
@@ -66,6 +72,18 @@ test('a recording started this launch keeps only its own notes draft from the re
     assert.equal(sandbox.draft.read('Weekly Sync'), null);
     // The same draft file: another spelling of the stem, or of its case.
     assert.equal(sandbox.draft.read('weekly_sync'), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('on a disk that keeps case, a draft whose name differs only in case is still rescued', async () => {
+  const { dir, sandbox, start } = load('linux');
+  try {
+    await start('weekly sync');
+    fs.writeFileSync(userNotesFilePath(dir, 'Weekly Sync'), 'from the crashed one');
+    assert.equal(sandbox.draft.read('Weekly Sync'), 'from the crashed one');
+    assert.equal(sandbox.draft.read('weekly sync'), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

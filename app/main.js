@@ -2890,7 +2890,7 @@ if (!gotSingleInstanceLock) {
         // draft may be its own.
         draft: {
           read: (name) => {
-            if (startedDraftStems.has(safeSessionStem(name).toLowerCase())) return null;
+            if (startedDraftStems.has(draftStemKey(name))) return null;
             const file = userNotesFilePath(getOutputDir(), name);
             return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
           },
@@ -6487,8 +6487,13 @@ let currentRecordingSessionName = null;  // Surfaced in get-queue-status so rend
 // Counts recordings started, so a deferred auto-stop can tell that the
 // recording it was meant for has been replaced (#262).
 let recordingStartCount = 0;
-// Draft stems recorded under in this launch; lowercased for disks that ignore case.
+// Draft stems recorded under in this launch. On macOS and Windows the disk
+// ignores case, so `Weekly` and `weekly` share a draft file; on Linux they don't.
 const startedDraftStems = new Set();
+const draftStemKey = (name) => {
+  const stem = safeSessionStem(name);
+  return process.platform === 'darwin' || process.platform === 'win32' ? stem.toLowerCase() : stem;
+};
 let processingQueue = [];
 
 // ── End orphan-recording cleanup ────────────────────────────────────────
@@ -7591,7 +7596,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     sendDebugLog(`Starting renderer-driven recording (name ${String(actualSessionName || '').length} chars)`);
     currentRecordingSessionName = actualSessionName;
     recordingStartCount += 1;
-    startedDraftStems.add(safeSessionStem(actualSessionName).toLowerCase());
+    startedDraftStems.add(draftStemKey(actualSessionName));
     autoStarts.recordingStarted(trigger);
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
