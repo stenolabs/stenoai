@@ -692,7 +692,7 @@ export function usePullWhisperModel() {
       busy.current = true;
       // Choosing Whisper supersedes the selection a running Parakeet
       // download would apply, as an engine set directly does.
-      parakeetPull.pendingSelect = null;
+      supersedeParakeetSelect();
       mutate({ name, mode: 'start' });
     },
     [mutate],
@@ -739,11 +739,19 @@ export function useParakeetModels() {
 // The running Parakeet download per model, and the model to select when it
 // completes. Shared by every mount of usePullParakeetModel: main does not
 // refuse a second pull of the same model, so a per-mount record would let a
-// remounted Settings page start a second downloader.
+// remounted Settings page start a second downloader. `choices` counts the
+// engine choices that supersede that selection, so a completion still
+// coercing the language can tell that one was made meanwhile.
 const parakeetPull: {
   inFlight: Map<string, Promise<void>>;
   pendingSelect: string | null;
-} = { inFlight: new Map(), pendingSelect: null };
+  choices: number;
+} = { inFlight: new Map(), pendingSelect: null, choices: 0 };
+
+function supersedeParakeetSelect() {
+  parakeetPull.pendingSelect = null;
+  parakeetPull.choices += 1;
+}
 
 export function usePullParakeetModel() {
   const qc = useQueryClient();
@@ -767,11 +775,13 @@ export function usePullParakeetModel() {
       });
       if (parakeetPull.pendingSelect === key) {
         parakeetPull.pendingSelect = null;
+        const choices = parakeetPull.choices;
         if (success) {
           // Same coercion as an explicit switch: auto-selecting Parakeet after a
           // download must not leave a Whisper-only pin (e.g. 'ja') in config.
           await coerceLanguageForParakeet();
-          await ipc().transcriptionEngine.set('parakeet');
+          // An engine chosen while the language was coerced wins.
+          if (parakeetPull.choices === choices) await ipc().transcriptionEngine.set('parakeet');
           // Coercion may have reset the pin to 'auto'; refresh the language query
           // so the Settings dropdown + live dock toggle don't show the stale
           // pre-coercion code. Mirrors useSetActiveTranscription's onSuccess.
@@ -995,7 +1005,7 @@ export function useSetActiveTranscription() {
     }) => {
       // An engine chosen by hand supersedes the selection a running Parakeet
       // download would apply when it completes.
-      parakeetPull.pendingSelect = null;
+      supersedeParakeetSelect();
       if (engine === 'parakeet') {
         await coerceLanguageForParakeet();
       }

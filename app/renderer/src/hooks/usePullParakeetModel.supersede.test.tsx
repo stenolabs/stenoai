@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, vi } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as React from 'react';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   pull: vi.fn(),
   setEngine: vi.fn(),
   whisperPull: vi.fn(),
+  getLanguage: vi.fn(),
   complete: new Set<CompleteListener>(),
 }));
 
@@ -31,7 +32,7 @@ vi.mock('@/lib/ipc', () => ({
       activePulls: vi.fn().mockResolvedValue({}),
     },
     settings: {
-      getLanguage: vi.fn().mockResolvedValue({ success: true, language: 'auto' }),
+      getLanguage: h.getLanguage,
       setLanguage: vi.fn().mockResolvedValue({ success: true }),
     },
     on: {
@@ -61,19 +62,67 @@ function wrapper({ children }: { children: React.ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
+function deferred<T>() {
+  let resolve: (v: T) => void = () => {};
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+// The running pulls are shared at module level. Every test settles its pull
+// afterwards, so the next test starts a download of its own.
+let pulls: Array<ReturnType<typeof deferred<{ success: boolean }>>> = [];
+function pendingPull() {
+  const d = deferred<{ success: boolean }>();
+  pulls.push(d);
+  return d.promise;
+}
+
+async function complete(success = true) {
+  await act(async () => {
+    for (const cb of [...h.complete]) await cb({ model: MODEL, success });
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   h.complete.clear();
   h.setEngine.mockResolvedValue({ success: true });
+  h.getLanguage.mockResolvedValue({ success: true, language: 'auto' });
+  h.pull.mockImplementation(pendingPull);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    for (const d of pulls) d.resolve({ success: true });
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  pulls = [];
 });
 
 describe('usePullParakeetModel and a later engine choice', () => {
-  test('a download that completes after another engine was chosen does not select Parakeet', async () => {
-    h.pull.mockReturnValue(new Promise(() => {}));
+  test('a completed download selects Parakeet once, also for a second request', async () => {
     const pull = renderHook(() => usePullParakeetModel(), { wrapper });
-    act(() => {
+    await act(async () => {
       void pull.result.current.mutateAsync(MODEL).catch(() => {});
+      void pull.result.current.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
     });
+    expect(h.pull).toHaveBeenCalledTimes(1);
+
+    await complete();
+    expect(h.setEngine).toHaveBeenCalledTimes(1);
+    expect(h.setEngine).toHaveBeenCalledWith('parakeet');
+  });
+
+  test('a download that completes after another engine was chosen does not select Parakeet', async () => {
+    const pull = renderHook(() => usePullParakeetModel(), { wrapper });
+    await act(async () => {
+      void pull.result.current.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(h.pull).toHaveBeenCalledTimes(1);
     pull.unmount();
 
     // Settings reopened: the user picks the cloud engine while it downloads.
@@ -86,14 +135,11 @@ describe('usePullParakeetModel and a later engine choice', () => {
     });
     h.setEngine.mockClear();
 
-    await act(async () => {
-      for (const cb of [...h.complete]) await cb({ model: MODEL, success: true });
-    });
+    await complete();
     expect(h.setEngine).not.toHaveBeenCalledWith('parakeet');
   });
 
   test('starting a Whisper download after reopening Settings does not let Parakeet select itself', async () => {
-    h.pull.mockReturnValue(new Promise(() => {}));
     h.whisperPull.mockReturnValue(new Promise(() => {}));
     const pull = renderHook(() => usePullParakeetModel(), { wrapper });
     // Let the mutation reach pullAndSelect before Settings closes.
@@ -101,6 +147,7 @@ describe('usePullParakeetModel and a later engine choice', () => {
       void pull.result.current.mutateAsync(MODEL).catch(() => {});
       await new Promise((r) => setTimeout(r, 0));
     });
+    expect(h.pull).toHaveBeenCalledTimes(1);
     pull.unmount();
 
     // Settings reopened: the user picks Whisper, which is not installed yet,
@@ -114,9 +161,39 @@ describe('usePullParakeetModel and a later engine choice', () => {
     });
     await waitFor(() => expect(h.whisperPull).toHaveBeenCalled());
 
+    await complete();
+    expect(h.setEngine).not.toHaveBeenCalledWith('parakeet');
+  });
+
+  test('an engine chosen while the completion coerces the language is not switched back', async () => {
+    const pull = renderHook(
+      () => ({ pull: usePullParakeetModel(), setActive: useSetActiveTranscription() }),
+      { wrapper }
+    );
     await act(async () => {
-      for (const cb of [...h.complete]) await cb({ model: MODEL, success: true });
+      void pull.result.current.pull.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
     });
+    expect(h.pull).toHaveBeenCalledTimes(1);
+
+    // The completion's language read is still on its way when the user
+    // picks the cloud engine.
+    const language = deferred<{ success: boolean; language: string }>();
+    h.getLanguage.mockReturnValueOnce(language.promise);
+    let completing!: Promise<void>;
+    act(() => {
+      completing = Promise.all(
+        [...h.complete].map((cb) => cb({ model: MODEL, success: true }))
+      ).then(() => undefined);
+    });
+    await act(async () => {
+      await pull.result.current.setActive.mutateAsync({ engine: 'openai-asr' });
+    });
+    await act(async () => {
+      language.resolve({ success: true, language: 'auto' });
+      await completing;
+    });
+    expect(h.setEngine).toHaveBeenCalledWith('openai-asr');
     expect(h.setEngine).not.toHaveBeenCalledWith('parakeet');
   });
 });
