@@ -33,6 +33,7 @@ Ruff's default rule set does not catch this.
 
 The app ships on macOS, Windows and Linux from shared code, and macOS is the signed, stable build that a Windows or Linux fix must never disturb.
 Platform-specific behaviour must be gated on `process.platform` (JS) or `sys.platform` (Python), and platform-specific electron-builder options belong in the `mac`, `win` or `linux` block rather than at the top level.
+The installer blocks `dmg`, `nsis` and `deb` are the exception: electron-builder expects them at the top level.
 The same applies to `stenoai.spec`: an addition that is platform-specific must be conditional, while a genuinely cross-platform one is correct unconditional.
 Flag an ungated change even when it is correct for the platform the author tested on.
 

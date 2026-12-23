@@ -10,11 +10,11 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 
 - **Electron main (`app/main.js`)** owns the UI window, tray, deep-link protocol, and orchestrates everything via `ipcMain.handle(...)`. Handlers shell out to the bundled backend through `getBackendPath()` → `process.resourcesPath/stenoai/stenoai` (or `dist/stenoai/stenoai` in dev) using `child_process.spawn`.
 - **Renderer (`app/renderer/`)** is a Vite-built React + TypeScript SPA. Runs with `contextIsolation: true` and talks to the main process exclusively through the typed bridge in `app/preload.js` → `ipc()` (`app/renderer/src/lib/ipc.ts`). Built output lives at `app/renderer/dist/index.html` and is what Electron loads at runtime.
-- **Python CLI (`simple_recorder.py`)** is the single entry point bundled by `stenoai.spec`. Sub-modules in `src/`: `audio_recorder` (sounddevice), `transcriber` (pywhispercpp), `summarizer` (Ollama HTTP client), `ollama_manager` (lifecycle of the bundled `ollama serve`), `config` (JSON-backed user settings + model registry), `folders`, `models`, `whisper_models`.
-- **State across CLI invocations** is persisted to small JSON files; there is no daemon. The renderer captures the audio (`app/renderer/src/hooks/useSystemAudioCapture.ts`). The one long-lived backend process during a recording is the optional `transcribe-stream` sidecar for the live transcript, and the main process spawns and stops it.
+- **Python CLI (`simple_recorder.py`)** is the single entry point bundled by `stenoai.spec`. Sub-modules in `src/` include `transcriber` (pywhispercpp), `summarizer` (Ollama HTTP client), `ollama_manager` (lifecycle of the bundled `ollama serve`), `config` (JSON-backed user settings + model registry), `folders`, `models`, `whisper_models`.
+- **State across CLI invocations** is persisted to small JSON files; there is no daemon. The renderer captures the audio (`app/renderer/src/hooks/useSystemAudioCapture.ts`); on Linux the system audio reaches it from `pw-record`, which the main process runs (`app/linux-loopback.js`). The one backend process that belongs to a running recording is the optional `transcribe-stream` sidecar for the live transcript, which the main process spawns and stops. A `process-streaming` job for an earlier recording can run alongside it.
 - **User data lives in `~/Library/Application Support/stenoai/`** (`recordings/`, `transcripts/`, `output/`), resolved via `src.config.get_data_dirs()`. Repo-root `recordings/`/`transcripts/`/`output/` dirs are dev-only scratch.
 - **Bundled binaries (`bin/`)**: Ollama + ffmpeg, downloaded by `scripts/download-ollama.sh`. PyInstaller copies them into `dist/stenoai/ollama/` and `dist/stenoai/ffmpeg`. Electron then re-bundles `dist/stenoai/` as an `extraResource`. `bin/steno-diarize` (macOS only) is a separate Swift/CoreML sidecar built by `scripts/build-diarize-sidecar.sh` — see "Speaker diarization" below.
-- **Steno MCP server (`app/steno-mcp/`)**: a read-only stdio MCP server over the notes on disk (`store.mjs` owns path safety + the `mcp_folder_allowlist` / `mcp_exclude_transcripts` scope from `config.json`). `app/scripts/build-steno-mcp.mjs` (also the electron-builder `beforePack` hook) bundles it to `steno-mcp/dist` (+ `Steno.mcpb` for Claude Desktop), shipped as `resources/steno-mcp`. Other assistants run it with Steno's own binary + `ELECTRON_RUN_AS_NODE=1` (`steno-mcp-install.js`). UI: the Connect page.
+- **Steno MCP server (`app/steno-mcp/`)**: a read-only stdio MCP server over the notes on disk (`store.mjs` owns path safety + the `mcp_folder_allowlist` / `mcp_exclude_transcripts` scope from `config.json`). `app/scripts/build-steno-mcp.mjs` (also run by the electron-builder `beforePack` hook, `app/scripts/before-pack.js`) bundles it to `steno-mcp/dist` (+ `Steno.mcpb` for Claude Desktop), shipped as `resources/steno-mcp`. Other assistants run it with Steno's own binary + `ELECTRON_RUN_AS_NODE=1` (`steno-mcp-install.js`). UI: the Connect page.
 - **Suggested actions (MCP client, `app/mcp-*.js`)**: see "Suggested actions" below.
 - **Deep links**: app registers the `stenoai://` URL scheme. Handler logic is in `app/main.js` near `SHORTCUT_PROTOCOL`. Used by macOS Shortcuts: `stenoai://record/start?name=...` and `stenoai://record/stop`.
 
@@ -23,7 +23,7 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 ### Backend (Python)
 - Build the bundled backend: `source venv/bin/activate && pyinstaller stenoai.spec --noconfirm`
 - Inspect CLI surface: `dist/stenoai/stenoai --help`
-- Most relevant CLI commands for debugging: `status`, `setup-check`, `list_failed`, `reprocess path/to/summary.json`, `query transcript.txt`, `process-streaming filename.wav`
+- Most relevant CLI commands for debugging: `status`, `setup-check`, `list-failed`, `reprocess path/to/summary.json`, `query transcript.txt -q "question"`, `process-streaming filename.wav`
 - Ad-hoc Python lint: `ruff check .`
 - Lint and type-check setup requires Python 3.10+ (the application runtime remains Python 3.9+).
 - Enforced Python lint ratchet: `python -m pip install -r requirements-lint.txt && python scripts/ruff_ratchet.py`
@@ -189,16 +189,12 @@ overrides an agent's own test-level defaults.
   - **Finding a spec:** `ls e2e/specs/`. The file name says the feature and the tier, and
     most specs open with a comment on what they cover, which platforms they run on and
     which `STENOAI_E2E_*` seams they use. Describe a new spec in that comment, not here.
-    Engine selection
-    for `@pipeline` specs is shared via `e2e/fixtures/engine.ts`; model-free T2 setup
-    helpers (deterministic recording config + seeded meeting summaries) live in
-    `e2e/fixtures/user-config.ts`. The core-loop specs drive the preload IPC bridge and
-    assert backend state on disk — `recording-lifecycle` exercises the
-    start/pause/resume/stop state machine via the renderer-driven (no-device, no-model)
-    path and skips loudly where `isSystemAudioSupported()` is false. The config trio
-    asserts get/set round-trips persist to the right `config.json` keys (settings),
-    the provider matrix + encrypted cloud key (ai-provider), and the deterministic
-    model list/status/set surface (model-management) — pulls stay in `@pipeline`.
+    Engine selection for `@pipeline` specs is shared via `e2e/fixtures/engine.ts`;
+    model-free T2 setup helpers (deterministic recording config + seeded meeting
+    summaries) live in `e2e/fixtures/user-config.ts`. Good templates: `recording-lifecycle.t2`
+    drives the start/pause/resume/stop state machine over the preload bridge without a
+    device or model, and `settings-roundtrip.t2`, `ai-provider.t2` and `model-management.t2` assert
+    that settings persist to the right `config.json` keys. Model pulls stay in `@pipeline`.
   - **Windows T2:** the same specs run on `windows-latest` via explicit per-OS jobs
     (`build-backend-windows` → `t2-windows` / `t2-pipeline-windows`). Differences from the
     macOS jobs: no exec-bit restore (Windows has no exec bit), `taskkill`/`Stop-Process`
@@ -206,7 +202,7 @@ overrides an agent's own test-level defaults.
     `STENOAI_E2E_ENGINE=parakeet` runs onnx-asr on CPU (no Metal needed), caching the
     `models--istupakov--parakeet-tdt-0.6b-v3-onnx` HF snapshot. org-lock T2 may **skip** on
     Windows (safeStorage/DPAPI on a headless runner), acceptable while non-blocking.
-  - **T3 — `*.t3.spec.ts` (nightly only):** the heavy `@long-meeting` chunking smoke. Drives a
+  - **T3 — `*.t3.spec.ts` (nightly and release gate only):** the heavy `@long-meeting` chunking smoke. Drives a
     multi-minute WAV (`STENOAI_E2E_LONG_WAV_SECONDS`, default 1200) through the real
     **parakeet** windowing path (`PARAKEET_CHUNK_DURATION_S` = 60 s, a hard constant) and
     asserts the pipeline completes. parakeet-only — whisper.cpp doesn't use that path; it
@@ -336,16 +332,16 @@ casts a wider net than the linter.
 
 ## Production Readiness
 This app ships as a signed DMG to real users.
-- **Packaged app test**: Dev mode (`npm start`) is not sufficient for a change that can behave differently once packaged: packaging or signing config, entitlements, `stenoai.spec`, bundled binaries, how the backend is located or spawned, or app startup. Rebuild the DMG (`npm run build`) on a Mac and test the installed app from `/Applications`. If you have no Mac, say in the PR that this test is still open.
+- **Packaged app test**: Dev mode (`npm start`) is not sufficient for a change that can behave differently once packaged: packaging or signing config, entitlements, `stenoai.spec`, bundled binaries, Python dependencies, how the backend is located or spawned, app startup, or code that branches on `app.isPackaged` or loads packaged resources (auto-update, launch at login, deep links, meeting detection, the Steno MCP server). Rebuild the DMG (`npm run build`) on a Mac and test the installed app from `/Applications`. A local build without a signing certificate still produces a DMG, so for signing or entitlement changes also check the signature with `codesign`. Say in the PR which of these tests is still open, for example because you have no Mac or no certificate.
 - **Cold start test**: For the same changes, and for changes to the Ollama lifecycle, kill all background processes (`pkill -f ollama`) and launch the app fresh. The full pipeline (record, transcribe, summarize) must work with no pre-existing services running.
 - **No shelling out to bundled binaries for operations that have an HTTP/library API**. macOS SIP + Electron hardened runtime strips `DYLD_LIBRARY_PATH` from child processes. Use the `ollama` Python package (HTTP API) for model operations, not `subprocess.run([ollama_path, ...])`. The only acceptable use of the Ollama binary is `ollama serve` (starting the server), which is covered by the `com.apple.security.cs.allow-dyld-environment-variables` entitlement.
 - **No bare `exit()` in Python code**. PyInstaller bundles don't have `exit` as a builtin. Always use `sys.exit()`.
 
 ## Cross-Platform (macOS, Windows, Linux)
-The app ships on **macOS** (primary, signed + notarised DMG), **Windows** (alpha, NSIS installer) **and Linux** (alpha, AppImage). **Any change to shared code must be considered for all three platforms** — a fix for one can silently break or regress another. The macOS build is the stable, signed one; never let a Windows or Linux fix change it.
+The app ships on **macOS** (primary, signed + notarised DMG), **Windows** (alpha, NSIS installer) **and Linux** (alpha, AppImage and `.deb`). **Any change to shared code must be considered for all three platforms** — a fix for one can silently break or regress another. The macOS build is the stable, signed one; never let a Windows or Linux fix change it.
 
 - **Gate platform-specific code on `process.platform`** (JS) / `sys.platform` (Python). Don't apply a platform-only change globally. Examples of macOS-only things that must be gated: `titleBarStyle: 'hiddenInset'` + traffic-light insets (the 82px `sb-top` / toggle offset, behind `html.is-mac`), the `services`/`hide`/`unhide` menu roles, `forceCoreAudioTap`, `app.dock`/dock-icon APIs, `askForMediaAccess`. Windows-only: `windowsHide` on spawns, `setAppUserModelId`, `taskkill` tree-kill, the explicit `BrowserWindow` icon.
-- **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win`/`linux` blocks, not top-level.
+- **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win`/`linux` blocks, or in the installer blocks electron-builder expects at the top level (`dmg`, `nsis`, `deb`).
 - **Paths must be cross-platform.** Use `os.pathsep` (not `:`), `src.config.get_user_data_dir()` (Python) and `getUserDataDir()` (main.js) — never hardcode `~/Library/Application Support/...`. The `.exe` suffix + `shutil.which` for bundled binaries.
 - **Transcription backend dispatches by platform**: macOS uses `parakeet-mlx` (Apple Silicon GPU); Windows/Linux use `onnx-asr` (ONNX Runtime, CPU) — both behind `src/parakeet.py`. Call sites must not branch on engine. Windows is CPU-only today (slower; DirectML is a tracked follow-up).
 - **PyInstaller spec (`stenoai.spec`) is conditional per `sys.platform`** — MLX hidden-imports/dylibs on darwin, onnx-asr + `copy_metadata('onnx-asr')` + onnxruntime DLLs off-darwin; UPX off and Ollama GPU libs pruned on Windows. Keep new bundling additions gated so they don't bloat or break the other platform's bundle.
@@ -440,7 +436,7 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
      recording are not interrupted; Settings → About can reopen it. Run
      `npm run test:e2e -- --project=t1 whats-new.t1.spec.ts` from `app/`.
 5. **Commit and merge** the README + changelog + version bump to `main` (or push directly if explicitly authorised).
-6. **Draft release notes** as markdown — they become the GitHub Release body verbatim:
+6. **Draft release notes** as markdown — they become the main part of the GitHub Release body. The first paragraph becomes the tag subject, which appears in the Discord announcement but not in the release body:
    - One-line summary at the top.
    - Headline features grouped under `### Section` headers (e.g., "System audio", "UX polish", "Under the hood", "Fixes").
    - Migration/upgrade notes if anything changed paths, identifiers, defaults, or requires user action.
@@ -454,9 +450,9 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
    git push origin v0.3.0
    ```
    (If using `-m` instead of `-F`, pass `--cleanup=whitespace` anyway — the comment-stripping default applies to both.)
-9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms. `build-release.yml`:
+9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. `build-linux.yml` skips a file over GitHub's 2 GiB asset limit with a warning, which can leave out the `.deb`. `build-release.yml`:
    - Builds the signed + notarized macOS arm64 DMG and ZIP; the release workflow is Apple-Silicon-only
-   - Creates a GitHub Release with the tag message as the body
+   - Creates a GitHub Release with the tag message (without its subject line) in the body
    - Uploads the DMG, ZIP, stable download alias, and `latest-mac.yml` update manifest as release assets
    - Posts a release announcement to Discord (summary + a few headline features + the contributor thank-you), via the `Announce release on Discord` step (`scripts/discord-release-announce.mjs`). This is automatic and requires no manual Discord post. It no-ops unless the `DISCORD_WEBHOOK_URL` repo secret is set (an incoming webhook for the announcements channel), and is `continue-on-error` so a Discord hiccup never fails the release.
 10. Do NOT build DMGs locally for releases, do NOT use `gh release create` manually. Do NOT post the Discord release announcement by hand — the workflow does it.
