@@ -192,7 +192,8 @@ opens and reports a sample rate, channel count and length for.
 
 At most 32 entries, 24 GiB of entry data, and 2 MiB of archive overhead.
 Importers and exporters keep 2 GB of free space in addition to the data they
-write.
+write. Importing here has one more limit: the meeting stored in the library,
+which holds the transcript both as text and as structure, must fit in 100 MiB.
 
 ```json contract-limits
 {
@@ -226,21 +227,35 @@ User-facing behavior is described in [meeting-transfer.md](meeting-transfer.md).
 ## 2. The Legacy library on disk
 
 The Swift app imports an existing Legacy library through
-`StenoKit/Sources/StenoExchange/Legacy*.swift`. It reads the user data directory
-(`src.config.get_user_data_dir()`), so these names and fields are part of the
-contract even though nothing in this repository consumes them from outside:
+`StenoKit/Sources/StenoExchange/Legacy*.swift`. It reads one root folder,
+normally the user data directory (`src.config.get_user_data_dir()`), so these
+names and fields are part of the contract even though nothing in this
+repository consumes them from outside:
 
 | Location | Read by the Swift importer |
 |---|---|
-| `recordings/` | audio files, matched by stem |
-| `transcripts/<stem>_transcript.txt` | header lines `Session`, `File`, `Date`, then the transcript text |
+| `recordings/` | audio files `<stem>.<extension>` |
+| `transcripts/<stem>_transcript.txt` | header lines `Session`, `File`, `Date`, `Language setting`, `Detected language`, `Summary output language`, then a line of exactly 60 `=` (required), then the transcript text. It is read as speaker turns when every paragraph has the form `[m:ss] [Speaker] text` |
 | `output/<stem>_summary.json` | used only when there is no `_summary.md` for the stem. `session_info` is required; `name`, `summary`, `key_points`, `action_items`, `discussion_areas` (items with `title` and `analysis`), `participants`, `transcript`, `diarised_text`, `is_diarised`, `user_notes`, `folders`, `language`, `configured_language`, `detected_language`, `duration_seconds`, `audio_file`, `processed_at`, `updated_at`, `reprocessable` |
-| `output/<stem>_summary.md` | preferred over `_summary.json` when both exist. Front matter between `---` lines with `title`, `date`, `duration_seconds`, `folders`, `is_diarised`, `processing`, `summary_generated_at`, `transcript_corrected_at`, `updated_at`, and the `Summary`, `Participants`, `Transcript` sections |
+| `output/<stem>_summary.md` | preferred over `_summary.json` when both exist. Front matter between `---` lines with `title`, `date`, `duration_seconds`, `folders`, `is_diarised`, `processing`, `summary_generated_at`, `transcript_corrected_at`, `updated_at`, and the `##` sections `Summary`, `Participants`, `Key Topics` (with `###` topic titles), `Key Points`, `Action Items`, `User Notes`, `Transcript` |
 | `output/<stem>_reports.json` | `reports[]` with `id`, `template_id`, `template_name`, `model`, `content`, `created_at`, and `active_report` |
-| `output/<stem>_speakers.json` | `meeting_id`, `recording_type`, `created_at`, `channels`, `clusters` with `channel`, `diarization_speaker_id`, `original_label`, `segments`, `segment_count`, `speech_duration_seconds`, `embedding`, `review_state`, `contains_multiple_speakers`, `transcript_lines` |
-| `output/<stem>_original.json`, `output/<stem>_overrides.json` | `fields` with `value` entries |
+| `output/<stem>_speakers.json` | `meeting_id`, `created_at` (required), `channels.<channel>` with `recording_type` and `clusters.<diarization speaker id>`, each cluster with `embedding`, `segments`, `segment_count`, `speech_duration_seconds`, `review_state`, `contains_multiple_speakers`; and at the top level `transcript_lines[]` with `start`, `channel`, `diarization_speaker_id`, `original_label` |
+| `output/<stem>_overrides.json` | `fields.<name>` with `value` and `edited_at`. This repository does not write it |
 | `folders.json` | `folders[]` with `id`, `name`, `color`, `icon`, `order`, `created_at` |
-| `config.json` | `person_profiles` (with `person_id`, `display_name`, `prototypes`, `embedding_mean`, `hard_negatives`, and their metadata) and `custom_templates` |
+| `config.json` | `person_profiles` (with `person_id`, `display_name`, `created_at`, `updated_at`, and `prototypes` and `hard_negatives`, whose entries carry `embedding_mean` and metadata) and `custom_templates` (`id`, `name`) |
+
+The importer currently does not cover these cases:
+
+- With a custom storage location (`storage_path` in `config.json`), the
+  recordings, transcripts, output and `folders.json` live there, while
+  `config.json` stays in the user data directory. The importer does not follow
+  `storage_path`, so one root never holds both.
+- A note that was continued lists its later recordings in
+  `continued_recordings`. Only the first one matches the note's stem.
+- Audio tracks that came with an imported package live under
+  `output/.meeting-transfer/`, referenced by `steno_transfer` in the summary.
+- `output/<stem>_original.json`, a note's generated text before any edit,
+  is not read.
 
 The table names the files and their main keys; nested objects carry further
 fields (timings, quality scores, `created_at`/`edited_at` and similar). The
