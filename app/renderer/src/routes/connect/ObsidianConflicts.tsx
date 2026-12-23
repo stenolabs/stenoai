@@ -8,6 +8,9 @@ import type { ObsidianConflict } from '@/lib/ipc';
 /** The file a question or an error is about. */
 type Copy = { stem: string; path: string };
 
+/** A file in the vault the way Obsidian shows it. */
+export const obsidianName = (vaultRelPath: string) => vaultRelPath.replace(/\.md$/, '');
+
 /**
  * Notes whose vault copy was changed outside Steno, so the sync leaves it alone.
  * Each one can be handed back to Steno, which is the only way out of the
@@ -37,7 +40,8 @@ export function ObsidianConflicts({
 
   const stems = Object.keys(conflicts);
   if (stems.length === 0) return null;
-  const nameOf = (stem: string) => conflicts[stem]?.vaultRelPath.replace(/\.md$/, '') ?? '';
+  const nameOf = (stem: string) =>
+    conflicts[stem] ? obsidianName(conflicts[stem].vaultRelPath) : '';
 
   return (
     <div className="mt-3 text-[12.5px]" style={{ color: 'var(--fg-2)' }} data-obsidian-conflicts>

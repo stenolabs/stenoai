@@ -38,7 +38,7 @@ test('names the edited copy and goes away once Steno has replaced it', async () 
     h.getObsidianNoteState.mockResolvedValue({ success: true, state: null });
     return { success: true };
   });
-  const { container } = setup({ stem: 'n1', conflict });
+  const { container } = setup({ stem: 'n1', conflict, editedCopy: null });
   expect((await screen.findByRole('status')).textContent).toMatch(
     /^The copy in Obsidian was edited/
   );
@@ -76,4 +76,23 @@ test('goes away when there is nothing to say any more', async () => {
   h.getObsidianNoteState.mockResolvedValue({ success: true, state: null });
   await act(() => vi.advanceTimersByTimeAsync(4000));
   await waitFor(() => expect(container.textContent).toBe(''));
+});
+
+test('names both files when Steno wrote beside an edited copy', async () => {
+  setup({ editedCopy: 'Sales/Kickoff.md', vaultRelPath: 'Sales/Kickoff (n1).md' });
+  expect((await screen.findByRole('status')).textContent).toBe(
+    '“Sales/Kickoff” was edited in Obsidian. Steno keeps its version in “Sales/Kickoff (n1)”.'
+  );
+});
+
+test('offers to replace only the second copy once both were edited', async () => {
+  setup({
+    stem: 'n1',
+    conflict: { ...conflict, vaultRelPath: 'Sales/Kickoff (n1).md' },
+    editedCopy: 'Sales/Kickoff.md',
+  });
+  expect(await screen.findByText(/^“Sales\/Kickoff” and Steno’s own copy/)).toBeTruthy();
+  expect(
+    screen.getByRole('button', { name: 'Use Steno’s version of Sales/Kickoff (n1)' })
+  ).toBeTruthy();
 });

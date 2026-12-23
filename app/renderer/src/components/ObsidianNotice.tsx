@@ -1,8 +1,8 @@
 import { useObsidianNoteState } from '@/hooks/useSettings';
 import { t } from '@/i18n';
-import { ObsidianConflicts } from '@/routes/connect/ObsidianConflicts';
+import { ObsidianConflicts, obsidianName } from '@/routes/connect/ObsidianConflicts';
 
-/** Says on the note itself that its latest changes are not in the vault (#602). */
+/** Says on the note itself when its vault copy is behind or not the one they edited (#602). */
 export function ObsidianNotice({ summaryFile }: { summaryFile: string }) {
   const { data: state } = useObsidianNoteState(summaryFile);
   if (!state) return null;
@@ -13,13 +13,23 @@ export function ObsidianNotice({ summaryFile }: { summaryFile: string }) {
       <ObsidianConflicts
         conflicts={{ [state.stem]: state.conflict }}
         canReplace
-        description={failed || t('meeting.obsidian.edited')}
+        description={
+          failed ||
+          (state.editedCopy
+            ? t('meeting.obsidian.bothEdited', { name: obsidianName(state.editedCopy) })
+            : t('meeting.obsidian.edited'))
+        }
       />
     );
   }
   return (
     <p role="status" className="text-[12.5px]" style={{ color: 'var(--fg-2)' }}>
-      {failed}
+      {state.failureCode === undefined
+        ? t('meeting.obsidian.beside', {
+            name: obsidianName(state.editedCopy),
+            copy: obsidianName(state.vaultRelPath),
+          })
+        : failed}
     </p>
   );
 }
