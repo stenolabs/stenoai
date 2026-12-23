@@ -13,13 +13,16 @@ tests pin the distinction the fix draws:
 
 import json
 import os
+import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.config import Config
+from src.config import Config, _atomic_write_text
 from src.folders import FoldersManager
 
 
@@ -228,6 +231,33 @@ class SummaryFileModeTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
             self.assertTrue(mgr.remove_meeting_from_folder(summary, "aaa"))
             self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
+                         "needs Linux and setfacl")
+    def test_group_gets_no_access_from_the_mask_of_an_acl(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text("before", encoding="utf-8")
+            os.chmod(note, 0o600)
+            acl = subprocess.run(["setfacl", "-m", "u:65534:r", str(note)],
+                                 capture_output=True)
+            if acl.returncode != 0:
+                self.skipTest("filesystem without ACL support")
+            self.assertEqual(stat.S_IMODE(note.stat().st_mode), 0o640)  # the mask
+            _atomic_write_text(note, "after")
+            self.assertEqual(stat.S_IMODE(note.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_mode_is_not_copied_from_a_file_with_an_access_acl(self):
+        # The same case without setfacl: only the attribute listing is faked.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text("before", encoding="utf-8")
+            os.chmod(note, 0o640)
+            with patch("src.config.os.listxattr", create=True,
+                       return_value=["system.posix_acl_access"]):
+                _atomic_write_text(note, "after")
+            self.assertEqual(stat.S_IMODE(note.stat().st_mode), 0o600)
 
     def test_mode_is_not_copied_where_file_modes_are_not_posix(self):
         # On Windows the mode is only the read-only flag. Copying it onto the
