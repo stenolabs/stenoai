@@ -21,11 +21,19 @@ function find(node, match) {
 const flag = find(file, (node) =>
   ts.isVariableStatement(node) &&
   node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === 'quitFlowRunning'));
-const beforeQuit = find(file, (node) =>
-  ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
-  node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation('));
-assert.ok(flag, 'quitFlowRunning must exist');
-assert.ok(beforeQuit, 'the confirming before-quit handler must exist');
+const functionNamed = (name) => find(file, (node) =>
+  ts.isFunctionDeclaration(node) && node.name?.text === name);
+const handlerOf = (emitter, event) => find(file, (node) =>
+  ts.isCallExpression(node) && node.expression.getText(file) === emitter &&
+  node.arguments[0].text === event && node.arguments[1].getText(file).includes('confirmQuit('));
+const parts = {
+  quitFlowRunning: flag,
+  workQuitWouldStop: functionNamed('workQuitWouldStop'),
+  confirmQuit: functionNamed('confirmQuit'),
+  'before-quit': handlerOf('app.on', 'before-quit'),
+  'install-update': handlerOf('ipcMain.on', 'install-update'),
+};
+for (const [name, node] of Object.entries(parts)) assert.ok(node, `${name} must exist in main.js`);
 
 beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
 afterEach(() => mock.timers.reset());
@@ -34,6 +42,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
   const sent = [];
   const quits = [];
   const stops = [];
+  const installs = [];
   const app = new EventEmitter();
   app.quit = () => quits.push(sandbox.isQuitting);
   const ipcMain = new EventEmitter();
@@ -45,7 +54,11 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
   });
   const sandbox = {
     app,
+    ipcMain,
     isQuitting: false,
+    installingUpdate: false,
+    autoUpdateOSEligible: () => true,
+    autoUpdater: { quitAndInstall: (...args) => installs.push([sandbox.isQuitting, ...args]) },
     systemAudioRecordingActive: recording,
     isProcessing: jobs > 0,
     processingQueue: [],
@@ -65,12 +78,13 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     setTimeout,
   };
   const globals = Object.keys(sandbox);
-  vm.runInNewContext(`${flag.getText(file)}\n${beforeQuit.getText(file)};`, sandbox);
+  vm.runInNewContext(Object.values(parts).map((node) => `${node.getText(file)};`).join('\n'), sandbox);
   const quit = () => {
     const event = { prevented: false, preventDefault() { this.prevented = true; } };
     app.emit('before-quit', event);
     return event.prevented;
   };
+  const restart = () => ipcMain.emit('install-update', {});
   // The dialog reports and answers the question it was last sent.
   const id = () => sent.findLast(([channel]) => channel === 'show-quit-dialog')[1].id;
   const shown = () => ipcMain.emit('quit-dialog-shown', {}, { id: id() });
@@ -79,8 +93,9 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
   const channels = () => sent.map(([channel]) => channel);
   // State the extracted code assigns must be declared in what it extracts,
   // not land on the sandbox as an accidental global.
-  const leaked = () => Object.keys(sandbox).filter((key) => !globals.includes(key));
-  return { sandbox, window, quit, shown, answer, expire, sent, channels, quits, stops, leaked };
+  const leaked = () => Object.keys(sandbox)
+    .filter((key) => !globals.includes(key) && !(key in parts));
+  return { sandbox, window, quit, restart, shown, answer, expire, sent, channels, quits, stops, installs, leaked };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -311,4 +326,77 @@ test('the extracted quit flow declares all the state it uses', async () => {
   t.answer(true);
   await settle();
   assert.deepEqual(t.leaked(), []);
+});
+
+test('restarting into an update asks first and leaves everything running on Cancel', async () => {
+  for (const [work, type] of [[{ recording: true }, 'recording'], [{ jobs: 1 }, 'processing']]) {
+    const t = load(work);
+    t.restart();
+    await settle();
+    assert.equal(t.sent[0][1].type, type);
+    assert.equal(t.sent[0][1].restart, true, 'the dialog speaks of restarting');
+    t.answer(false);
+    await settle();
+    assert.deepEqual(t.installs, []);
+    assert.deepEqual(t.stops, []);
+    assert.equal(t.sandbox.installingUpdate, false);
+    assert.equal(t.sandbox.isQuitting, false, 'a later quit still asks');
+    assert.equal(t.quit(), true);
+    assert.equal(t.sent[1][1].restart, false);
+  }
+});
+
+test('restarting into an update saves the recording before it installs', async () => {
+  let finalised;
+  const t = load({
+    recording: true,
+    stopRecording: () => new Promise((resolve) => { finalised = resolve; }),
+  });
+  t.restart();
+  t.answer(true);
+  await settle();
+  assert.equal(t.stops.length, 1);
+  assert.deepEqual(t.installs, [], 'the install waits for the recording');
+  finalised();
+  await settle();
+  assert.deepEqual(t.installs, [[true, false, true]]);
+  assert.equal(t.sandbox.installingUpdate, true);
+  assert.deepEqual(t.quits, [], 'the updater quits the app itself');
+});
+
+test('restarting into an update with nothing running goes ahead at once', async () => {
+  const t = load();
+  t.restart();
+  await settle();
+  assert.deepEqual(t.sent, []);
+  assert.deepEqual(t.installs, [[true, false, true]]);
+});
+
+test('closing the window under the restart question leaves the app instead of restarting it', async () => {
+  const t = load({ recording: true });
+  t.restart();
+  t.sandbox.mainWindow = null;
+  t.window.emit('closed');
+  await settle();
+  assert.equal(t.stops.length, 1, 'the recording is still stopped first');
+  assert.deepEqual(t.installs, []);
+  assert.deepEqual(t.quits, [true]);
+});
+
+test('a second click on Restart while it installs does nothing', async () => {
+  const t = load({ recording: true });
+  t.restart();
+  t.answer(true);
+  await settle();
+  t.sandbox.processingQueue.push({}); // the recording that was just handed over
+  t.restart();
+  await settle();
+  assert.deepEqual(t.channels(), ['show-quit-dialog']);
+  assert.equal(t.installs.length, 1);
+
+  // The install failed (autoUpdater's error handler), so this is a new attempt.
+  t.sandbox.installingUpdate = false;
+  t.restart();
+  await settle();
+  assert.equal(t.sent.length, 2);
 });
