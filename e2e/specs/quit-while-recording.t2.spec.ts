@@ -17,6 +17,10 @@ const exitOf = (app: ElectronApplication) =>
  * WebM and hands it over), and a recording the app went away from before it
  * was processed must be visible at the next launch: it gets a note, and that
  * note offers its recording for processing. Nothing is processed on its own.
+ * The notes typed during it go along: after Stop & quit, after a quit right
+ * after Stop, into a Parakeet instant note that Stop already wrote, into the
+ * copy Try again queues, and from the draft of a recording that never reached
+ * Stop.
  *
  * Model-free: the Whisper engine without a model, so the handed-over job can
  * never finish before the app is gone, and the renderer-driven capture on

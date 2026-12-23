@@ -9,6 +9,7 @@ import {
   type SpeakerModelsProgressEvent,
 } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
+import { aiKeys } from '@/hooks/useAi';
 import { speakerModelsStatusKey } from '@/hooks/useSpeakerModels';
 import { PARAKEET_LANGUAGE_CODES } from '@/lib/transcription-languages';
 
@@ -104,11 +105,45 @@ export function useOllamaStatus() {
   });
 }
 
+// The model a running Ollama download selects when it completes. Shared by
+// every mount of usePullModel and cleared by useSetCurrentModel, so the
+// latest choice wins and the selection does not depend on Settings staying
+// open. `name` is the canonical GGUF id -- what models.set() must receive once
+// the pull succeeds. `pullTarget` is what was actually requested from Ollama,
+// which on Apple Silicon is the NVFP4 sibling (see pullAndSelect below) -- IPC
+// progress/completion events report THAT string, so matching against it (not
+// `name`) is what lets this resolve correctly.
+const ollamaSelect: { pending: { name: string; pullTarget: string } | null } = {
+  pending: null,
+};
+
+// Hands out the pending selection for `pullTarget` once: the completion event
+// and the pull request both report the outcome, and only one may apply it.
+function takeOllamaSelect(pullTarget: string) {
+  const pending = ollamaSelect.pending;
+  if (pending?.pullTarget !== pullTarget) return null;
+  ollamaSelect.pending = null;
+  return pending;
+}
+
+// Every models.set() is its own backend process, so a choice made while a
+// completed download is still being saved could be written first and then
+// overwritten. Saving one at a time keeps the latest choice last.
+let lastModelWrite: Promise<unknown> = Promise.resolve();
+
+function saveSummaryModel(name: string) {
+  const write = lastModelWrite.then(() => ipc().models.set(name));
+  lastModelWrite = write.catch(() => {});
+  return write;
+}
+
 export function useSetCurrentModel() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (name: string) => unwrap(await ipc().models.set(name)),
+    mutationFn: async (name: string) => unwrap(await saveSummaryModel(name)),
     onMutate: async (name) => {
+      // Before the first await, so a download completing now cannot undo this.
+      ollamaSelect.pending = null;
       await qc.cancelQueries({ queryKey: modelsKeys.current() });
       const previous = qc.getQueryData(modelsKeys.current());
       qc.setQueryData(modelsKeys.current(), name);
@@ -117,7 +152,11 @@ export function useSetCurrentModel() {
     onError: (_err, _name, ctx) => {
       if (ctx?.previous !== undefined) qc.setQueryData(modelsKeys.current(), ctx.previous);
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: modelsKeys.all }),
+    onSettled: () => {
+      // The chat model indicator reads the model from the provider query.
+      void qc.invalidateQueries({ queryKey: aiKeys.provider() });
+      return qc.invalidateQueries({ queryKey: modelsKeys.all });
+    },
   });
 }
 
@@ -129,7 +168,7 @@ function useByteRateTracker() {
   const [bytesPerSecond, setBytesPerSecond] = React.useState<Record<string, number>>({});
   const rateSamplesRef = React.useRef<Record<string, { bytes: number; at: number }>>({});
 
-  const sample = (model: string, progress: string) => {
+  const sample = React.useCallback((model: string, progress: string) => {
     const byteMatch = progress.match(/\((\d+)\/(\d+)\)/);
     if (!byteMatch) return;
     const completed = Number(byteMatch[1]);
@@ -140,15 +179,15 @@ function useByteRateTracker() {
       setBytesPerSecond((prev) => ({ ...prev, [model]: rate }));
     }
     rateSamplesRef.current[model] = { bytes: completed, at: now };
-  };
+  }, []);
 
-  const drop = (model: string) => {
+  const drop = React.useCallback((model: string) => {
     delete rateSamplesRef.current[model];
     setBytesPerSecond((prev) => {
       const { [model]: _drop, ...rest } = prev;
       return rest;
     });
-  };
+  }, []);
 
   return { bytesPerSecond, sample, drop };
 }
@@ -156,36 +195,30 @@ function useByteRateTracker() {
 export function usePullModel() {
   const qc = useQueryClient();
   const [progress, setProgress] = React.useState<Record<string, string>>({});
-  // `name` is the canonical GGUF id -- what models.set() must receive once
-  // the pull succeeds. `pullTarget` is what was actually requested from
-  // Ollama, which on Apple Silicon is the NVFP4 sibling (see pullAndSelect
-  // below) -- IPC progress/completion events report THAT string, so
-  // matching against it (not `name`) is what lets this resolve correctly.
-  const [pendingSelect, setPendingSelect] = React.useState<{ name: string; pullTarget: string } | null>(null);
-  const rate = useByteRateTracker();
+  const inFlightPullsRef = React.useRef(new Set<string>());
+  const { bytesPerSecond, sample, drop } = useByteRateTracker();
 
   React.useEffect(() => {
     const offProgress = ipc().on.modelPullProgress(({ model, progress: p }) => {
       setProgress((prev) => ({ ...prev, [model]: p }));
-      rate.sample(model, p);
+      sample(model, p);
     });
     const offComplete = ipc().on.modelPullComplete(async ({ model, success }) => {
       setProgress((prev) => {
         const { [model]: _drop, ...rest } = prev;
         return rest;
       });
-      rate.drop(model);
-      // Clear pendingSelect on ANY outcome for its own pullTarget, not just
-      // success -- modelPullComplete is a global event with no per-hook
-      // filtering, so a stale pendingSelect left behind by a cancelled/failed
-      // pull could otherwise be matched later by an unrelated pull of the
-      // same tag (e.g. a "switch to faster build" for the same model),
-      // silently calling models.set() for a selection change nothing asked for.
-      if (pendingSelect?.pullTarget === model) {
-        if (success) {
-          await ipc().models.set(pendingSelect.name);
-        }
-        setPendingSelect(null);
+      drop(model);
+      // Clear the pending selection on ANY outcome for its own pullTarget, not
+      // just success -- modelPullComplete is a global event with no per-hook
+      // filtering, so a stale selection left behind by a cancelled/failed pull
+      // could otherwise be matched later by an unrelated pull of the same tag
+      // (e.g. a "switch to faster build" for the same model), silently calling
+      // models.set() for a selection change nothing asked for.
+      const pending = takeOllamaSelect(model);
+      if (pending && success) {
+        await saveSummaryModel(pending.name);
+        void qc.invalidateQueries({ queryKey: aiKeys.provider() });
       }
       qc.invalidateQueries({ queryKey: modelsKeys.all });
     });
@@ -193,15 +226,42 @@ export function usePullModel() {
       offProgress();
       offComplete();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qc, pendingSelect]);
+  }, [qc, sample, drop]);
 
   // `pullTarget` defaults to `name` (the pre-existing behavior) for callers
   // that don't need MLX resolution (e.g. off Apple Silicon, or no MLX
   // equivalent exists for this model).
   const pullAndSelect = async ({ name, pullTarget }: { name: string; pullTarget: string }) => {
-    setPendingSelect({ name, pullTarget });
-    unwrap(await ipc().models.pull(pullTarget));
+    // A second request for a tag already being pulled (a double-click before
+    // the button disables) is refused by main. Its failure must not drop the
+    // selection the first, still-running pull will apply on completion.
+    // The selection always follows the latest request, a duplicate included:
+    // after A, B, A the running pull of A is what the user chose last.
+    const duplicate = inFlightPullsRef.current.has(pullTarget);
+    ollamaSelect.pending = { name, pullTarget };
+    if (!duplicate) inFlightPullsRef.current.add(pullTarget);
+    try {
+      unwrap(await ipc().models.pull(pullTarget));
+      // Still pending means no mounted hook heard the completion event
+      // (Settings is closed), so the request that started the pull applies it.
+      const pending = takeOllamaSelect(pullTarget);
+      if (pending) {
+        await saveSummaryModel(pending.name);
+        // The chat model indicator reads the model from this query.
+        void qc.invalidateQueries({ queryKey: aiKeys.provider() });
+      }
+      void qc.invalidateQueries({ queryKey: modelsKeys.all });
+    } catch (err) {
+      // main's refusal of a duplicate means a pull of this tag is running,
+      // started by an earlier mount of this hook (Settings was left and
+      // reopened); that pull still completes, so keep the selection for it.
+      const refusedAsDuplicate =
+        err instanceof Error && /already in progress/i.test(err.message);
+      if (!duplicate && !refusedAsDuplicate) takeOllamaSelect(pullTarget);
+      throw err;
+    } finally {
+      if (!duplicate) inFlightPullsRef.current.delete(pullTarget);
+    }
   };
 
   const mutation = useMutation({
@@ -212,7 +272,7 @@ export function usePullModel() {
     void ipc().models.cancelPull(pullTarget);
   };
 
-  return { ...mutation, progress, bytesPerSecond: rate.bytesPerSecond, cancel };
+  return { ...mutation, progress, bytesPerSecond, cancel };
 }
 
 // ---------------------------------------------------------------------------
@@ -242,7 +302,16 @@ export function useSwitchToFasterBuild(onVerified?: (mlxTag: string) => void) {
   // the `model !== activeTag` check.
   const activeTagRef = React.useRef<string | null>(null);
   const onVerifiedRef = React.useRef(onVerified);
-  onVerifiedRef.current = onVerified;
+  const mountedRef = React.useRef(true);
+  React.useLayoutEffect(() => {
+    onVerifiedRef.current = onVerified;
+  });
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const rate = useByteRateTracker();
 
@@ -282,6 +351,7 @@ export function useSwitchToFasterBuild(onVerified?: (mlxTag: string) => void) {
     }
     setState('verifying');
     const verifyResult = await ipc().models.verify(model);
+    if (!mountedRef.current) return;
     // Deferred until after verify (not right after the download) so that
     // navigating away mid-verify and back replays this whole outcome --
     // including a redundant but harmless re-verify -- on the new mount,
@@ -654,6 +724,9 @@ export function usePullWhisperModel() {
     (name: string) => {
       if (busy.current) return;
       busy.current = true;
+      // Choosing Whisper supersedes the selection a running Parakeet
+      // download would apply, as an engine set directly does.
+      supersedeParakeetSelect();
       mutate({ name, mode: 'start' });
     },
     [mutate],
@@ -697,12 +770,28 @@ export function useParakeetModels() {
   });
 }
 
+// The running Parakeet download per model, and the model to select when it
+// completes. Shared by every mount of usePullParakeetModel: main does not
+// refuse a second pull of the same model, so a per-mount record would let a
+// remounted Settings page start a second downloader. `choices` counts the
+// engine choices that supersede that selection, so a completion still
+// coercing the language can tell that one was made meanwhile.
+const parakeetPull: {
+  inFlight: Map<string, Promise<void>>;
+  pendingSelect: string | null;
+  choices: number;
+} = { inFlight: new Map(), pendingSelect: null, choices: 0 };
+
+function supersedeParakeetSelect() {
+  parakeetPull.pendingSelect = null;
+  parakeetPull.choices += 1;
+}
+
 export function usePullParakeetModel() {
   const qc = useQueryClient();
   // Parakeet only has the one model today, but keyed-by-id state still
   // matches the Whisper hook shape so the UI doesn't fork on engine.
   const [progress, setProgress] = React.useState<Record<string, ParakeetPullProgressEvent>>({});
-  const [pendingSelect, setPendingSelect] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     const offProgress = ipc().on.parakeetPullProgress((event) => {
@@ -718,16 +807,22 @@ export function usePullParakeetModel() {
         const { [key]: _drop, ...rest } = prev;
         return rest;
       });
-      if (success && pendingSelect === key) {
-        // Same coercion as an explicit switch: auto-selecting Parakeet after a
-        // download must not leave a Whisper-only pin (e.g. 'ja') in config.
-        await coerceLanguageForParakeet();
-        await ipc().transcriptionEngine.set('parakeet');
-        setPendingSelect(null);
-        // Coercion may have reset the pin to 'auto'; refresh the language query
-        // so the Settings dropdown + live dock toggle don't show the stale
-        // pre-coercion code. Mirrors useSetActiveTranscription's onSuccess.
-        qc.invalidateQueries({ queryKey: ['settings', 'language'] });
+      if (parakeetPull.pendingSelect === key) {
+        parakeetPull.pendingSelect = null;
+        const choices = parakeetPull.choices;
+        if (success) {
+          // Same coercion as an explicit switch: auto-selecting Parakeet after a
+          // download must not leave a Whisper-only pin (e.g. 'ja') in config.
+          // An engine chosen while the language is coerced wins, and keeps
+          // its language pin.
+          const stillWanted = () => parakeetPull.choices === choices;
+          await coerceLanguageForParakeet(stillWanted);
+          if (stillWanted()) await ipc().transcriptionEngine.set('parakeet');
+          // Coercion may have reset the pin to 'auto'; refresh the language query
+          // so the Settings dropdown + live dock toggle don't show the stale
+          // pre-coercion code. Mirrors useSetActiveTranscription's onSuccess.
+          qc.invalidateQueries({ queryKey: ['settings', 'language'] });
+        }
       }
       qc.invalidateQueries({ queryKey: parakeetKeys.all });
       qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
@@ -736,11 +831,35 @@ export function usePullParakeetModel() {
       offProgress();
       offComplete();
     };
-  }, [qc, pendingSelect]);
+  }, [qc]);
 
-  const pullAndSelect = async (id: string) => {
-    setPendingSelect(id);
-    unwrap(await ipc().parakeetModels.pull(id));
+  const pullAndSelect = (id: string): Promise<void> => {
+    // Main does not reject a second pull of the same model; it would run a
+    // second downloader whose completion could clear the selection the first
+    // one still owes. Join the running pull instead: a second request shares
+    // its outcome, so it neither reports success early nor misses a failure.
+    // Module-level, so a request from a remounted hook (Settings left and
+    // reopened mid-download) joins too and its selection is still applied.
+    parakeetPull.pendingSelect = id;
+    const running = parakeetPull.inFlight.get(id);
+    if (running) return running;
+    const pull = (async () => {
+      try {
+        unwrap(await ipc().parakeetModels.pull(id));
+      } catch (err) {
+        if (parakeetPull.pendingSelect === id) parakeetPull.pendingSelect = null;
+        throw err;
+      }
+    })();
+    parakeetPull.inFlight.set(id, pull);
+    // Clean up only after registering: a synchronous IPC failure already
+    // settles `pull`, and deleting inside it would run before the set above
+    // and leave that rejection cached, so every retry would replay it.
+    const forget = () => {
+      if (parakeetPull.inFlight.get(id) === pull) parakeetPull.inFlight.delete(id);
+    };
+    void pull.then(forget, forget);
+    return pull;
   };
 
   const mutation = useMutation({
@@ -899,10 +1018,12 @@ export function useLiveTranscriptAvailable(): boolean {
 // survives. Shared by every Parakeet-activation path: the explicit engine
 // switch (useSetActiveTranscription) and the post-download auto-select
 // (usePullParakeetModel's complete handler).
-async function coerceLanguageForParakeet(): Promise<void> {
+// `stillWanted` is asked once the language has been read: an activation that
+// was superseded meanwhile leaves the pin alone.
+async function coerceLanguageForParakeet(stillWanted: () => boolean = () => true): Promise<void> {
   try {
     const current = unwrap(await ipc().settings.getLanguage()).language;
-    if (!PARAKEET_LANGUAGE_CODES.has(current)) {
+    if (stillWanted() && !PARAKEET_LANGUAGE_CODES.has(current)) {
       unwrap(await ipc().settings.setLanguage('auto'));
     }
   } catch {
@@ -920,6 +1041,9 @@ export function useSetActiveTranscription() {
       engine: TranscriptionEngine;
       whisperModel?: string;
     }) => {
+      // An engine chosen by hand supersedes the selection a running Parakeet
+      // download would apply when it completes.
+      supersedeParakeetSelect();
       if (engine === 'parakeet') {
         await coerceLanguageForParakeet();
       }

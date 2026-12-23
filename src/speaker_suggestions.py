@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from src.subprocess_env import credential_free_env
 from src.voiceprint import cosine_distance
 from src.speaker_schema import VALID_CHANNELS, validate_embedding, validate_meeting_stem
 
@@ -2443,8 +2444,6 @@ def extract_speaker_sample_audio(
     start = max(0.0, target.get("start", 0) - SAMPLE_AUDIO_PADDING_SECONDS)
     duration = span + 2 * SAMPLE_AUDIO_PADDING_SECONDS
 
-    from src.transcriber import _non_asr_subprocess_env
-
     try:
         result = subprocess.run(
             [
@@ -2455,7 +2454,7 @@ def extract_speaker_sample_audio(
                 str(output_path),
             ],
             capture_output=True, timeout=SAMPLE_AUDIO_EXTRACTION_TIMEOUT_SECONDS,
-            env=_non_asr_subprocess_env(),
+            env=credential_free_env(),
         )
         return (
             result.returncode == 0
