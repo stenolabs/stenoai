@@ -2401,6 +2401,9 @@ if (!gotSingleInstanceLock) {
         const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
         if (!confirmed) return;
       }
+      // The quit goes ahead: its Stop still hands the recording over (which
+      // marks it for the next launch), but no run of it may start.
+      backendJobs.quitting = true;
       // Also a recording started (hotkey, tray) while another question was open.
       const recording = (ask && ask.type === 'recording') || systemAudioRecordingActive;
       if (!recording && pendingCaptureStop && pendingCaptureStop !== stopping) {
@@ -6776,7 +6779,7 @@ async function processNextInQueue() {
   // The recording stays in recordings/, untouched; nothing requeues it on
   // the next launch, so it is not processed automatically. A job started now
   // would only be stopped.
-  if (backendJobs.closed) {
+  if (backendJobs.closed || backendJobs.quitting) {
     return;
   }
 
