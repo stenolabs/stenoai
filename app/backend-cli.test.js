@@ -364,12 +364,16 @@ test('the live transcribe-stream sidecar gets no cloud key or adapter token', ()
   const fs = require('fs');
   const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
   const start = source.indexOf('function spawnLiveTranscribe(');
-  const end = source.indexOf("spawn(getBackendPath(), ['transcribe-stream']", start);
-  assert.ok(start >= 0 && end > start, 'spawnLiveTranscribe or its spawn call moved');
+  const call = source.indexOf("spawn(getBackendPath(), ['transcribe-stream']", start);
+  // Through the end of the spawn call, so its options object is checked too.
+  const end = source.indexOf('liveTranscribeSessionName = sessionName;', call);
+  assert.ok(start >= 0 && call > start && end > call, 'spawnLiveTranscribe or its spawn call moved');
   const setup = source.slice(start, end);
   assert.doesNotMatch(setup, /getAiEnv\(/);
   assert.doesNotMatch(setup, /getTranscriptionEnv\(/);
+  assert.doesNotMatch(setup, /process\.env/);
   assert.match(setup, /const env = getBackendEnv\(\);/);
+  assert.match(source.slice(call, end), /^\s*env,$/m);
 });
 
 test('teardown: restore child_process.spawn', () => {
