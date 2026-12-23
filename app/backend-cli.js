@@ -94,7 +94,7 @@ function killProcessTree(pid) {
       require('child_process').execFileSync(
         'taskkill',
         ['/PID', String(pid), '/T', '/F'],
-        { windowsHide: true, stdio: 'ignore' },
+        { windowsHide: true, stdio: 'ignore', env: withoutBackendCredentials(process.env) },
       );
     } catch (_) {}
     return;
@@ -151,6 +151,7 @@ function readProcessTable({
   try {
     const out = exec('ps', ['-A', '-o', 'pid=,ppid=,stat='], {
       encoding: 'utf8',
+      env: withoutBackendCredentials(process.env),
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: PS_TIMEOUT_MS,
       killSignal: 'SIGKILL',

@@ -18,6 +18,7 @@ const {
   killProcessTree,
   createBackendCli,
   withoutBackendCredentials,
+  readProcessTable,
 } = require('./backend-cli');
 
 afterEach(() => {
@@ -183,6 +184,32 @@ test('killProcessTree is a no-op for a falsy pid', () => {
   killProcessTree(null);
   killProcessTree(undefined);
   assert.strictEqual(killMock.mock.callCount(), 0);
+});
+
+test('taskkill and the ps process-table read never pass on an ambient credential', () => {
+  const origPlatform = process.platform;
+  const prior = process.env.STENOAI_ADAPTER_TOKEN;
+  try {
+    process.env.STENOAI_ADAPTER_TOKEN = 'ambient-secret';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const execMock = mock.method(cp, 'execFileSync', () => {});
+    killProcessTree(777);
+    const killEnv = execMock.mock.calls[0].arguments[2].env;
+    assert.ok(killEnv, 'taskkill inherits the whole environment');
+    assert.strictEqual(killEnv.STENOAI_ADAPTER_TOKEN, undefined);
+
+    let psOpts = null;
+    readProcessTable({
+      platform: 'darwin',
+      exec: (_cmd, _args, opts) => { psOpts = opts; return '1 0 S\n'; },
+    });
+    assert.ok(psOpts.env, 'ps inherits the whole environment');
+    assert.strictEqual(psOpts.env.STENOAI_ADAPTER_TOKEN, undefined);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+    if (prior === undefined) delete process.env.STENOAI_ADAPTER_TOKEN;
+    else process.env.STENOAI_ADAPTER_TOKEN = prior;
+  }
 });
 
 test('killProcessTree escalates SIGTERM -> SIGKILL on POSIX', () => {

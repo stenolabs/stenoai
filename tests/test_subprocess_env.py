@@ -81,9 +81,12 @@ class HelperProcessEnvTests(unittest.TestCase):
     def test_setup_check_ffmpeg_probe(self):
         import simple_recorder
 
-        calls = self._run_capturing(
-            lambda: CliRunner().invoke(simple_recorder.setup_check, ["--json"])
-        )
+        results = []
+        with patch("src.config.get_data_dirs", return_value={}):
+            calls = self._run_capturing(
+                lambda: results.append(CliRunner().invoke(simple_recorder.setup_check, ["--json"]))
+            )
+        self.assertEqual(results[0].exit_code, 0, results[0].output)
         probes = [kw for args, kw in calls if args and args[-1] == "-version"]
         self.assertTrue(probes)
         for kwargs in probes:

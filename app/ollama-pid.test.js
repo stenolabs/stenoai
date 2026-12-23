@@ -202,3 +202,34 @@ test('the real process reader finds a running process by its command line', { sk
     child.kill();
   }
 });
+
+test('the ps and powershell.exe probes never pass on an ambient credential', () => {
+  const names = ['STENOAI_CLOUD_API_KEY', 'stenoai_adapter_token', 'STENOAI_OAI_API_KEY'];
+  const prior = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of names) process.env[name] = `ambient-secret-${name}`;
+    for (const platform of ['darwin', 'win32']) {
+      const dir = tempUserData();
+      const procs = fakeProcesses({ 1234: { cmd: `${BINARY} serve`, start: 'START' } });
+      const envs = [];
+      const execFileSync = (cmd, args, opts) => {
+        envs.push([cmd, opts && opts.env]);
+        return procs.execFileSync(cmd, args, opts);
+      };
+      writeOllamaPid({ ...procs, execFileSync, path, userDataDir: dir, pid: 1234, binaryPath: BINARY, platform });
+      takeOwnedOllamaPid({ ...procs, execFileSync, path, userDataDir: dir, platform });
+      assert.ok(envs.length > 0);
+      for (const [cmd, env] of envs) {
+        assert.ok(env, `${platform} ${cmd} inherits the whole environment`);
+        const leaked = Object.keys(env).filter((name) =>
+          names.map((n) => n.toUpperCase()).includes(name.toUpperCase()));
+        assert.deepEqual(leaked, [], `${platform} ${cmd}`);
+      }
+    }
+  } finally {
+    for (const name of names) {
+      if (prior[name] === undefined) delete process.env[name];
+      else process.env[name] = prior[name];
+    }
+  }
+});
