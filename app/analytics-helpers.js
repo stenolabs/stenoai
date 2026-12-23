@@ -322,6 +322,9 @@ const ANALYTICS_MODEL_ALLOWLIST = new Set([
   'claude-3-5-sonnet-latest',
   'claude-3-7-sonnet-latest',
   'claude-haiku-4-5-20251001',
+  'claude-sonnet-5-6',
+  'claude-opus-5-6',
+  'claude-opus-5-5',
   // OpenRouter recommended picks (OPENROUTER_RECOMMENDED_MODELS in src/cloud_providers.py)
   'google/gemini-2.5-flash',
   'openai/gpt-4o-mini',

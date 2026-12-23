@@ -15,6 +15,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -315,6 +316,33 @@ def _openai_asr_api_origin(value: object) -> Optional[str]:
     return f"{parsed.scheme}://{host}:{port}"
 
 
+# On Windows a file mode is only the read-only flag. Copying that onto the temp
+# file would leave it undeletable when the replace fails, so POSIX only.
+_PRESERVE_FILE_MODE = os.name == 'posix'
+
+
+def _copy_mode_from_destination(path: Path, fd: int) -> None:
+    """Give the open 0600 temp file the permission bits of the file it replaces.
+
+    Rewriting a note in place then keeps the access the user gave it. Only
+    for a regular file (os.replace swaps a symlink for a new file, so the
+    link target's mode says nothing about it), only the rwx bits (never
+    setuid, setgid or sticky), and only when the temp file has the same owner
+    and group: the same bits under another owner or group would grant access
+    to other people. In every other case, a new file included, it stays 0600.
+    Works on the open file so the change is covered by the following fsync.
+    """
+    try:
+        old = os.lstat(path)
+        if not stat.S_ISREG(old.st_mode):
+            return
+        new = os.fstat(fd)
+        if (old.st_uid, old.st_gid) == (new.st_uid, new.st_gid):
+            os.fchmod(fd, stat.S_IMODE(old.st_mode) & 0o777)
+    except OSError:
+        pass
+
+
 def _atomic_write(path: Path, render, encoding: str = 'utf-8') -> None:
     """Durably replace `path` with whatever `render(fh)` writes.
 
@@ -344,6 +372,8 @@ def _atomic_write(path: Path, render, encoding: str = 'utf-8') -> None:
     try:
         render(tmp)
         tmp.flush()
+        if _PRESERVE_FILE_MODE:
+            _copy_mode_from_destination(path, tmp.fileno())
         os.fsync(tmp.fileno())
         tmp.close()
         # Windows can transiently refuse the replace while another
@@ -637,6 +667,7 @@ class Config:
         self._transaction_dirty = False
         self._transaction_lock = None
         self._migrate_cloud_model_map()
+        self._migrate_retired_anthropic_model()
         self._migrate_whisper_model()
         self._migrate_summary_model()
         self._migrate_transcription_engine()
@@ -905,6 +936,88 @@ class Config:
         self._config["cloud_models"] = {current_provider: legacy.strip()}
         self._save()
 
+    # Claude models Anthropic has switched off, mapped to the current model of
+    # the same family. Applies to the direct Anthropic API only: Bedrock and
+    # OpenRouter use other ids and have their own retirement dates. Opus moves
+    # to 5.5, not 5.6: 5.6 refuses organisations without 30-day data retention.
+    _RETIRED_ANTHROPIC_MODELS = {
+        "claude-sonnet-4-5-20250929": "claude-sonnet-5-6",
+        "claude-sonnet-4-5": "claude-sonnet-5-6",
+        "claude-opus-4-1-20250805": "claude-opus-5-5",
+        "claude-opus-4-1": "claude-opus-5-5",
+    }
+
+    def _migrate_retired_anthropic_model(self) -> None:
+        """Move a saved Claude model that no longer answers to its successor.
+
+        Without this the connection test still passes, because it only checks
+        the key, and every request after it fails. Only the listed ids move;
+        any other saved model is left alone.
+        """
+        if self._load_failed:
+            return  # never persist defaults over a corrupt-but-recoverable file
+        if self._retired_anthropic_successor(self._config) is None:
+            return
+        on_disk = self._persist_retired_anthropic_migration()
+        if on_disk is not None:
+            # The file is authoritative: a choice saved since our load wins.
+            model = on_disk["cloud_models"].get("anthropic")
+            mirror = on_disk.get("cloud_model")
+        else:
+            # Not saved (lock busy, file unreadable). Use the successor in this
+            # process anyway; the next load tries to save it again.
+            model = self._retired_anthropic_successor(self._config)
+            mirror = self._config.get("cloud_model")
+            if self.get_cloud_provider() == "anthropic":
+                mirror = model
+        for state in (self._config, self._snapshot):
+            # Updating the snapshot too keeps an ordinary later _save() from
+            # writing these values without the check made under the lock.
+            models = state.get("cloud_models")
+            if not isinstance(models, dict):
+                continue
+            if model is None:
+                models.pop("anthropic", None)
+            else:
+                models["anthropic"] = model
+            state["cloud_model"] = mirror
+
+    @classmethod
+    def _retired_anthropic_successor(cls, config: Dict[str, Any]) -> Optional[str]:
+        """The successor of the Claude model saved in `config`, if it retired."""
+        models = config.get("cloud_models")
+        current = models.get("anthropic") if isinstance(models, dict) else None
+        if not isinstance(current, str):
+            return None
+        return cls._RETIRED_ANTHROPIC_MODELS.get(current.strip())
+
+    def _persist_retired_anthropic_migration(self) -> Optional[Dict[str, Any]]:
+        """Locked compare-and-set write. Returns the config now on disk, or
+        None when nothing could be read or written."""
+        lock_path = str(self.config_path) + ".lock"
+        try:
+            with filelock.FileLock(lock_path, timeout=self._SAVE_LOCK_TIMEOUT):
+                base = self._read_disk_for_merge()
+                if base is None or not isinstance(base.get("cloud_models"), dict):
+                    return None
+                successor = self._retired_anthropic_successor(base)
+                if successor is None:
+                    return base  # another process changed the model first
+                base["cloud_models"]["anthropic"] = successor
+                # set_cloud_model mirrors the active provider's model here.
+                if base.get("cloud_provider") == "anthropic":
+                    base["cloud_model"] = successor
+                _atomic_write_json(self.config_path, base)
+                return base
+        except filelock.Timeout:
+            logger.warning(
+                "Timed out acquiring config lock for the retired Claude model "
+                "migration; will retry on next load"
+            )
+        except Exception as e:
+            logger.error(f"Error persisting retired Claude model migration: {e}")
+        return None
+
     def _load(self) -> Dict[str, Any]:
         """Load configuration from file.
 
@@ -921,7 +1034,7 @@ class Config:
         last_error = None
         for attempt in range(2):
             try:
-                with open(self.config_path, 'r') as f:
+                with open(self.config_path, 'r', encoding='utf-8') as f:
                     config = json.load(f)
                     if not isinstance(config, dict):
                         # `null` / `[]` parse fine but crash every get/set
@@ -1005,7 +1118,7 @@ class Config:
         if not self.config_path.exists():
             return None
         try:
-            with open(self.config_path, 'r') as f:
+            with open(self.config_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
         except Exception:
             return None
@@ -1019,7 +1132,7 @@ class Config:
         a malformed or inaccessible one must instead fail the transaction.
         """
         try:
-            with open(self.config_path, "r") as file_handle:
+            with open(self.config_path, "r", encoding="utf-8") as file_handle:
                 data = json.load(file_handle)
         except FileNotFoundError:
             return True, None

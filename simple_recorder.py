@@ -3965,7 +3965,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         if summary_path.suffix == '.md':
             existing_data = _parse_meeting_markdown(summary_path)
         else:
-            with open(summary_path, 'r') as f:
+            with open(summary_path, 'r', encoding='utf-8') as f:
                 existing_data = json.load(f)
 
         # Re-transcribe (#266): re-run ASR on the ORIGINAL recording with the
@@ -4402,16 +4402,37 @@ def _patch_summary_date(summary_path: Path, date_value: str) -> bool:
     except OSError as e:
         logger.warning(f"Could not read {summary_path} to patch date: {e}")
         return False
-    escaped = str(date_value).replace('\\', '\\\\').replace('"', '\\"')
-    patched, count = re.subn(
-        r'^date:.*$', f'date: "{escaped}"', original, count=1, flags=re.MULTILINE,
-    )
-    if count == 0:
+    patched = _set_frontmatter_string(original, 'date', str(date_value))
+    if patched is None:
         return False
-    tmp_path = summary_path.with_name(summary_path.name + ".tmp")
-    tmp_path.write_text(patched, encoding="utf-8")
-    tmp_path.replace(summary_path)
+    _atomic_write_text(summary_path, patched)
     return True
+
+
+def _set_frontmatter_string(text: str, key: str, value: str) -> Optional[str]:
+    """Set `key` to the quoted `value` in a note's frontmatter, or return None.
+
+    Only the frontmatter block is searched, never the body. A line counts as
+    the key the way _parse_meeting_markdown reads it (text before the first
+    colon, stripped), and the last such line is rewritten, since the reader
+    keeps the last. The text before the colon is kept as it is, so the
+    rewrite cannot change where split_frontmatter ends the block. The value
+    is written literally, with line breaks folded into spaces.
+    """
+    parts = split_frontmatter(text)
+    if parts.frontmatter is None:
+        return None
+    # One line per key: a line break in the value would end the quoted
+    # string early, and a '---' after it could end the frontmatter itself.
+    flat = re.sub(r'[\r\n]+', ' ', value)
+    escaped = flat.replace('\\', '\\\\').replace('"', '\\"')
+    lines = parts.frontmatter.split('\n')
+    for index in range(len(lines) - 1, -1, -1):
+        name, colon, _ = lines[index].partition(':')
+        if colon and name.strip() == key:
+            lines[index] = f'{name}: "{escaped}"'
+            return join_frontmatter('\n'.join(lines), parts.body)
+    return None
 
 
 @cli.command(name='apply-call-info')
@@ -4826,7 +4847,7 @@ def regen_title(summary_file):
         if summary_path.suffix == '.md':
             existing_data = _parse_meeting_markdown(summary_path)
         else:
-            with open(summary_path, 'r') as f:
+            with open(summary_path, 'r', encoding='utf-8') as f:
                 existing_data = json.load(f)
 
         transcript = existing_data.get('transcript', '')
@@ -4862,10 +4883,11 @@ def regen_title(summary_file):
         if summary_path.suffix == '.md':
             # Rewrite the title in the YAML front matter only
             text = summary_path.read_text(encoding='utf-8')
-            import re
-            escaped = generated_title.replace('\\', '\\\\').replace('"', '\\"')
-            text = re.sub(r'^title:.*$', f'title: "{escaped}"', text, flags=re.MULTILINE)
-            _atomic_write_text(summary_path, text)
+            patched = _set_frontmatter_string(text, 'title', generated_title)
+            if patched is None:
+                print("ERROR: Note has no frontmatter title to update")
+                sys.exit(1)
+            _atomic_write_text(summary_path, patched)
         else:
             # Atomic like the Markdown path: quitting the app stops this job,
             # and a stop between truncate and dump would empty the note.
