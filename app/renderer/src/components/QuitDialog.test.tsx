@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, vi } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, act } from '@testing-library/react';
 import { QuitDialog } from '@/components/QuitDialog';
 
@@ -10,6 +10,8 @@ import { QuitDialog } from '@/components/QuitDialog';
 
 type Payload = { type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number };
 let show: ((payload: Payload) => void) | null = null;
+let hide: (() => void) | null = null;
+const respondQuit = vi.fn();
 
 vi.mock('@/lib/ipc', () => ({
   ipc: () => ({
@@ -18,8 +20,12 @@ vi.mock('@/lib/ipc', () => ({
         show = cb;
         return () => { show = null; };
       },
+      hideQuitDialog: (cb: () => void) => {
+        hide = cb;
+        return () => { hide = null; };
+      },
     },
-    dialog: { respondQuit: () => {} },
+    dialog: { respondQuit: (confirmed: boolean) => respondQuit(confirmed) },
   }),
 }));
 
@@ -73,5 +79,43 @@ describe('QuitDialog copy', () => {
         '2 recordings are still being processed. Quitting will cancel processing. ' +
         '1 note is still being updated. Quitting will cancel the update.',
     );
+  });
+});
+
+describe('QuitDialog closing', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    respondQuit.mockClear();
+    document.body.innerHTML = '';
+    (window as unknown as { stenoai: object }).stenoai = {};
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('draws into the page when there is no dialog host', () => {
+    render(<QuitDialog />);
+    act(() => show!({ type: 'recording' }));
+    expect(document.body.textContent).toContain('Recording in progress');
+  });
+
+  test('closes when main stops waiting, without answering it', () => {
+    render(<QuitDialog />);
+    act(() => show!({ type: 'recording' }));
+    act(() => hide!());
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(document.body.textContent).not.toContain('Recording in progress');
+    expect(respondQuit).not.toHaveBeenCalled();
+  });
+
+  test('a dialog shown just after one closed stays open', () => {
+    render(<QuitDialog />);
+    act(() => show!({ type: 'recording' }));
+    act(() => hide!());
+    act(() => { vi.advanceTimersByTime(100); });
+    act(() => show!({ type: 'processing', jobCount: 1 }));
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(document.body.textContent).toContain('Processing in progress');
   });
 });
