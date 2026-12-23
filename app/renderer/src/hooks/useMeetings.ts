@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ipc, type Meeting, type UpdateMeetingPatch } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { useRecording } from '@/hooks/useRecording';
-import { useLiveDraftStore } from '@/hooks/liveDraftStore';
+import { noteManualRename, useLiveDraftStore } from '@/hooks/liveDraftStore';
 import { meetingsKeys } from '@/hooks/meetingKeys';
 import { useUndoDeleteStore } from '@/hooks/undoDeleteStore';
 // #bug4 dedup helpers live in a dependency-light module so they're unit-testable
@@ -151,8 +151,12 @@ export function useTranscript(summaryFile: string | null | undefined) {
 export function useUpdateMeeting() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (args: { summaryFile: string; patch: UpdateMeetingPatch }) =>
-      unwrap(await ipc().meetings.update(args.summaryFile, args.patch)),
+    mutationFn: async (args: { summaryFile: string; patch: UpdateMeetingPatch }) => {
+      // A rename from the context menu is a rename by hand: a live title
+      // applied when this note's processing completes must not overwrite it.
+      if (args.patch.name !== undefined) noteManualRename(args.summaryFile);
+      return unwrap(await ipc().meetings.update(args.summaryFile, args.patch));
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: meetingsKeys.all }),
   });
 }

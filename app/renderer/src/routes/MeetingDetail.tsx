@@ -113,6 +113,7 @@ import {
   type InlineSaveState,
 } from './InlineNote';
 import { InlineReport } from './InlineReport';
+import { noteManualRename } from '@/hooks/liveDraftStore';
 
 import { MEETING_TRANSFER_COPY, useExportMeetingPackage } from '@/hooks/useMeetingTransfer';
 
@@ -1601,6 +1602,7 @@ function DetailContent({
                 const next = (e.currentTarget.textContent ?? '').trim();
                 setIsEditingTitle(false);
                 if (!next || next === info.name) return;
+                noteManualRename(summaryFile);
                 void ipc()
                   .meetings.update(summaryFile, { name: next })
                   .then(() => qc.invalidateQueries({ queryKey: meetingsKeys.all }));

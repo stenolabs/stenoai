@@ -6,7 +6,7 @@ import { isLinux, isMac } from '@/lib/utils';
 import { startLinuxLoopbackStream, type LinuxLoopbackStream } from '@/lib/linuxLoopbackStream';
 import { flushNotesThenProcess } from '@/lib/notesFlush';
 import { unwrap } from '@/lib/result';
-import { getLiveDraft } from './liveDraftStore';
+import { draftNotesFor } from './liveDraftStore';
 import { useRecording } from './useRecording';
 import { useTranscriptionEngine } from './useModels';
 import {
@@ -957,7 +957,7 @@ export function useSystemAudioCapture() {
               await flushNotesThenProcess({
                 name,
                 filePath: closed.filePath,
-                getDraftNotes: (n) => getLiveDraft(n)?.notes,
+                getDraftNotes: (n) => draftNotesFor(n, captureId ?? null),
                 // unwrap turns a { success:false } Result into a throw so onFlushError sees it.
                 saveNotes: async (n, notes) => unwrap(await bridge.meetings.saveNotes(n, notes)),
                 processRecording: (fp, n) => bridge.recording.processSystemAudio(fp, n),

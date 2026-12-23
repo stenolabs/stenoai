@@ -6844,6 +6844,7 @@ async function processNextInQueue() {
         if (code === 0) {
           console.log(`✅ Completed streaming processing: ${currentProcessingJob.sessionName}`);
           const sessionNameAtClose = currentProcessingJob.sessionName;
+          const recordingIdAtClose = currentProcessingJob.recordingId;
           // Mirror the finished note into an Obsidian vault when sync is on
           // (#413). Best-effort — a vault write must never affect processing.
           try {
@@ -6882,6 +6883,7 @@ async function processNextInQueue() {
                 mainWindow.webContents.send('processing-complete', {
                   success: true,
                   sessionName: sessionNameAtClose,
+                  recordingId: recordingIdAtClose,
                   summaryFile: savedSummaryFile || undefined,
                   message: transcriptionFailedMsg
                     ? 'Transcription failed; recording preserved (not deleted)'
@@ -6901,6 +6903,7 @@ async function processNextInQueue() {
                 mainWindow.webContents.send('processing-complete', {
                   success: true,
                   sessionName: sessionNameAtClose,
+                  recordingId: recordingIdAtClose,
                   summaryFile: savedSummaryFile || undefined,
                   message: transcriptionFailedMsg
                     ? 'Transcription failed; recording preserved (not deleted)'
@@ -6953,6 +6956,7 @@ async function processNextInQueue() {
       mainWindow.webContents.send('processing-complete', {
         success: false,
         sessionName: currentProcessingJob.sessionName,
+        recordingId: currentProcessingJob.recordingId,
         error: error.message,
         // The source audio is preserved above; hand its path to the renderer
         // so the Processing screen's "Try again" can re-queue it via
@@ -7223,8 +7227,8 @@ function sweepStuckProcessingFlags() {
   }
 }
 
-function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile) {
-  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
+function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId) {
+  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null });
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
 }
@@ -11767,6 +11771,8 @@ ipcMain.handle('get-recordings-dir', async () => {
 let activeSysAudioWriteStream = null;
 let activeSysAudioFilePath = null;
 let activeSysAudioFileRecordingId = null;
+// The last file close-system-audio-file finished, and its recording.
+let lastClosedSysAudio = null;
 let activeSysAudioBytesWritten = 0;
 // Deterministic summary-file path for the current recording, derived from the
 // audio filename at open. Kept separate from activeSysAudioFilePath (which the
@@ -11867,6 +11873,7 @@ ipcMain.handle('close-system-audio-file', async (_event, recordingId) => {
   const stream = activeSysAudioWriteStream;
   const filePath = activeSysAudioFilePath;
   const bytesWritten = activeSysAudioBytesWritten;
+  lastClosedSysAudio = filePath ? { filePath, recordingId: activeSysAudioFileRecordingId } : null;
   activeSysAudioWriteStream = null;
   activeSysAudioFilePath = null;
   activeSysAudioFileRecordingId = null;
@@ -12084,7 +12091,11 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         : undefined;
 
     // Use the existing processing queue to avoid concurrent Ollama/Whisper runs
-    addToProcessingQueue(audioFilePath, actualSessionName, notesPath, liveTranscriptFile, appendTo, jobSummaryFile);
+    // The recording this file was captured for, so its processing-complete
+    // can be told apart from a later recording with the same name.
+    const recordingId = lastClosedSysAudio && lastClosedSysAudio.filePath === audioFilePath
+      ? lastClosedSysAudio.recordingId : null;
+    addToProcessingQueue(audioFilePath, actualSessionName, notesPath, liveTranscriptFile, appendTo, jobSummaryFile, recordingId);
 
     // recording_stopped is NOT tracked here -- stop-recording-ui already
     // fires it (with the real duration_bucket) for every stop. This handler
