@@ -80,6 +80,8 @@ class ReprocessParticipantsTests(unittest.TestCase):
             self.assertEqual(parsed["participants"], ["Dana"])
             self.assertEqual(parsed["summary"], "New summary")
             self.assertIn("[00:01] [Dana] hello", parsed["transcript"])
+            headings = [line for line in note.read_text(encoding="utf-8").splitlines() if line.startswith("## ")]
+            self.assertLess(headings.index("## Participants"), headings.index("## Transcript"))
             # The snapshot is the note as written, so this is not a user edit.
             snapshot = json.loads((Path(tmp) / "m1_original.json").read_text(encoding="utf-8"))
             self.assertEqual(snapshot["original"]["participants"], ["Dana"])
@@ -110,6 +112,40 @@ class ReprocessParticipantsTests(unittest.TestCase):
                 ["Dana", "Erika Mustermann"],
             )
 
+    def test_a_caller_joins_whoever_the_new_note_lists(self):
+        from src.call_info import normalize_calls, write_calls
+        with tempfile.TemporaryDirectory() as tmp:
+            note = self._markdown_note(tmp)
+            write_calls(Path(tmp), "m1", normalize_calls([
+                {"name": "Erika Mustermann", "number": "+49301234567",
+                 "started_at": "2026-12-01T10:00:00Z"},
+            ]))
+            for heading in ("## participants", "## Participants"):
+                with self.subTest(heading=heading):
+                    self._reprocess(tmp, note, [], streamed=(
+                        f"## Summary\n\nNew summary\n\n{heading}\n\nSam\n\n## Key points\n\n- One\n"))
+                    parsed = simple_recorder._parse_meeting_markdown(note)
+                    self.assertEqual(parsed["participants"], ["Erika Mustermann", "Sam"])
+                    self.assertEqual(parsed["key_points"], ["One"])
+            self._reprocess(tmp, note, [], streamed=" ## Participants\n\nSam\n\n## Summary\n\nNew summary\n")
+            self.assertEqual(note.read_text(encoding="utf-8").count("## Participants"), 1)
+            parsed = simple_recorder._parse_meeting_markdown(note)
+            self.assertEqual(parsed["participants"], ["Erika Mustermann", "Sam"])
+
+    def test_a_name_that_cannot_be_written_does_not_cost_the_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            note = self._markdown_note(tmp)
+            (Path(tmp) / "m1_call.json").write_text(json.dumps({"calls": [
+                {"name": "Erika\ud800", "number": "+49301234567", "started_at": "2026-12-01T10:00:00Z"},
+                {"name": "Max", "number": "+49301234568", "started_at": "2026-12-01T10:05:00Z"},
+            ]}), encoding="utf-8")
+            self._reprocess(tmp, note, [_profile("Alex\ud800", "m1"), _profile("Dana", "m1")])
+            parsed = simple_recorder._parse_meeting_markdown(note)
+            self.assertEqual((parsed["summary"], parsed["participants"]), ("New summary", ["Max", "Dana"]))
+            self._reprocess(tmp, note, [_profile("Alex\ud800", "m1")],
+                            streamed="## Summary\n\nNew summary\n\n## Participants\n\nSam\n")
+            self.assertEqual(simple_recorder._parse_meeting_markdown(note)["participants"], ["Max", "Sam"])
+
     def test_without_confirmed_speakers_the_new_notes_participants_stay(self):
         with tempfile.TemporaryDirectory() as tmp:
             note = self._markdown_note(tmp)
@@ -129,16 +165,22 @@ class ReprocessParticipantsTests(unittest.TestCase):
             _write_profiles(tmp, [_profile("Dana", "m1")])
             cfg = Config(config_path=Path(tmp) / "config.json")
             text = cfg.config_path.read_text(encoding="utf-8")
-            with mock.patch("src.config.time.sleep"), \
+            with mock.patch("src.config.time.sleep") as sleep, \
                  mock.patch.object(Path, "read_text", side_effect=[PermissionError("busy"), text]):
                 self.assertEqual([p["display_name"] for p in cfg.read_person_profiles()], ["Dana"])
+            sleep.assert_called_once_with(0.2)
 
-    def test_a_config_that_is_not_an_object_is_an_error(self):
+    def test_a_missing_or_wrong_config_is_an_error_at_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Config(config_path=Path(tmp) / "config.json")
             cfg.config_path.write_text("[]", encoding="utf-8")
-            with mock.patch("src.config.time.sleep"), self.assertRaises(ValueError):
-                cfg.read_person_profiles()
+            with mock.patch("src.config.time.sleep") as sleep:
+                with self.assertRaises(ValueError):
+                    cfg.read_person_profiles()
+                cfg.config_path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    cfg.read_person_profiles()
+            sleep.assert_not_called()  # waiting would not change either
 
     def test_unreadable_profiles_keep_the_callers_and_the_saved_note(self):
         from src.call_info import normalize_calls, write_calls
@@ -175,6 +217,33 @@ class ReprocessParticipantsTests(unittest.TestCase):
             parsed = simple_recorder._parse_meeting_markdown(note)
             self.assertEqual(parsed["participants"], ["Dana"])
             self.assertEqual(simple_recorder._read_existing_user_notes(note), "mine")
+
+    def test_the_note_is_written_once(self):
+        # A second write would undo My notes saved by the app in between.
+        with tempfile.TemporaryDirectory() as tmp:
+            note = self._markdown_note(tmp)
+            real, written = simple_recorder._atomic_write_text, []
+
+            def write(path, text, *args, **kwargs):
+                real(path, text, *args, **kwargs)
+                if Path(path) == note:
+                    written.append(text)
+                    note.write_text(text + "\n\n## User Notes\n\ntyped meanwhile\n", encoding="utf-8")
+
+            with mock.patch.object(simple_recorder, "_atomic_write_text", new=write):
+                self._reprocess(tmp, note, [_profile("Dana", "m1")])
+            self.assertEqual(len(written), 1)
+            self.assertIn("## Participants\n\nDana\n\n## Transcript", written[0])
+            self.assertEqual(simple_recorder._read_existing_user_notes(note), "typed meanwhile")
+
+    def test_a_json_note_of_the_same_meeting_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            note = self._markdown_note(tmp)
+            other = Path(tmp) / "m1_summary.json"
+            other.write_text(json.dumps({"participants": ["Old A", "Old B"]}), encoding="utf-8")
+            self._reprocess(tmp, note, [_profile("Dana", "m1")])
+            self.assertEqual(simple_recorder._parse_meeting_markdown(note)["participants"], ["Dana"])
+            self.assertEqual(json.loads(other.read_text(encoding="utf-8"))["participants"], ["Old A", "Old B"])
 
     @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
     def test_the_note_keeps_its_file_mode(self):
