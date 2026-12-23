@@ -1862,6 +1862,11 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             }
             if is_live_transcript:
                 md_meta['is_live_transcript'] = True
+            # A space the user moved the note into while this ran lives only in
+            # its frontmatter, so carry it over.
+            carried_folders = _read_note_edits(summary_path).get('folders')
+            if carried_folders:
+                md_meta['folders'] = carried_folders
             md_lines = _render_frontmatter(md_meta)
             md_lines.append('')
             md_lines.append('## Transcript')

@@ -1279,7 +1279,8 @@ class OllamaSummarizer:
     def _bedrock_request_body(self, prompt: str, max_tokens: int = 8192) -> dict:
         return {
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            # Same ceiling as the Anthropic direct path. Bedrock caps per-
+            # Lower than ANTHROPIC_SUMMARY_MAX_TOKENS: Bedrock still offers
+            # older models with a smaller output limit. Bedrock caps per-
             # model; if the model has a lower max it'll truncate, not error.
             "inferenceConfig": {"maxTokens": max_tokens},
         }

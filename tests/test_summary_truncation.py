@@ -11,11 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from src.config import Config
-from src.summarizer import (
-    ANTHROPIC_SUMMARY_MAX_TOKENS,
-    OllamaSummarizer,
-    SummaryTruncatedError,
-)
+from src.summarizer import OllamaSummarizer, SummaryTruncatedError
 
 SHORT = "Speaker: hello.\n" * 3
 
@@ -59,7 +55,7 @@ class AnthropicTests(unittest.TestCase):
     def test_finished_summary_passes_with_the_higher_ceiling(self):
         out, error = self._run("end_turn")
         self.assertEqual((out, error), (["## Summary\n", "text"], None))
-        self.assertEqual(self.stream.call_args.kwargs["max_tokens"], ANTHROPIC_SUMMARY_MAX_TOKENS)
+        self.assertEqual(self.stream.call_args.kwargs["max_tokens"], 32000)
 
 
 class OpenAICompatibleTests(unittest.TestCase):
@@ -104,7 +100,7 @@ class OllamaTests(unittest.TestCase):
 
 
 class NewRecordingTests(unittest.TestCase):
-    def _run(self, error):
+    def _run(self, error, placeholder=None, keep_recordings=True, keep_existing_note=False):
         from click.testing import CliRunner
         import simple_recorder
         from simple_recorder import MeetingPipeline
@@ -114,6 +110,9 @@ class NewRecordingTests(unittest.TestCase):
         root = Path(tmp.name)
         audio = root / "sysaudio-1-Weekly.webm"
         audio.write_bytes(b"synthetic audio fixture")
+        note = root / "sysaudio-1-Weekly_summary.md"
+        if placeholder:
+            note.write_text(placeholder, encoding="utf-8")
         notes = root / "notes.txt"
         notes.write_text("Typed by hand", encoding="utf-8")
 
@@ -135,17 +134,25 @@ class NewRecordingTests(unittest.TestCase):
         recorder.transcribe_audio = _transcribe
         config = mock.Mock()
         config.get_language.return_value = "en"
-        config.get_keep_recordings.return_value = True
+        config.get_keep_recordings.return_value = keep_recordings
         config.get_auto_summarize_enabled.return_value = True
         with (
             mock.patch.dict("os.environ", {"STENOAI_USER_DATA_DIR": tmp.name}),
             mock.patch("simple_recorder.MeetingPipeline", return_value=recorder),
             mock.patch("src.config.get_config", return_value=config),
         ):
-            result = CliRunner().invoke(simple_recorder.process_streaming, [
-                str(audio), "--name", "Weekly", "--notes", str(notes),
-            ])
-        return result, root / "sysaudio-1-Weekly_summary.md"
+            if keep_existing_note:
+                # As full-reprocess calls it; not a CLI option.
+                with self.assertRaises(SystemExit) as ctx:
+                    simple_recorder.process_streaming.callback(
+                        str(audio), "Weekly", None, None, None, keep_existing_note=True)
+                result = ctx.exception
+            else:
+                result = CliRunner().invoke(simple_recorder.process_streaming, [
+                    str(audio), "--name", "Weekly", "--notes", str(notes),
+                ])
+        self.audio = audio
+        return result, note
 
     def test_truncation_keeps_transcript_and_typed_notes_without_a_summary(self):
         result, note = self._run(SummaryTruncatedError())
@@ -157,6 +164,33 @@ class NewRecordingTests(unittest.TestCase):
         self.assertIn("Ship it on Friday.", text)
         self.assertIn("Typed by hand", text)
         self.assertNotIn("Half a sent", text)
+
+    def test_truncation_keeps_the_space_chosen_while_processing(self):
+        placeholder = (
+            '---\ntitle: "Weekly"\nprocessing: true\nfolders: ["space-1"]\n---\n\n'
+            "## Transcript\n\nlive text\n"
+        )
+        result, note = self._run(SummaryTruncatedError(), placeholder=placeholder)
+        self.assertEqual(result.exit_code, 0, result.output)
+        text = note.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^folders:.*space-1")
+        self.assertIn("Ship it on Friday.", text)
+
+    def test_audio_follows_the_keep_recordings_setting(self):
+        for keep in (True, False):
+            with self.subTest(keep=keep):
+                _result, note = self._run(SummaryTruncatedError(), keep_recordings=keep)
+                self.assertTrue(note.exists())
+                self.assertEqual(self.audio.exists(), keep)
+
+    def test_retranscribing_leaves_the_existing_note_alone(self):
+        original = '---\ntitle: "Weekly"\n---\n\n## Summary\n\nOriginal.\n'
+        result, note = self._run(
+            SummaryTruncatedError(), placeholder=original,
+            keep_recordings=False, keep_existing_note=True)
+        self.assertEqual(result.code, 1)
+        self.assertEqual(note.read_text(encoding="utf-8"), original)
+        self.assertTrue(self.audio.exists())
 
     def test_other_failures_still_exit_non_zero(self):
         result, note = self._run(RuntimeError("boom"))
