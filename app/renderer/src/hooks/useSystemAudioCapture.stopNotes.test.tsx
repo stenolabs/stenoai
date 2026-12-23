@@ -21,7 +21,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('./useRecording', () => ({
-  useRecording: () => h.rec,
+  useRecordingShellState: () => h.rec,
 }));
 vi.mock('./useModels', () => ({
   // Whisper: no live transcription tap, so no placeholder note saves A's notes.
