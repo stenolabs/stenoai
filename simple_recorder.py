@@ -1455,7 +1455,8 @@ def _stream_summary_markdown(summarizer, text, duration_minutes, output_language
     return _apply_chinese_variant(''.join(streamed_chunks)) or '', None
 
 
-def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes):
+def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
+                      refresh_title=lambda title: title):
     """Instant transcript: summarise the LIVE transcript and save the note
     before the batch re-transcription runs, so the note has notes seconds after
     Stop instead of after the full transcribe + diarize + summarise pass.
@@ -1499,9 +1500,10 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes):
         print("EARLY_SUMMARY_FAILED", flush=True)
         return None
 
-    session_name = name
+    # A placeholder renamed since Stop keeps its title and skips the AI one.
+    session_name = refresh_title(name)
     title_generated = False
-    if _AUTO_NAMED_PATTERN.match(name):
+    if session_name == name and _AUTO_NAMED_PATTERN.match(name):
         try:
             generated_title = _apply_chinese_variant(recorder.summarizer.generate_title(
                 streamed_md, snapshot.transcript_text, language=output_language
@@ -1512,6 +1514,7 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes):
                 print(f"TITLE:{session_name}", flush=True)
         except Exception as e:
             logger.warning(f"Early title generation failed: {e}")
+    session_name = refresh_title(session_name)
 
     summary_path = recorder.output_dir / f"{audio_path.stem}_summary.md"
     md_meta = {
@@ -1617,6 +1620,17 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
 
         notes_text = _refresh_edited_notes(notes_text)
 
+        # The title counterpart: main wrote the placeholder with `title: name`,
+        # so a different title on disk is a rename the user made while this
+        # pass ran (or the early note's own title). Re-read before each write.
+        def _refresh_edited_title(current):
+            if placeholder_note is None:
+                return current
+            on_disk = _read_note_edits(placeholder_note).get('title')
+            if isinstance(on_disk, str) and on_disk.strip() and on_disk != name:
+                return on_disk
+            return current
+
         # Read the live transcript fallback (#207). The renderer accumulates
         # live segments during recording; Electron writes them to this file so
         # we can rescue a meeting whose batch transcription came back empty.
@@ -1643,7 +1657,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         if early_summary and live_snapshot is not None and not append_to:
             early = _write_early_note(
                 recorder, Path(audio_file), name, live_snapshot,
-                lambda: _refresh_edited_notes(notes_text),
+                lambda: _refresh_edited_notes(notes_text), _refresh_edited_title,
             )
 
         # Step 1: Transcribe. HEARTBEAT: lines are a liveness signal for the
@@ -1781,7 +1795,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 error = " ".join(str(transcript_data.get("error") or "transcription failed").split())[:200]
                 print(f"TRANSCRIPTION_FAILED:{error}", flush=True)
                 raise ReprocessTranscriptionFailed(error)
-            recorder._handle_transcription_failure(Path(audio_file), name, transcript_data, notes_text)
+            recorder._handle_transcription_failure(
+                Path(audio_file), _refresh_edited_title(name), transcript_data, notes_text,
+            )
             return
 
         transcript_text = transcript_data.get("transcript_text", "")
@@ -1849,7 +1865,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             summary_path = recorder.output_dir / f"{audio_path.stem}_summary.md"
             processed_at = _meeting_start_iso(summary_path)
             md_meta = {
-                'title': name,
+                'title': _refresh_edited_title(name),
                 'date': processed_at,
                 'duration_seconds': int(duration_seconds) if duration_seconds else None,
                 'language': output_language,
@@ -1941,7 +1957,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         print("STREAM_COMPLETE", flush=True)
 
         # Step 3: Generate title (an early note already generated one)
-        session_name = name
+        session_name = _refresh_edited_title(name)
         if early is not None:
             session_name = early['session_name']
             # The early note was on screen for the whole refine pass: keep a
@@ -1954,7 +1970,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 logger.debug(f"Could not re-read the early note's title: {e}")
         # Still auto-named only when there was no early note, or its title
         # generation failed and the user hasn't renamed it since.
-        if _AUTO_NAMED_PATTERN.match(session_name):
+        if session_name == name and _AUTO_NAMED_PATTERN.match(session_name):
             try:
                 generated_title = recorder.summarizer.generate_title(
                     streamed_md, transcript_text, language=output_language
@@ -1974,7 +1990,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         summary_path = summary_path.with_suffix('.md')
         processed_at = _meeting_start_iso(summary_path)
         md_meta = {
-            'title': session_name,
+            'title': _refresh_edited_title(session_name),
             'date': processed_at,
             'duration_seconds': int(duration_seconds) if duration_seconds else None,
             'language': output_language,
