@@ -127,17 +127,35 @@ export function draftBelongsTo(
   return Boolean(draft?.recordingId) && draft?.recordingId === recordingId;
 }
 
-// Notes the user renamed by hand on the note page. A live title applied at
-// processing-complete must not overwrite such a rename (an instant stop opens
-// the note while the batch pass still runs). An entry is forgotten when a
-// completion for that file asks for it.
-const manualRenames = new Set<string>();
-
-export function noteManualRename(summaryFile: string): void {
-  manualRenames.add(summaryFile);
+/** Bind the draft under `sessionName` to the recording whose start just
+ *  succeeded. Normally the editor binds it when the id arrives, but the user
+ *  may have left the editor by then, and an unbound draft is never applied or
+ *  cleared by a completion. A draft that is already bound is left alone. */
+export function bindDraft(sessionName: string, recordingId: string): void {
+  useLiveDraftStore.setState((state) => {
+    const existing = state.drafts[sessionName];
+    if (!existing || existing.recordingId) return state;
+    return {
+      drafts: { ...state.drafts, [sessionName]: { ...existing, recordingId } },
+    };
+  });
 }
 
-/** Whether `summaryFile` was renamed by hand; forgets it once asked. */
-export function takeManualRename(summaryFile: string): boolean {
-  return manualRenames.delete(summaryFile);
+// Notes the user renamed by hand, with the time of the rename. A live title
+// applied at processing-complete must not overwrite such a rename (an instant
+// stop opens the note while the batch pass still runs). An entry is forgotten
+// when a completion for that file asks for it.
+const manualRenames = new Map<string, number>();
+
+export function noteManualRename(summaryFile: string): void {
+  manualRenames.set(summaryFile, Date.now());
+}
+
+/** Whether `summaryFile` was renamed by hand at or after `sinceMs` (the start
+ *  of the recording whose title is about to be applied). An older rename, for
+ *  a note the recording continued, does not count. Forgets it once asked. */
+export function takeManualRename(summaryFile: string, sinceMs: number): boolean {
+  const renamedAt = manualRenames.get(summaryFile);
+  manualRenames.delete(summaryFile);
+  return renamedAt !== undefined && renamedAt >= sinceMs;
 }

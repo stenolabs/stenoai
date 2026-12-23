@@ -6,6 +6,7 @@ import { meetingsKeys } from './meetingKeys';
 import { meetingStemFromSummaryFile, refreshSpeakerSuggestions } from './useSpeakerSuggestions';
 import { orgKeys } from './useOrg';
 import {
+  bindDraft,
   draftBelongsTo,
   getLiveDraft,
   takeManualRename,
@@ -211,6 +212,7 @@ export function useRecording() {
         if (requestStopVersion !== recordingStopVersion) return;
         const data = unwrap(response);
         if (data.recordingId) {
+          bindDraft(optimisticName, data.recordingId);
           qc.setQueryData<QueueStatus>(queueKey, (current) =>
             current?.hasRecording
               ? { ...current, recordingId: data.recordingId }
@@ -731,7 +733,9 @@ export function useRecordingProcessingEffects() {
         // The job's own saved file. meetingData can come from main's fallback
         // lookup by name, which may find another note called 'Note'.
         const renameFile = data.summaryFile;
-        const renamedByHand = renameFile ? takeManualRename(renameFile) : false;
+        const renamedByHand = renameFile
+          ? takeManualRename(renameFile, draft.startedAtMs)
+          : false;
         if (
           data.success &&
           renameFile &&

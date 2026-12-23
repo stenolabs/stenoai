@@ -33,7 +33,7 @@ describe('useUpdateMeeting rename', () => {
     await act(async () => {
       await result.current.mutateAsync({ summaryFile: 'note_summary.json', patch: { name: 'Renamed' } });
     });
-    expect(takeManualRename('note_summary.json')).toBe(true);
+    expect(takeManualRename('note_summary.json', 0)).toBe(true);
   });
 
   test('a patch without a name is not a rename', async () => {
@@ -41,6 +41,6 @@ describe('useUpdateMeeting rename', () => {
     await act(async () => {
       await result.current.mutateAsync({ summaryFile: 'other_summary.json', patch: { user_notes: 'x' } });
     });
-    expect(takeManualRename('other_summary.json')).toBe(false);
+    expect(takeManualRename('other_summary.json', 0)).toBe(false);
   });
 });
