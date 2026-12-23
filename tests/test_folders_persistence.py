@@ -12,6 +12,7 @@ tests pin the distinction the fix draws:
 """
 
 import json
+import errno
 import os
 import shutil
 import stat
@@ -258,6 +259,29 @@ class SummaryFileModeTests(unittest.TestCase):
                        return_value=["system.posix_acl_access"]):
                 _atomic_write_text(note, "after")
             self.assertEqual(stat.S_IMODE(note.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_an_unreadable_attribute_list_keeps_the_file_private(self):
+        # An I/O error says nothing about an ACL, so the group bits are not trusted.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text("before", encoding="utf-8")
+            os.chmod(note, 0o640)
+            with patch("src.config.os.listxattr", create=True,
+                       side_effect=OSError(errno.EIO, "I/O error")):
+                _atomic_write_text(note, "after")
+            self.assertEqual(stat.S_IMODE(note.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_a_filesystem_without_attributes_still_keeps_the_mode(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            note = Path(tmp_dir) / "a_summary.md"
+            note.write_text("before", encoding="utf-8")
+            os.chmod(note, 0o640)
+            with patch("src.config.os.listxattr", create=True,
+                       side_effect=OSError(errno.ENOTSUP, "not supported")):
+                _atomic_write_text(note, "after")
+            self.assertEqual(stat.S_IMODE(note.stat().st_mode), 0o640)
 
     def test_mode_is_not_copied_where_file_modes_are_not_posix(self):
         # On Windows the mode is only the read-only flag. Copying it onto the

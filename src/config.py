@@ -5,6 +5,7 @@ Handles storing and loading user preferences like model selection.
 """
 
 import copy
+import errno
 import hashlib
 import hmac
 import ipaddress
@@ -321,12 +322,21 @@ def _openai_asr_api_origin(value: object) -> Optional[str]:
 _PRESERVE_FILE_MODE = os.name == 'posix'
 
 
+# listxattr errors that mean the file cannot carry an ACL at all.
+_NO_XATTR_ERRNOS = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
 def _has_access_acl(path: Path) -> bool:
-    """Whether the file carries a POSIX access ACL. Checked on Linux only."""
+    """Whether the file carries a POSIX access ACL. Checked on Linux only.
+
+    Any other error counts as an ACL, so the rewritten file stays 0600 rather
+    than taking group bits that may be an ACL mask."""
     try:
-        return 'system.posix_acl_access' in os.listxattr(path)
-    except (OSError, AttributeError):
+        return 'system.posix_acl_access' in os.listxattr(path, follow_symlinks=False)
+    except AttributeError:
         return False
+    except OSError as e:
+        return e.errno not in _NO_XATTR_ERRNOS
 
 
 def _copy_mode_from_destination(path: Path, fd: int) -> None:
