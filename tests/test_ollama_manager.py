@@ -372,9 +372,13 @@ class StartOllamaServerPidTests(unittest.TestCase):
         # Every poll inside the wait sees our process running; it exits during
         # the last sleep, so only the check after the deadline sees it gone.
         clock = FakeClock()
-        ok, _ = self._start(lambda: False, lambda: None if clock.now < 30 else 1, previous="777", clock=clock)
+        ok, seen = self._start(lambda: False, lambda: None if clock.now < 30 else 1, previous="777", clock=clock)
         self.assertFalse(ok)
         self.assertEqual(clock.now, 30, "the wait ran to its deadline, no grace period after an exit")
+        self.assertEqual(seen[2].split("\n", 1)[0], "4242", "our PID was recorded before it was withdrawn")
+        # Two checks before the spawn, then one readiness poll per 0.5 s:
+        # the exit was found by the check after the loop, not by a 61st poll.
+        self.assertEqual(len(seen), 2 + 60)
         self.assertEqual(self._pid(), "777")
 
     def test_unreadable_previous_pid_file_is_left_alone(self):
@@ -397,9 +401,13 @@ class StartOllamaServerPidTests(unittest.TestCase):
         # Our process exits at once and no other server comes up in the grace
         # period: failure, and the file names the previous server again.
         clock = FakeClock()
-        ok, _ = self._start(lambda: False, lambda: 1, previous="777", clock=clock)
+        ok, seen = self._start(lambda: False, lambda: 1, previous="777", clock=clock)
         self.assertFalse(ok)
         self.assertEqual(clock.now, ollama_manager.OLLAMA_EXIT_GRACE_SECONDS, "only the grace period was waited")
+        self.assertEqual(seen[2].split("\n", 1)[0], "4242", "our PID was recorded before it was withdrawn")
+        # Two checks before the spawn, the first readiness poll, then one
+        # check for another server every 0.5 s of the grace period.
+        self.assertEqual(len(seen), 3 + int(ollama_manager.OLLAMA_EXIT_GRACE_SECONDS / 0.5))
         self.assertEqual(self._pid(), "777")
 
     def test_still_starting_at_the_deadline_stays_tracked(self):
