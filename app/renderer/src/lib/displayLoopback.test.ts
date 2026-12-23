@@ -87,4 +87,24 @@ describe('acquireLoopback', () => {
     expect(await result).toEqual({ kind: 'cancelled' });
     expect(getDisplayMedia).toHaveBeenCalledTimes(1);
   });
+
+  test('treats a stream without audio as a failure and stops its video', async () => {
+    const silent = fakeStream(['video']);
+    getDisplayMedia.mockResolvedValue(silent);
+    const result = await acquireLoopback({ enableLoopback, isCancelled: () => false, retryDelaysMs: [] });
+
+    expect(result).toMatchObject({ kind: 'failed', error: { message: 'No audio track in loopback stream' } });
+    expect(silent.all[0].stop).toHaveBeenCalled();
+  });
+
+  test('requests nothing when cancelled while loopback is being enabled', async () => {
+    let cancelled = false;
+    const result = await acquireLoopback({
+      enableLoopback: async () => { cancelled = true; },
+      isCancelled: () => cancelled,
+    });
+
+    expect(result).toEqual({ kind: 'cancelled' });
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+  });
 });

@@ -7,6 +7,7 @@ import {
   acquireLoopback,
   describeError,
   isPermissionDenied,
+  LOOPBACK_RETRY_DELAYS_MS,
   LOOPBACK_START_GRACE_MS,
   type LoopbackResult,
 } from '@/lib/displayLoopback';
@@ -220,6 +221,9 @@ export function useSystemAudioCapture() {
       // Set when this start fails without being cancelled, so a loopback
       // request still in flight does not outlive it.
       let startFailed = false;
+      // Why this recording goes on without system audio; reported once the
+      // recorder runs, since until then the start can still fail.
+      let micOnlyReason: unknown = null;
       const stopAcquired = () => {
         micStream?.getTracks().forEach((t) => t.stop());
         sysStream?.getTracks().forEach((t) => t.stop());
@@ -403,16 +407,16 @@ export function useSystemAudioCapture() {
             });
             const pending = acquireLoopback({
               enableLoopback: () => bridge.recording.enableLoopbackAudio(),
-              isCancelled: () => cancelled() || startFailed || !loopbackEnabledRef.current,
+              isCancelled: () => cancelled() || startFailed,
               onAttemptFailed: (error, attempt, willRetry) => {
                 bridge.recording.reportLoopbackStatus(
                   `system audio attempt ${attempt} failed (${describeError(error)})${willRetry ? ', retrying' : ''}`,
                 );
                 if (willRetry) firstAttemptFailed();
               },
-              // Without a microphone there is nothing to record meanwhile, so
-              // the start waits for this one answer instead of retrying.
-              ...(noInputDeviceErr ? { retryDelaysMs: [] } : {}),
+              // Without a microphone there is nothing to record meanwhile and
+              // the start has to wait, so it asks only once more.
+              ...(noInputDeviceErr ? { retryDelaysMs: LOOPBACK_RETRY_DELAYS_MS.slice(0, 1) } : {}),
             }).then((result) => {
               // Own the stream from the moment it exists: whoever ends this
               // capture tears down what the refs hold.
@@ -448,7 +452,7 @@ export function useSystemAudioCapture() {
           // mic-only case — don't log it as a failure; only a genuine
           // unavailability warrants a warning.
           if (loopbackEnabledRef.current && !noInputDeviceErr) {
-            warnMicOnly(loopbackErr);
+            micOnlyReason = loopbackErr;
           }
           sysStream?.getTracks().forEach((t) => t.stop());
           sysStream = null;
@@ -462,6 +466,8 @@ export function useSystemAudioCapture() {
           } else {
             try { await bridge.recording.disableLoopbackAudio(); } catch { /* */ }
           }
+          // Stopped during the cleanup: refs and graph may be a successor's.
+          if (cancelled()) { stopAcquired(); return; }
           // No microphone AND no system audio: there is nothing to record.
           // Fail with the original NotFoundError so main's notification names
           // the real cause (no microphone found) rather than the loopback one.
@@ -890,6 +896,8 @@ export function useSystemAudioCapture() {
         if (noInputDeviceErr) {
           void bridge.settings.showSystemAudioOnlyNotification();
         }
+
+        if (micOnlyReason) warnMicOnly(micOnlyReason);
 
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now.

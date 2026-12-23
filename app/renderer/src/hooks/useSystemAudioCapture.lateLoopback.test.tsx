@@ -1,0 +1,247 @@
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as React from 'react';
+import { act, renderHook } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+/**
+ * System audio that is still being requested while the recording already runs
+ * (#694): who owns the stream when the recording ends first, and what the user
+ * is told. The audio path itself is covered by late-system-audio.t1.
+ */
+
+const h = vi.hoisted(() => ({
+  rec: { status: 'idle', sessionName: 'Note', recordingId: null as string | null },
+  systemAudioOn: true,
+  openFile: vi.fn(),
+  micOnly: vi.fn(async (_payload?: unknown) => ({ success: true })),
+  captureError: vi.fn(),
+  reportState: vi.fn(),
+  getUserMedia: vi.fn(),
+  getDisplayMedia: vi.fn(),
+}));
+
+vi.mock('@/lib/utils', async (original) => ({
+  ...(await original<typeof import('@/lib/utils')>()),
+  isMac: true,
+  isLinux: false,
+}));
+vi.mock('./useRecording', () => ({ useRecordingShellState: () => h.rec }));
+vi.mock('./useModels', () => ({ useTranscriptionEngine: () => ({ data: 'whisper' }) }));
+vi.mock('./useSettings', () => ({
+  settingsKeys: { microphone: () => ['settings', 'microphone'] },
+  useMicrophoneSetting: () => ({ data: { device_id: null, label: null } }),
+  useSystemAudioSetting: () => ({ data: h.systemAudioOn }),
+  useSystemAudioSupport: () => ({ data: { supported: true } }),
+  useSilenceAutoStopSetting: () => ({ data: { enabled: false, minutes: 15 } }),
+}));
+vi.mock('@/lib/ipc', () => ({
+  ipc: () => ({
+    settings: {
+      getMicrophone: async () => ({ success: true, device_id: null, label: null }),
+      showSystemAudioMicOnlyNotification: h.micOnly,
+      showSystemAudioOnlyNotification: async () => ({ success: true }),
+    },
+    recording: {
+      reportSystemAudioState: h.reportState,
+      reportLoopbackStatus: vi.fn(),
+      reportCaptureError: h.captureError,
+      claimSystemAudioCapture: async () => ({ success: true }),
+      enableLoopbackAudio: async () => ({ success: true }),
+      disableLoopbackAudio: async () => ({ success: true }),
+      openSystemAudioFile: h.openFile,
+      appendSystemAudioChunk: async () => ({ success: true }),
+      closeSystemAudioFile: async () => ({ success: true }),
+      processSystemAudio: async () => ({ success: true }),
+    },
+    meetings: { saveNotes: async () => ({ success: true }) },
+    on: { recordingStopRequested: () => () => {} },
+    liveTranscript: { stop: vi.fn(), pushChunk: vi.fn() },
+  }),
+}));
+
+import { useSystemAudioCapture } from './useSystemAudioCapture';
+
+const fakeStream = (label = 'mic') => {
+  const audio = { kind: 'audio', stop: vi.fn() };
+  return {
+    label,
+    audio,
+    getTracks: () => [audio],
+    getAudioTracks: () => [audio],
+    getVideoTracks: () => [],
+  };
+};
+const sources = vi.fn();
+const fakeNode = () => ({ connect: () => {}, gain: { value: 1 }, fftSize: 512, getByteTimeDomainData: () => {} });
+class FakeAudioContext {
+  state = 'running';
+  createMediaStreamSource = (s: { label: string }) => { sources(s.label); return fakeNode(); };
+  createGain = fakeNode;
+  createChannelMerger = fakeNode;
+  createAnalyser = fakeNode;
+  createMediaStreamDestination = () => ({ ...fakeNode(), stream: fakeStream('mix') });
+  close = async () => { this.state = 'closed'; };
+}
+class FakeMediaRecorder {
+  static isTypeSupported = () => true;
+  state = 'inactive';
+  onstop: (() => void) | null = null;
+  start() { this.state = 'recording'; }
+  stop() { this.state = 'inactive'; queueMicrotask(() => this.onstop?.()); }
+}
+
+function Wrapper({ children }: { children: React.ReactNode }) {
+  const [qc] = React.useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+}
+
+/** getDisplayMedia calls that stay open until the test settles them. */
+function holdRequests() {
+  const open: { resolve: (s: unknown) => void; reject: (e: unknown) => void }[] = [];
+  h.getDisplayMedia.mockImplementation(
+    () => new Promise((resolve, reject) => { open.push({ resolve, reject }); }),
+  );
+  return open;
+}
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const isLive = (id: string) => h.reportState.mock.calls.some(([on, rid]) => on === true && rid === id);
+const timeout = () => new DOMException('Timeout starting video source', 'AbortError');
+
+function record(id: string) {
+  h.rec = { status: 'recording', sessionName: 'Note', recordingId: id };
+}
+
+describe('useSystemAudioCapture with late system audio (#694)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    h.systemAudioOn = true;
+    h.openFile.mockImplementation(async () => ({ success: true }));
+    h.getUserMedia.mockImplementation(async () => fakeStream());
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: h.getUserMedia, getDisplayMedia: h.getDisplayMedia },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(navigator, 'mediaDevices');
+  });
+
+  test('waits 1.5 s for system audio, then records and lets it join', async () => {
+    const open = holdRequests();
+    record('a');
+    renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(1_400);
+    expect(isLive('a')).toBe(false);
+    await advance(200);
+    expect(isLive('a')).toBe(true);
+    expect(sources).not.toHaveBeenCalledWith('system');
+
+    open[0].resolve(fakeStream('system'));
+    await advance(0);
+    expect(sources).toHaveBeenCalledWith('system');
+  });
+
+  test('turning the setting off mid-recording does not drop the pending audio', async () => {
+    const open = holdRequests();
+    record('a');
+    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(2_000);
+    h.systemAudioOn = false;
+    rerender();
+    open[0].resolve(fakeStream('system'));
+    await advance(0);
+    expect(sources).toHaveBeenCalledWith('system');
+  });
+
+  test('audio arriving for a stopped recording is released, not given to the next one', async () => {
+    const open = holdRequests();
+    record('a');
+    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(2_000);
+    h.rec = { status: 'processing', sessionName: 'Note', recordingId: null };
+    rerender();
+    await advance(0);
+    record('b');
+    rerender();
+    await advance(2_000);
+    expect(isLive('b')).toBe(true);
+
+    const [forA, forB] = [fakeStream('system-a'), fakeStream('system-b')];
+    open[0].resolve(forA);
+    open[1].resolve(forB);
+    await advance(0);
+    expect(forA.audio.stop).toHaveBeenCalled();
+    expect(sources).not.toHaveBeenCalledWith('system-a');
+    expect(sources).toHaveBeenCalledWith('system-b');
+    expect(forB.audio.stop).not.toHaveBeenCalled();
+  });
+
+  test('audio arriving after unmount is released', async () => {
+    const open = holdRequests();
+    record('a');
+    const { unmount } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(2_000);
+    unmount();
+    const late = fakeStream('system');
+    open[0].resolve(late);
+    await advance(0);
+    expect(late.audio.stop).toHaveBeenCalled();
+  });
+
+  test('a failed start releases late audio and shows no mic-only notice', async () => {
+    const open = holdRequests();
+    h.openFile.mockImplementation(async () => ({ success: false, error: 'disk full' }));
+    record('a');
+    renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(2_000);
+    expect(h.captureError).toHaveBeenCalledTimes(1);
+    const late = fakeStream('system');
+    open[0].resolve(late);
+    await advance(0);
+    expect(late.audio.stop).toHaveBeenCalled();
+    expect(h.micOnly).not.toHaveBeenCalled();
+  });
+
+  test('a denied permission is reported only once the recording runs', async () => {
+    h.getDisplayMedia.mockRejectedValue(new DOMException('Permission denied', 'NotAllowedError'));
+    h.openFile.mockImplementationOnce(async () => ({ success: false, error: 'disk full' }));
+    record('a');
+    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(0);
+    expect(h.captureError).toHaveBeenCalledTimes(1);
+    expect(h.micOnly).not.toHaveBeenCalled();
+
+    record('b');
+    rerender();
+    await advance(0);
+    expect(isLive('b')).toBe(true);
+    expect(h.micOnly.mock.calls).toEqual([[{ permissionDenied: true }]]);
+  });
+
+  test('a lasting timeout does not blame the permission', async () => {
+    h.getDisplayMedia.mockImplementation(async () => { throw timeout(); });
+    record('a');
+    renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(10_000);
+    expect(h.getDisplayMedia).toHaveBeenCalledTimes(3);
+    expect(h.micOnly.mock.calls).toEqual([[{ permissionDenied: false }]]);
+  });
+
+  test('without a microphone the request is repeated once before the start fails', async () => {
+    h.getUserMedia.mockRejectedValue(new DOMException('Requested device not found', 'NotFoundError'));
+    h.getDisplayMedia.mockImplementation(async () => { throw timeout(); });
+    record('a');
+    renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(10_000);
+    expect(h.getDisplayMedia).toHaveBeenCalledTimes(2);
+    // The error's name is covered by no-microphone.t1 (jsdom's DOMException
+    // is not an Error, so the hook cannot read it here).
+    expect(h.captureError).toHaveBeenCalledTimes(1);
+    expect(h.micOnly).not.toHaveBeenCalled();
+  });
+});

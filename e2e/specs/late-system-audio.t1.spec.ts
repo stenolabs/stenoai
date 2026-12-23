@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
 
 /**
@@ -20,6 +22,8 @@ type Page = import('@playwright/test').Page;
 type Send = { channel: string; args: unknown[] };
 
 const ENV = { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1', STENOAI_E2E_RENDERER_PLATFORM: 'darwin' };
+// The start alone takes up to a 2 s status poll plus the 1.5 s grace period.
+const SLOW = { timeout: 20_000 };
 const MIC_ONLY = 'show-system-audio-mic-only-notification';
 
 const ipcCalls = (app: App) =>
@@ -32,7 +36,7 @@ const requests = (page: Page) =>
   page.evaluate(() => (window as Window & { __displayRequests?: number }).__displayRequests ?? 0);
 
 /** Each request takes the next outcome; the last one repeats. The right channel
- *  of everything recorded is metered through the live-transcript tap. */
+ *  of the recording and of the live transcript is metered (rightPeak). */
 async function stubDisplayMedia(page: Page, outcomes: ('timeout' | 'denied' | 'hang' | 'tone')[]) {
   await page.evaluate((list) => {
     const w = window as Window & { __displayRequests?: number; __release?: () => void };
@@ -57,21 +61,29 @@ async function stubDisplayMedia(page: Page, outcomes: ('timeout' | 'denied' | 'h
         return tone();
       },
     });
-    // Peak of the recorded right channel, read off the node every recording
-    // mixes into (the merger's destination).
+    // The hook builds one merger for the recording and one for the live
+    // transcript. Meter the right channel of both and report the quieter one,
+    // so audio missing from either fails.
     const original = AudioContext.prototype.createChannelMerger;
+    const analysers: AnalyserNode[] = [];
     AudioContext.prototype.createChannelMerger = function (n?: number) {
       const merger = original.call(this, n);
       const splitter = this.createChannelSplitter(2);
       const analyser = this.createAnalyser();
       merger.connect(splitter);
       splitter.connect(analyser, 1);
-      (window as Window & { __rightPeak?: () => number }).__rightPeak = () => {
-        const buf = new Float32Array(analyser.fftSize);
-        analyser.getFloatTimeDomainData(buf);
-        return Math.max(...buf.map(Math.abs));
-      };
+      analysers.push(analyser);
       return merger;
+    };
+    (window as Window & { __rightPeak?: () => number }).__rightPeak = () => {
+      if (analysers.length !== 2) return -1;
+      return Math.min(
+        ...analysers.map((analyser) => {
+          const buf = new Float32Array(analyser.fftSize);
+          analyser.getFloatTimeDomainData(buf);
+          return Math.max(...buf.map(Math.abs));
+        })
+      );
     };
   }, outcomes);
 }
@@ -86,25 +98,26 @@ test('the recording starts without waiting, and late system audio joins it', asy
   await stubDisplayMedia(page, ['hang']);
   await start(page);
 
-  await expect.poll(() => ipcCalls(app)).toContain('open-system-audio-file');
-  await expect.poll(() => sendsOn(app, 'system-audio-recording-state')).toContain('true');
+  await expect.poll(() => ipcCalls(app), SLOW).toContain('open-system-audio-file');
+  await expect.poll(() => sendsOn(app, 'system-audio-recording-state'), SLOW).toContain('true');
   expect(await rightPeak(page)).toBe(0);
 
   await page.evaluate(() => (window as Window & { __release?: () => void }).__release!());
-  await expect.poll(() => rightPeak(page)).toBeGreaterThan(0.1);
+  await expect.poll(() => rightPeak(page), SLOW).toBeGreaterThan(0.1);
   expect(await ipcCalls(app)).not.toContain(MIC_ONLY);
 });
 
-test('a video timeout is retried and logged', async ({ launchApp }) => {
+test('a video timeout is retried and logged', async ({ launchApp, userDataDir }) => {
   const { app, page } = await launchApp({ mockIpc: true, fakeAudio: true, env: ENV });
   await stubDisplayMedia(page, ['timeout', 'tone']);
   await start(page);
 
-  await expect.poll(() => rightPeak(page)).toBeGreaterThan(0.1);
+  await expect.poll(() => rightPeak(page), SLOW).toBeGreaterThan(0.1);
   expect(await requests(page)).toBe(2);
-  expect((await sendsOn(app, 'recording-loopback-status')).join('\n')).toContain(
-    'AbortError: Timeout starting video source'
-  );
+  // On disk, where it is still found after the app was closed.
+  const log = fs.readFileSync(path.join(userDataDir, 'logs', 'processing.log'), 'utf8');
+  expect(log).toContain('[sysaudio] system audio attempt 1 failed (AbortError: Timeout starting video source)');
+  expect(log).toContain('[sysaudio] system audio joined the running recording');
   expect(await ipcCalls(app)).not.toContain(MIC_ONLY);
 });
 
@@ -113,7 +126,7 @@ test('system audio that stays unavailable warns and keeps recording', async ({ l
   await stubDisplayMedia(page, ['timeout']);
   await start(page);
 
-  await expect.poll(() => ipcCalls(app), { timeout: 20_000 }).toContain(MIC_ONLY);
+  await expect.poll(() => ipcCalls(app), SLOW).toContain(MIC_ONLY);
   expect(await requests(page)).toBe(3);
   const queue = await page.evaluate(() => window.stenoai.recording.getQueue());
   expect(queue.hasRecording).toBe(true);
@@ -125,7 +138,7 @@ test('a denied permission warns at once and is not asked again', async ({ launch
   await stubDisplayMedia(page, ['denied']);
   await start(page);
 
-  await expect.poll(() => ipcCalls(app)).toContain(MIC_ONLY);
+  await expect.poll(() => ipcCalls(app), SLOW).toContain(MIC_ONLY);
   await page.waitForTimeout(1_500);
   expect(await requests(page)).toBe(1);
 });
@@ -134,7 +147,7 @@ test('stopping while system audio is still pending ends cleanly', async ({ launc
   const { app, page } = await launchApp({ mockIpc: true, fakeAudio: true, env: ENV });
   await stubDisplayMedia(page, ['hang']);
   await start(page);
-  await expect.poll(() => sendsOn(app, 'system-audio-recording-state')).toContain('true');
+  await expect.poll(() => sendsOn(app, 'system-audio-recording-state'), SLOW).toContain('true');
 
   await page.evaluate(() => window.stenoai.recording.stop());
   await expect.poll(() => sendsOn(app, 'system-audio-recording-state')).toContain('false');

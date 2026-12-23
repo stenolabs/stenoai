@@ -135,6 +135,7 @@ const {
   buildNoteReadyNotificationOptions,
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
+  buildMicOnlyBody,
 } = require('./notification-copy');
 const { makeLineReader, lastJsonResultLine } = require('./backend-stream');
 const { createWhisperPullRegistry } = require('./whisper-pull-registry');
@@ -10542,11 +10543,7 @@ ipcMain.handle('show-system-audio-mic-only-notification', async (_event, payload
     if (!(await notificationsEnabled())) return { success: true, shown: false };
     const notif = new Notification({
       title: 'Recording mic-only',
-      // The permissions hint is for a denied permission on macOS only: anywhere
-      // else it would send the user to a setting that is not the cause.
-      body: process.platform === 'darwin' && payload?.permissionDenied === true
-        ? 'System audio could not be captured. Check Steno’s Screen & System Audio Recording access in System Settings.'
-        : 'System audio could not be captured. Continuing with the microphone only.',
+      body: buildMicOnlyBody({ permissionDenied: payload?.permissionDenied === true }),
       iconType: 'alert',
     });
     notif.on('click', () => {
