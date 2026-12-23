@@ -155,9 +155,10 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         }
       }
       const content = await makeExportContent(snapshot.meeting, snapshot.realPath, getUserDataDir(), audio, app.getVersion());
-      // Linux save dialogs return the typed name without adding the extension.
+      // Linux save dialogs return the typed name without adding the extension,
+      // and Windows' may keep a name with a dot in it ("Sprint 1.2") as typed.
       const chosen = path.resolve(selected.filePath);
-      const destination = platform === 'linux' && path.extname(chosen).toLowerCase() !== '.stenomeeting'
+      const destination = platform !== 'darwin' && path.extname(chosen).toLowerCase() !== '.stenomeeting'
         ? `${chosen}.stenomeeting` : chosen;
       if (path.extname(destination).toLowerCase() !== '.stenomeeting') throw { code: 'invalid_package' };
       // The writer uses exclusive create: even a save-dialog overwrite
