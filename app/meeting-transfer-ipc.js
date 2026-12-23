@@ -91,8 +91,13 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       guard();
       // During the undo window the deleted meeting is hidden, not gone. A second
       // copy under its name would block Undo and lose the edited original.
-      if (isDeletePending(transferSummaryPath(getOutputDir(), pkg.manifest.sourceMeetingID))) throw { code: 'delete_pending' };
-      const result = await importIntoLibrary(pkg, getOutputDir());
+      // Asked again right before publishing, for a deletion during the import.
+      const output = getOutputDir();
+      const refuseDeleted = () => {
+        if (isDeletePending(transferSummaryPath(output, pkg.manifest.sourceMeetingID))) throw { code: 'delete_pending' };
+      };
+      refuseDeleted();
+      const result = await importIntoLibrary(pkg, output, { beforePublish: refuseDeleted });
       currentWindow().webContents.send('meeting-transfer-imported', result);
       return { success: true, ...result };
     } catch (error) { return safeFailure(error); }
@@ -105,11 +110,13 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       guard(summaryFile);
       const win = currentWindow();
       const snapshot = await readMeeting(summaryFile);
-      const hasImportedAudio = Array.isArray(snapshot.meeting.steno_transfer?.audio)
+      // Only the first recording of a continued note is found, by its name or as
+      // the imported track. Offer no audio rather than a part of it next to the
+      // whole transcript. Older notes only carry the divider in the transcript.
+      const continued = snapshot.meeting.continued_recordings?.length > 0
+        || /^--- Resumed\b.*---$/m.test(snapshot.meeting.transcript ?? '');
+      const hasImportedAudio = !continued && Array.isArray(snapshot.meeting.steno_transfer?.audio)
         && snapshot.meeting.steno_transfer.audio.length > 0;
-      // Only the first recording of a continued note is found by its name. Offer
-      // no audio rather than a part of it next to the whole transcript.
-      const continued = snapshot.meeting.continued_recordings?.length > 0;
       const sourceAudio = hasImportedAudio || continued ? null : await findAudioSource(snapshot.realPath).catch(() => null);
       const canIncludeAudio = hasImportedAudio || !!sourceAudio;
       const buttons = canShare ? ['Save and share…', 'Save…', 'Cancel'] : ['Save…', 'Cancel'];

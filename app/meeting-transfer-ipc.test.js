@@ -110,11 +110,23 @@ test('a meeting in its undo window is not imported a second time', async t => {
   assert.equal(imported.success, true);
   assert.equal(imported.summaryFile, asked[0]);
 });
+test('a meeting deleted while its package is being imported is not published again', async t => {
+  let asked = 0;
+  const ctx = await setup(t, { isDeletePending: () => ++asked > 1 });
+  assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).error_code, 'delete_pending');
+  assert.equal(asked, 2);
+  assert.deepEqual(await fs.readdir(path.join(ctx.root, 'output', '.meeting-transfer')), []);
+});
 test('a continued note offers no audio, since only its first recording would be found', async t => {
   const ctx = await setup(t, { findAudio: async () => assert.fail('no audio lookup expected') });
   ctx.meeting.continued_recordings = ['later'];
   assert.equal((await ctx.invoke('export-meeting-package', 'synthetic')).success, true);
   assert.equal(ctx.boxes[0].checkboxLabel, undefined);
+  const older = await setup(t, { findAudio: async () => assert.fail('no audio lookup expected') });
+  older.meeting.transcript = 'First part\n\n--- Resumed 10:15 ---\n\nSecond part';
+  older.meeting.steno_transfer = { audio: [{}] };
+  assert.equal((await older.invoke('export-meeting-package', 'synthetic')).success, true);
+  assert.equal(older.boxes[0].checkboxLabel, undefined);
 });
 test('import cancellation leaves no library, and busy states reject before dialogs', async t => {
   const ctx = await setup(t);

@@ -223,11 +223,12 @@ async function waveChannelCount(input) {
 // finalised; ffmpeg then reads to the end of the file, which is all there is.
 async function declaredWaveSeconds(input) {
   const layout = await waveLayout(input);
-  // Only PCM and float WAV store one frame per block; for
+  // Cut short in any format. The duration only follows from the length for PCM
+  // and float WAV, which store one frame per block; for
   // compressed WAV (ADPCM, GSM) the length cannot be derived this way.
-  if (!layout || ![1, 3].includes(layout.tag) || !layout.blockAlign || !layout.sampleRate) return null;
-  if (layout.dataBytes === 0 || layout.dataBytes === 0xffffffff) return null;
+  if (!layout || layout.dataBytes === 0 || layout.dataBytes === 0xffffffff) return null;
   if (layout.dataBytes > layout.availableBytes) throw { code: 'unsupported_audio' };
+  if (![1, 3].includes(layout.tag) || !layout.blockAlign || !layout.sampleRate) return null;
   return Math.floor(layout.dataBytes / layout.blockAlign) / layout.sampleRate;
 }
 
@@ -240,11 +241,16 @@ async function convertTransferAudio(input, target, {
   const { inspectCAF } = require('./meeting-transfer-codec');
   let pcm = input;
   let original;
+  // maxBytes is what the caller can spare for everything written here.
+  const copyTrack = async (source, spent = 0) => {
+    if (maxBytes !== undefined && (await fs.stat(source)).size + spent > maxBytes) throw { code: 'insufficient_space' };
+    await fs.copyFile(source, target, constants.COPYFILE_EXCL);
+    return inspectCAF(target);
+  };
   if (extension === '.caf') {
     original = await inspectCAF(input, { includeFormat: true });
     if (!native || original.format !== 'lpcm' || original.channelCount > 2 || original.byteCount <= 32768) {
-      await fs.copyFile(input, target, constants.COPYFILE_EXCL);
-      return inspectCAF(target);
+      return copyTrack(input);
     }
   }
   if (native && !nativeHelper) throw { code: 'unsupported_audio' };
@@ -284,15 +290,13 @@ async function convertTransferAudio(input, target, {
     }
     const normalized = await inspectCAF(pcm);
     if (normalized.channelCount > 2) {
-      await fs.copyFile(pcm, target, constants.COPYFILE_EXCL);
-      return inspectCAF(target);
+      return copyTrack(pcm, normalized.byteCount);
     }
   }
   const metadata = await encodeNativeAudio(pcm, target, nativeHelper, { spawnProcess });
   if (original && metadata.byteCount >= original.byteCount) {
     await fs.unlink(target);
-    await fs.copyFile(input, target, constants.COPYFILE_EXCL);
-    return inspectCAF(target);
+    return copyTrack(input);
   }
   return metadata;
 }

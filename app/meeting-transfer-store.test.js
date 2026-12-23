@@ -243,6 +243,11 @@ test('media of an import that never published is replaced, any other media is ke
   await assert.rejects(importIntoLibrary(pkg, output), { code: 'transfer_conflict' });
   assert.equal(await fs.readFile(path.join(media, 'track-1.caf'), 'utf8'), 'retained');
   await fs.writeFile(path.join(media, 'meeting.json'), '{}');
+  // Fresh: another computer on a shared library may be about to publish it.
+  await assert.rejects(importIntoLibrary(pkg, output), { code: 'transfer_conflict' });
+  assert.equal(await fs.readFile(path.join(media, 'track-1.caf'), 'utf8'), 'retained');
+  const earlier = new Date(Date.now() - 120000);
+  await fs.utimes(path.join(media, 'meeting.json'), earlier, earlier);
   const result = await importIntoLibrary(pkg, output);
   assert.equal(result.duplicate, false);
   assert.deepEqual(await fs.readdir(media), ['track-1.caf']);

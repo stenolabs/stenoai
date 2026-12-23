@@ -10,6 +10,8 @@ const crypto = require('node:crypto');
 const { inspectCAF, LIMITS, TransferError } = require('./meeting-transfer-codec');
 const STORE_DOCUMENT_LIMIT = 100 * 1024 * 1024;
 const STAGED_DOCUMENT = 'meeting.json';
+// From staging to publishing takes a rename and a link.
+const INTERRUPTED_AFTER_MS = 60000;
 const EPOCH = Date.UTC(2001, 0, 1) / 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Windows reports a volume without them (FAT, exFAT) as EISDIR or UNKNOWN.
@@ -135,7 +137,9 @@ async function existingImport(summaryFile, sourceID, digest, { recover = false }
   return { summaryFile, duplicate: true };
 }
 
-async function removeInterruptedMedia(directory) {
+// own: the document this import has just staged on the same volume, so both
+// times come from one clock even on a network share.
+async function removeInterruptedMedia(directory, own) {
   let stat;
   try { stat = await fs.lstat(directory); } catch (error) {
     if (error.code === 'ENOENT') return;
@@ -143,7 +147,8 @@ async function removeInterruptedMedia(directory) {
   }
   const staged = stat.isDirectory()
     ? await fs.lstat(path.join(directory, STAGED_DOCUMENT)).catch(() => null) : null;
-  if (!staged?.isFile()) throw new StoreError('transfer_conflict');
+  // Another computer sharing this library may be publishing right now.
+  if (!staged?.isFile() || own.mtimeMs - staged.mtimeMs < INTERRUPTED_AFTER_MS) throw new StoreError('transfer_conflict');
   await fs.rm(directory, { recursive: true, force: true });
 }
 
@@ -155,7 +160,7 @@ function transferSummaryPath(outputDir, sourceID) {
   return path.join(outputDir, `transfer_${sourceID.toLowerCase()}_summary.json`);
 }
 
-async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT, link = fs.link, rename = fs.rename } = {}) {
+async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT, link = fs.link, rename = fs.rename, beforePublish = () => {} } = {}) {
   // A caller may impose a smaller bound (including in tests), never relax the
   // document limit shared with the application's summary reader.
   if (!Number.isSafeInteger(documentLimit) || documentLimit < 1 || documentLimit > STORE_DOCUMENT_LIMIT) {
@@ -231,11 +236,12 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       const mediaDestination = path.join(root, mediaName);
       // Media without that document may belong to a pending deletion and is
       // never replaced implicitly.
-      await removeInterruptedMedia(mediaDestination);
+      await removeInterruptedMedia(mediaDestination, await fs.lstat(path.join(owned, STAGED_DOCUMENT)));
       await fs.rename(owned, mediaDestination);
       owned = mediaDestination;
     }
     const staged = path.join(owned, STAGED_DOCUMENT);
+    beforePublish();
     try {
       await link(staged, summaryFile);
     } catch (error) {

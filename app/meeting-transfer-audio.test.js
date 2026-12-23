@@ -96,7 +96,7 @@ test('a source replaced by a directory between discovery and stat reports source
 
 const { PassThrough } = require('node:stream');
 const { runNativeAudioConverter, encodeNativeAudio, convertTransferAudio } = require('./meeting-transfer-audio');
-const { inspectCAF } = require('./meeting-transfer-codec');
+const { inspectCAF, readPackage } = require('./meeting-transfer-codec');
 const { makeWav } = require('../e2e/fixtures/make-wav');
 const { makeWebMOpus } = require('../e2e/fixtures/make-webm-opus');
 const helper = path.resolve(__dirname, '../bin/steno-audio-encode');
@@ -420,6 +420,40 @@ test('a conversion that would eat the free-space reserve is refused, not cut sho
   await assert.rejects(convertTransferAudio(input, path.join(root, 'cut.caf'), { ...options, maxBytes: 2 * 1024 * 1024 }), { code: 'insufficient_space' });
   const full = await convertTransferAudio(input, path.join(root, 'full.caf'), { ...options, maxBytes: 100 * 1024 * 1024 });
   assert.ok(Math.abs(full.duration - 20) < 0.05, `${full.duration}`);
+});
+
+test('a CAF recording is copied only into the space the caller can spare', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-caf-space-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));
+  t.after(pkg.cleanup);
+  const input = pkg.audio[0].sourcePath;
+  const options = { platform: 'linux', arch: 'x64' };
+  await assert.rejects(convertTransferAudio(input, path.join(root, 'no.caf'), { ...options, maxBytes: 100 }), { code: 'insufficient_space' });
+  const { size } = await fs.stat(input);
+  assert.equal((await convertTransferAudio(input, path.join(root, 'yes.caf'), { ...options, maxBytes: size })).byteCount, size);
+});
+
+test('an extensible WAV is judged by its real format, and refused when cut short', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-extensible-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  // One second of silent G.711 mu-law (tag 7) behind an extensible header.
+  const header = Buffer.alloc(68);
+  header.write('RIFF'); header.write('WAVEfmt ', 8); header.writeUInt32LE(40, 16);
+  header.writeUInt16LE(0xfffe, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(8000, 24);
+  header.writeUInt32LE(8000, 28); header.writeUInt16LE(1, 32); header.writeUInt16LE(8, 34);
+  header.writeUInt16LE(22, 36); header.writeUInt16LE(8, 38); header.writeUInt32LE(4, 40);
+  Buffer.from('0700000000001000800000aa00389b71', 'hex').copy(header, 44);
+  header.write('data', 60); header.writeUInt32LE(8000, 64);
+  const bytes = Buffer.concat([header, Buffer.alloc(8000, 0xff)]);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  const input = path.join(root, 'mulaw.wav');
+  const options = { ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64' };
+  await fs.writeFile(input, bytes);
+  const full = await convertTransferAudio(input, path.join(root, 'full.caf'), options);
+  assert.ok(Math.abs(full.duration - 1) < 0.05, `${full.duration}`);
+  await fs.writeFile(input, bytes.subarray(0, 4000));
+  await assert.rejects(convertTransferAudio(input, path.join(root, 'cut.caf'), options), { code: 'unsupported_audio' });
 });
 
 test('the macOS path keeps tolerating recoverable ffmpeg messages', async () => {
