@@ -184,3 +184,21 @@ describe('parkLiveTitle', () => {
     expect(takePendingTitle('rec-a')).toBeUndefined();
   });
 });
+
+describe('parked titles', () => {
+  beforeEach(() => {
+    resetLiveTitleState();
+  });
+
+  test('a parked title is not dropped however many others are parked after it', () => {
+    for (let i = 0; i < 30; i++) {
+      parkLiveTitle('Note', {
+        title: `Title ${i}`,
+        notes: '',
+        startedAtMs: i,
+        recordingId: `rec-${i}`,
+      });
+    }
+    expect(takePendingTitle('rec-0')).toEqual({ title: 'Title 0', startedAtMs: 0 });
+  });
+});

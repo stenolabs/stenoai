@@ -41,23 +41,18 @@ interface LiveDraftStore {
 // recording was still processing, by recording id. Back-to-back recordings
 // share the default name 'Note', so the next start clears or replaces the
 // draft long before the earlier recording's processing-complete arrives.
+// An entry goes with that completion or with a rollback of the start that
+// parked it. Not capped: dropping one would lose a title still to apply.
 interface PendingTitle {
   title: string;
   startedAtMs: number;
 }
 const pendingTitles = new Map<string, PendingTitle>();
 // Recordings whose processing-complete has arrived, so a start that fails
-// afterwards does not put their finished draft back.
+// afterwards does not put their finished draft back. Only the last few are
+// needed: a failing start waits seconds, not many completions.
 const finishedRecordings = new Set<string>();
-// Both only grow when a recording never completes (its capture failed), so
-// the oldest entries are dropped past this size.
-const TRACKED_LIMIT = 20;
-
-function trim(entries: Map<string, unknown> | Set<string>): void {
-  if (entries.size <= TRACKED_LIMIT) return;
-  const oldest = entries.keys().next().value;
-  if (oldest !== undefined) entries.delete(oldest);
-}
+const FINISHED_LIMIT = 20;
 
 /** Keep the live title of `draft` for its recording's processing-complete
  *  before a new recording under `sessionName` clears or replaces it. Only a
@@ -68,7 +63,6 @@ export function parkLiveTitle(sessionName: string, draft: DraftEntry | undefined
   pendingTitles.delete(draft.recordingId);
   if (!draft.title || draft.title === sessionName) return;
   pendingTitles.set(draft.recordingId, { title: draft.title, startedAtMs: draft.startedAtMs });
-  trim(pendingTitles);
 }
 
 /** The parked live title of `recordingId`, if any; forgets it once asked. */
@@ -83,16 +77,24 @@ export function takePendingTitle(recordingId: string | null | undefined): Pendin
 export function noteRecordingFinished(recordingId: string | null | undefined): void {
   if (!recordingId) return;
   finishedRecordings.add(recordingId);
-  trim(finishedRecordings);
+  if (finishedRecordings.size > FINISHED_LIMIT) {
+    const oldest = finishedRecordings.values().next().value;
+    if (oldest !== undefined) finishedRecordings.delete(oldest);
+  }
 }
 
 /** Put back a draft cleared for a start that then failed or was cancelled.
- *  The draft carries its title again, so anything parked for it is dropped,
- *  and a draft whose recording completed meanwhile stays gone. */
+ *  The draft carries its title again, so anything parked for it is dropped.
+ *  A draft whose recording completed meanwhile stays gone, and so does the
+ *  unbound draft the failed start's editor may have opened in its place. */
 export function restoreDraft(sessionName: string, draft: DraftEntry): void {
   if (draft.recordingId) {
     pendingTitles.delete(draft.recordingId);
-    if (finishedRecordings.has(draft.recordingId)) return;
+    if (finishedRecordings.has(draft.recordingId)) {
+      const current = useLiveDraftStore.getState().drafts[sessionName];
+      if (current && !current.recordingId) useLiveDraftStore.getState().clear(sessionName);
+      return;
+    }
   }
   useLiveDraftStore.getState().restore(sessionName, draft);
 }

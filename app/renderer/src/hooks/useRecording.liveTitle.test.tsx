@@ -3,7 +3,13 @@ import * as React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ProcessingCompleteEvent } from '@/lib/ipc';
-import { noteManualRename, resetLiveTitleState, useLiveDraftStore } from './liveDraftStore';
+import {
+  noteManualRename,
+  parkLiveTitle,
+  resetLiveTitleState,
+  takePendingTitle,
+  useLiveDraftStore,
+} from './liveDraftStore';
 
 /**
  * The live title typed during a recording is applied by the App-level
@@ -413,5 +419,78 @@ describe('live title applied at processing-complete', () => {
 
     await new Promise((r) => setTimeout(r, 20));
     expect(h.update).not.toHaveBeenCalled();
+  });
+
+  test('the recording\'s own draft wins over a stale parked title', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-o' });
+      s.setTitle('Note', 'Old title');
+    });
+    // A title was parked for this recording, and its draft still exists with
+    // a newer title.
+    parkLiveTitle('Note', useLiveDraftStore.getState().drafts.Note);
+    act(() => useLiveDraftStore.getState().setTitle('Note', 'New title'));
+
+    complete('rec-o', 'o_summary.md');
+
+    await waitFor(() => expect(h.update).toHaveBeenCalled());
+    expect(h.update).toHaveBeenCalledTimes(1);
+    expect(h.update).toHaveBeenCalledWith('o_summary.md', { name: 'New title' });
+    expect(takePendingTitle('rec-o')).toBeUndefined();
+  });
+
+  test('a refused start drops the title it parked', async () => {
+    h.start.mockRejectedValue(new Error('Recording already in progress'));
+    const { result } = renderHook(() => useRecording(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-r' });
+      s.setTitle('Note', 'Q3');
+    });
+    await act(async () => {
+      await expect(result.current.startRecording(undefined, 'url_scheme')).rejects.toThrow();
+    });
+
+    expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-r');
+    expect(takePendingTitle('rec-r')).toBeUndefined();
+  });
+
+  test('a failed start after the previous recording completed leaves no draft of its own behind', async () => {
+    let fail: (e: Error) => void = () => {};
+    h.start.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-p3' });
+      s.setTitle('Note', 'Budget review');
+    });
+    let started: Promise<unknown> = Promise.resolve();
+    act(() => {
+      started = result.current.startRecording();
+    });
+    await waitFor(() => expect(h.start).toHaveBeenCalled());
+    // B's editor is open and the user types before B's start answers.
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: null });
+      s.setTitle('Note', 'Design sync');
+      s.setNotes('Note', 'notes typed in B');
+    });
+    complete('rec-p3', 'p3_summary.md');
+    await act(async () => {
+      fail(new Error('start failed'));
+      await started.catch(() => {});
+    });
+
+    // A later same-named start (the calendar toast) must not inherit B's draft.
+    expect(useLiveDraftStore.getState().drafts.Note).toBeUndefined();
   });
 });
