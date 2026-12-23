@@ -82,7 +82,11 @@ class HelperProcessEnvTests(unittest.TestCase):
         import simple_recorder
 
         results = []
-        with patch("src.config.get_data_dirs", return_value={}):
+        # Keep setup-check off the real data dirs and, on macOS, off the
+        # diarize sidecar, whose env lookup would load the real config.
+        with patch("src.config.get_data_dirs", return_value={}), \
+                patch.object(simple_recorder, "_run_speaker_model_command",
+                             return_value={"success": False}):
             calls = self._run_capturing(
                 lambda: results.append(CliRunner().invoke(simple_recorder.setup_check, ["--json"]))
             )

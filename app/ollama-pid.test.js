@@ -14,6 +14,7 @@ const {
   readOllamaPid,
   isOllamaServeOf,
   takeOwnedOllamaPid,
+  processCommandLine,
 } = require('./ollama-pid');
 
 const BINARY = '/Applications/Steno.app/Contents/Resources/stenoai/ollama/ollama';
@@ -218,6 +219,9 @@ test('the ps and powershell.exe probes never pass on an ambient credential', () 
       };
       writeOllamaPid({ ...procs, execFileSync, path, userDataDir: dir, pid: 1234, binaryPath: BINARY, platform });
       takeOwnedOllamaPid({ ...procs, execFileSync, path, userDataDir: dir, platform });
+      // On Windows the quit check reads both values in one call, so the
+      // separate command-line probe is called directly.
+      processCommandLine(1234, { ...procs, execFileSync, platform });
       assert.ok(envs.length > 0);
       for (const [cmd, env] of envs) {
         assert.ok(env, `${platform} ${cmd} inherits the whole environment`);
