@@ -4512,7 +4512,14 @@ def full_reprocess(meeting_stem, audio_file_override):
     """
     from src.config import get_config, get_data_dirs
     from src.folders import get_folders_manager
+    from src.speaker_sidecar_store import validate_meeting_stem
     from src.speaker_suggestions import confirmed_participant_names
+
+    try:
+        validate_meeting_stem(meeting_stem)
+    except ValueError as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        sys.exit(1)
 
     dirs = get_data_dirs()
     output_dir = dirs["output"]
@@ -11003,8 +11010,18 @@ def check_adapter_cmd(url: str):
     Prints OK on a successful TLS handshake or the underlying SSL/HTTP
     error so support can paste it into a ticket.
     """
-    import urllib.request
     import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.hostname:
+        print(f"FAIL {url}")
+        print("Invalid URL: only http and https URLs are supported")
+        sys.exit(1)
 
     url = url.rstrip('/') + '/health'
     try:
