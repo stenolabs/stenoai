@@ -232,7 +232,8 @@ export function Sidebar({
       const displayed = isWindows
         ? e.currentTarget.closest('[data-sidebar]')?.getBoundingClientRect().width
         : undefined;
-      const narrowed = displayed !== undefined && displayed < width - 0.5;
+      // Less than 0.1px is layout rounding, not a narrower sidebar.
+      const narrowed = displayed !== undefined && displayed < width - 0.1;
       const startWidth = narrowed ? displayed : width;
       isDraggingRef.current = true;
       document.body.style.cursor = 'col-resize';

@@ -444,12 +444,16 @@
   }
   /* The transcript and chat panels grow up from the bottom dock. In a short or
      zoomed window they stop below the caption buttons, or their header's
-     buttons could not be clicked. 180px / 140px: dock and panel header. */
+     buttons could not be clicked. 180px / 140px / 170px: dock and panel header,
+     for the live transcript with its search field and footer. */
   html.has-title-bar-overlay .mv-panel-body {
     height: min(260px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 180px)));
   }
   html.has-title-bar-overlay .mv-chat-body {
     max-height: min(300px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 140px)));
+  }
+  html.has-title-bar-overlay .mv-live-body {
+    height: min(200px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 170px)));
   }
   /* The menu of saved chats is clipped by the panel, so it scrolls instead. */
   html.has-title-bar-overlay .mv-chat-sessions {
@@ -778,6 +782,7 @@
   }
 
   .mv-panel-body { height: 260px; }
+  .mv-live-body { height: 200px; }
   .mv-chat-body { max-height: 300px; }
 
   .mv-transcript-label {

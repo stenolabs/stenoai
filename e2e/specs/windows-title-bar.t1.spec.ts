@@ -1,3 +1,4 @@
+import type { ElectronApplication, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/electron';
 
 /**
@@ -9,6 +10,23 @@ import { test, expect } from '../fixtures/electron';
  * visible on real Windows, where Chromium reports its size via
  * env(titlebar-area-*) - here the CSS fallback (138px) stands in for it.
  */
+
+// The caption buttons keep their size on screen, so page zoom shrinks them in
+// CSS pixels. Stand in for what env(titlebar-area-*) reports on Windows.
+async function resizeWindow(app: ElectronApplication, page: Page, height: number, zoom: number) {
+  // Not getAllWindows()[0]: a notification toast is a window too.
+  await (await app.browserWindow(page)).evaluate((win, a) => {
+    win.setContentSize(1000, a.height);
+    win.webContents.setZoomFactor(a.zoom);
+  }, { height, zoom });
+  await page.evaluate((z) => {
+    const style = document.documentElement.style;
+    style.setProperty('--title-bar-overlay-right', `${138 / z}px`);
+    style.setProperty('--title-bar-overlay-height', `${40 / z}px`);
+  }, zoom);
+  await expect.poll(() => page.evaluate(([w, h]) => Math.abs(window.innerWidth - w) <= 1
+    && Math.abs(window.innerHeight - h) <= 1, [1000 / zoom, height / zoom])).toBe(true);
+}
 
 test('Windows: toolbar controls stay clear of the caption buttons', async ({ launchApp }) => {
   const { page } = await launchApp({
@@ -50,22 +68,7 @@ test('Windows: a narrow, zoomed window keeps every control out of the caption bu
   await page.evaluate(() => {
     window.location.hash = `#/meetings/${encodeURIComponent('epsilon_summary.json')}`;
   });
-  // The caption buttons keep their size on screen, so page zoom shrinks them in
-  // CSS pixels. Stand in for what env(titlebar-area-*) reports on Windows.
-  const resize = async (height: number, zoom: number) => {
-    // Not getAllWindows()[0]: a notification toast is a window too.
-    await (await app.browserWindow(page)).evaluate((win, a) => {
-      win.setContentSize(1000, a.height);
-      win.webContents.setZoomFactor(a.zoom);
-    }, { height, zoom });
-    await page.evaluate((z) => {
-      const style = document.documentElement.style;
-      style.setProperty('--title-bar-overlay-right', `${138 / z}px`);
-      style.setProperty('--title-bar-overlay-height', `${40 / z}px`);
-    }, zoom);
-    await expect.poll(() => page.evaluate(([w, h]) => Math.abs(window.innerWidth - w) <= 1
-      && Math.abs(window.innerHeight - h) <= 1, [1000 / zoom, height / zoom])).toBe(true);
-  };
+  const resize = (height: number, zoom: number) => resizeWindow(app, page, height, zoom);
   // Polled: the sidebar animates its width.
   const expectClear = (selector: string, name: string) =>
     expect.poll(() => page.evaluate((s) => {
@@ -89,6 +92,29 @@ test('Windows: a narrow, zoomed window keeps every control out of the caption bu
   for (const [height, zoom] of views) {
     await resize(height, zoom);
     await expectClear('.record-btn', `recording at ${height}px, ${zoom}`);
+  }
+});
+
+test('Windows: the drag strip stays clear of the live transcript in a short, zoomed window', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    fakeAudio: true,
+    env: { STENOAI_E2E_RENDERER_PLATFORM: 'win32', STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+  });
+  // The recording page has the strip instead of the toolbar. It would swallow
+  // clicks on the panel's buttons.
+  await page.evaluate(() => { window.location.hash = '#/'; });
+  await page.locator('.record-btn').click();
+  await expect(page.locator('.title-bar-spacer')).toBeVisible();
+  await page.getByTestId('transcription-pill').getByRole('button', { name: 'Show transcript' }).click();
+  const button = page.getByTestId('live-transcript-panel').getByRole('button', { name: 'Minimize transcript' });
+  await expect(button).toBeVisible();
+  for (const [height, zoom] of [[640, 1], [600, 1.5], [600, 1.75]]) {
+    await resizeWindow(app, page, height, zoom);
+    await expect.poll(async () => {
+      const strip = (await page.locator('.title-bar-spacer').boundingBox())!;
+      return (await button.boundingBox())!.y - (strip.y + strip.height);
+    }, { message: `live transcript at ${height}px, ${zoom}` }).toBeGreaterThanOrEqual(0);
   }
 });
 
@@ -128,15 +154,6 @@ test('Windows: dragging a sidebar the window has narrowed keeps the chosen width
   await page.mouse.up();
   expect(await chosen()).toBe('480');
 
-  // Narrowed by a single pixel, a drag to the right still changes nothing.
-  await leaveRoom(479);
-  await expect.poll(width).toBe(479);
-  await page.mouse.move(477, 400);
-  await page.mouse.down();
-  await page.mouse.move(470, 400);
-  await page.mouse.move(490, 400);
-  await page.mouse.up();
-  expect(await chosen()).toBe('480');
   await leaveRoom(350);
   await expect.poll(width).toBe(350);
 
@@ -146,6 +163,15 @@ test('Windows: dragging a sidebar the window has narrowed keeps the chosen width
   await page.mouse.move(298, 400);
   await page.mouse.up();
   await expect.poll(width).toBe(300);
+  expect(await chosen()).toBe('300');
+
+  // Narrowed by a fraction of a pixel, a drag to the right changes nothing.
+  await leaveRoom(299.75);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeLessThan(299.9);
+  await page.mouse.move(298, 400);
+  await page.mouse.down();
+  await page.mouse.move(318, 400);
+  await page.mouse.up();
   expect(await chosen()).toBe('300');
 });
 
