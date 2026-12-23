@@ -10533,18 +10533,18 @@ ipcMain.handle('show-silence-auto-stop-notification', async (_event, payload) =>
 });
 
 // Fired by useSystemAudioCapture.ts when an enabled loopback acquisition
-// genuinely fails (for example, System Audio Recording permission is denied),
+// fails for good (every retry included, see lib/displayLoopback.ts),
 // or when a live Linux capture dies mid-recording. It is not fired when the
 // user turns system audio off or the OS is unsupported. Clicking it opens
 // Settings via the same tray-open-settings event the tray menu uses.
-ipcMain.handle('show-system-audio-mic-only-notification', async () => {
+ipcMain.handle('show-system-audio-mic-only-notification', async (_event, payload) => {
   try {
     if (!(await notificationsEnabled())) return { success: true, shown: false };
     const notif = new Notification({
       title: 'Recording mic-only',
-      // The permissions hint is macOS-only; elsewhere there is no such setting
-      // to send the user to.
-      body: process.platform === 'darwin'
+      // The permissions hint is for a denied permission on macOS only: anywhere
+      // else it would send the user to a setting that is not the cause.
+      body: process.platform === 'darwin' && payload?.permissionDenied === true
         ? 'System audio could not be captured. Check Steno’s Screen & System Audio Recording access in System Settings.'
         : 'System audio could not be captured. Continuing with the microphone only.',
       iconType: 'alert',
@@ -12191,6 +12191,13 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     if (!currentRecordingProcess) currentRecordingSessionName = null;
   }
   showRecordingFailedNotification(buildCaptureErrorBody({ name, phase }));
+});
+
+// Persisted, unlike sendDebugLog's lines: a recording that lost system audio is
+// usually noticed long after the app was closed (#694).
+ipcMain.on('recording-loopback-status', (_event, message) => {
+  sendDebugLog(`[sysaudio] ${message}`);
+  processingLog.logLine('sysaudio', message);
 });
 
 ipcMain.handle('process-system-audio-recording', (_event, audioFilePath, sessionName) => {

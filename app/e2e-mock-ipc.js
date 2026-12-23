@@ -2799,6 +2799,7 @@ function install({ ipcMain }) {
   const LOGGED_SENDS = new Set([
     'live-transcribe-stop',
     'recording-capture-error',
+    'recording-loopback-status',
     'system-audio-recording-state',
   ]);
   global.__mockIpcSends = [];
