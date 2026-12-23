@@ -17,7 +17,7 @@ const {
   spawn,
   killProcessTree,
   createBackendCli,
-  withoutOpenAiAsrKey,
+  withoutBackendCredentials,
 } = require('./backend-cli');
 
 afterEach(() => {
@@ -117,10 +117,46 @@ test('environment helper strips lower and mixed-case keys without mutating input
     stenoai_oai_api_origin: 'https://provider.example',
     StEnOaI_OaI_ApI_Url: 'https://provider.example/v1',
   };
-  assert.deepStrictEqual(withoutOpenAiAsrKey(input), { PATH: '/bin' });
+  assert.deepStrictEqual(withoutBackendCredentials(input), { PATH: '/bin' });
   assert.strictEqual(input.stenoai_oai_api_key, 'lower-secret');
   assert.strictEqual(input.stenoai_oai_api_origin, 'https://provider.example');
   assert.strictEqual(input.StEnOaI_OaI_ApI_Url, 'https://provider.example/v1');
+});
+
+test('the cloud summariser key and the org adapter token are stripped too', () => {
+  const input = {
+    PATH: '/bin',
+    STENOAI_CLOUD_API_KEY: 'cloud-secret',
+    stenoai_adapter_token: 'adapter-jwt',
+    STENOAI_ADAPTER_URL: 'https://adapter.example',
+  };
+  assert.deepStrictEqual(withoutBackendCredentials(input), {
+    PATH: '/bin',
+    STENOAI_ADAPTER_URL: 'https://adapter.example',
+  });
+});
+
+test('spawn never passes an ambient cloud key or adapter token to a child', () => {
+  const names = ['STENOAI_CLOUD_API_KEY', 'StEnOaI_AdApTeR_ToKeN'];
+  const prior = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of names) process.env[name] = `ambient-secret-${name}`;
+    // ollama serve is started through this wrapper with its own env.
+    spawn('ollama', ['serve'], { detached: true, env: { LD_LIBRARY_PATH: '/x' } });
+    const inherited = spawnCalls[0][2].env;
+    const leaked = Object.keys(inherited).filter((name) =>
+      ['STENOAI_CLOUD_API_KEY', 'STENOAI_ADAPTER_TOKEN'].includes(name.toUpperCase()));
+    assert.deepStrictEqual(leaked, []);
+    assert.strictEqual(inherited.LD_LIBRARY_PATH, '/x');
+
+    spawn('backend', ['summarize'], { env: { STENOAI_CLOUD_API_KEY: 'explicit-secret' } });
+    assert.strictEqual(spawnCalls[1][2].env.STENOAI_CLOUD_API_KEY, 'explicit-secret');
+  } finally {
+    for (const name of names) {
+      if (prior[name] === undefined) delete process.env[name];
+      else process.env[name] = prior[name];
+    }
+  }
 });
 
 test('spawn handles the 2-arg (command, options) form', () => {
