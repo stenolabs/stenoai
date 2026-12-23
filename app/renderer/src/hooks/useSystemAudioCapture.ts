@@ -255,6 +255,22 @@ export function useSystemAudioCapture() {
         //    the whole recording — treat it the same as "no pin" and let
         //    getUserMedia fall through to the system default below.
         let pinnedDeviceId: string | null = null;
+        // Whether THIS recording wants system audio, fixed here: a change in
+        // Settings applies to the next one. On macOS it waits for the saved
+        // value, because the ref still says "on" while that is loading and a
+        // user who turned system audio off must not get it recorded.
+        const systemAudioSetting = isMac
+          ? qc
+              .ensureQueryData({
+                queryKey: settingsKeys.systemAudio(),
+                queryFn: async () =>
+                  unwrap(await bridge.settings.getSystemAudio()).system_audio_enabled,
+              })
+              .catch((prefErr: unknown) => {
+                console.warn('[systemAudioCapture] failed to read system audio preference', prefErr);
+                return true;
+              })
+          : Promise.resolve(true);
         try {
           pinnedDeviceId = (
             await qc.ensureQueryData({
@@ -265,6 +281,8 @@ export function useSystemAudioCapture() {
         } catch (micPrefErr) {
           console.warn('[systemAudioCapture] failed to read microphone preference, using system default', micPrefErr);
         }
+        const systemAudioOn = await systemAudioSetting;
+        const loopbackWanted = systemAudioOn && loopbackEnabledRef.current;
         if (cancelled()) { stopAcquired(); return; }
         // Set when the machine has no audio input device at all (#517).
         // Routine on a Windows desktop. Rather than failing outright, the
@@ -361,7 +379,7 @@ export function useSystemAudioCapture() {
         //    the roles swap: loopback becomes the only source, and its failure
         //    aborts the start instead.
         try {
-          if (!loopbackEnabledRef.current) {
+          if (!loopbackWanted) {
             throw new Error('loopback disabled');
           }
           if (isLinux) {
@@ -375,7 +393,14 @@ export function useSystemAudioCapture() {
               // below uses; the debug line above is the ungated record.
               onEnded: ({ code, signal }) => {
                 appendDebugLog(`[linux-loopback] capture ended (code=${code}, signal=${signal})`);
+                if (cancelled()) return;
                 if (!noInputDeviceErr) {
+                  // Still starting: the start can fail yet, so report it once
+                  // the recorder runs.
+                  if (!recorderStarted) {
+                    micOnlyReason = new Error('pw-record ended while the recording was starting');
+                    return;
+                  }
                   void bridge.settings.showSystemAudioMicOnlyNotification();
                   return;
                 }
@@ -385,7 +410,7 @@ export function useSystemAudioCapture() {
                 // and processes what was captured so far. Before the recorder
                 // is running there is nothing to keep, and a global stop would
                 // race this start; flag it and let the start fail below.
-                if (cancelled() || !activeRef.current) return;
+                if (!activeRef.current) return;
                 if (!recorderStarted) {
                   onlySourceEndedEarly = true;
                   return;
@@ -448,10 +473,13 @@ export function useSystemAudioCapture() {
           }
           if (!lateLoopback) sysStreamRef.current = sysStream;
         } catch (loopbackErr) {
+          // Stopped meanwhile: the refs and main's pw-record may already belong
+          // to the next recording, so only this attempt's own streams go.
+          if (cancelled()) { stopAcquired(); return; }
           // Intentionally-disabled loopback (toggle off) is the expected
           // mic-only case — don't log it as a failure; only a genuine
           // unavailability warrants a warning.
-          if (loopbackEnabledRef.current && !noInputDeviceErr) {
+          if (loopbackWanted && !noInputDeviceErr) {
             micOnlyReason = loopbackErr;
           }
           sysStream?.getTracks().forEach((t) => t.stop());
@@ -466,7 +494,7 @@ export function useSystemAudioCapture() {
           } else {
             try { await bridge.recording.disableLoopbackAudio(); } catch { /* */ }
           }
-          // Stopped during the cleanup: refs and graph may be a successor's.
+          // The same after the cleanup's await.
           if (cancelled()) { stopAcquired(); return; }
           // No microphone AND no system audio: there is nothing to record.
           // Fail with the original NotFoundError so main's notification names

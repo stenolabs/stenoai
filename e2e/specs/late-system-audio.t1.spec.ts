@@ -115,9 +115,9 @@ test('a video timeout is retried and logged', async ({ launchApp, userDataDir })
   await expect.poll(() => rightPeak(page), SLOW).toBeGreaterThan(0.1);
   expect(await requests(page)).toBe(2);
   // On disk, where it is still found after the app was closed.
-  const log = fs.readFileSync(path.join(userDataDir, 'logs', 'processing.log'), 'utf8');
-  expect(log).toContain('[sysaudio] system audio attempt 1 failed (AbortError: Timeout starting video source)');
-  expect(log).toContain('[sysaudio] system audio joined the running recording');
+  const log = () => fs.readFileSync(path.join(userDataDir, 'logs', 'processing.log'), 'utf8');
+  await expect.poll(log, SLOW).toContain('[sysaudio] system audio joined the running recording');
+  expect(log()).toContain('[sysaudio] system audio attempt 1 failed (AbortError: Timeout starting video source)');
   expect(await ipcCalls(app)).not.toContain(MIC_ONLY);
 });
 
