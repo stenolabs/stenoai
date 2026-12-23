@@ -112,6 +112,8 @@ const { buildTrayRecordingTitle, buildTrayTooltip } = require('./tray-indicator'
 const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
 const { isLinuxLoopbackSupported, startLoopbackCapture, createFrameAligner, createSerialQueue } = require('./linux-loopback');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
+const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
+const { withPdfRenderCsp } = require('./pdf-render-csp');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { userNotesFilePath } = require('./notes-file');
@@ -189,6 +191,7 @@ const { autoUpdater } = require('electron-updater');
 //                           the post-upgrade speaker-model re-download unless
 //                           STENOAI_E2E_SPEAKER_UPGRADE=1 opts a spec into it
 //   STENOAI_E2E_MOCK_IPC=1 — install deterministic mock IPC handlers
+//                           (unpackaged only)
 //   STENOAI_E2E_HEADLESS=1 - keep the main window rendered but never visible/focused
 //   STENOAI_E2E_MIC_EVENTS=1 - expose globalThis.__stenoE2EMicEvent(evt), which
 //                           feeds one mic-monitor line to handleMicEvent, so a
@@ -223,7 +226,7 @@ const IS_E2E = process.env.STENOAI_E2E === '1';
 // the dock, the scheduler and telemetry, and re-gating those on packaging would
 // be a far wider behavioural change than closing this hole.
 const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app.isPackaged;
-const IS_E2E_MOCK_IPC = process.env.STENOAI_E2E_MOCK_IPC === '1';
+const IS_E2E_MOCK_IPC = !app.isPackaged && process.env.STENOAI_E2E_MOCK_IPC === '1';
 const IS_E2E_HEADLESS = IS_E2E && process.env.STENOAI_E2E_HEADLESS === '1';
 
 // Carry chat history over from v0.8.0, the one release named "StenoAI".
@@ -2007,10 +2010,18 @@ function createWindow(options = {}) {
     }
     // Wait until React signals it has mounted. Fall back to showing after
     // 4s in case the signal never arrives.
-    const fallback = setTimeout(showWhenReady, 4000);
-    ipcMain.once('renderer-ready-to-show', () => {
+    const onRendererReady = () => {
       clearTimeout(fallback);
       showWhenReady();
+    };
+    const fallback = setTimeout(() => {
+      ipcMain.removeListener('renderer-ready-to-show', onRendererReady);
+      showWhenReady();
+    }, 4000);
+    ipcMain.once('renderer-ready-to-show', onRendererReady);
+    mainWindow.once('closed', () => {
+      clearTimeout(fallback);
+      ipcMain.removeListener('renderer-ready-to-show', onRendererReady);
     });
   });
 
@@ -4714,6 +4725,22 @@ ipcMain.handle('export-transcript', async (event, defaultFilename, content) => {
 // document's own `@page { size: A4; margin: … }` so page geometry lives with the
 // template, not here. Cross-platform: printToPDF is Chromium, identical on both.
 const PDF_RENDER_TIMEOUT_MS = 15000;
+const PDF_RENDER_PARTITION = 'pdf-render';
+let pdfRenderSessionHardened = false;
+
+function getHardenedPdfSession() {
+  const pdfSession = session.fromPartition(PDF_RENDER_PARTITION, { cache: false });
+  if (!pdfRenderSessionHardened) {
+    pdfRenderSessionHardened = true;
+    // Only data: loads get through. The content policy itself is injected
+    // into the document (withPdfRenderCsp), since header hooks never see a
+    // data: URL.
+    pdfSession.webRequest.onBeforeRequest((details, callback) => {
+      callback({ cancel: !details.url.startsWith('data:') });
+    });
+  }
+  return pdfSession;
+}
 
 async function renderHtmlToPdf(html) {
   const win = new BrowserWindow({
@@ -4722,6 +4749,7 @@ async function renderHtmlToPdf(html) {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      session: getHardenedPdfSession(),
       // No preload / IPC surface: this window only ever renders a static,
       // renderer-supplied document to PDF.
     },
@@ -4734,13 +4762,13 @@ async function renderHtmlToPdf(html) {
     const render = (async () => {
       // Load the HTML directly as a data URL (self-contained: CSS, font, and
       // logo are inlined), so there is no temp .html file to manage or clean up.
-      await win.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(html));
+      await win.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(withPdfRenderCsp(html)));
       // loadURL resolves on did-finish-load, but @font-face decoding (the
       // embedded Ovo woff2) is async and may not be done yet — printing now can
       // rasterise with the Georgia fallback, defeating the branded look. Wait
       // for the fonts to settle first. executeJavaScript runs in the render
       // window out-of-band (not subject to the document CSP), so this is safe
-      // even with scripts disabled by the page's own CSP.
+      // even with scripts disabled by the injected CSP (withPdfRenderCsp).
       await win.webContents.executeJavaScript('document.fonts.ready.then(() => true)');
       return win.webContents.printToPDF({
         printBackground: true,
@@ -14738,9 +14766,10 @@ async function _ssoOpenLoopback() {
             const error = u.searchParams.get('error');
             sres.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
             if (error) {
+              const safeError = callbackErrorHtml(error);
               sres.end(
                 `<html><body style="font:14px -apple-system;padding:40px">` +
-                `Sign-in failed: <code>${String(error).slice(0, 80)}</code>. ` +
+                `Sign-in failed: <code>${safeError}</code>. ` +
                 `You can close this window.</body></html>`,
               );
               cleanup();
@@ -14806,8 +14835,13 @@ ipcMain.handle('org-sso-google-start', async (_event, payload) => {
       return { success: false, error: startBody.detail || `HTTP ${startRes.status}` };
     }
 
-    // 4. Open browser.
-    await shell.openExternal(startBody.authorize_url);
+    // 4. Validate and open browser.
+    const authorizeUrl = safeAuthorizeUrl(startBody.authorize_url);
+    if (!authorizeUrl) {
+      try { loopback.server.close(); } catch (_) {}
+      return { success: false, error: 'Adapter returned an invalid sign-in URL' };
+    }
+    await shell.openExternal(authorizeUrl);
 
     // 5. Wait for the callback (5-minute hard cap). waitForCallback closes
     //    the server itself on resolve/reject.
