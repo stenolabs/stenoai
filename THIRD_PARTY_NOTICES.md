@@ -15,5 +15,4 @@ FFmpeg runs as a separate program; Steno does not link against it. To rebuild th
 binary from the same source, run `scripts/build-ffmpeg-minimal.sh` (on Windows in an
 MSYS2 UCRT64 shell, or on Linux with `FFMPEG_TARGET=windows-x86_64`).
 
-Python and JavaScript dependencies keep the licence metadata of their own
-packages; they are not listed here.
+Python and JavaScript dependencies are not listed here.
