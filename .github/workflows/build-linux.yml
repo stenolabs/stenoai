@@ -131,6 +131,15 @@ jobs:
           STENOAI_REF_FFMPEG: /usr/bin/ffmpeg
         run: python -m unittest tests.test_download_ffmpeg tests.test_ffmpeg_minimal -v
 
+      - name: List bin/ contents
+        run: find bin -maxdepth 3 -type f -exec ls -lh {} \;
+
+      - name: Build Python backend with PyInstaller
+        run: |
+          pyinstaller stenoai.spec --noconfirm
+          ls -lh dist/stenoai
+
+      # Saved only after every check and the PyInstaller licence guard passed.
       - name: Save ffmpeg build to cache
         if: steps.ffmpeg-key.outputs.key != '' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -140,14 +149,6 @@ jobs:
             bin/licenses/ffmpeg
             bin/licenses/musl
           key: ${{ steps.ffmpeg-key.outputs.key }}
-
-      - name: List bin/ contents
-        run: find bin -maxdepth 3 -type f -exec ls -lh {} \;
-
-      - name: Build Python backend with PyInstaller
-        run: |
-          pyinstaller stenoai.spec --noconfirm
-          ls -lh dist/stenoai
 
       - name: Verify bundled Ollama GPU backends
         run: |

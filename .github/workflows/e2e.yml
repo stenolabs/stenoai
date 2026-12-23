@@ -439,15 +439,6 @@ jobs:
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
 
-      - name: Save ffmpeg build to cache
-        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            bin/ffmpeg
-            bin/licenses/ffmpeg
-          key: ${{ steps.ffmpeg-key.outputs.key }}
-
       - name: Build native transfer audio helper
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         run: scripts/build-audio-helper.sh
@@ -481,6 +472,16 @@ jobs:
           test -x dist/stenoai/stenoai
           test -x dist/stenoai/_internal/steno-audio-encode
           test -x dist/stenoai/_internal/steno-diarize
+
+      # Saved only after every check and the PyInstaller licence guard passed.
+      - name: Save ffmpeg build to cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -802,6 +803,14 @@ jobs:
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         run: python -m unittest tests.test_ffmpeg_minimal -v
 
+      - name: Build backend with PyInstaller
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        run: pyinstaller stenoai.spec --noconfirm
+
+      - name: Verify bundle layout
+        shell: bash
+        run: test -f dist/stenoai/stenoai.exe
+
       - name: Save ffmpeg build to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -811,14 +820,6 @@ jobs:
             bin/licenses/ffmpeg
             bin/licenses/mingw-w64
           key: ${{ steps.ffmpeg-key.outputs.key }}
-
-      - name: Build backend with PyInstaller
-        if: steps.bundle-cache.outputs.cache-hit != 'true'
-        run: pyinstaller stenoai.spec --noconfirm
-
-      - name: Verify bundle layout
-        shell: bash
-        run: test -f dist/stenoai/stenoai.exe
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -1374,16 +1375,6 @@ jobs:
           STENOAI_REF_FFMPEG: /usr/bin/ffmpeg
         run: python -m unittest tests.test_download_ffmpeg tests.test_ffmpeg_minimal -v
 
-      - name: Save ffmpeg build to cache
-        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            bin/ffmpeg
-            bin/licenses/ffmpeg
-            bin/licenses/musl
-          key: ${{ steps.ffmpeg-key.outputs.key }}
-
       - name: Build backend with PyInstaller (GPU runners pruned, CI only)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         env:
@@ -1403,6 +1394,16 @@ jobs:
 
       - name: Verify bundle layout and exec bits
         run: test -x dist/stenoai/stenoai
+
+      - name: Save ffmpeg build to cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'

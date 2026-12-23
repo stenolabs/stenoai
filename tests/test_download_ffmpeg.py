@@ -55,7 +55,8 @@ chmod +x "$1"
                 subprocess.run(
                     ['bash', str(builder), str(root / 'bin/ffmpeg')], check=True,
                     env={**os.environ, 'FIXTURE_ROOT': str(root / 'prebuild'),
-                         'FIXTURE_MODE': prebuilt, 'FIXTURE_VERSION': FFMPEG_VERSION},
+                         'FIXTURE_MODE': prebuilt, 'FIXTURE_VERSION': FFMPEG_VERSION,
+                         'FFMPEG_TARGET': ''},
                 )
             for name, body in {
                 'uname': '#!/bin/sh\necho Linux\n',
@@ -156,7 +157,6 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
                     ['bash', str(builder), str(root / 'bin/ffmpeg.exe')], check=True,
                     env={**os.environ, 'FIXTURE_ROOT': str(root / 'prebuild')},
                 )
-                extra_env = {'STENOAI_FFMPEG_PREBUILT': 'true', **(extra_env or {})}
             msys2_root = root / 'msys64'
             if with_msys2:
                 (msys2_root / 'usr/bin').mkdir(parents=True)
@@ -188,6 +188,7 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
                 env={**os.environ, 'PATH': str(stubs) + os.pathsep + os.environ['PATH'],
                      'FIXTURE_ROOT': str(root), 'MSYS2_ROOT': str(msys2_root),
                      'FIXTURE_VERSION': FFMPEG_VERSION,
+                     'STENOAI_FFMPEG_PREBUILT': 'true' if prebuilt else '',
                      **(extra_env or {})},
                 timeout=30,
             )
