@@ -155,7 +155,9 @@ chmod +x "$OUTPUT"
 # from the same checksum-verified tarball the binary was built from; musl's from
 # the toolchain package the Linux binary was statically linked against.
 LICENSE_DIR="$(dirname "$OUTPUT")/licenses"
-rm -rf "$LICENSE_DIR/ffmpeg" "$LICENSE_DIR/musl"
+# Only the files these scripts write themselves: the output path is the caller's.
+rm -f "$LICENSE_DIR/ffmpeg/COPYING.LGPLv2.1" "$LICENSE_DIR/ffmpeg/LICENSE.md" \
+    "$LICENSE_DIR/ffmpeg/LICENSE.txt" "$LICENSE_DIR/musl/COPYRIGHT"
 mkdir -p "$LICENSE_DIR/ffmpeg"
 cp COPYING.LGPLv2.1 LICENSE.md "$LICENSE_DIR/ffmpeg/"
 if [ "$HOST_OS" = "Linux" ]; then
