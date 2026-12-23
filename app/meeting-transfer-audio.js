@@ -139,7 +139,9 @@ function runNativeAudioConverter(binary, inputFD, outputFD, {
   });
 }
 
-async function encodeNativeAudio(input, target, binary, { run = runNativeAudioConverter } = {}) {
+async function encodeNativeAudio(input, target, binary, {
+  spawnProcess = spawn, run = (...args) => runNativeAudioConverter(...args, { spawnProcess }),
+} = {}) {
   const source = await fs.open(input, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let output;
   try {
@@ -275,7 +277,7 @@ async function convertTransferAudio(input, target, {
       return inspectCAF(target);
     }
   }
-  const metadata = await encodeNativeAudio(pcm, target, nativeHelper);
+  const metadata = await encodeNativeAudio(pcm, target, nativeHelper, { spawnProcess });
   if (original && metadata.byteCount >= original.byteCount) {
     await fs.unlink(target);
     await fs.copyFile(input, target, constants.COPYFILE_EXCL);

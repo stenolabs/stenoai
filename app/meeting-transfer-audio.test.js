@@ -405,3 +405,16 @@ test('the macOS path keeps tolerating recoverable ffmpeg messages', async () => 
   child.emit('close', 0);
   await conversion;
 });
+
+test('the native encoder is started through the given spawn, so quitting can stop it', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'stenoai-native-spawn-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const input = path.join(root, 'tone.wav');
+  makeWav(input);
+  const started = [];
+  await assert.rejects(convertTransferAudio(input, path.join(root, 'tone.caf'), {
+    nativeHelper: 'encoder', platform: 'darwin', arch: 'arm64',
+    spawnProcess: binary => { started.push(binary); throw new Error('not started in this test'); },
+  }), { code: 'unsupported_audio' });
+  assert.deepEqual(started, ['encoder']);
+});
