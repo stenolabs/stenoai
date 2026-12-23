@@ -1280,8 +1280,7 @@ class OllamaSummarizer:
         return {
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
             # Lower than ANTHROPIC_SUMMARY_MAX_TOKENS: Bedrock still offers
-            # older models with a smaller output limit. Bedrock caps per-
-            # model; if the model has a lower max it'll truncate, not error.
+            # older models with a smaller output limit.
             "inferenceConfig": {"maxTokens": max_tokens},
         }
 

@@ -179,7 +179,8 @@ class NewRecordingTests(unittest.TestCase):
     def test_audio_follows_the_keep_recordings_setting(self):
         for keep in (True, False):
             with self.subTest(keep=keep):
-                _result, note = self._run(SummaryTruncatedError(), keep_recordings=keep)
+                result, note = self._run(SummaryTruncatedError(), keep_recordings=keep)
+                self.assertEqual(result.exit_code, 0, result.output)
                 self.assertTrue(note.exists())
                 self.assertEqual(self.audio.exists(), keep)
 
