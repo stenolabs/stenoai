@@ -98,5 +98,72 @@ class HelperProcessEnvTests(unittest.TestCase):
             self.assertEqual(_leaked(kwargs["env"]), [])
 
 
+class TranscriberHelperEnvTests(unittest.TestCase):
+    """ffmpeg, taskkill and steno-diarize run during process-streaming and
+    retranscribe, where Electron passes the cloud key and adapter token."""
+
+    def test_non_asr_subprocess_env_strips_all_backend_credentials(self):
+        from src import transcriber
+
+        with patch.dict(os.environ, {**CREDENTIALS, "KEEP_ME": "1"}):
+            env = transcriber._non_asr_subprocess_env({"LC_ALL": "C"})
+        self.assertEqual(_leaked(env), [])
+        self.assertEqual(env["KEEP_ME"], "1")
+        self.assertEqual(env["LC_ALL"], "C")
+
+    def test_steno_diarize_env_strips_all_backend_credentials(self):
+        from src import transcriber
+
+        with patch.dict(os.environ, CREDENTIALS):
+            env = transcriber._steno_diarize_env(engine="sortformer")
+        self.assertEqual(_leaked(env), [])
+        self.assertEqual(env["STENOAI_DIARIZE_ENGINE"], "sortformer")
+
+    def test_ffmpeg_resolution_probe(self):
+        from src import transcriber
+
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(kwargs)
+            return MagicMock(returncode=0, stdout=b"", stderr=b"")
+
+        with patch.dict(os.environ, CREDENTIALS), \
+                patch.object(transcriber, "_FFMPEG_PATH_CACHE", None), \
+                patch("shutil.which", return_value="/fake/ffmpeg"), \
+                patch("subprocess.run", side_effect=fake_run):
+            self.assertIsNotNone(transcriber._resolve_ffmpeg())
+        self.assertTrue(calls)
+        for kwargs in calls:
+            self.assertIsNotNone(kwargs.get("env"))
+            self.assertEqual(_leaked(kwargs["env"]), [])
+
+    def test_speaker_sample_audio_ffmpeg(self):
+        import tempfile
+        from pathlib import Path
+
+        from src import speaker_suggestions
+
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(kwargs)
+            return MagicMock(returncode=1, stdout=b"", stderr=b"")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "in.wav"
+            audio.write_bytes(b"x")
+            with patch.dict(os.environ, CREDENTIALS), \
+                    patch("src.transcriber._resolve_ffmpeg", return_value="/fake/ffmpeg"), \
+                    patch("subprocess.run", side_effect=fake_run):
+                speaker_suggestions.extract_speaker_sample_audio(
+                    audio, "mic", [], Path(tmp) / "out.wav",
+                    segment_index={"start": 1.0, "end": 2.0},
+                )
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(calls[0].get("env"), "ffmpeg inherits the credentials")
+        self.assertEqual(_leaked(calls[0]["env"]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
