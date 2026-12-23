@@ -51,6 +51,9 @@ LINUX_REFERENCE_ENCODED = [
     ("tone.caf", ["-c:a", "pcm_f32le", "-f", "caf"]),
     ("tone_ms.wav", ["-c:a", "adpcm_ms"]),
     ("tone_ima.wav", ["-c:a", "adpcm_ima_wav"]),
+    ("tone_yamaha.wav", ["-c:a", "adpcm_yamaha"]),
+    ("tone_gsm.wav", ["-ar", "8000", "-ac", "1", "-c:a", "libgsm_ms"]),
+    ("tone_mp2.wav", ["-c:a", "mp2"]),
     ("tone_s8.aiff", ["-c:a", "pcm_s8", "-f", "aiff"]),
     ("tone_ac3.mp4", ["-ar", "48000", "-c:a", "ac3"]),
     ("tone_eac3.mov", ["-ar", "48000", "-c:a", "eac3"]),
@@ -89,7 +92,7 @@ class ReferenceFfmpegDiscoveryTests(unittest.TestCase):
 # or app/meeting-transfer-audio.js, or required for an import format.
 REQUIRED = {
     "-decoders": ["pcm_s16le", "pcm_f32le", "mp3", "aac", "alac", "flac", "opus", "vorbis",
-                  "adpcm_ms", "adpcm_ima_wav", "pcm_s8", "ac3", "eac3", "speex"],
+                  "adpcm_ms", "adpcm_ima_wav", "adpcm_yamaha", "gsm_ms", "mp2", "pcm_s8", "ac3", "eac3", "speex"],
     "-filters": ["pan", "highpass", "loudnorm", "volume", "aresample"],
     "-demuxers": ["wav", "aiff", "caf", "mp3", "aac", "mov", "matroska", "ogg", "flac"],
     "-muxers": ["wav", "caf", "s16le", "null"],

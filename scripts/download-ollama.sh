@@ -4,6 +4,10 @@
 
 set -e
 
+# bin/ is always for this machine: a cross-build target left in the environment
+# must not put another platform's ffmpeg there.
+unset FFMPEG_TARGET
+
 OLLAMA_VERSION="v0.31.1"
 # Resolve both paths up front: the script cd's into $BIN_DIR further down, after
 # which a relative path no longer resolves. BASH_SOURCE rather than $0 so this
@@ -260,13 +264,20 @@ echo "Ollama downloaded to $BIN_DIR"
 
 # Ollama's release archives do not include its licence; take it from the same
 # tagged release (#604).
+# Checked under a temporary name, so a failed download leaves no LICENSE that
+# the bundle guard would accept.
 mkdir -p licenses/ollama
+rm -f licenses/ollama/LICENSE
+ollama_license="$(mktemp)"
 curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L \
-    "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" -o licenses/ollama/LICENSE
-if ! grep -q "MIT License" licenses/ollama/LICENSE; then
+    "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" -o "$ollama_license"
+if ! grep -q "MIT License" "$ollama_license"; then
+    rm -f "$ollama_license"
     echo "Downloaded Ollama LICENSE does not look like the MIT licence" >&2
     exit 1
 fi
+cp "$ollama_license" licenses/ollama/LICENSE
+rm -f "$ollama_license"
 
 # Ollama's darwin tarball is universal (x86_64 + arm64) and additionally carries
 # the x86_64-only llama.cpp CPU runners for Intel Macs. The mac build is arm64-only

@@ -34,6 +34,7 @@ class LinuxFfmpegBuildDispatchTests(unittest.TestCase):
             builder = scripts / 'build-ffmpeg-minimal.sh'
             builder.write_text('''#!/bin/bash
 echo "$1" >> "$FIXTURE_ROOT/build-calls"
+if [ -n "${FFMPEG_TARGET:-}" ]; then echo "cross-build target leaked" >&2; exit 8; fi
 if [ "$FIXTURE_MODE" = fail ]; then exit 7; fi
 mkdir -p "$(dirname "$1")"
 printf '#!/bin/sh\\n' > "$1"
@@ -57,6 +58,8 @@ chmod +x "$1"
                 ['bash', str(script)], capture_output=True, text=True,
                 env={**os.environ, 'PATH': str(stubs) + os.pathsep + os.environ['PATH'],
                      'FIXTURE_ROOT': str(root), 'FIXTURE_MODE': mode,
+                     # Left over from a cross-build; bin/ still gets the native ffmpeg.
+                     'FFMPEG_TARGET': 'windows-x86_64',
                      'FIXTURE_VERSION': FFMPEG_VERSION}, timeout=30,
             )
             calls = (root / 'build-calls').read_text().splitlines()
