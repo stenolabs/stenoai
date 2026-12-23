@@ -690,6 +690,9 @@ export function usePullWhisperModel() {
     (name: string) => {
       if (busy.current) return;
       busy.current = true;
+      // Choosing Whisper supersedes the selection a running Parakeet
+      // download would apply, as an engine set directly does.
+      parakeetPull.pendingSelect = null;
       mutate({ name, mode: 'start' });
     },
     [mutate],
