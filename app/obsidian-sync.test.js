@@ -1169,12 +1169,13 @@ function editedCopy(t, trashItem, { title = 'Acme Q3 Planning', ...overrides } =
   const sync = () => syncNote('n1');
   h.writeNote('n1', note);
   assert.equal(sync(), 'synced');
+  const written = fs.readFileSync(copy, 'utf8');
   fs.writeFileSync(copy, 'my edit');
   h.writeNote('n1', note.replace('Friday', 'Thursday'));
   assert.equal(sync(), 'conflict');
   // Agrees to what the list shows at this moment.
   const replace = () => eng.replaceEditedCopy('n1', eng.listConflicts().n1?.path);
-  return { ...h, eng, trashed, copy, syncNote, sync, replace };
+  return { ...h, eng, trashed, copy, written, syncNote, sync, replace };
 }
 
 test("choosing Steno's version writes the note and moves the edited copy to the trash", async (t) => {
@@ -1522,7 +1523,7 @@ test('a deleted note edited in one vault leaves the files of another vault alone
   const theirs = path.join(other, notes.n1.vaultRelPath);
   fs.mkdirSync(path.dirname(theirs), { recursive: true });
   // One that differs from Steno's last version, and one that does not.
-  for (const text of ['my own file', s.eng.transformNote(NOTE, { stem: 'n1' }).vaultBody]) {
+  for (const text of ['my own file', s.written]) {
     fs.writeFileSync(theirs, text);
     s.eng.setCachedConfig({ enabled: true, vaultPath: other });
     await s.eng.reconcileOnLaunch();
