@@ -23,7 +23,7 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 ### Backend (Python)
 - Build the bundled backend: `source venv/bin/activate && pyinstaller stenoai.spec --noconfirm`
 - Inspect CLI surface: `dist/stenoai/stenoai --help`
-- Most relevant CLI commands for debugging: `status`, `setup-check`, `list-failed`, `reprocess path/to/summary.json`, `query transcript.txt -q "question"`, `process-streaming filename.wav`
+- Most relevant CLI commands for debugging: `status`, `setup-check`, `list-failed`, `reprocess path/to/summary.json`, `query transcript.txt -q "question"`, `process-streaming copy-of-recording.wav` (pass a copy: it deletes the audio file afterwards unless `keep_recordings` is on)
 - Ad-hoc Python lint: `ruff check .`
 - Lint and type-check setup requires Python 3.10+ (the application runtime remains Python 3.9+).
 - Enforced Python lint ratchet: `python -m pip install -r requirements-lint.txt && python scripts/ruff_ratchet.py`
@@ -187,14 +187,16 @@ overrides an agent's own test-level defaults.
     back-to-back the ticks get batched into one React render and the measurement silently
     collapses; the harness paces one per animation frame and counts DOM writes to prove it.
   - **Finding a spec:** `ls e2e/specs/`. The file name says the feature and the tier, and
-    most specs open with a comment on what they cover, which platforms they run on and
-    which `STENOAI_E2E_*` seams they use. Describe a new spec in that comment, not here.
+    most specs open with a comment on what they cover, and where relevant the platforms
+    they run on and the `STENOAI_E2E_*` seams they use. Describe a new spec in that comment, not here.
     Engine selection for `@pipeline` specs is shared via `e2e/fixtures/engine.ts`;
     model-free T2 setup helpers (deterministic recording config + seeded meeting
     summaries) live in `e2e/fixtures/user-config.ts`. Good templates: `recording-lifecycle.t2`
     drives the start/pause/resume/stop state machine over the preload bridge without a
-    device or model, and `settings-roundtrip.t2`, `ai-provider.t2` and `model-management.t2` assert
-    that settings persist to the right `config.json` keys. Model pulls stay in `@pipeline`.
+    model, and skips where system audio is not supported; `settings-roundtrip.t2`,
+    `ai-provider.t2` and `model-management.t2` assert that settings persist to the right
+    `config.json` keys. Model-free specs pull only from the Ollama mock; real downloads
+    belong to the jobs that need a real model.
   - **Windows T2:** the same specs run on `windows-latest` via explicit per-OS jobs
     (`build-backend-windows` → `t2-windows` / `t2-pipeline-windows`). Differences from the
     macOS jobs: no exec-bit restore (Windows has no exec bit), `taskkill`/`Stop-Process`
@@ -202,14 +204,14 @@ overrides an agent's own test-level defaults.
     `STENOAI_E2E_ENGINE=parakeet` runs onnx-asr on CPU (no Metal needed), caching the
     `models--istupakov--parakeet-tdt-0.6b-v3-onnx` HF snapshot. org-lock T2 may **skip** on
     Windows (safeStorage/DPAPI on a headless runner), acceptable while non-blocking.
-  - **T3 — `*.t3.spec.ts` (nightly and release gate only):** the heavy `@long-meeting` chunking smoke. Drives a
+  - **T3 — `*.t3.spec.ts` (nightly, release gate or manual run, never per PR):** the heavy `@long-meeting` chunking smoke. Drives a
     multi-minute WAV (`STENOAI_E2E_LONG_WAV_SECONDS`, default 1200) through the real
     **parakeet** windowing path (`PARAKEET_CHUNK_DURATION_S` = 60 s, a hard constant) and
     asserts the pipeline completes. parakeet-only — whisper.cpp doesn't use that path; it
     `skip`s on whisper. Exercises the long-file chunking **plumbing**, NOT the MLX/Metal OOM
     (that needs a GPU runner — tracked follow-up). Too slow for per-PR: the job is defined
     in `e2e.yml` (`long-meeting-windows`) but gated on the `run_long_meeting` input, which
-    only the nightly and the release gate pass, so a PR run skips it.
+    only the nightly, the release gate or a manual run passes, so a PR run skips it.
 - **Isolation keystone:** every test sets `STENOAI_USER_DATA_DIR` to a temp dir, which
   both `getUserDataDir()` (main.js) and `get_user_data_dir()` (`src/config.py`) honor,
   so a test can never read/write the real `~/Library/Application Support/stenoai`. The
