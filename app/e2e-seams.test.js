@@ -23,3 +23,7 @@ test('the local-command confirmation seam is gated on ALLOW_E2E_PATH_SEAMS', () 
 test('ALLOW_E2E_PATH_SEAMS itself requires an unpackaged app', () => {
   assert.match(source, /const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app\.isPackaged;/);
 });
+
+test('the mock IPC seam requires an unpackaged app', () => {
+  assert.match(source, /const IS_E2E_MOCK_IPC = !app\.isPackaged && process\.env\.STENOAI_E2E_MOCK_IPC === '1';/);
+});
