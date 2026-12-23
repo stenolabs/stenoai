@@ -2,7 +2,7 @@
 
 /**
  * Obsidian vault sync IPC (#413) — the config get/set for the toggle + vault
- * path, a native vault-folder picker, and a conflicts read for the Settings UI.
+ * path, a native vault-folder picker, and the conflicts for the Connect page.
  * Mirrors the folders-ipc extraction (RFC #327): a single `registerObsidianIpc`
  * main.js calls once. Unlike the pure settings-ipc toggles, the set handlers
  * have a side effect — they refresh the obsidian-sync engine's cached config and
@@ -90,6 +90,11 @@ function registerObsidianIpc({
       const idx = obsidianSync.loadIndex();
       return { success: true, conflicts: idx.conflicts || {} };
     } catch (e) { return { success: false, error: e.message }; }
+  });
+
+  ipcMain.handle('replace-obsidian-copy', async (event, stem) => {
+    const { status } = await obsidianSync.replaceEditedCopy(stem);
+    return status === 'synced' ? { success: true } : { success: false, error: status };
   });
 
   ipcMain.handle('get-obsidian-failures', async () => {

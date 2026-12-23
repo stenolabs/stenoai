@@ -1372,6 +1372,7 @@ const obsidianSync = registerObsidianSync({
   getAllowedBaseDirs,
   validateSafeFilePath,
   resolveFoldersJsonPath: () => path.join(path.dirname(getOutputDir()), 'folders.json'),
+  trashItem: (file) => shell.trashItem(file),
   sendDebugLog,
 });
 

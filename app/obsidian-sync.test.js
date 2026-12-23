@@ -1148,3 +1148,73 @@ test('an index entry that does not name the folder of its note yet deletes nothi
   assert.equal(notes.d1.sourceDir, undefined);
   assert.equal(notes.d2.sourceDir, fs.realpathSync.native(s.driveOutput), 'added for a note that is still there');
 });
+
+// One exported note whose vault copy was then changed in Obsidian, and the
+// conflict the next sync reports. `trashed` holds what went to the trash.
+function editedCopy(t, trashItem) {
+  const h = harness();
+  t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+  const trashed = [];
+  const eng = h.createEngine(h.vault, {
+    trashItem: trashItem || (async (file) => {
+      trashed.push(fs.readFileSync(file, 'utf8'));
+      fs.unlinkSync(file);
+    }),
+  });
+  const summaryPath = path.join(h.output, 'n1_summary.md');
+  const copy = path.join(h.vault, 'Sales', '2026-07-15 Acme Q3 Planning.md');
+  h.writeNote('n1', NOTE);
+  eng.syncNoteBySummaryPath(summaryPath);
+  fs.writeFileSync(copy, 'my edit');
+  h.writeNote('n1', NOTE.replace('Friday', 'Thursday'));
+  const sync = () => eng.syncNoteBySummaryPath(summaryPath).status;
+  assert.equal(sync(), 'conflict');
+  return { ...h, eng, trashed, copy, sync };
+}
+
+test("choosing Steno's version writes the note and moves the edited copy to the trash", async (t) => {
+  const s = editedCopy(t);
+  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'synced' });
+  assert.match(fs.readFileSync(s.copy, 'utf8'), /pricing page Thursday/);
+  assert.deepEqual(s.trashed, ['my edit']);
+  assert.deepEqual(s.eng.loadIndex().conflicts, {});
+
+  s.writeNote('n1', NOTE);
+  assert.equal(s.sync(), 'synced', 'later changes arrive again');
+  assert.match(fs.readFileSync(s.copy, 'utf8'), /pricing page Friday/);
+});
+
+test("choosing Steno's version of a renamed note leaves only the new file", async (t) => {
+  const s = editedCopy(t);
+  s.writeNote('n1', NOTE.replace('Acme Q3 Planning', 'Acme Q4'));
+  assert.equal(s.sync(), 'conflict');
+  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'synced' });
+  assert.deepEqual(fs.readdirSync(path.dirname(s.copy)), ['2026-07-15 Acme Q4.md']);
+  assert.deepEqual(s.trashed, ['my edit']);
+});
+
+test('an edited copy that cannot go to the trash stays as it is', async (t) => {
+  const s = editedCopy(t, async () => { throw new Error('no trash here'); });
+  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'error' });
+  assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
+  assert.ok(s.eng.loadIndex().conflicts.n1, 'and stays a conflict');
+});
+
+test("choosing Steno's version touches nothing without a conflict, a note, a vault or the sync", async (t) => {
+  const s = editedCopy(t);
+  assert.deepEqual(await s.eng.replaceEditedCopy('other'), { status: 'skipped' });
+  s.eng.setCachedConfig({ enabled: false, vaultPath: s.vault });
+  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'disabled' });
+  s.eng.setCachedConfig({ enabled: true, vaultPath: s.vault });
+
+  const away = `${s.vault}-away`;
+  fs.renameSync(s.vault, away);
+  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'error' });
+  assert.equal(fs.existsSync(s.vault), false, 'no new folder where the vault was');
+  fs.renameSync(away, s.vault);
+
+  fs.unlinkSync(path.join(s.output, 'n1_summary.md'));
+  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'skipped' });
+  assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
+  assert.deepEqual(s.trashed, []);
+});

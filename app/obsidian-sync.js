@@ -223,6 +223,7 @@ function registerObsidianSync({
   getAllowedBaseDirs,
   validateSafeFilePath,
   resolveFoldersJsonPath,
+  trashItem,
   sendDebugLog = () => {},
 } = {}) {
   let cached = { enabled: false, vaultPath: '' };
@@ -586,6 +587,25 @@ function registerObsidianSync({
     return { status: 'done', count: total };
   }
 
+  // The user prefers Steno's version over the copy they edited. That copy goes to
+  // the system trash rather than away for good, then the note is written afresh.
+  async function replaceEditedCopy(stem) {
+    if (!isActive()) return { status: 'disabled' };
+    try {
+      const conflict = loadIndex().conflicts[stem];
+      const summaryPath = listSummaryFiles().files
+        .filter((p) => stemFromSummaryPath(p) === stem).pop();
+      if (!conflict || !summaryPath) return { status: 'skipped' };
+      fs.accessSync(currentVaultPath()); // writing would create it anew
+      const abs = path.join(currentVaultPath(), conflict.vaultRelPath);
+      if (fs.existsSync(abs)) await trashItem(abs);
+      return syncNoteBySummaryPath(summaryPath);
+    } catch (e) {
+      log(`replacing the edited copy failed: ${e.code || e.message}`);
+      return { status: 'error' };
+    }
+  }
+
   // Repair index drift at launch (notes deleted while closed, crash windows).
   // Async + yielding so a large history never janks the launch critical path.
   async function reconcileOnLaunch() {
@@ -655,7 +675,7 @@ function registerObsidianSync({
 
   return {
     setCachedConfig, getCachedConfig,
-    syncNoteBySummaryPath, removeNoteBySummaryPath,
+    syncNoteBySummaryPath, removeNoteBySummaryPath, replaceEditedCopy,
     backfillAll, reconcileOnLaunch,
     loadIndex, saveIndex, listFailures,
     // exported for tests:
