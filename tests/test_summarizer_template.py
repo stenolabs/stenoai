@@ -108,7 +108,8 @@ class LongTemplateReportTests(unittest.TestCase):
         """Drive the real path against an Ollama that enforces num_ctx.
 
         It counts ``density`` characters per token and rejects an oversized
-        prompt or, with ``cuts``, shortens it silently like most models do.
+        prompt or, with ``cuts``, shortens it silently like most models do:
+        such a call succeeds, so only the number of calls gives it away.
         ``dense`` makes every extract use its whole output cap. The final call
         must leave room for the report.
         """
@@ -127,7 +128,7 @@ class LongTemplateReportTests(unittest.TestCase):
                         raise Exception("the prompt is longer than the context length (status code: 400)")
                     tokens = options["num_ctx"] // 2 + 3
                 return {"message": {"content": "x"}, "prompt_eval_count": tokens}
-            if tokens + output > options["num_ctx"]:
+            if tokens + output > options["num_ctx"] and not cuts:
                 raise Exception("the prompt is longer than the context length (status code: 400)")
             calls.append(kwargs)
             if kwargs["stream"]:
