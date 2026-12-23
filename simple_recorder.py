@@ -1640,7 +1640,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 logger.debug(f"Could not re-read the note's title: {e}")
                 return current
             has_title = any(
-                line.partition(':')[0].strip() == 'title'
+                _frontmatter_key(line) == 'title'
                 for line in frontmatter.split('\n')
             )
             if not has_title or not (info.get('processing') or info.get('refining')):

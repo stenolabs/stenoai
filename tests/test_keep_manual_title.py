@@ -189,6 +189,11 @@ class KeepManualTitleTests(unittest.TestCase):
         _result, title, _ = self._run(note_text=untitled)
         self.assertEqual(title, "Budget sync")
 
+    def test_a_title_line_without_a_colon_is_no_title(self):
+        broken = _placeholder("Note").replace('title: "Note"\n', "title\n")
+        _result, title, _ = self._run(note_text=broken)
+        self.assertEqual(title, "Budget sync")
+
 
 if __name__ == "__main__":
     unittest.main()
