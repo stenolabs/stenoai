@@ -13,7 +13,7 @@
 // their edit.
 
 const fs = require('fs');
-const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
+const { normalizeNewlines, splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const { writeFileAtomicSync } = require('./atomic-write');
 
 const HEADING = '\n## User Notes';
@@ -31,8 +31,10 @@ function userNotesOf(body) {
  * left the note alone: 'missing', 'done' (no longer processing), 'edited'.
  * Throws when the note cannot be written.
  */
-function syncInstantNoteNotes(summaryFile, written, draft) {
-  const notes = String(draft ?? '').trim();
+function syncInstantNoteNotes(summaryFile, writtenNotes, draft) {
+  // The note is read with its line ends normalised, so both sides are too.
+  const written = normalizeNewlines(String(writtenNotes ?? ''));
+  const notes = normalizeNewlines(String(draft ?? '')).trim();
   if (notes === written) return 'same';
   let raw;
   try {

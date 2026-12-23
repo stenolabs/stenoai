@@ -181,8 +181,11 @@ test('Stop & quit with Parakeet keeps the notes flushed after the instant note w
     (window as StenoWindow).stenoai.recording.start('Late notes'),
   );
   expect(started.success, started.error).toBe(true);
-  await expect.poll(() => recordingsOf(recordingsDir).length, { timeout: 20_000 }).toBe(1);
-  await first.page.waitForTimeout(1_500);
+  const size = () => {
+    const [f] = recordingsOf(recordingsDir);
+    return f ? statSync(path.join(recordingsDir, f)).size : 0;
+  };
+  await expect.poll(size, { timeout: 20_000 }).toBeGreaterThan(0);
   // The autosaved draft Stop reads for the instant note.
   await first.page.evaluate(() =>
     (window as StenoWindow).stenoai.meetings.saveNotes('Late notes', 'Ask Dana'),

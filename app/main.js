@@ -12244,7 +12244,7 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     if (fs.existsSync(notesFile)) {
       try {
         const draft = fs.readFileSync(notesFile, 'utf-8');
-        draftNotes = draft;
+        if (draft.trim()) draftNotes = draft;
         // Kept with the recording before the draft goes: a quit stops the job
         // below, and the next launch puts them in the note it shows for it.
         if (draft.trim()) {
@@ -12262,6 +12262,23 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         }
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);
+      }
+    }
+
+    // Stop wrote the instant note before the renderer flushed the notes typed
+    // last: they go into it now, before anything below can wait and before the
+    // job (which prefers its notes) starts. An empty flush is left out: a
+    // finished recording of the same name resets the renderer's draft, and
+    // that empty draft must not wipe the notes Stop saved.
+    const instantNote = currentRecordingAppendTarget ? undefined : summaryFileForAudio(audioFilePath);
+    const stopNotes = instantNoteNotes.get(instantNote);
+    instantNoteNotes.delete(instantNote);
+    if (stopNotes !== undefined && draftNotes !== undefined) {
+      try {
+        const done = syncInstantNoteNotes(instantNote, stopNotes, draftNotes);
+        if (done !== 'same') sendDebugLog(`[instant-stop] notes at handoff: ${done}`);
+      } catch (e) {
+        sendDebugLog(`[instant-stop] could not update the instant note's notes: ${e.message}`);
       }
     }
 
@@ -12288,19 +12305,6 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
       : engine === 'parakeet'
         ? summaryFileForAudio(audioFilePath)
         : undefined;
-
-    // Stop wrote the instant note before the renderer flushed the notes typed
-    // last: they go into it now, before the job (which prefers its notes) starts.
-    const stopNotes = jobSummaryFile ? instantNoteNotes.get(jobSummaryFile) : undefined;
-    if (jobSummaryFile) instantNoteNotes.delete(jobSummaryFile);
-    if (stopNotes !== undefined && draftNotes !== undefined && !appendTo) {
-      try {
-        const done = syncInstantNoteNotes(jobSummaryFile, stopNotes, draftNotes);
-        if (done !== 'same') sendDebugLog(`[instant-stop] notes at handoff: ${done}`);
-      } catch (e) {
-        sendDebugLog(`[instant-stop] could not update the instant note's notes: ${e.message}`);
-      }
-    }
 
     // Use the existing processing queue to avoid concurrent Ollama/Whisper runs
     addToProcessingQueue(audioFilePath, actualSessionName, notesPath, liveTranscriptFile, appendTo, jobSummaryFile);

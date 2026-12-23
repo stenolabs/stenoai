@@ -70,6 +70,17 @@ test('notes typed only at the end get a notes section', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('notes Stop wrote with Windows line ends still count as untouched', () => {
+  const dir = tempDir();
+  try {
+    const note = path.join(dir, 'a_summary.md');
+    fs.writeFileSync(note, instantNote('one\r\ntwo'));
+    assert.equal(sync()(note, 'one\r\ntwo', 'one\r\ntwo'), 'same');
+    assert.equal(sync()(note, 'one\r\ntwo', 'one\r\ntwo\r\nthree'), 'updated');
+    assert.ok(fs.readFileSync(note, 'utf-8').endsWith('## User Notes\n\none\ntwo\nthree\n'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a note edited since Stop, or already processed, is left alone', () => {
   const dir = tempDir();
   try {
@@ -95,7 +106,7 @@ const queueFn = (function find(node) {
 })(file);
 assert.ok(queueFn, 'queueSystemAudioRecording must exist');
 
-function handoff({ stopNotes, draft }) {
+function handoff({ stopNotes, draft, engine = 'parakeet' }) {
   const dir = tempDir();
   const outputDir = path.join(dir, 'output');
   const recordingsDir = path.join(dir, 'recordings');
@@ -120,7 +131,7 @@ function handoff({ stopNotes, draft }) {
     getOutputDir: () => outputDir,
     snapshotLiveTranscriptForFallback: async () => null,
     currentRecordingAppendTarget: null,
-    loadTranscriptionEngine: () => 'parakeet',
+    loadTranscriptionEngine: () => engine,
     summaryFileForAudio: (a) => path.join(outputDir, `${path.basename(a, path.extname(a))}_summary.md`),
     addToProcessingQueue: (...args) => { queued.push(args); },
     result: null,
@@ -143,10 +154,21 @@ test('the handoff puts the notes typed last into the instant note', async () => 
   } finally { t.cleanup(); }
 });
 
-test('the handoff drops notes cleared just before Stop from the instant note', async () => {
+test('an empty flush keeps the notes Stop saved', async () => {
+  // A finished recording of the same name resets the renderer's draft, which
+  // then flushes empty; the notes on disk at Stop are the user's.
   const t = handoff({ stopNotes: 'Ask Dana', draft: '' });
   try {
     assert.equal((await t.run()).success, true);
-    assert.ok(!fs.readFileSync(t.note, 'utf-8').includes('Ask Dana'));
+    assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana\n'));
+  } finally { t.cleanup(); }
+});
+
+test('the handoff updates the instant note after a switch away from Parakeet', async () => {
+  // process-streaming prefers the instant note's notes whatever the engine.
+  const t = handoff({ stopNotes: 'Ask Dana', draft: 'Ask Dana about the budget', engine: 'whisper' });
+  try {
+    assert.equal((await t.run()).success, true);
+    assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana about the budget\n'));
   } finally { t.cleanup(); }
 });
