@@ -132,6 +132,11 @@ MIN_RMS_THRESHOLD = 0.0003
 # so those stay on the main model, as they did before language models.
 LANGUAGE_MODEL_MIN_DETECTION_PROBABILITY = 0.5
 
+# Guards lazy loading of the main and language-specific whisper.cpp models,
+# so two callers on one transcriber never load the same 1.6 GB model twice.
+# Re-entrant: picking a decoder may load the main model as its fallback.
+_WHISPER_MODEL_LOCK = threading.RLock()
+
 # Acoustic per-channel speaker diarization (steno-diarize sidecar, macOS
 # only). Merge gap for consecutive same-speaker diarizer segments — reduces
 # diarization flicker and shrinks the gaps that cause boundary sentence
@@ -2269,12 +2274,12 @@ class WhisperTranscriber:
                 )
             if requested == "whisper" and WHISPER_CPP_AVAILABLE:
                 self.backend = "whisper.cpp"
-                self._load_whisper_cpp()
+                self._load_main_whisper_unless_pinned(_cfg)
             elif PARAKEET_AVAILABLE:
                 self.backend = "parakeet-tdt-v3"
             else:
                 self.backend = "whisper.cpp"
-                self._load_whisper_cpp()
+                self._load_main_whisper_unless_pinned(_cfg)
             fallback = (self.backend == "whisper.cpp") != (requested == "whisper")
             logger.info(
                 "ASR engine selected: requested=%s using=%s fallback=%s",
@@ -2309,6 +2314,75 @@ class WhisperTranscriber:
         )
         logger.info("whisper.cpp model loaded (threads=%d)", n_threads)
 
+    def _load_main_whisper_unless_pinned(self, cfg) -> None:
+        """Load the main whisper.cpp model now, unless no recording will need it.
+
+        With the language pinned to one that has an installed fine-tune
+        (and language models on), that fine-tune decodes every recording and
+        language detection does not run, so the main model would only hold
+        about 1.6 GB for nothing (#660). It is then left unloaded, and
+        ``_ensure_main_whisper_model`` loads it on first real use: a call
+        with ``language="auto"``, a language without a fine-tune, or a
+        fine-tune that turns out damaged or fails to load. When in doubt
+        (no config, any error) the main model is loaded as before.
+        """
+        if self._main_whisper_model_needed(cfg):
+            self._load_whisper_cpp()
+        else:
+            logger.info(
+                "Not loading whisper.cpp model %s: the pinned language has its own model",
+                self.model_size,
+            )
+
+    @staticmethod
+    def _main_whisper_model_needed(cfg) -> bool:
+        try:
+            if cfg is None or not cfg.get_language_models_enabled():
+                return True
+            language = cfg.get_whisper_language()
+            if not language or language == "auto":
+                return True
+            from src import whisper_models
+            return whisper_models.language_model_for(language) is None
+        except Exception as e:
+            logger.warning("Could not check for a language-specific model; loading the main model: %s", e)
+            return True
+
+    def _ensure_main_whisper_model(self):
+        """Return the main whisper.cpp model, loading it on first use.
+
+        Only the whisper.cpp backend loads it here. On the Parakeet backend
+        the main model exists only as the crash-recovery fallback, which
+        ``_build_whisper_fallback`` loads under its own rules (never a
+        download in a failure path), so ``None`` is returned unchanged.
+
+        A failed load raises, so ``transcribe_audio`` records the recording
+        as ``transcription_failed`` (audio kept, retry offered) instead of
+        saving it as silence: before #660 the same failure stopped the job at
+        start. After a failure it is tried again only once the model file is
+        on disk, so the second channel of a diarised meeting does not start a
+        second 1.6 GB download, while a model installed in the meantime still
+        loads.
+        """
+        with _WHISPER_MODEL_LOCK:
+            if getattr(self, "model", None) is None and getattr(self, "backend", None) == "whisper.cpp":
+                failed = getattr(self, "_main_model_load_error", None)
+                if failed is not None:
+                    from src import whisper_models
+                    if not whisper_models.is_installed(self.model_size):
+                        raise RuntimeError(
+                            f"Whisper model {self.model_size!r} could not be loaded: {failed}"
+                        )
+                try:
+                    self._load_whisper_cpp()
+                except Exception as e:
+                    self._main_model_load_error = e
+                    self.model = None
+                    raise RuntimeError(
+                        f"Whisper model {self.model_size!r} could not be loaded: {e}"
+                    ) from e
+            return self.model
+
     def _whisper_decoder_for(self, language: Optional[str]):
         """Return the whisper.cpp model to transcribe ``language`` with.
 
@@ -2320,19 +2394,31 @@ class WhisperTranscriber:
         meeting pays the load for both channels only once. Any failure falls
         back to the main model rather than failing the transcription.
 
-        Memory: the main model stays loaded for detection, so a Hebrew
-        meeting holds both turbo models in this process (measured on Apple
-        Silicon: about 1.9 GB with the main model alone, 3.7 GB with both).
-        The second model is only loaded once a recording is routed to it.
+        Memory: with auto-detect the main model stays loaded for detection,
+        so a detected Hebrew meeting holds both turbo models in this process
+        (measured on Apple Silicon: about 1.9 GB with the main model alone,
+        3.7 GB with both). With the language pinned to Hebrew the main model
+        is not loaded at all (see ``_load_main_whisper_unless_pinned``); it
+        is loaded here only if the fine-tune can't be used; a failed load
+        raises (see ``_ensure_main_whisper_model``). Returns ``None`` only on
+        the Parakeet backend before its fallback model exists.
         """
+        with _WHISPER_MODEL_LOCK:
+            fine_tune = self._language_decoder_or_none(language)
+            if fine_tune is not None:
+                return fine_tune
+            return self._ensure_main_whisper_model()
+
+    def _language_decoder_or_none(self, language: Optional[str]):
+        """The loaded fine-tune for ``language``, or ``None`` to use the main model."""
         try:
             from src import whisper_models
             from src.config import get_config
             if not get_config().get_language_models_enabled():
-                return self.model
+                return None
             key = whisper_models.language_model_for(language)
             if key is None:
-                return self.model
+                return None
             cache = getattr(self, "_language_models", None)
             if cache is None:
                 cache = self._language_models = {}
@@ -2344,7 +2430,7 @@ class WhisperTranscriber:
                         "Language-specific whisper.cpp model %s failed verification; using %s",
                         key, self.model_size,
                     )
-                    return self.model
+                    return None
                 import multiprocessing
                 n_threads = max(1, multiprocessing.cpu_count() - 2)
                 logger.info("Loading language-specific whisper.cpp model: %s", key)
@@ -2359,7 +2445,7 @@ class WhisperTranscriber:
                 "Language-specific whisper.cpp model unavailable; using %s: %s",
                 self.model_size, e,
             )
-            return self.model
+            return None
 
     def _build_whisper_fallback(self) -> bool:
         """Try to stand up whisper.cpp as a crash-recovery fallback engine.
@@ -3403,10 +3489,12 @@ class WhisperTranscriber:
         whisper.cpp is known to emit canned phrases like ``"Thank you."``
         repeatedly on silent input.
         """
-        if self.model is None:
-            logger.error("whisper.cpp model not loaded")
-            return {"text": None, "segments": [], "duration_seconds": None,
-                    "detected_language": None, "detected_language_probability": None}
+        # Detection always runs on the main model; a pinned language may not
+        # need it at all (#660), so it is loaded only on this path or as the
+        # decoder below. A model that can't be loaded raises: an empty result
+        # here would be saved as silence.
+        if language == "auto" and self._ensure_main_whisper_model() is None:
+            raise RuntimeError("whisper.cpp model not loaded")
 
         converted_path, duration_seconds = self._convert_to_16khz(audio_filepath)
         cleanup_converted = converted_path != audio_filepath
@@ -3438,6 +3526,8 @@ class WhisperTranscriber:
             ):
                 routing_language = None
             decoder = self._whisper_decoder_for(routing_language)
+            if decoder is None:
+                raise RuntimeError("whisper.cpp model not loaded")
             transcribe_kwargs = {"media": str(converted_path)}
             if resolved_language and resolved_language != "auto":
                 transcribe_kwargs["language"] = resolved_language
@@ -3517,9 +3607,18 @@ class WhisperTranscriber:
     ) -> Optional[dict]:
         """Transcribe a single-channel (or mono-mixed) audio file.
 
-        Returns ``None`` if the file is missing or too small to transcribe;
-        otherwise a dict with ``text`` / ``segments`` / ``duration_seconds`` /
-        ``detected_language`` / ``detected_language_probability``.
+        Returns ``None`` only if the file is missing; otherwise a dict with
+        ``text`` / ``duration_seconds`` / ``detected_language`` /
+        ``detected_language_probability``, and ``segments`` when the file
+        was transcribed.
+
+        A file too small to transcribe returns a dict whose ``text`` is a
+        message, not a transcript, and ``audio_too_small: True`` (no
+        ``segments``); callers must check that flag rather than the text. On
+        the ``openai-asr`` backend a too-small file is reported as
+        ``transcription_failed`` instead. A crash that the whisper.cpp
+        fallback does not recover sets ``transcription_failed`` (with
+        ``error``), and an empty result sets ``transcription_empty``.
 
         ``_preprocessed`` skips the cleaning pass only when the caller has
         already applied the complete high-pass + loudness-normalisation
@@ -3560,6 +3659,10 @@ class WhisperTranscriber:
                     "duration_seconds": None,
                     "detected_language": None,
                     "detected_language_probability": None,
+                    # Structural flag: the text above is a message, not a
+                    # transcript. A re-run must not save it over a meeting,
+                    # and a new recording prefers its live transcript.
+                    "audio_too_small": True,
                 }
 
             transcribe_path = audio_filepath
@@ -3922,6 +4025,28 @@ class WhisperTranscriber:
             # real text and the other is just empty noise, the meeting is fine —
             # the empty channel is dropped, not treated as a failure.
             has_usable_text = bool(mic_segments) or bool(system_segments)
+            # A channel too small to transcribe returns a message as its text
+            # and no segments, and a tiny file's channels may both be skipped
+            # as silent. Either way the combined result would read as silence
+            # and lose the flag, so a re-run could save it over a meeting.
+            if not has_usable_text:
+                try:
+                    file_too_small = audio_filepath.stat().st_size < 1000
+                except OSError:
+                    file_too_small = False
+                if file_too_small or any(
+                    r and r.get("audio_too_small") for r in (mic_result, sys_result)
+                ):
+                    logger.warning("Audio file appears to be too small for transcription")
+                    return {
+                        "text": "Audio file too small or empty",
+                        "diarised_text": None,
+                        "is_diarised": False,
+                        "duration_seconds": None,
+                        "detected_language": None,
+                        "detected_language_probability": None,
+                        "audio_too_small": True,
+                    }
             if not has_usable_text and (mic_empty_on_energy or system_empty_on_energy):
                 logger.error(
                     "Diarised transcription: every energetic channel returned "

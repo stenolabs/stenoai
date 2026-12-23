@@ -285,6 +285,190 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(self.loaded_paths, [])
 
 
+class PinnedLanguageMainModelTests(unittest.TestCase):
+    """#660: a pinned language with its own fine-tune never loads the main model."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.config = Config(config_path=Path(self._tmp.name) / "config.json")
+        self.hebrew = FakeWhisperModel("hebrew")
+        self.main = FakeWhisperModel("main", detected=("en", 0.99))
+        self.fine_tune_loads = []
+        self.main_loads = 0
+
+        def fake_model_ctor(path, n_threads=None):
+            self.fine_tune_loads.append(path)
+            return self.hebrew
+
+        for p in (
+            patch("src.config.get_config", return_value=self.config),
+            patch.object(whisper_models, "language_model_for",
+                         side_effect=lambda lang: HEBREW_MODEL if lang == "he" else None),
+            patch("src.transcriber.WhisperCppModel", side_effect=fake_model_ctor),
+            patch.object(whisper_models, "verify_language_model", return_value=True),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _lazy_transcriber(self, main_load_error=None) -> WhisperTranscriber:
+        """A whisper.cpp transcriber whose main model is not loaded yet."""
+        transcriber = _build_transcriber(None)
+
+        def fake_load(already_verified=False):
+            self.main_loads += 1
+            if main_load_error is not None:
+                raise main_load_error
+            transcriber.model = self.main
+
+        transcriber._load_whisper_cpp = fake_load
+        return transcriber
+
+    def _transcribe(self, transcriber, language):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            return transcriber._run_whisper_cpp(_make_wav(tmp_dir), language=language)
+
+    # -- the decision at start-up --------------------------------------
+
+    def test_pinned_language_with_fine_tune_skips_the_main_model_at_start(self):
+        self.config.set_language("he")
+        transcriber = self._lazy_transcriber()
+        transcriber._load_main_whisper_unless_pinned(self.config)
+        self.assertEqual(self.main_loads, 0)
+        self.assertIsNone(transcriber.model)
+
+    def test_auto_detect_loads_the_main_model_at_start(self):
+        self.config.set_language("auto")
+        transcriber = self._lazy_transcriber()
+        transcriber._load_main_whisper_unless_pinned(self.config)
+        self.assertEqual(self.main_loads, 1)
+
+    def test_pinned_language_without_fine_tune_loads_the_main_model_at_start(self):
+        self.config.set_language("en")
+        transcriber = self._lazy_transcriber()
+        transcriber._load_main_whisper_unless_pinned(self.config)
+        self.assertEqual(self.main_loads, 1)
+
+    def test_language_models_off_loads_the_main_model_at_start(self):
+        self.config.set_language("he")
+        self.config.set_language_models_enabled(False)
+        transcriber = self._lazy_transcriber()
+        transcriber._load_main_whisper_unless_pinned(self.config)
+        self.assertEqual(self.main_loads, 1)
+
+    def test_no_config_loads_the_main_model_at_start(self):
+        transcriber = self._lazy_transcriber()
+        transcriber._load_main_whisper_unless_pinned(None)
+        self.assertEqual(self.main_loads, 1)
+
+    # -- transcription with the main model not loaded -------------------
+
+    def test_pinned_hebrew_transcribes_without_loading_the_main_model(self):
+        transcriber = self._lazy_transcriber()
+        self.assertEqual(self._transcribe(transcriber, "he")["text"], "from hebrew")
+        self.assertEqual(self._transcribe(transcriber, "he")["text"], "from hebrew")
+        self.assertEqual(self.main_loads, 0)
+        self.assertEqual(len(self.fine_tune_loads), 1)
+        self.assertIsNone(transcriber.model)
+
+    def test_auto_detect_loads_the_main_model_on_first_use(self):
+        transcriber = self._lazy_transcriber()
+        result = self._transcribe(transcriber, "auto")
+        self.assertEqual(result["text"], "from main")
+        self.assertEqual(result["detected_language"], "en")
+        self._transcribe(transcriber, "auto")
+        self.assertEqual(self.main_loads, 1)
+
+    def test_language_without_fine_tune_loads_the_main_model(self):
+        transcriber = self._lazy_transcriber()
+        self.assertEqual(self._transcribe(transcriber, "en")["text"], "from main")
+        self.assertEqual(self.main_loads, 1)
+        self.assertEqual(self.fine_tune_loads, [])
+
+    def test_fine_tune_load_failure_falls_back_to_a_lazily_loaded_main_model(self):
+        transcriber = self._lazy_transcriber()
+        with patch("src.transcriber.WhisperCppModel", side_effect=RuntimeError("bad ggml")):
+            result = self._transcribe(transcriber, "he")
+        self.assertEqual(result["text"], "from main")
+        self.assertEqual(self.main_loads, 1)
+        # The decoder was asked for Hebrew; only the model changed.
+        self.assertEqual(self.main.transcribe_calls, [{"language": "he"}])
+
+    def test_damaged_fine_tune_falls_back_to_a_lazily_loaded_main_model(self):
+        transcriber = self._lazy_transcriber()
+        with patch.object(whisper_models, "verify_language_model", return_value=False):
+            result = self._transcribe(transcriber, "he")
+        self.assertEqual(result["text"], "from main")
+        self.assertEqual(self.main_loads, 1)
+        self.assertEqual(self.fine_tune_loads, [])
+
+    def test_switching_from_pinned_to_auto_loads_each_model_once(self):
+        transcriber = self._lazy_transcriber()
+        self.assertEqual(self._transcribe(transcriber, "he")["text"], "from hebrew")
+        self.assertEqual(self.main_loads, 0)
+        self.assertEqual(self._transcribe(transcriber, "auto")["text"], "from main")
+        self.assertEqual(self._transcribe(transcriber, "he")["text"], "from hebrew")
+        self.assertEqual(self.main_loads, 1)
+        self.assertEqual(len(self.fine_tune_loads), 1)
+
+    def _transcribe_public(self, transcriber, language):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            return transcriber.transcribe_audio(_make_wav(tmp_dir), language=language)
+
+    def test_main_model_load_failure_is_a_failed_transcription_not_silence(self):
+        # Before #660 this failure stopped the job at start; a lazy load must
+        # not turn it into "No speech detected" (which can delete the audio).
+        for language in ("auto", "en"):
+            with self.subTest(language=language):
+                self.main_loads = 0
+                transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
+                result = self._transcribe_public(transcriber, language)
+                self.assertTrue(result.get("transcription_failed"))
+                self.assertIsNone(result["text"])
+                self.assertNotIn("transcription_empty", result)
+                self.assertIn("download failed", result.get("error", ""))
+
+    def test_damaged_fine_tune_and_unloadable_main_model_fail_honestly(self):
+        transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
+        with patch.object(whisper_models, "verify_language_model", return_value=False):
+            result = self._transcribe_public(transcriber, "he")
+        self.assertTrue(result.get("transcription_failed"))
+        self.assertNotIn("transcription_empty", result)
+
+    def test_failed_main_model_load_is_not_retried_for_the_second_channel(self):
+        # A diarised meeting transcribes both channels on one transcriber; a
+        # failed download leaves no file and must not start a second one.
+        transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
+        with patch.object(whisper_models, "is_installed", return_value=False):
+            first = self._transcribe_public(transcriber, "auto")
+            second = self._transcribe_public(transcriber, "auto")
+        self.assertTrue(first.get("transcription_failed"))
+        self.assertTrue(second.get("transcription_failed"))
+        self.assertEqual(self.main_loads, 1)
+
+    def test_main_model_installed_after_a_failure_loads_on_the_next_call(self):
+        transcriber = self._lazy_transcriber(main_load_error=RuntimeError("download failed"))
+        with patch.object(whisper_models, "is_installed", return_value=False):
+            self.assertTrue(self._transcribe_public(transcriber, "auto").get("transcription_failed"))
+
+        def working_load(already_verified=False):
+            self.main_loads += 1
+            transcriber.model = self.main
+
+        transcriber._load_whisper_cpp = working_load
+        with patch.object(whisper_models, "is_installed", return_value=True):
+            self.assertEqual(self._transcribe(transcriber, "auto")["text"], "from main")
+        self.assertEqual(self.main_loads, 2)
+
+    def test_parakeet_backend_never_loads_the_main_model_lazily(self):
+        # On Parakeet the whisper.cpp model is only the crash-recovery
+        # fallback, which _build_whisper_fallback loads without a download.
+        transcriber = self._lazy_transcriber()
+        transcriber.backend = "parakeet-tdt-v3"
+        self.assertIsNone(transcriber._ensure_main_whisper_model())
+        self.assertEqual(self.main_loads, 0)
+
+
 class CliTests(unittest.TestCase):
     def _invoke(self, command, args, config):
         with patch("src.config.get_config", return_value=config):

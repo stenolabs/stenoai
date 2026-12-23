@@ -201,12 +201,41 @@ jobs:
       # (softprops/action-gh-release) from the CI artifacts — and worse, the
       # Windows job (build-windows.yml) would race and upload its .exe onto that
       # stray draft instead of the published release, 404'ing the website link.
-      run: npm run ${{ matrix.build_cmd }} -- --publish=never
+      #
+      # forceCodeSigning makes a missing or unusable signing identity an error.
+      # Since electron-builder 26.15 such a build otherwise only warns, skips
+      # signing and notarization, and still produces a DMG. It is set here, not
+      # in package.json, so local `npm run build` test DMGs keep working
+      # without a certificate.
+      run: npm run ${{ matrix.build_cmd }} -- --publish=never -c.mac.forceCodeSigning=true
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         APPLE_ID: ${{ secrets.APPLE_ID }}
         APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+    # Belt and braces for the step above: never ship an app that is not signed
+    # with the Developer ID, accepted by Gatekeeper and carrying a stapled
+    # notarization ticket. The DMG and ZIP both package this .app.
+    - name: Verify the app is signed, notarized and stapled
+      working-directory: app
+      run: |
+        set -euo pipefail
+        APP=$(find dist -maxdepth 2 -name 'Steno.app' -type d | head -1)
+        if [ -z "$APP" ]; then
+          echo "::error::Steno.app not found under app/dist"
+          exit 1
+        fi
+        echo "Checking $APP"
+        codesign --verify --deep --strict --verbose=2 "$APP"
+        codesign -dv --verbose=2 "$APP" 2>&1 | tee codesign.txt
+        if ! grep -q '^Authority=Developer ID Application:' codesign.txt; then
+          echo "::error::Steno.app is not signed with a Developer ID Application certificate"
+          exit 1
+        fi
+        rm codesign.txt
+        spctl --assess --type execute --verbose=2 "$APP"
+        xcrun stapler validate "$APP"
 
     # Write the macOS floor into the update manifest (#432). The runtime gate in
     # app/update-os-gate.js cannot protect the installs that are actually at

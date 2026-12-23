@@ -1167,8 +1167,28 @@ function install({ ipcMain }) {
     'actions-recent': async () => ({ success: true, entries: actionsState.recent }),
   };
 
+  // Launch on login, stateful so a spec can see what Setup/Settings write.
+  // STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN=0 seeds it off (default on, as on macOS);
+  // STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED=1 answers like a Flatpak
+  // (not offered, off); STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_DELAY_MS delays the
+  // read. Every write lands in global.__mockLaunchOnLoginWrites.
+  const launchUnsupported = process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED === '1';
+  let mockLaunchOnLogin = !launchUnsupported && process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN !== '0';
+  global.__mockLaunchOnLoginWrites = [];
+
   const MOCKS = {
     ...ACTIONS_MOCKS,
+    'get-launch-on-login': async () => {
+      const delay = Number(process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_DELAY_MS) || 0;
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+      return { success: true, launch_on_login: mockLaunchOnLogin, supported: !launchUnsupported };
+    },
+    'set-launch-on-login': async (_event, enabled) => {
+      global.__mockLaunchOnLoginWrites.push(enabled);
+      if (launchUnsupported) return { success: false, error: 'not available' };
+      mockLaunchOnLogin = Boolean(enabled);
+      return { success: true, launch_on_login: mockLaunchOnLogin };
+    },
     // Recipes: an in-memory list (the store itself is covered by recipes-store.test.js / recipes.t2).
     'recipes-list': async () => ({ success: true, recipes: global.__mockRecipes }),
     'recipes-save': async (_event, input) => {
@@ -1585,7 +1605,7 @@ function install({ ipcMain }) {
       if (key.includes('offline')) return { success: false, error: 'Connection error.', error_code: 'network' };
       const models = {
         openai: ['gpt-4o-mini', 'gpt-4o'],
-        anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-4-5-20250929'],
+        anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6'],
         openrouter: ['google/gemini-2.5-flash', 'anthropic/claude-sonnet-4.5'],
       }[state.cloudProvider] || [];
       return { success: true, models };

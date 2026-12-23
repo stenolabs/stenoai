@@ -17,7 +17,7 @@ class MeetingMarkdownContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             note = Path(tmp) / "fixture.md"
             for case in fixtures["cases"]:
-                for label, eol in (("LF", "\n"), ("CRLF", "\r\n")):
+                for label, eol in (("LF", "\n"), ("CRLF", "\r\n"), ("CR", "\r")):
                     with self.subTest(case=case["name"], line_endings=label):
                         note.write_bytes(case["content"].replace("\n", eol).encode("utf-8"))
                         expected = {

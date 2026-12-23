@@ -5,8 +5,9 @@ import { ipc } from '@/lib/ipc';
 import { t } from '@/i18n';
 
 interface DialogState {
-  type: 'recording' | 'processing';
+  type: 'recording' | 'processing' | 'noteJobs';
   jobCount?: number;
+  noteJobCount?: number;
 }
 
 export function QuitDialog() {
@@ -17,7 +18,7 @@ export function QuitDialog() {
   React.useEffect(() => {
     if (typeof window === 'undefined' || !window.stenoai) return;
     return ipc().on.showQuitDialog((payload) => {
-      setState({ type: payload.type, jobCount: payload.jobCount });
+      setState({ type: payload.type, jobCount: payload.jobCount, noteJobCount: payload.noteJobCount });
       setMounted(true);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => setVisible(true));
@@ -49,13 +50,27 @@ export function QuitDialog() {
   if (!host) return null;
 
   const isRecording = state.type === 'recording';
-  const title = isRecording ? t('quitDialog.recording.title') : t('quitDialog.processing.title');
+  const isNoteJobs = state.type === 'noteJobs';
+  const title = isRecording
+    ? t('quitDialog.recording.title')
+    : isNoteJobs
+      ? t('quitDialog.noteJobs.title')
+      : t('quitDialog.processing.title');
   const count = state.jobCount ?? 1;
-  const body = isRecording
-    ? t('quitDialog.recording.body')
-    : count !== 1
-      ? t('quitDialog.processing.body.other', { count })
-      : t('quitDialog.processing.body.one', { count });
+  const noteJobsBody = (n: number) =>
+    n !== 1 ? t('quitDialog.noteJobs.body.other', { count: n }) : t('quitDialog.noteJobs.body.one', { count: n });
+  const noteJobCount = state.noteJobCount ?? 0;
+  const processingBody = (n: number) =>
+    n !== 1 ? t('quitDialog.processing.body.other', { count: n }) : t('quitDialog.processing.body.one', { count: n });
+  // Work running beside the recording or the queue is stopped as well, so
+  // each kind gets its own sentence.
+  const body = isNoteJobs
+    ? noteJobsBody(count)
+    : [
+        isRecording ? t('quitDialog.recording.body') : processingBody(count),
+        isRecording && state.jobCount ? processingBody(state.jobCount) : null,
+        noteJobCount > 0 ? noteJobsBody(noteJobCount) : null,
+      ].filter(Boolean).join(' ');
   const confirmLabel = isRecording ? t('quitDialog.recording.confirm') : t('quitDialog.processing.confirm');
 
   return createPortal(

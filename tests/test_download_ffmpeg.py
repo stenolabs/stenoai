@@ -194,3 +194,35 @@ class WindowsFfmpegBuildDispatchTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, [])
         self.assertIn('pacman -Syu', result.stderr)
+
+
+@unittest.skipUnless(
+    os.name == 'posix' and shutil.which('bash') and shutil.which('python3'),
+    'needs bash and python3',
+)
+class ExtractZipTests(unittest.TestCase):
+    """extract_zip falls back to Python's zipfile where unzip is missing."""
+
+    def test_extracts_with_python_when_neither_unzip_nor_powershell_exists(self):
+        import re
+        import zipfile
+
+        source = (Path(__file__).resolve().parents[1] / 'scripts/download-ollama.sh').read_text()
+        # bash keeps the last definition, so a second one would silently win.
+        definitions = re.findall(r'^extract_zip\(\) \{.*?^\}', source, re.S | re.M)
+        self.assertEqual(len(definitions), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with zipfile.ZipFile(root / 'a.zip', 'w') as archive:
+                archive.writestr('dir/file.txt', 'payload')
+            # A PATH with python3 only: no unzip, no powershell.exe, no 7z.
+            stubs = root / 'stubs'
+            stubs.mkdir()
+            (stubs / 'python3').symlink_to(shutil.which('python3'))
+            result = subprocess.run(
+                [shutil.which('bash'), '-c', definitions[-1] + '\nextract_zip a.zip out'],
+                cwd=root, capture_output=True, text=True, timeout=30,
+                env={'PATH': str(stubs)},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / 'out/dir/file.txt').read_text(), 'payload')
