@@ -37,6 +37,7 @@ if SPECPATH not in sys.path:
     sys.path.insert(0, SPECPATH)
 
 from scripts.diarize_bundle_guard import require_diarize_sidecar
+from scripts.license_bundle_guard import require_licenses
 from scripts.verify_ollama_gpu_bundle import should_prune_ollama_gpu_path
 
 # Apple Silicon uses parakeet-mlx for ASR; Windows / Linux use onnx-asr via
@@ -279,6 +280,8 @@ if os.path.exists(ollama_bin_dir):
             filepath = os.path.join(root, filename)
             rel = os.path.relpath(filepath, ollama_bin_dir)
             rel_fs = rel.replace(os.sep, '/').lower()
+            if rel_fs.startswith('licenses/'):
+                continue  # third-party notices, bundled as data below (#604)
             if should_prune_ollama_gpu_path(
                 rel_fs, platform=sys.platform, prune_all=_PRUNE_OLLAMA_GPU_FOR_CI
             ):
@@ -321,6 +324,18 @@ if os.path.exists(ollama_bin_dir):
                 # (preserving subdirs like lib/ollama/).
                 dest = 'ollama' if not rel_dir else os.path.join('ollama', rel_dir)
                 binaries.append((filepath, dest))
+
+# Third-party notices (#604): the licences scripts/download-ollama.sh and
+# scripts/build-ffmpeg-minimal.sh put beside the bundled binaries, plus the
+# summary that says which component each one covers.
+datas += [(os.path.join(SPECPATH, 'THIRD_PARTY_NOTICES.md'), 'licenses')]
+_license_dir = os.path.join(ollama_bin_dir, 'licenses')
+require_licenses(Path(ollama_bin_dir))
+if os.path.isdir(_license_dir):
+    for root, _dirs, files in os.walk(_license_dir):
+        for filename in files:
+            rel_dir = os.path.relpath(root, ollama_bin_dir)
+            datas.append((os.path.join(root, filename), rel_dir))
 
 block_cipher = None
 
