@@ -5955,8 +5955,9 @@ function spawnLiveTranscribe(sessionName) {
     liveTranscribeSessionName = null;
     liveTranscribeStdoutBuf = '';
   }
-  const aiEnv = { ...getAiEnv(), ...getTranscriptionEnv() };
-  const env = getBackendEnv(aiEnv);
+  // Local Parakeet + VAD only (spawned for the parakeet engine alone), so it
+  // needs neither the cloud key, the adapter token nor cloud ASR credentials.
+  const env = getBackendEnv();
   parakeetLoadStartedAt = Date.now();
   liveTranscribeProcess = spawn(getBackendPath(), ['transcribe-stream'], {
     cwd: getBackendCwd(),

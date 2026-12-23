@@ -357,6 +357,21 @@ test('runPythonScript rejects and logs on a spawn error event', async () => {
 });
 
 // Restore the real child_process.spawn once this file's tests are done.
+test('the live transcribe-stream sidecar gets no cloud key or adapter token', () => {
+  // transcribe-stream is local Parakeet + VAD only (main.js spawns it only for
+  // the parakeet engine), yet it runs for the whole recording. A source check,
+  // because spawnLiveTranscribe lives inside the Electron main process.
+  const fs = require('fs');
+  const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  const start = source.indexOf('function spawnLiveTranscribe(');
+  const end = source.indexOf("spawn(getBackendPath(), ['transcribe-stream']", start);
+  assert.ok(start >= 0 && end > start, 'spawnLiveTranscribe or its spawn call moved');
+  const setup = source.slice(start, end);
+  assert.doesNotMatch(setup, /getAiEnv\(/);
+  assert.doesNotMatch(setup, /getTranscriptionEnv\(/);
+  assert.match(setup, /const env = getBackendEnv\(\);/);
+});
+
 test('teardown: restore child_process.spawn', () => {
   cp.spawn = realSpawn;
 });
