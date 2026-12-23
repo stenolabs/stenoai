@@ -207,6 +207,46 @@ def _normalize_markdown_for_parsing(md_text: str) -> str:
     """Ensure headers immediately following a reasoning tag start on a new line."""
     return _REASONING_TAG_HEADER_PATTERN.sub(r'\1\n\2', md_text)
 
+
+# Steno writes these two sections itself, below the model's markdown.
+_RESERVED_SECTION_PATTERN = re.compile(r'##\s+(?:transcript|user notes)\s*:?', re.IGNORECASE)
+_REASONING_TAG_PATTERN = re.compile(r'<(/?)(?:think|thought|thinking|reasoning)>', re.IGNORECASE)
+
+
+def _summary_from_model(chunks) -> str:
+    """The streamed summary as it goes into the note.
+
+    A model that is given the transcript and the user's notes sometimes repeats
+    them under '## Transcript' or '## User Notes'. In the note those would be
+    taken for the real sections, so they are left out, up to the next section.
+    Raises ValueError when no section with text is left, like the summarizer
+    does for an empty reply, so that no caller saves an empty summary.
+    """
+    text = (_apply_chinese_variant(''.join(chunks)) or '').replace('\r\n', '\n').replace('\r', '\n')
+    kept = []
+    sections = skipping = has_text = False
+    open_tags = 0
+    for line in _normalize_markdown_for_parsing(text.strip()).split('\n'):
+        tags = _REASONING_TAG_PATTERN.findall(line)
+        if re.match(r'\s*##\s', line):
+            sections = True
+            skipping = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+        else:
+            if skipping and open_tags and '/' in tags:
+                skipping = False  # never drop the tag that closes the reasoning
+            elif sections and not skipping and line.strip():
+                has_text = True
+        if skipping:
+            continue
+        kept.append(line)
+        for slash in tags:
+            open_tags = max(0, open_tags - 1) if slash else open_tags + 1
+    # A reply without any heading is left as it is, as before.
+    if sections and not has_text:
+        raise ValueError("Model returned an empty summary")
+    return '\n'.join(kept).strip()
+
+
 # Shared atomic writers (tempfile + os.replace + Windows PermissionError
 # retry). One implementation for the summary JSON and config.json (recorder_state.json
 # is no longer written — see MeetingPipeline.state_file) and one for the summary
@@ -975,6 +1015,7 @@ Summary output language: {config.get_language_name(output_language)}
                 sys.stdout.write(f"CHUNK:{encoded}\n")
                 sys.stdout.flush()
                 streamed_chunks.append(chunk)
+            streamed_md = _summary_from_model(streamed_chunks)
         except Exception as e:
             # Surface as STREAM_ERROR so the renderer shows the "try a smaller
             # model" recommendation (same as reprocess) rather than a generic
@@ -984,7 +1025,6 @@ Summary output language: {config.get_language_name(output_language)}
             err_msg = str(e).replace('\n', ' ').replace('\r', ' ')
             print(f"STREAM_ERROR:{err_msg}", flush=True)
             raise
-        streamed_md = _apply_chinese_variant(''.join(streamed_chunks)) or ''
 
         print("STREAM_COMPLETE", flush=True)
 
@@ -1448,11 +1488,11 @@ def _stream_summary_markdown(summarizer, text, duration_minutes, output_language
                     sys.stdout.write("HEARTBEAT:refine-summarize:stream\n")
                     sys.stdout.flush()
             streamed_chunks.append(chunk)
+        return _summary_from_model(streamed_chunks), None
     except Exception as e:
         return None, e
     finally:
         summary_heartbeat.set()
-    return _apply_chinese_variant(''.join(streamed_chunks)) or '', None
 
 
 def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
@@ -4240,6 +4280,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 sys.stdout.write(f"CHUNK:{encoded}\n")
                 sys.stdout.flush()
                 streamed_chunks.append(chunk)
+            streamed_md = _summary_from_model(streamed_chunks)
         except Exception as e:
             _stream_error = e
         finally:
@@ -4254,8 +4295,6 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
             print(f"STREAM_ERROR:{err_msg}", flush=True)
             sys.exit(1)
-
-        streamed_md = _apply_chinese_variant(''.join(streamed_chunks)) or ''
 
         # Regenerate the title when explicitly forced OR when the note still has
         # an auto/placeholder name. The latter is the common case now that the
