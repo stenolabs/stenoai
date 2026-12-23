@@ -152,6 +152,9 @@ test('settings setters persist each value to the right config.json key; real dir
   launchApp,
   userDataDir,
 }) => {
+  // Walks every setter through a real backend call: 34-41 s on the CI
+  // runner, against the 30 s default.
+  test.slow();
   const realDirBefore = fileSig(realUserDataDir());
   const { page } = await launchApp();
 

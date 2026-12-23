@@ -86,6 +86,8 @@ test("Cookbooks search and category filter narrow the gallery", async ({ launchA
 test("Cookbook cards open the cookbook editor; Create opens it blank", async ({
   launchApp,
 }) => {
+  // Long multi-step flow that sits near the per-test budget on slow runners.
+  test.slow();
   const { page, app } = await launchApp({ mockIpc: true, releaseHighlightsSeen: true });
   await openCookbooks(page);
 
