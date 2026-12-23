@@ -51,7 +51,7 @@ const path = require('path');
 // Backend CLI seam (spawn wrapper, process-tree kill, bundled-backend paths,
 // runPythonScript), the debug-log sink, and the quit teardown registry are
 // carved out of this file (RFC #327, Phase 0); wired once below via factories.
-const { spawn, killProcessTree, createBackendCli, withoutOpenAiAsrKey } = require('./backend-cli');
+const { spawn, killProcessTree, createBackendCli, withoutBackendCredentials } = require('./backend-cli');
 const { takeOwnedOllamaPid, writeOllamaPid } = require('./ollama-pid');
 const {
   isEncryptedKeyCleared,
@@ -6110,8 +6110,9 @@ function spawnLiveTranscribe(sessionName) {
     liveTranscribeSessionName = null;
     liveTranscribeStdoutBuf = '';
   }
-  const aiEnv = { ...getAiEnv(), ...getTranscriptionEnv() };
-  const env = getBackendEnv(aiEnv);
+  // Local Parakeet + VAD only (spawned for the parakeet engine alone), so it
+  // needs neither the cloud key, the adapter token nor cloud ASR credentials.
+  const env = getBackendEnv();
   parakeetLoadStartedAt = Date.now();
   liveTranscribeProcess = spawn(getBackendPath(), ['transcribe-stream'], {
     cwd: getBackendCwd(),
@@ -11422,7 +11423,7 @@ function getAiEnv() {
 }
 
 function getBackendEnv(extra = {}) {
-  return { ...withoutOpenAiAsrKey(require('process').env), ...extra };
+  return { ...withoutBackendCredentials(require('process').env), ...extra };
 }
 
 // Env additions a transcription subprocess needs. Only when openai-asr is the

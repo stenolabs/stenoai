@@ -5644,6 +5644,8 @@ def setup_check(as_json):
     import sys
     import os
 
+    from src.subprocess_env import credential_free_env
+
     if not as_json:
         print("🔧 Steno Setup Check")
         print("=" * 25)
@@ -5713,7 +5715,8 @@ def setup_check(as_json):
         for label, path in possible_ffmpeg_paths:
             try:
                 result = subprocess.run([path, '-version'],
-                                      capture_output=True, timeout=5)
+                                      capture_output=True, timeout=5,
+                                      env=credential_free_env())
                 if result.returncode == 0:
                     checks.append(("✅ ffmpeg", label or f"found at {path}"))
                     ffmpeg_found = True

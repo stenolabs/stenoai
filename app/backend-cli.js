@@ -19,17 +19,25 @@
 const path = require('path');
 const { spawn: _spawnRaw } = require('child_process');
 
-const OPENAI_ASR_KEY_ENV = 'STENOAI_OAI_API_KEY';
-const OPENAI_ASR_ORIGIN_ENV = 'STENOAI_OAI_API_ORIGIN';
-const OPENAI_ASR_URL_ENV = 'STENOAI_OAI_API_URL';
+// Credentials main.js injects into one backend job: the cloud ASR key and
+// endpoint, the cloud summariser key and the org adapter token. Nothing may
+// inherit them from the ambient environment, ollama serve included; a job
+// that needs one gets it through its explicit env. Same set as
+// src/subprocess_env.py.
+const BACKEND_CREDENTIAL_ENV_NAMES = [
+  'STENOAI_OAI_API_KEY',
+  'STENOAI_OAI_API_ORIGIN',
+  'STENOAI_OAI_API_URL',
+  'STENOAI_CLOUD_API_KEY',
+  'STENOAI_ADAPTER_TOKEN',
+];
 
-function withoutOpenAiAsrKey(env) {
+// Names compare case-insensitively, as Windows treats them.
+function withoutBackendCredentials(env) {
   return Object.fromEntries(
-    Object.entries(env || {}).filter(([name]) => ![
-      OPENAI_ASR_KEY_ENV,
-      OPENAI_ASR_ORIGIN_ENV,
-      OPENAI_ASR_URL_ENV,
-    ].includes(name.toUpperCase())),
+    Object.entries(env || {}).filter(
+      ([name]) => !BACKEND_CREDENTIAL_ENV_NAMES.includes(name.toUpperCase()),
+    ),
   );
 }
 
@@ -51,9 +59,9 @@ function withoutOpenAiAsrKey(env) {
 // Callers can still override either by passing an explicit windowsHide/env.
 function spawn(command, args, options) {
   const unbufferedEnv = (existingEnv) => ({
-    // Never inherit an ambient ASR credential into arbitrary backend jobs.
-    // The transcription path supplies it explicitly only for openai-asr.
-    ...withoutOpenAiAsrKey(require('process').env),
+    // Never inherit an ambient credential into arbitrary backend jobs or
+    // ollama serve. A job that needs one passes it in its explicit env.
+    ...withoutBackendCredentials(require('process').env),
     PYTHONUNBUFFERED: '1',
     ...(existingEnv || {}),
   });
@@ -86,7 +94,7 @@ function killProcessTree(pid) {
       require('child_process').execFileSync(
         'taskkill',
         ['/PID', String(pid), '/T', '/F'],
-        { windowsHide: true, stdio: 'ignore' },
+        { windowsHide: true, stdio: 'ignore', env: withoutBackendCredentials(process.env) },
       );
     } catch (_) {}
     return;
@@ -143,6 +151,7 @@ function readProcessTable({
   try {
     const out = exec('ps', ['-A', '-o', 'pid=,ppid=,stat='], {
       encoding: 'utf8',
+      env: withoutBackendCredentials(process.env),
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: PS_TIMEOUT_MS,
       killSignal: 'SIGKILL',
@@ -350,4 +359,4 @@ function createBackendCli({
   return { getBackendPath, getBackendCwd, runPythonScript };
 }
 
-module.exports = { spawn, killProcessTree, killProcessTreeNow, readProcessTable, createBackendCli, withoutOpenAiAsrKey };
+module.exports = { spawn, killProcessTree, killProcessTreeNow, readProcessTable, createBackendCli, withoutBackendCredentials };
