@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from functools import partial
 from typing import Optional, Dict, Any
 from .models import MeetingTranscript, ActionItem, Decision
 from .config import Config, resolve_runtime_tag, BEDROCK_REGION_RE
@@ -243,11 +244,10 @@ CHARS_PER_TOKEN = 4               # English baseline; used for the reduce-fits s
                                   # (_map_reduce_streaming / _hierarchical_reduce). The
                                   # needs_chunking gate uses the conservative floor below.
 _CHUNK_SAFETY_CHARS_PER_TOKEN = 2 # used for chunk budget: worst-case German/BPE (2.0 c/t floor)
-# Template reports budget their merge call tighter than the summary does. Their
-# instructions come first in the prompt, and that is the end Ollama cuts when a
-# context-shifting model gets a prompt that is too long.
-_REPORT_REDUCE_CHARS_PER_TOKEN = 3
 _OVERLAP_RATIO = 0.05             # last 5% of previous chunk prepended to next
+# Template reports over a long transcript (_report_in_parts).
+_REPORT_PART_MIN_TOKENS = 200     # smallest useful extract; below it, merge in rounds instead
+_REPORT_MAX_CONDENSE_ROUNDS = 5
 # Smallest map chunk we will still halve after a context overflow. Below this the
 # overflow is not about transcript length, so re-raise instead of recursing.
 _MIN_SPLIT_CHUNK_CHARS = 2000
@@ -440,37 +440,19 @@ class OllamaSummarizer:
         """
         return {"num_ctx": resolve_num_ctx(self.model_name)}
 
-    def _map_output_max_tokens(self, template_prompt: Optional[str] = None) -> int:
-        """Output cap for one map call.
-
-        A template report may ask for far more detail than the fixed summary
-        (the built-in "Detailed" does), and what the extracts drop is gone, so
-        its cap grows with the context window.
-        """
-        if not template_prompt:
-            return MAP_OUTPUT_MAX_TOKENS
-        return max(MAP_OUTPUT_MAX_TOKENS, resolve_num_ctx(self.model_name) // 8)
-
-    def _map_template_excerpt(self, template_prompt: str) -> str:
-        """Template instructions as shown to the map step.
-
-        Bounded so a very long custom template cannot crowd the transcript out of
-        a small context window; the reduce step always gets the full text.
-        """
-        return template_prompt.strip()[:resolve_num_ctx(self.model_name) // 4]
-
-    def _chunk_budget_chars(self, template_prompt: Optional[str] = None) -> int:
+    def _chunk_budget_chars(self) -> int:
         """Total chars per chunk: content + overlap prefix, sized for the model."""
         num_ctx = resolve_num_ctx(self.model_name)
-        content_tokens = num_ctx - MAP_PROMPT_OVERHEAD_TOKENS - self._map_output_max_tokens(template_prompt)
-        budget = int(content_tokens * _CHUNK_SAFETY_CHARS_PER_TOKEN)
-        if template_prompt:
-            budget -= len(self._map_template_excerpt(template_prompt))
-        return budget
+        content_tokens = num_ctx - MAP_PROMPT_OVERHEAD_TOKENS - MAP_OUTPUT_MAX_TOKENS
+        return int(content_tokens * _CHUNK_SAFETY_CHARS_PER_TOKEN)
 
-    def _split_into_chunks(self, transcript: str, template_prompt: Optional[str] = None) -> list[str]:
-        """Split transcript into overlapping chunks that each fit within the model context."""
-        budget = self._chunk_budget_chars(template_prompt)
+    def _split_into_chunks(self, transcript: str, budget: Optional[int] = None) -> list[str]:
+        """Split transcript into overlapping chunks that each fit within the model context.
+
+        ``budget`` is the size limit in characters; by default the summary's.
+        """
+        if budget is None:
+            budget = self._chunk_budget_chars()
         overlap_chars = int(budget * _OVERLAP_RATIO)
         content_budget = budget - overlap_chars
 
@@ -516,28 +498,6 @@ class OllamaSummarizer:
             "DECISIONS\n- ...\n\n"
             "ACTION ITEMS\n- [owner] action (deadline if mentioned)\n\n"
             "OPEN QUESTIONS\n- ...\n\n"
-            f"TRANSCRIPT SEGMENT:\n{chunk}"
-        )
-
-    def _create_report_map_prompt(self, chunk: str, chunk_num: int, total_chunks: int,
-                                  template_prompt: str) -> str:
-        """Extraction prompt for one chunk of a template report.
-
-        The template decides what matters, so the extract follows it instead of
-        the fixed summary categories, which would drop e.g. objections or pricing.
-        """
-        diarisation_note = ""
-        if "[You]" in chunk and "[Others]" in chunk:
-            diarisation_note = "NOTE: [You] is the recorder, [Others] are remote participants.\n\n"
-        return (
-            f"{diarisation_note}This is part {chunk_num} of {total_chunks} of a meeting transcript. "
-            "Notes from all parts will later be merged into one report that follows "
-            "the REPORT INSTRUCTIONS below.\n"
-            "Do not write the report yet. Write detailed bullet-point notes of everything in this "
-            "part that the report will need: topics and the reasoning given, names, figures and "
-            "dates exactly as stated, decisions, action items with their owner, and open questions. "
-            "Extract only what is explicitly stated. Write in the language of the transcript.\n\n"
-            f"REPORT INSTRUCTIONS:\n{self._map_template_excerpt(template_prompt)}\n\n"
             f"TRANSCRIPT SEGMENT:\n{chunk}"
         )
 
@@ -591,16 +551,20 @@ class OllamaSummarizer:
         yield from stream
 
     def _summarize_chunk(self, chunk: str, chunk_num: int, total_chunks: int, _retry: bool = True,
-                         template_prompt: Optional[str] = None) -> str:
-        """Non-streaming Ollama call for one map chunk. Returns stripped text or raises."""
+                         template_prompt: Optional[str] = None, max_tokens: int = MAP_OUTPUT_MAX_TOKENS) -> str:
+        """Non-streaming Ollama call for one map chunk. Returns stripped text or raises.
+
+        With ``template_prompt`` the extract follows the template, and
+        ``max_tokens`` bounds the whole result, also when the chunk is halved.
+        """
         import time
         if template_prompt:
-            prompt = self._create_report_map_prompt(chunk, chunk_num, total_chunks, template_prompt)
+            prompt = self._create_report_map_prompt(chunk, chunk_num, total_chunks, template_prompt, max_tokens)
         else:
             prompt = self._create_map_prompt(chunk, chunk_num, total_chunks)
         if self.ai_provider != "remote":
             self._ensure_ollama_ready()
-        options = {**self._ollama_options(), "num_predict": self._map_output_max_tokens(template_prompt)}
+        options = {**self._ollama_options(), "num_predict": max_tokens}
         # think=False: thinking-capable models (gemma4:e2b-it-qat, gemma4:12b-it-qat,
         # gpt-oss) emit chain-of-thought into a separate `message.thinking`
         # channel that still counts against num_predict. With output capped at
@@ -629,8 +593,10 @@ class OllamaSummarizer:
                 f"Chunk {chunk_num}/{total_chunks} ({len(chunk)} chars) exceeded the "
                 "model context; splitting it in half and retrying"
             )
+            half_tokens = max_tokens // 2 if template_prompt else max_tokens
             return "\n\n".join(
-                self._summarize_chunk(half, chunk_num, total_chunks, template_prompt=template_prompt)
+                self._summarize_chunk(half, chunk_num, total_chunks,
+                                      template_prompt=template_prompt, max_tokens=half_tokens)
                 for half in (chunk[:mid], chunk[mid:])
             )
         result = (response.get("message", {}).get("content") or "").strip()
@@ -640,9 +606,8 @@ class OllamaSummarizer:
                     f"Chunk {chunk_num}/{total_chunks} returned empty result, retrying once…"
                 )
                 time.sleep(2)
-                return self._summarize_chunk(
-                    chunk, chunk_num, total_chunks, _retry=False, template_prompt=template_prompt
-                )
+                return self._summarize_chunk(chunk, chunk_num, total_chunks, _retry=False,
+                                             template_prompt=template_prompt, max_tokens=max_tokens)
             raise ValueError(
                 f"Chunk {chunk_num}/{total_chunks} returned an empty result after retry — "
                 "Ollama may have run out of context or memory."
@@ -703,24 +668,113 @@ class OllamaSummarizer:
             f"EXTRACTS:\n{combined}"
         )
 
-    def _create_report_reduce_prompt(self, map_results: list[str], template_prompt: str,
-                                     language: str = "en", notes: str = None) -> str:
-        """Reduce prompt for a template report: write it from the map extracts."""
-        n = len(map_results)
-        combined = "\n\n".join(
-            f"PART {i + 1} OF {n}\n{result}" for i, result in enumerate(map_results)
-        )
+    def _report_template_excerpt(self, template_prompt: str) -> str:
+        """Template instructions as shown to the extraction step.
+
+        Bounded so a very long custom template cannot crowd the transcript out of
+        a small context window; the final call always gets the full text.
+        """
+        return template_prompt.strip()[:resolve_num_ctx(self.model_name) // 4]
+
+    def _create_report_map_prompt(self, chunk: str, chunk_num: int, total_chunks: int,
+                                  template_prompt: str, max_tokens: int) -> str:
+        """Extraction prompt for one part of a template report.
+
+        The template decides what matters, so the extract follows it instead of
+        the fixed summary categories, which would drop e.g. objections or pricing.
+        """
         return (
-            f"{self.meeting_context}{self._notes_context(notes)}{template_prompt.strip()}\n\n"
-            f"The meeting was long, so instead of the transcript you get notes taken from its {n} "
-            "consecutive parts. Write one report over the whole meeting: merge what belongs "
-            "together, drop duplicates, and do not mention the notes or the parts.\n"
-            "Base the report only on what was explicitly discussed; do not infer. "
-            "Output the report as markdown with no preamble."
-            f"{self._report_language_instruction(language)}\n\nMEETING NOTES:\n{combined}"
+            f"This is part {chunk_num} of {total_chunks} of the material from one meeting: its "
+            "transcript, notes the user typed during it, or extracts already made from them. "
+            "In a transcript, [You] is the recorder and [Others] are remote participants.\n"
+            "All parts will later be merged into one report that follows the REPORT INSTRUCTIONS "
+            "below. Do not write the report yet. Write bullet-point notes of everything in this part "
+            "that the report will need: topics and the reasoning given, names, figures and dates "
+            "exactly as stated, decisions, action items with their owner, and open questions. "
+            "Extract only what is explicitly stated. Write in the language of the material. "
+            # Asked for as well as enforced with num_predict, which would cut mid-list.
+            f"Use at most {max_tokens // 2} words.\n\n"
+            f"REPORT INSTRUCTIONS:\n{self._report_template_excerpt(template_prompt)}\n\n"
+            f"MATERIAL:\n{chunk}"
         )
 
-    def _needs_chunking(self, transcript: str, notes: str = None, template_prompt: Optional[str] = None) -> bool:
+    def _create_report_merge_prompt(self, extracts: list[str], template_prompt: str,
+                                    language: str = "en", notes: str = None) -> str:
+        """Final prompt of a template report made in parts."""
+        n = len(extracts)
+        combined = "\n\n".join(f"PART {i + 1} OF {n}\n{text}" for i, text in enumerate(extracts))
+        return (
+            f"{self.meeting_context}{self._notes_context(notes)}{template_prompt.strip()}\n\n"
+            "The meeting was long, so instead of the transcript you get extracts from its "
+            "consecutive parts. Write one report over the whole meeting: merge what belongs "
+            "together, drop duplicates, and do not mention the extracts or the parts.\n"
+            "Base the report only on what was explicitly discussed; do not infer. "
+            "Output the report as markdown with no preamble."
+            f"{self._report_language_instruction(language)}\n\nEXTRACTS:\n{combined}"
+        )
+
+    def _report_in_parts(self, transcript: str, template_prompt: str, language: str = "en",
+                         notes: str = None, progress_callback=None):
+        """Template report over a transcript too long for one local/remote Ollama call.
+
+        Extracts what the template needs from each part, then writes the report
+        from the extracts. Each extract is capped so that all of them fit the
+        final call: the template leads that prompt, and Ollama cuts an oversized
+        prompt at the start for most models (or rejects it for the others).
+        """
+        num_ctx = resolve_num_ctx(self.model_name)
+        reserve = num_ctx // 5  # the report itself; matches the 0.8 gate in _needs_chunking
+
+        def tokens(chars: int) -> int:
+            return -(-chars // _CHUNK_SAFETY_CHARS_PER_TOKEN)
+
+        # Long notes would eat the final call's budget, so they are extracted too.
+        parts_of_notes = notes if notes and len(notes) > num_ctx // 4 else None
+        if parts_of_notes:
+            notes = None
+
+        # What the final call has left for the extracts.
+        room = num_ctx - reserve - tokens(len(self._create_report_merge_prompt([], template_prompt, language, notes)))
+
+        # An extract may use far more than the summary's cap: what it drops is gone,
+        # and a template like "Detailed" asks for a lot.
+        extract_cap = max(MAP_OUTPUT_MAX_TOKENS, num_ctx // 8)
+        notes_label = "USER NOTES (typed during the meeting):\n"
+        scaffold = len(self._create_report_map_prompt("", 1000, 1000, template_prompt, extract_cap))
+        budget = (num_ctx - extract_cap) * _CHUNK_SAFETY_CHARS_PER_TOKEN - scaffold - len(notes_label)
+
+        parts = self._split_into_chunks(transcript, budget)
+        if parts_of_notes:
+            parts = [notes_label + part for part in self._split_into_chunks(parts_of_notes, budget)] + parts
+
+        for _ in range(_REPORT_MAX_CONDENSE_ROUNDS):
+            n = len(parts)
+            # Tokens per extract if all n share the room (10 for each part's header).
+            share = room // n - 10
+            fits = share >= _REPORT_PART_MIN_TOKENS
+            # Too many parts for one merge: extract at the normal cap, then go again.
+            max_tokens = min(extract_cap, share) if fits else MAP_OUTPUT_MAX_TOKENS
+            extracts = []
+            for i, part in enumerate(parts):
+                if progress_callback:
+                    progress_callback(i + 1, n)
+                extracts.append(self._summarize_chunk(
+                    part, i + 1, n, template_prompt=template_prompt, max_tokens=max_tokens))
+            if fits:
+                break
+            parts = self._split_into_chunks("\n\n".join(extracts), budget)
+        else:
+            raise ValueError(
+                "Meeting is too long to summarize even after chunking — "
+                "try a model with a larger context window."
+            )
+
+        if progress_callback:
+            progress_callback(n + 1, n)  # step > total: now merging
+        yield from self._stream_direct(
+            self._create_report_merge_prompt(extracts, template_prompt, language, notes))
+
+    def _needs_chunking(self, transcript: str, notes: str = None) -> bool:
         """True iff transcript is too long for a single Ollama call on the configured model.
 
         Uses the same conservative chars/token floor as the chunk budget
@@ -732,24 +786,13 @@ class OllamaSummarizer:
         if self.ai_provider not in ("local", "remote"):
             return False
         num_ctx = resolve_num_ctx(self.model_name)
-        estimated_tokens = (
-            len(transcript) + len(notes or "") + len(template_prompt or "")
-        ) / _CHUNK_SAFETY_CHARS_PER_TOKEN
+        estimated_tokens = (len(transcript) + len(notes or "")) / _CHUNK_SAFETY_CHARS_PER_TOKEN
         return estimated_tokens > num_ctx * 0.8
 
-    def _fits_one_reduce(self, map_results: list[str], notes: str = None,
-                         template_prompt: Optional[str] = None) -> bool:
-        """True if the extracts plus the unchunked prompt parts fit a single reduce call."""
-        chars = len("\n\n".join(map_results)) + len(notes or "") + len(template_prompt or "")
-        chars_per_token = _REPORT_REDUCE_CHARS_PER_TOKEN if template_prompt else CHARS_PER_TOKEN
-        return chars / chars_per_token <= resolve_num_ctx(self.model_name) * 0.7
-
-    def _hierarchical_reduce(self, map_results: list[str], depth: int, progress_callback=None, notes: str = None,
-                             template_prompt: Optional[str] = None) -> list[str]:
+    def _hierarchical_reduce(self, map_results: list[str], depth: int, progress_callback=None, notes: str = None) -> list[str]:
         """Re-chunk map results that are too large for a single reduce call (max depth 2).
 
-        ``notes`` and ``template_prompt`` go into the reduce prompt unchunked, so
-        they count against its budget.
+        ``notes`` go into the reduce prompt unchunked, so they count against its budget.
         """
         if depth > 2:
             raise ValueError(
@@ -757,7 +800,7 @@ class OllamaSummarizer:
                 "try a model with a larger context window."
             )
         combined_text = "\n\n".join(map_results)
-        chunks = self._split_into_chunks(combined_text, template_prompt)
+        chunks = self._split_into_chunks(combined_text)
         n = len(chunks)
         # Emit progress for each intermediate-reduce chunk: this round is another
         # batch of map-style calls, so without ticks the UI sits on "reducing"
@@ -767,14 +810,16 @@ class OllamaSummarizer:
         for i, chunk in enumerate(chunks):
             if progress_callback:
                 progress_callback(i + 1, n)
-            new_results.append(self._summarize_chunk(chunk, i + 1, n, template_prompt=template_prompt))
-        if not self._fits_one_reduce(new_results, notes, template_prompt):
-            return self._hierarchical_reduce(new_results, depth + 1, progress_callback, notes, template_prompt)
+            new_results.append(self._summarize_chunk(chunk, i + 1, n))
+        num_ctx = resolve_num_ctx(self.model_name)
+        combined_tokens = (len("\n\n".join(new_results)) + len(notes or "")) / CHARS_PER_TOKEN
+        if combined_tokens > num_ctx * 0.7:
+            return self._hierarchical_reduce(new_results, depth + 1, progress_callback, notes)
         return new_results
 
-    def _single_call_or_map_reduce(self, prompt: str, transcript: str, language: str, notes: str, progress_callback,
-                                   template_prompt: Optional[str] = None):
-        """Stream one summary or report call; if Ollama rejects it as over-context, map-reduce instead.
+    def _single_call_or_parts(self, prompt: str, in_parts):
+        """Stream one summary or report call; if Ollama rejects it as over-context,
+        stream ``in_parts()`` instead.
 
         _needs_chunking is an estimate, so a token-dense transcript just under it
         can still overflow. Ollama rejects before the first token, so nothing has
@@ -788,8 +833,8 @@ class OllamaSummarizer:
         except Exception as e:
             if self.ai_provider not in ("local", "remote") or not _is_context_overflow(e):
                 raise
-            logger.warning("Transcript exceeded the model context in one call; switching to chunked summary")
-            yield from self._map_reduce_streaming(transcript, language, notes, progress_callback, template_prompt)
+            logger.warning("Transcript exceeded the model context in one call; working through it in parts")
+            yield from in_parts()
             return
         yield first
         yield from stream
@@ -800,37 +845,29 @@ class OllamaSummarizer:
         language: str = "en",
         notes: str = None,
         progress_callback=None,
-        template_prompt: Optional[str] = None,
     ):
-        """Map-reduce generator: chunks → map → streaming reduce.
-
-        With ``template_prompt`` both steps follow the template's instructions
-        instead of the fixed summary sections.
-        """
-        chunks = self._split_into_chunks(transcript, template_prompt)
+        """Map-reduce generator: chunks → parallel map → streaming reduce."""
+        chunks = self._split_into_chunks(transcript)
         n = len(chunks)
         map_results = []
 
         for i, chunk in enumerate(chunks):
             if progress_callback:
                 progress_callback(i + 1, n)
-            map_results.append(self._summarize_chunk(chunk, i + 1, n, template_prompt=template_prompt))
+            map_results.append(self._summarize_chunk(chunk, i + 1, n))
 
         # Signal: now entering the reduce step (step > total is unambiguous)
         if progress_callback:
             progress_callback(n + 1, n)
 
         # Check if combined map output fits in a single reduce call
-        if not self._fits_one_reduce(map_results, notes, template_prompt):
-            map_results = self._hierarchical_reduce(
-                map_results, depth=1, progress_callback=progress_callback, notes=notes,
-                template_prompt=template_prompt,
-            )
+        num_ctx = resolve_num_ctx(self.model_name)
+        # Notes are added to the reduce prompt unchunked, so they share its budget.
+        combined_tokens = (len("\n\n".join(map_results)) + len(notes or "")) / CHARS_PER_TOKEN
+        if combined_tokens > num_ctx * 0.7:
+            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback, notes=notes)
 
-        if template_prompt:
-            reduce_prompt = self._create_report_reduce_prompt(map_results, template_prompt, language, notes)
-        else:
-            reduce_prompt = self._create_reduce_prompt(map_results, language, notes)
+        reduce_prompt = self._create_reduce_prompt(map_results, language, notes)
         if self.ai_provider != "remote":
             self._ensure_ollama_ready()
         # No try/except here: a reduce failure must propagate to the outer
@@ -1873,26 +1910,29 @@ TRANSCRIPT:
             progress_callback: Optional callable(step, total) for progress reporting
             template_prompt: Optional free-form report instructions. When set,
                 the output follows them instead of the fixed summary sections. A
-                transcript too long for one local/remote Ollama call is split up
-                the same way as for the summary.
+                transcript too long for one local/remote Ollama call is worked
+                through in parts, as for the summary.
 
         Yields:
             str: Text chunks as they arrive from the LLM
         """
         transcript = _strip_leading_timestamps(transcript)
-        if self._needs_chunking(transcript, notes, template_prompt):
-            inner = self._map_reduce_streaming(transcript, language, notes, progress_callback, template_prompt)
+        if template_prompt:
+            prompt = self._create_template_report_prompt(transcript, template_prompt, language, notes)
+            # The template takes up context like the transcript does.
+            too_long = self._needs_chunking(transcript + template_prompt, notes)
+            in_parts = partial(
+                self._report_in_parts, transcript, template_prompt, language, notes, progress_callback)
+            empty_message = "Model returned an empty report"
         else:
-            # Streams through the ACTIVE provider, not straight to Ollama, which
-            # has no client in cloud/adapter mode.
-            if template_prompt:
-                prompt = self._create_template_report_prompt(transcript, template_prompt, language, notes)
-            else:
-                prompt = self._create_markdown_prompt(transcript, language, notes)
-            inner = self._single_call_or_map_reduce(
-                prompt, transcript, language, notes, progress_callback, template_prompt
-            )
-        empty_message = f"Model returned an empty {'report' if template_prompt else 'summary'}"
+            prompt = self._create_markdown_prompt(transcript, language, notes)
+            too_long = self._needs_chunking(transcript, notes)
+            in_parts = partial(
+                self._map_reduce_streaming, transcript, language, notes, progress_callback)
+            empty_message = "Model returned an empty summary"
+        # The single call goes through the ACTIVE provider, not straight to Ollama,
+        # which has no client in cloud/adapter mode.
+        inner = in_parts() if too_long else self._single_call_or_parts(prompt, in_parts)
 
         # Defense in depth mirroring _map_reduce_streaming's empty-reduce guard: a
         # provider can complete the stream without raising yet yield nothing (or

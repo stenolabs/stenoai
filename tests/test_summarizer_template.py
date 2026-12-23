@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 from src.config import Config
-from src.summarizer import MAP_OUTPUT_MAX_TOKENS, OllamaSummarizer
+from src.summarizer import OllamaSummarizer
 from src.templates import MAX_PROMPT_LEN
 
 
@@ -99,20 +99,24 @@ class LongTemplateReportTests(unittest.TestCase):
 
     TEMPLATE = "Write a status update with a Risks section."
 
-    def _run(self, s, transcript, template=TEMPLATE, language="en", notes=None, map_reply="- an extract"):
-        """Drive the real path against an Ollama that enforces num_ctx at 2 chars/token."""
+    def _run(self, s, transcript, template=TEMPLATE, language="en", notes=None, dense=False):
+        """Drive the real path against an Ollama that enforces num_ctx at 2 chars/token.
+
+        ``dense`` makes every extract use its whole output cap. The final call
+        must leave room for the report.
+        """
         calls = []
 
         def fake_chat(**kwargs):
             prompt = kwargs["messages"][0]["content"]
             options = kwargs["options"]
-            tokens = len(prompt) / 2 + options.get("num_predict", 0)
-            if tokens > options["num_ctx"]:
+            output = options.get("num_predict", options["num_ctx"] // 5)
+            if len(prompt) / 2 + output > options["num_ctx"]:
                 raise Exception("the prompt is longer than the context length (status code: 400)")
             calls.append(kwargs)
             if kwargs["stream"]:
                 return iter([{"message": {"content": "## Risks\nnone\n"}}])
-            return {"message": {"content": map_reply}}
+            return {"message": {"content": "e" * (output * 2) if dense else "- an extract"}}
 
         progress = []
         with mock.patch.object(s, "_ensure_ollama_ready"), \
@@ -146,19 +150,47 @@ class LongTemplateReportTests(unittest.TestCase):
         self.assertEqual(progress, [(i + 1, len(maps)) for i in range(len(maps))] + [(len(maps) + 1, len(maps))])
         self.assertTrue(all(c["think"] is False for c in calls))
 
-    def test_longest_allowed_template_still_fits_the_smallest_context(self):
-        s = _s()
-        template = "T" * MAX_PROMPT_LEN
-        # Extracts that use their whole output cap force the extra merge round.
-        reply = "e" * (s._map_output_max_tokens(template) * 3)
-        out, calls, _ = self._run(s, "Speaker: words.\n" * 6000, template=template, map_reply=reply)
-        self.assertIn("## Risks", out)
-        self.assertIn(template, calls[-1]["messages"][0]["content"])
+    def test_every_size_fits_with_room_for_the_report(self):
+        long_template = "T" * MAX_PROMPT_LEN
+        for model in ("llama3.2:3b", "gemma4:e2b-it-qat"):  # 8K and 32K context
+            for transcript_len in (300, 60_000, 200_000, 600_000):
+                for template in (self.TEMPLATE, long_template):
+                    for notes_len in (0, 1_900, 10_000, 61_000):
+                        with self.subTest(model=model, transcript=transcript_len,
+                                          template=len(template), notes=notes_len):
+                            s = _s(model)
+                            line = "Speaker: some words.\n"
+                            out, calls, progress = self._run(
+                                s, line * (transcript_len // len(line)), template=template,
+                                language="de", notes="n" * notes_len or None, dense=True)
+                            self.assertEqual(out, "## Risks\nnone\n")
+                            self.assertIn(template, calls[-1]["messages"][0]["content"])
+                            if progress:
+                                self.assertGreater(*progress[-1])  # ends on "merging"
 
-    def test_report_extracts_get_more_room_than_summary_extracts(self):
-        s = _s("gemma4:e2b-it-qat")
-        self.assertEqual(s._map_output_max_tokens(), MAP_OUTPUT_MAX_TOKENS)
-        self.assertGreater(s._map_output_max_tokens(self.TEMPLATE), MAP_OUTPUT_MAX_TOKENS)
+    def test_long_notes_are_read_in_full(self):
+        s = _s()
+        notes = [f"note {i} about pricing" for i in range(1500)]
+        _, calls, _ = self._run(s, "Speaker: hi.", notes="\n".join(notes))
+        maps = "\n".join(c["messages"][0]["content"] for c in calls if not c["stream"])
+        self.assertEqual([n for n in notes if n not in maps], [])
+        self.assertIn("USER NOTES", maps)
+        self.assertIn("Speaker: hi.", maps)
+
+    def test_halved_part_stays_within_its_output_cap(self):
+        s = _s()
+        caps = []
+
+        def fake_chat(**kwargs):
+            if len(kwargs["messages"][0]["content"]) > 6000:
+                raise Exception("the prompt is longer than the context length (status code: 400)")
+            caps.append(kwargs["options"]["num_predict"])
+            return {"message": {"content": "x"}}
+
+        with mock.patch.object(s, "_ensure_ollama_ready"), \
+                mock.patch.object(s.client, "chat", side_effect=fake_chat):
+            s._summarize_chunk("word\n" * 1600, 1, 1, template_prompt=self.TEMPLATE, max_tokens=1000)
+        self.assertEqual(caps, [500, 500])
 
     def test_single_call_overflow_falls_back_to_parts(self):
         s = _s()

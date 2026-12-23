@@ -10,8 +10,10 @@ import contextlib
 import io
 import time
 import unittest
+from unittest import mock
 
-from simple_recorder import _start_summary_heartbeat
+import simple_recorder
+from simple_recorder import _PartHeartbeat, _start_summary_heartbeat
 
 
 class SummaryHeartbeatTests(unittest.TestCase):
@@ -43,3 +45,24 @@ class SummaryHeartbeatTests(unittest.TestCase):
             stop.set()
             time.sleep(0.05)
         self.assertIn("HEARTBEAT:reprocess:1\n", buf.getvalue())
+
+    def test_each_part_gets_a_fresh_cap(self):
+        real = simple_recorder._start_summary_heartbeat
+        started = []
+
+        def fast(label):
+            started.append(real(label=label, interval_s=0.01, max_beats=1))
+            return started[-1]
+
+        buf = io.StringIO()
+        parts = []
+        with contextlib.redirect_stdout(buf), \
+                mock.patch.object(simple_recorder, "_start_summary_heartbeat", side_effect=fast):
+            heartbeat = _PartHeartbeat("report", lambda step, total: parts.append((step, total)))
+            time.sleep(0.1)
+            heartbeat.next_part(1, 1)
+            time.sleep(0.1)
+            heartbeat.set()
+        self.assertEqual(buf.getvalue(), "HEARTBEAT:report:1\n" * 2)
+        self.assertEqual(parts, [(1, 1)])
+        self.assertTrue(all(stop.is_set() for stop in started))

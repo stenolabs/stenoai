@@ -255,6 +255,28 @@ def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max
     return stop
 
 
+class _PartHeartbeat:
+    """A summary heartbeat whose cap counts per part of a long meeting.
+
+    Working through many parts can outlast the cap of a single heartbeat on a
+    slow machine although every part makes progress. ``next_part`` is a
+    ``progress_callback``: it forwards to ``on_part`` and starts a fresh one.
+    """
+
+    def __init__(self, label: str, on_part):
+        self._label = label
+        self._on_part = on_part
+        self._stop = _start_summary_heartbeat(label=label)
+
+    def next_part(self, step: int, total: int) -> None:
+        self._stop.set()
+        self._on_part(step, total)
+        self._stop = _start_summary_heartbeat(label=self._label)
+
+    def set(self) -> None:
+        self._stop.set()
+
+
 def _emit_progress(step: int, total: int) -> None:
     """Emit a PROGRESS: line to stdout for the map-reduce summarization step."""
     if step > total:
@@ -1154,23 +1176,30 @@ def generate_default_template_report(summary_path, transcript, notes, language,
         # inactivity watchdog would otherwise fire on a slow model and FAIL the
         # recording AFTER the Standard note was already saved. Heartbeat keeps it
         # alive; a distinct label avoids polluting the parsed summary stream.
-        heartbeat = _start_summary_heartbeat(label="default-report")
-
-        def _beat_part(step, total):
-            # A long meeting is worked through in parts, which can outlast the
-            # heartbeat's cap on a slow machine. Not PROGRESS: that would restart
-            # the summary's progress bar after the note is already done.
-            sys.stdout.write(f"HEARTBEAT:default-report:part-{step}/{total}\n")
+        # Not PROGRESS for the parts of a long meeting: that would restart the
+        # summary's progress bar after the note is already done.
+        def _beat(detail):
+            sys.stdout.write(f"HEARTBEAT:default-report:{detail}\n")
             sys.stdout.flush()
 
+        heartbeat = _PartHeartbeat(
+            "default-report",
+            lambda step, total: _beat(f"{step}/{total}" if step <= total else "merge"),
+        )
+        last_beat = 0.0
         try:
             chunks = []
             for chunk in summarizer.summarize_transcript_streaming(
                 transcript, duration_minutes, report_language, notes,
-                progress_callback=_beat_part,
+                progress_callback=heartbeat.next_part,
                 template_prompt=tmpl["prompt"],
             ):
                 chunks.append(chunk)
+                # The text is collected silently, so report that it is flowing.
+                now = time.monotonic()
+                if now - last_beat >= 10:
+                    last_beat = now
+                    _beat("stream")
         finally:
             heartbeat.set()
         content = "".join(chunks).strip()
@@ -4797,12 +4826,12 @@ def generate_report(summary_file, template_id):
 
     print("Generating report...", flush=True)
     streamed_chunks = []
-    summary_heartbeat = _start_summary_heartbeat()
+    summary_heartbeat = _PartHeartbeat("summarize", _emit_progress)
     _stream_error = None
     try:
         for chunk in recorder.summarizer.summarize_transcript_streaming(
             transcript, duration_minutes, output_language, notes_text,
-            progress_callback=_emit_progress,
+            progress_callback=summary_heartbeat.next_part,
             template_prompt=tmpl["prompt"],
         ):
             summary_heartbeat.set()
