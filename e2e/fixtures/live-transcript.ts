@@ -1,4 +1,5 @@
 import type { ElectronApplication } from '@playwright/test';
+import { mainWindow } from './main-window';
 
 /**
  * Drive the live transcript from a test.
@@ -22,10 +23,8 @@ export async function emitLiveSegments(
   sessionName: string,
   segments: LiveSegmentInput[],
 ): Promise<void> {
-  await app.evaluate(
-    ({ BrowserWindow }, payload: { sessionName: string; segments: LiveSegmentInput[] }) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) throw new Error('no BrowserWindow to emit into');
+  await (await mainWindow(app)).evaluate(
+    (win, payload: { sessionName: string; segments: LiveSegmentInput[] }) => {
       for (const segment of payload.segments) {
         win.webContents.send('live-transcript-chunk', {
           sessionName: payload.sessionName,

@@ -1,4 +1,5 @@
 import type { ElectronApplication } from '@playwright/test';
+import { mainWindow } from './main-window';
 
 /**
  * Fire a main→renderer notification-flow event straight from the main process,
@@ -12,12 +13,8 @@ export async function emitMainEvent(
   channel: string,
   payload: unknown = {},
 ): Promise<void> {
-  await app.evaluate(
-    ({ BrowserWindow }, { channel, payload }) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) throw new Error('no BrowserWindow to emit into');
-      win.webContents.send(channel, payload);
-    },
+  await (await mainWindow(app)).evaluate(
+    (win, { channel, payload }) => win.webContents.send(channel, payload),
     { channel, payload },
   );
 }
