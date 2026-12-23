@@ -182,9 +182,10 @@ a speaker. Limits: 10,000 speakers, 200,000 turns, 2,000,000 words.
 - Opus: 48 kHz, at most two channels, with a packet table and a 19-byte
   `OpusHead` magic cookie: version 1, the same channel count, an input sample
   rate of 0 or 48000, output gain 0 and mapping family 0. The description
-  declares 0 bytes and 0 frames per packet, so the table lists both for every
-  packet, the byte count first: 1 to 1048576 bytes and 1 to 5760 frames,
-  matching the packet's own Opus header. The table's priming frames equal the
+  declares 0 bytes and 0 frames per packet. Each table entry gives the byte
+  count (1 to 1048576), then the frame count (1 to 5760), which must match the
+  duration in the packet's Opus header. The byte counts add up to the size of
+  the audio data. The table's priming frames equal the
   cookie's pre-skip, its remainder frames are at most the last packet's frames,
   and valid, priming and remainder frames add up to the frames of all packets.
 
@@ -255,8 +256,10 @@ The importer currently does not cover these cases:
   recordings, transcripts, output and `folders.json` live there, while
   `config.json` stays in the user data directory. The importer does not follow
   `storage_path`, so one root never holds both. Changing the location moves
-  nothing: earlier meetings stay in the default location. Steno lists both, and
-  the custom location wins when a stem exists in both.
+  nothing: existing meetings stay where they were stored. Steno lists meetings
+  from the current custom location and the default location, preferring the
+  custom one when a stem exists in both. It does not scan earlier custom
+  locations.
 - A note that was continued lists its later recordings in
   `continued_recordings`. Only the first one matches the note's stem.
 - A meeting needs both a summary and a separate transcript file; without
