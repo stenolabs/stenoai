@@ -1367,7 +1367,7 @@ function oneFilePerName(t, root) {
     }, root);
   };
   for (const name of ['accessSync', 'existsSync', 'mkdirSync', 'readFileSync', 'rmSync',
-    'rmdirSync', 'statSync', 'unlinkSync', 'writeFileSync', 'renameSync']) {
+    'rmdirSync', 'statSync', 'lstatSync', 'unlinkSync', 'writeFileSync', 'renameSync']) {
     const real = fs[name];
     t.mock.method(fs, name, (file, ...rest) => {
       if (name !== 'renameSync') return real(asStored(file), ...rest);
@@ -1533,17 +1533,20 @@ test('a new spelling of the title renames the file once', async (t) => {
 });
 
 test("a file of the user is not taken for the note's where the drive does not tell", (t) => {
-  for (const what of ['no file numbers', 'hard link']) {
+  for (const what of ['no file numbers', 'hard link', 'symbolic link']) {
     const s = editedCopy(t);
     if (fs.existsSync(path.join(s.vault, 'SALES'))) return t.skip('this drive keeps one file per name');
     fs.writeFileSync(s.copy, s.written);
     const own = path.join(path.dirname(s.copy), '2026-07-15 acme q3 planning.md');
     if (what === 'hard link') fs.linkSync(s.copy, own);
-    else {
+    else if (what === 'symbolic link') {
+      fs.renameSync(s.copy, own);
+      fs.symlinkSync(own, s.copy);
+    } else {
       fs.writeFileSync(own, 'my own file');
-      const { statSync } = fs;
-      t.mock.method(fs, 'statSync', (...args) => {
-        const stat = statSync(...args);
+      const { lstatSync } = fs;
+      t.mock.method(fs, 'lstatSync', (...args) => {
+        const stat = lstatSync(...args);
         if (stat && args[1]?.bigint) stat.ino = 0n;
         return stat;
       });

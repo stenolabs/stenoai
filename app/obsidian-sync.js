@@ -287,12 +287,12 @@ function registerObsidianSync({
   }
   // True or false, or null when the drive does not tell: neither name is there,
   // it has no file numbers (some network drives), or the file has hard links and
-  // so one number under several names.
+  // so one number under several names. A symbolic link is a file of its own.
   function isOneFile(a, b) {
     if (a === b) return true;
     if (foldName(a) !== foldName(b)) return false;
     try {
-      const [one, two] = [a, b].map((rel) => fs.statSync(
+      const [one, two] = [a, b].map((rel) => fs.lstatSync(
         path.join(currentVaultPath(), rel), { bigint: true, throwIfNoEntry: false },
       ));
       if (!one !== !two) return false;
