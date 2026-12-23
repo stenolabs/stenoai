@@ -117,7 +117,7 @@ const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
-const { userNotesFilePath } = require('./notes-file');
+const { safeSessionStem, userNotesFilePath } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const {
   setSummary,
@@ -2886,10 +2886,11 @@ if (!gotSingleInstanceLock) {
           || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
         log: sendDebugLog,
         // A recording that never reached Stop left its typed notes here. Not
-        // once a recording of this launch started: the draft may be its own.
+        // once a recording of this launch started under that draft's name: the
+        // draft may be its own.
         draft: {
           read: (name) => {
-            if (recordingStartCount > 0) return null;
+            if (startedDraftStems.has(safeSessionStem(name).toLowerCase())) return null;
             const file = userNotesFilePath(getOutputDir(), name);
             return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
           },
@@ -6486,6 +6487,8 @@ let currentRecordingSessionName = null;  // Surfaced in get-queue-status so rend
 // Counts recordings started, so a deferred auto-stop can tell that the
 // recording it was meant for has been replaced (#262).
 let recordingStartCount = 0;
+// Draft stems recorded under in this launch; lowercased for disks that ignore case.
+const startedDraftStems = new Set();
 let processingQueue = [];
 
 // ── End orphan-recording cleanup ────────────────────────────────────────
@@ -7588,6 +7591,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     sendDebugLog(`Starting renderer-driven recording (name ${String(actualSessionName || '').length} chars)`);
     currentRecordingSessionName = actualSessionName;
     recordingStartCount += 1;
+    startedDraftStems.add(safeSessionStem(actualSessionName).toLowerCase());
     autoStarts.recordingStarted(trigger);
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
