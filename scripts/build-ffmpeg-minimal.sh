@@ -301,12 +301,14 @@ if [ "$TARGET" = "windows" ]; then
         exit 1
     fi
     mkdir -p "$LICENSE_DIR/mingw-w64"
-    cp "$MINGW_NOTICE" "$LICENSE_DIR/mingw-w64/COPYING"
+    # COPYING goes last: the bundle guard requires it, so a copy interrupted
+    # before that cannot pass with the winpthreads notice missing.
     # Shipped whenever available: the symbol check above is a heuristic, and
     # a missing notice is worse than a spare one.
     if [ -n "$WINPTHREADS_NOTICE" ] && [ "$WINPTHREADS_NOTICE" != "$MINGW_NOTICE" ]; then
         cp "$WINPTHREADS_NOTICE" "$LICENSE_DIR/mingw-w64/COPYING.winpthreads"
     fi
+    cp "$MINGW_NOTICE" "$LICENSE_DIR/mingw-w64/COPYING"
 fi
 if [ "$TARGET" = "linux" ]; then
     MUSL_NOTICE=""
