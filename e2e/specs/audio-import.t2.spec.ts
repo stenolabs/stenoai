@@ -35,6 +35,7 @@ type StenoWindow = Window & {
     recording: {
       processFile: (filePath: string, name: string) => Promise<{ success?: boolean; error?: string }>;
       getDir: () => Promise<{ success?: boolean; path?: string }>;
+      getQueue: () => Promise<{ success?: boolean; isProcessing?: boolean; queueSize?: number }>;
     };
   };
 };
@@ -123,11 +124,12 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
         () =>
           page.evaluate(async () => {
             const q = await (window as StenoWindow).stenoai.recording.getQueue();
-            return Boolean(q?.isProcessing) || (q?.queueSize ?? 0) > 0;
+            // An error answer must not count as an empty queue.
+            return q?.success === true && q.isProcessing === false && q.queueSize === 0;
           }),
         { timeout: 30_000, intervals: [500] },
       )
-      .toBe(false);
+      .toBe(true);
     expect(existsSync(path.join(recordingsDir!, 'imported.wav'))).toBe(false);
 
     // The regression guard: process-streaming has run its post-success cleanup
