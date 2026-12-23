@@ -271,8 +271,9 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # Download bundled binaries (Ollama, ffmpeg)
-# This builds ffmpeg from source. Windows needs MSYS2 with the UCRT64 toolchain:
-# pacman -S mingw-w64-ucrt-x86_64-gcc make diffutils
+# This builds ffmpeg from source. Windows needs MSYS2 (https://www.msys2.org) first.
+# In its UCRT64 shell, not in Git Bash, run `pacman -Syu` until nothing is left to
+# update, then `pacman -S --needed mingw-w64-ucrt-x86_64-gcc make diffutils`.
 # Linux needs `sudo apt install curl xz-utils zstd musl-tools binutils build-essential` first.
 ./scripts/download-ollama.sh
 

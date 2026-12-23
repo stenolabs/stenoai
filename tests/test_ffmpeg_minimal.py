@@ -92,8 +92,9 @@ class ReferenceFfmpegDiscoveryTests(unittest.TestCase):
 # Components named explicitly by an ffmpeg invocation in src/, simple_recorder.py
 # or app/meeting-transfer-audio.js, or required for an import format.
 REQUIRED = {
-    "-decoders": ["pcm_s16le", "pcm_f32le", "mp3", "aac", "alac", "flac", "opus", "vorbis",
-                  "adpcm_ms", "adpcm_ima_wav", "adpcm_yamaha", "gsm_ms", "mp2", "pcm_s8", "pcm_f64be", "ac3", "eac3", "speex",
+    "-decoders": ["pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be", "pcm_f32le",
+                  "pcm_f32be", "pcm_f64le", "pcm_u8", "pcm_alaw", "pcm_mulaw", "mp3", "aac", "alac", "flac", "opus", "vorbis",
+                  "adpcm_ms", "adpcm_ima_wav", "adpcm_ima_qt", "adpcm_yamaha", "gsm_ms", "mp2", "pcm_s8", "pcm_f64be", "ac3", "eac3", "speex",
                   "amrnb", "amrwb", "qdm2", "qdmc", "mace3", "mace6", "gsm"],
     "-filters": ["pan", "highpass", "loudnorm", "volume", "aresample"],
     "-demuxers": ["wav", "aiff", "caf", "mp3", "aac", "mov", "matroska", "ogg", "flac"],
