@@ -293,7 +293,7 @@ test('command-line arguments become packages only for local .stenomeeting files'
     // Root- and drive-relative paths depend on per-drive state.
     '\\Data\\a.stenomeeting', '/Data/a.stenomeeting', 'C:a.stenomeeting',
     // Device names with trailing spaces, and alternate data streams.
-    'C:\\x\\NUL .stenomeeting', 'C:\\x\\notes.txt:a.stenomeeting',
+    'C:\\x\\NUL .stenomeeting', 'C:\\x\\notes.txt:a.stenomeeting', '1:audio.stenomeeting',
     'stenoai:record.stenomeeting', 'notes:2026.stenomeeting',
     // Reserved device names.
     'NUL.stenomeeting', 'con.stenomeeting', 'C:\\x\\com1.stenomeeting',

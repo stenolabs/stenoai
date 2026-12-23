@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { writePackage, readPackage } = require('./meeting-transfer-codec');
-const { importIntoLibrary, makeExportContent, importedAudioSources, STORE_DOCUMENT_LIMIT } = require('./meeting-transfer-store');
+const { importIntoLibrary, makeExportContent, importedAudioSources, sweepTransferScratch, STORE_DOCUMENT_LIMIT } = require('./meeting-transfer-store');
 const ID = '11111111-2222-4333-8444-555555555555';
 const fixture = (notes = 'Synthetic private agenda') => ({
   meeting: { sourceMeetingID: ID, title: 'Synthetic meeting', createdAt: 500000000, sourceStatus: 'ready' }, notes,
@@ -239,4 +239,24 @@ test('other hard-link failures are not mistaken for a missing feature', async t 
   const failing = async () => { throw Object.assign(new Error('disk'), { code: 'EIO' }); };
   await assert.rejects(importIntoLibrary(pkg, output, { link: failing }), { code: 'EIO' });
   assert.deepEqual((await fs.readdir(output)).filter(name => !name.startsWith('.')), []);
+});
+
+test('the launch sweep removes only abandoned export scratch, never through a link', async t => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'steno-sweep-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const root = path.join(base, 'meeting-transfer');
+  const elsewhere = path.join(base, 'elsewhere');
+  await fs.mkdir(path.join(root, 'audio-Ab12Cd'), { recursive: true });
+  await fs.mkdir(path.join(root, 'audio-archive'));
+  await fs.mkdir(path.join(elsewhere, 'audio-Ab12Cd'), { recursive: true });
+  await fs.writeFile(path.join(root, 'audio-Ab12Cd', 'track.caf'), 'x');
+  await fs.writeFile(path.join(root, 'audio-Ef34Gh'), 'a file, not scratch');
+  await fs.symlink(elsewhere, path.join(root, 'audio-Ij56Kl'), 'junction');
+  sweepTransferScratch(root);
+  assert.deepEqual((await fs.readdir(root)).sort(), ['audio-Ef34Gh', 'audio-Ij56Kl', 'audio-archive']);
+  const link = path.join(base, 'linked');
+  await fs.symlink(elsewhere, link, 'junction');
+  sweepTransferScratch(link);
+  assert.deepEqual(await fs.readdir(elsewhere), ['audio-Ab12Cd']);
+  sweepTransferScratch(path.join(base, 'missing'));
 });

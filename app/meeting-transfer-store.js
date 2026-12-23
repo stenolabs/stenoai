@@ -4,7 +4,7 @@
 // publication point is the exclusive link of a complete summary document (or,
 // without hard links, its rename over an exclusive reservation).
 const fs = require('node:fs/promises');
-const { constants } = require('node:fs');
+const { constants, lstatSync, readdirSync, rmSync } = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { inspectCAF, LIMITS, TransferError } = require('./meeting-transfer-codec');
@@ -16,6 +16,18 @@ const NO_HARD_LINKS = new Set([...(process.platform === 'win32' ? ['EISDIR', 'UN
 
 class StoreError extends Error {
   constructor(code) { super(code); this.code = code; }
+}
+
+// Audio copies of an export that quit or a crash cut short. Only the export's own
+// mkdtemp directories are removed, and never through a link.
+function sweepTransferScratch(root) {
+  try {
+    if (!lstatSync(root).isDirectory()) return;
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^audio-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+      try { rmSync(path.join(root, entry.name), { recursive: true, force: true }); } catch (_) { /* next launch */ }
+    }
+  } catch (_) { /* nothing exported yet, or unreadable: cosmetic only */ }
 }
 
 async function privateDirectory(parent, name) {
@@ -304,4 +316,4 @@ async function makeExportContent(meeting, summaryFile, userDataDir, audio = [], 
   };
 }
 
-module.exports = { importIntoLibrary, makeExportContent, importedAudioSources, privateDirectory, transcriptText, StoreError, STORE_DOCUMENT_LIMIT };
+module.exports = { importIntoLibrary, makeExportContent, importedAudioSources, privateDirectory, sweepTransferScratch, transcriptText, StoreError, STORE_DOCUMENT_LIMIT };

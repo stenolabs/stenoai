@@ -76,7 +76,7 @@ const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
 const { registerSettingsIpc } = require('./settings-ipc');
 const { registerMeetingTransferIpc, copyRegularFile } = require('./meeting-transfer-ipc');
-const { STORE_DOCUMENT_LIMIT } = require('./meeting-transfer-store');
+const { STORE_DOCUMENT_LIMIT, sweepTransferScratch } = require('./meeting-transfer-store');
 const { registerPersonSampleIpc } = require('./person-sample-ipc');
 const { registerSpeakerIpc } = require('./speaker-ipc');
 const { registerObsidianSync } = require('./obsidian-sync');
@@ -2291,11 +2291,30 @@ function rewarmParakeet(reason) {
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  const loadCustomStoragePath = async () => {
+    try {
+      const spResult = await runPythonScript('simple_recorder.py', ['get-storage-path'], true);
+      const spData = JSON.parse(spResult.trim());
+      if (spData.storage_path) {
+        _cachedCustomStoragePath = spData.storage_path;
+        console.log('Custom storage path loaded:', _cachedCustomStoragePath);
+      }
+      return true;
+    } catch {
+      // Non-fatal - custom path just won't be cached
+      return false;
+    }
+  };
   let markStorageReady;
   const storageReady = new Promise(resolve => { markStorageReady = resolve; });
   const meetingTransfer = registerMeetingTransferIpc({
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
-    getOutputDir, getUserDataDir, whenStorageReady: () => storageReady,
+    getOutputDir, getUserDataDir,
+    // Without an answer the default library could be the wrong one: ask again,
+    // and refuse the import rather than file it there.
+    whenStorageReady: async () => {
+      if (!(await storageReady) && !(await loadCustomStoragePath())) throw { code: 'unsafe_storage' };
+    },
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
     findAudioSource: findMeetingTransferAudio,
@@ -2601,6 +2620,8 @@ if (!gotSingleInstanceLock) {
       console.log('Global record hotkey disabled by preference — not registering');
     }
 
+    // Before the window exists, so no export can be running yet.
+    sweepTransferScratch(path.join(getUserDataDir(), 'meeting-transfer'));
     createWindow();
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
@@ -2742,33 +2763,9 @@ if (!gotSingleInstanceLock) {
       console.warn('Share temp sweep failed (non-fatal):', e?.message);
     }
 
-    // Audio copies of a package export that quit or a crash cut short. Exports
-    // clean up after themselves, so whatever is here at launch is a leftover.
-    try {
-      const transferDir = path.join(getUserDataDir(), 'meeting-transfer');
-      const leftovers = fs.existsSync(transferDir) ? fs.readdirSync(transferDir) : [];
-      for (const name of leftovers.filter(entry => entry.startsWith('audio-'))) {
-        fs.rmSync(path.join(transferDir, name), { recursive: true, force: true });
-      }
-    } catch (e) {
-      console.warn('Meeting transfer sweep failed (non-fatal):', e?.message);
-    }
-
     // Load custom storage path for file validation. Skipped under E2E (spawns
     // the backend; the test tiers keep startup backend-free).
-    if (!IS_E2E) {
-      try {
-        const spResult = await runPythonScript('simple_recorder.py', ['get-storage-path'], true);
-        const spData = JSON.parse(spResult.trim());
-        if (spData.storage_path) {
-          _cachedCustomStoragePath = spData.storage_path;
-          console.log('Custom storage path loaded:', _cachedCustomStoragePath);
-        }
-      } catch {
-        // Non-fatal - custom path just won't be cached
-      }
-    }
-    markStorageReady();
+    markStorageReady(IS_E2E || await loadCustomStoragePath());
 
     // Recover any soft-deleted notes whose undo window was cut short by a crash
     // (#234): a hidden summary still under output/.pending-delete/ is renamed back

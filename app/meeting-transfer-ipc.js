@@ -229,7 +229,7 @@ function packageFromArgument(arg, workingDirectory, platform = process.platform)
   // Reserved device names open a device on Windows, whatever the extension or
   // trailing spaces, and a colon after the drive names an alternate stream.
   if (windows && (/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\.|$)/i.test(paths.basename(file))
-    || file.slice(2).includes(':'))) return null;
+    || file.replace(/^[a-z]:[\\/]/i, '').includes(':'))) return null;
   // A Windows path is either fully qualified (C:\...) or relative to the
   // launching directory. Root-relative (\dir\x) and drive-relative (C:x)
   // forms depend on per-drive state that a second instance does not share.
