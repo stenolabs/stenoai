@@ -296,14 +296,13 @@ class FoldersManager:
                 summary_path, lambda f: list({*f, folder_id})
             )
         try:
-            with open(summary_path, "r") as f:
+            with open(summary_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             folders = data.get("folders", [])
             if folder_id not in folders:
                 folders.append(folder_id)
                 data["folders"] = folders
-                with open(summary_path, "w") as f:
-                    json.dump(data, f, indent=2)
+                _atomic_write_json(summary_path, data)
             return True
         except Exception as e:
             logger.error(f"Error adding meeting to folder: {e}")
@@ -316,14 +315,13 @@ class FoldersManager:
                 summary_path, lambda f: [x for x in f if x != folder_id]
             )
         try:
-            with open(summary_path, "r") as f:
+            with open(summary_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             folders = data.get("folders", [])
             if folder_id in folders:
                 folders.remove(folder_id)
                 data["folders"] = folders
-                with open(summary_path, "w") as f:
-                    json.dump(data, f, indent=2)
+                _atomic_write_json(summary_path, data)
             return True
         except Exception as e:
             logger.error(f"Error removing meeting from folder: {e}")
