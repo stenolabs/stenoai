@@ -366,7 +366,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**', 'diarize-sidecar/**', 'native-audio-helper/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**', 'diarize-sidecar/**', 'native-audio-helper/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
@@ -630,7 +630,9 @@ jobs:
       # racing the download inside its timeout. pull-whisper-model exits 0 even
       # on failure, so verify the model is actually installed — otherwise the
       # spec would silently skip green and we'd ship "passing" with zero pipeline
-      # coverage.
+      # coverage. The name must match WHISPER_MODEL in e2e/fixtures/engine.ts
+      # (tests/test_e2e_whisper_model.py checks it); the skip guard below
+      # also fails a run in which every test skipped.
       - name: Ensure whisper model present
         run: |
           ./dist/stenoai/stenoai pull-whisper-model large-v3-turbo
@@ -648,6 +650,8 @@ jobs:
         working-directory: app
         env:
           STENOAI_E2E_ENGINE: whisper
+          # Fail the run if every @pipeline test skipped (e2e/fixtures/skip-guard-reporter.js).
+          STENOAI_E2E_FAIL_ON_ALL_SKIPPED: '1'
         run: npm run test:e2e -- --project=t2 --grep @pipeline
 
       - name: Upload report on failure
@@ -682,7 +686,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
@@ -919,6 +923,8 @@ jobs:
         working-directory: app
         env:
           STENOAI_E2E_ENGINE: parakeet
+          # Fail the run if every @pipeline test skipped (e2e/fixtures/skip-guard-reporter.js).
+          STENOAI_E2E_FAIL_ON_ALL_SKIPPED: '1'
         run: npm run test:e2e -- --project=t2 --grep '@pipeline'
 
       - name: Upload report on failure
@@ -1209,7 +1215,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-gpupruned-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
@@ -1470,6 +1476,8 @@ jobs:
         working-directory: app
         env:
           STENOAI_E2E_ENGINE: parakeet
+          # Fail the run if every @pipeline test skipped (e2e/fixtures/skip-guard-reporter.js).
+          STENOAI_E2E_FAIL_ON_ALL_SKIPPED: '1'
         run: xvfb-run -a npm run test:e2e -- --project=t2 --grep '@pipeline'
 
       - name: Upload report on failure

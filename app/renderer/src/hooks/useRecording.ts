@@ -5,7 +5,13 @@ import { unwrap } from '@/lib/result';
 import { meetingsKeys } from './meetingKeys';
 import { meetingStemFromSummaryFile, refreshSpeakerSuggestions } from './useSpeakerSuggestions';
 import { orgKeys } from './useOrg';
-import { useLiveDraftStore } from './liveDraftStore';
+import {
+  bindDraft,
+  draftBelongsTo,
+  getLiveDraft,
+  takeManualRename,
+  useLiveDraftStore,
+} from './liveDraftStore';
 import { navigate, routeFromHash } from '@/lib/router';
 import { composeShareBody, pickTranscriptForShare } from '@/routes/MeetingDetail';
 import { streamCache } from '@/lib/meetingDetailState';
@@ -150,8 +156,8 @@ export function useRecordingActions() {
       // before useLiveMeeting's `ensure` looks for one.
       //
       // Edge case: if the previous recording's draft.title was edited
-      // (custom user rename), that rename is also cleared — Processing.tsx
-      // applies the rename on processing-complete by reading the draft,
+      // (custom user rename), that rename is also cleared — the global
+      // processing-complete handler applies the rename by reading the draft,
       // so it'll be lost. Acceptable trade-off: the leak case is common,
       // the rename case is rare and recoverable via manual rename
       // post-processing.
@@ -193,7 +199,9 @@ export function useRecordingActions() {
       // whatever route the user is on; /recording stays reachable as an
       // optional live-note editor but is never forced.
       try {
-        const response = await ipc().recording.start(name, trigger, appendTo);
+        // Send the trimmed name: main keeps what it gets, and the draft, the
+        // queue and the completion must all use the same key.
+        const response = await ipc().recording.start(optimisticName, trigger, appendTo);
         if (!response.success && response.cancelled) {
           // A Stop cancelled this start before it began, so the draft cleared
           // above still belongs to the previous session. Restore it even when
@@ -209,6 +217,7 @@ export function useRecordingActions() {
         if (requestStopVersion !== recordingStopVersion) return;
         const data = unwrap(response);
         if (data.recordingId) {
+          bindDraft(optimisticName, data.recordingId);
           qc.setQueryData<QueueStatus>(queueKey, (current) =>
             current?.hasRecording
               ? { ...current, recordingId: data.recordingId }
@@ -683,12 +692,6 @@ export function useRecordingProcessingEffects() {
       if (summaryFileFromEvent) {
         streamCache.delete(summaryFileFromEvent);
       }
-      // Clear the live-draft entry for this finished session so the next
-      // "New note" with the same default sessionName ('Note') doesn't
-      // inherit the previous title or notes.
-      if (data.sessionName) {
-        useLiveDraftStore.getState().clear(data.sessionName);
-      }
       // The summary file lands here for both flows: recording-complete
       // carries it via meetingData; reprocess carries it as a top-level
       // summaryFile field (no meetingData). Treat both the same below.
@@ -793,15 +796,34 @@ export function useRecordingProcessingEffects() {
         // UI's own listener swaps to the static view; no extra signal
         // needed.
       }
-      // Clear the live-draft entry AFTER any other processing-complete
-      // listeners (notably Processing.tsx's, which reads draft.title to
-      // apply a custom rename). Deferring to the next microtask gives
-      // those listeners a tick to consume the draft before we drop it.
-      if (data.sessionName) {
-        const sessionName = data.sessionName;
-        queueMicrotask(() => {
-          useLiveDraftStore.getState().clear(sessionName);
-        });
+      // Apply a title typed during the recording, then drop its draft. Here,
+      // not on the Processing screen, so it holds whichever route is open.
+      // Only this job's own draft: a later recording with the same name (the
+      // default 'Note') may already own the key, and its title must survive.
+      const draft = data.sessionName ? getLiveDraft(data.sessionName) : undefined;
+      if (data.sessionName && draftBelongsTo(draft, data.recordingId)) {
+        // The job's own saved file. meetingData can come from main's fallback
+        // lookup by name, which may find another note called 'Note'.
+        const renameFile = data.summaryFile;
+        const renamedByHand = renameFile
+          ? takeManualRename(renameFile, draft.startedAtMs)
+          : false;
+        if (
+          data.success &&
+          renameFile &&
+          !renamedByHand &&
+          draft.title &&
+          draft.title !== data.sessionName
+        ) {
+          void ipc()
+            .meetings.update(renameFile, { name: draft.title })
+            .then(unwrap)
+            .then(() => qc.invalidateQueries({ queryKey: meetingsKeys.all }))
+            .catch(() => {
+              // Same outcome as before: the note keeps its generated title.
+            });
+        }
+        useLiveDraftStore.getState().clear(data.sessionName);
       }
     });
     return off;

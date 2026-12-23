@@ -55,6 +55,7 @@ from src.speaker_suggestions import (
     build_clusters_from_diarization,
     determine_recording_type,
 )
+from src.subprocess_env import credential_free_env
 
 logger = logging.getLogger(__name__)
 
@@ -201,18 +202,6 @@ OPENAI_ASR_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 OPENAI_ASR_TIMESTAMP_TOLERANCE_SECONDS = 0.25
 OPENAI_ASR_MAX_API_KEY_LENGTH = 4096
 
-# Credentials Electron injects into a backend process for one job: the cloud
-# ASR upload, the cloud summariser key and the org adapter JWT. No helper
-# process the backend starts (ffmpeg, the diarize sidecar) needs any of them.
-# src/ollama_manager.get_ollama_env strips the same names for ollama serve.
-_SUBPROCESS_CREDENTIAL_ENV_NAMES = {
-    "STENOAI_OAI_API_KEY",
-    "STENOAI_OAI_API_ORIGIN",
-    "STENOAI_OAI_API_URL",
-    "STENOAI_CLOUD_API_KEY",
-    "STENOAI_ADAPTER_TOKEN",
-}
-
 _OPENAI_ASR_UPLOAD_FORMATS = {
     ".flac": "audio/flac",
     ".m4a": "audio/mp4",
@@ -227,17 +216,8 @@ _OPENAI_ASR_UPLOAD_FORMATS = {
 
 
 def _non_asr_subprocess_env(extra_env: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """Return inherited subprocess state without the backend's credentials.
-
-    Strips every name in _SUBPROCESS_CREDENTIAL_ENV_NAMES: the cloud-ASR key
-    and endpoint, the cloud summariser key and the org adapter token.
-    """
-    combined = {**os.environ, **(extra_env or {})}
-    return {
-        name: value
-        for name, value in combined.items()
-        if name.upper() not in _SUBPROCESS_CREDENTIAL_ENV_NAMES
-    }
+    """Return inherited subprocess state without any backend credential."""
+    return credential_free_env(extra_env)
 
 
 def _steno_diarize_env(

@@ -14,11 +14,18 @@ export interface DraftEntry {
   title: string;
   notes: string;
   startedAtMs: number;
+  /** The recording this draft was typed in. Back-to-back recordings share the
+   *  default name 'Note', so a processing-complete uses this, not the name, to
+   *  tell whether the draft is its own. */
+  recordingId?: string | null;
 }
 
 interface LiveDraftStore {
   drafts: Record<string, DraftEntry>;
-  ensure: (sessionName: string, defaults: { startedAtMs: number }) => void;
+  ensure: (
+    sessionName: string,
+    defaults: { startedAtMs: number; recordingId?: string | null },
+  ) => void;
   setTitle: (sessionName: string, title: string) => void;
   setNotes: (sessionName: string, notes: string) => void;
   /** Drop the draft for a finished session so the next "New note" with the
@@ -34,7 +41,25 @@ export const useLiveDraftStore = create<LiveDraftStore>((set) => ({
   drafts: {},
   ensure: (sessionName, defaults) =>
     set((state) => {
-      if (state.drafts[sessionName]) return state;
+      const existing = state.drafts[sessionName];
+      // A draft bound to another recording is that recording's: a start that
+      // bypasses startRecording (the calendar toast) does not clear it, and
+      // typing into it would rename the earlier recording's note. The new
+      // recording gets its own draft instead.
+      const ownedByAnother =
+        !!existing?.recordingId &&
+        !!defaults.recordingId &&
+        existing.recordingId !== defaults.recordingId;
+      if (existing && !ownedByAnother) {
+        // The id arrives a poll after the optimistic start; bind it once.
+        if (existing.recordingId || !defaults.recordingId) return state;
+        return {
+          drafts: {
+            ...state.drafts,
+            [sessionName]: { ...existing, recordingId: defaults.recordingId },
+          },
+        };
+      }
       return {
         drafts: {
           ...state.drafts,
@@ -42,6 +67,7 @@ export const useLiveDraftStore = create<LiveDraftStore>((set) => ({
             title: sessionName,
             notes: '',
             startedAtMs: defaults.startedAtMs,
+            recordingId: defaults.recordingId ?? null,
           },
         },
       };
@@ -77,4 +103,94 @@ export const useLiveDraftStore = create<LiveDraftStore>((set) => ({
 /** Non-hook accessor for the current draft (use inside event handlers). */
 export function getLiveDraft(sessionName: string): DraftEntry | undefined {
   return useLiveDraftStore.getState().drafts[sessionName];
+}
+
+/** The draft notes to flush when `recordingId` stops: those of a draft bound
+ *  to that recording, or of one whose id has not arrived yet. A draft bound to
+ *  another recording with the same name (one started from the calendar toast
+ *  whose editor never opened) is not this recording's. */
+export function draftNotesFor(sessionName: string, recordingId: string | null): string | undefined {
+  const draft = getLiveDraft(sessionName);
+  if (!draft) return undefined;
+  if (draft.recordingId && recordingId && draft.recordingId !== recordingId) return undefined;
+  return draft.notes;
+}
+
+/** Whether `draft` belongs to the recording a processing-complete reports.
+ *  Both ids must be present and equal: a reprocess or import completion
+ *  carries none, and a draft whose id has not arrived yet must not be taken
+ *  or cleared by it. */
+export function draftBelongsTo(
+  draft: DraftEntry | undefined,
+  recordingId: string | null | undefined,
+): draft is DraftEntry {
+  return Boolean(draft?.recordingId) && draft?.recordingId === recordingId;
+}
+
+/** Bind the draft under `sessionName` to the recording whose start just
+ *  succeeded. Normally the editor binds it when the id arrives, but the user
+ *  may have left the editor by then, and an unbound draft is never applied or
+ *  cleared by a completion. A draft that is already bound is left alone. */
+export function bindDraft(sessionName: string, recordingId: string): void {
+  useLiveDraftStore.setState((state) => {
+    const existing = state.drafts[sessionName];
+    if (!existing || existing.recordingId) return state;
+    return {
+      drafts: { ...state.drafts, [sessionName]: { ...existing, recordingId } },
+    };
+  });
+}
+
+// Notes the user renamed by hand, with the time of the rename. A live title
+// applied at processing-complete must not overwrite such a rename (an instant
+// stop opens the note while the batch pass still runs). An entry is forgotten
+// when a completion for that file asks for it.
+// Keyed by file name: the note page holds the resolved path (get-meeting
+// realpaths it) while a completion carries the path the backend saved under,
+// and the two differ when the storage path crosses a symlink.
+// Each mark is its own object, so a failed rename can tell whether a later
+// rename of the same note has replaced it, and links the mark it replaced, so
+// the failure can put back the last rename that did not fail.
+interface RenameMark {
+  at: number;
+  previous?: RenameMark;
+  failed?: boolean;
+}
+const manualRenames = new Map<string, RenameMark>();
+const renameKey = (summaryFile: string) => summaryFile.split(/[\\/]/).pop() ?? summaryFile;
+
+export function noteManualRename(summaryFile: string): void {
+  manualRenames.set(renameKey(summaryFile), { at: Date.now() });
+}
+
+/** Run a rename by hand. It is marked before the request goes out, because a
+ *  completion can land while the request runs, and undone if the request
+ *  fails, so a rename that did not happen does not block the live title. An
+ *  earlier rename's mark comes back; a later rename's mark is left alone. */
+export async function renameByHand<T>(summaryFile: string, run: () => Promise<T>): Promise<T> {
+  const key = renameKey(summaryFile);
+  const mark: RenameMark = { at: Date.now(), previous: manualRenames.get(key) };
+  manualRenames.set(key, mark);
+  try {
+    return await run();
+  } catch (err) {
+    mark.failed = true;
+    if (manualRenames.get(key) === mark) {
+      let back = mark.previous;
+      while (back?.failed) back = back.previous;
+      if (back) manualRenames.set(key, back);
+      else manualRenames.delete(key);
+    }
+    throw err;
+  }
+}
+
+/** Whether `summaryFile` was renamed by hand at or after `sinceMs` (the start
+ *  of the recording whose title is about to be applied). An older rename, for
+ *  a note the recording continued, does not count. Forgets it once asked. */
+export function takeManualRename(summaryFile: string, sinceMs: number): boolean {
+  const key = renameKey(summaryFile);
+  const renamedAt = manualRenames.get(key);
+  manualRenames.delete(key);
+  return renamedAt !== undefined && renamedAt.at >= sinceMs;
 }
