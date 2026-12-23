@@ -152,7 +152,11 @@ export function useSetCurrentModel() {
     onError: (_err, _name, ctx) => {
       if (ctx?.previous !== undefined) qc.setQueryData(modelsKeys.current(), ctx.previous);
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: modelsKeys.all }),
+    onSettled: () => {
+      // The chat model indicator reads the model from the provider query.
+      void qc.invalidateQueries({ queryKey: aiKeys.provider() });
+      return qc.invalidateQueries({ queryKey: modelsKeys.all });
+    },
   });
 }
 
@@ -214,6 +218,7 @@ export function usePullModel() {
       const pending = takeOllamaSelect(model);
       if (pending && success) {
         await saveSummaryModel(pending.name);
+        void qc.invalidateQueries({ queryKey: aiKeys.provider() });
       }
       qc.invalidateQueries({ queryKey: modelsKeys.all });
     });

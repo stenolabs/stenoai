@@ -178,6 +178,32 @@ describe('usePullModel and a later model choice', () => {
     expect(qc.getQueryState(['ai', 'provider'])?.isInvalidated).toBe(true);
   });
 
+  test('choosing a model, or a download completing with Settings open, refreshes the chat model', async () => {
+    const qc = new QueryClient();
+    const shared = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    h.set.mockResolvedValue({ success: true });
+    qc.setQueryData(['ai', 'provider'], { ai_provider: 'local', model: 'old:1b' });
+    const set = renderHook(() => useSetCurrentModel(), { wrapper: shared });
+    await act(async () => {
+      await set.result.current.mutateAsync('b:1b');
+    });
+    expect(qc.getQueryState(['ai', 'provider'])?.isInvalidated).toBe(true);
+
+    qc.setQueryData(['ai', 'provider'], { ai_provider: 'local', model: 'b:1b' });
+    const pull = renderHook(() => usePullModel(), { wrapper: shared });
+    await act(async () => {
+      void pull.result.current.mutateAsync({ name: 'a:1b', pullTarget: 'a:1b' }).catch(() => {});
+      await tick();
+    });
+    await act(async () => {
+      for (const cb of [...h.complete]) await cb({ model: 'a:1b', success: true });
+      await tick();
+    });
+    expect(qc.getQueryState(['ai', 'provider'])?.isInvalidated).toBe(true);
+  });
+
   test('a superseded download finishing with Settings closed still refreshes the list', async () => {
     const qc = new QueryClient();
     const shared = ({ children }: { children: React.ReactNode }) => (
