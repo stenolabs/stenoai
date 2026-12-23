@@ -9072,10 +9072,19 @@ def _restore_participants(output_dir, meeting_stem: str) -> bool:
     the speakers confirmed in this meeting (as full-reprocess does) and its
     callers. With nobody confirmed, whoever the new note lists stays.
     Best-effort: the note is already saved, so nothing here may fail the run."""
-    from src.config import get_config
-    from src.speaker_suggestions import confirmed_participant_names
     try:
-        names = confirmed_participant_names(meeting_stem, get_config().get_person_profiles())
+        names = []
+        try:
+            from src.config import Config, get_config
+            from src.speaker_suggestions import confirmed_participant_names
+            # Read from disk: the summary took minutes, and the config loaded
+            # at the start misses a person renamed or confirmed meanwhile.
+            config = Config(get_config().config_path)
+            if config._load_failed:
+                raise ValueError("config.json could not be read")
+            names = confirmed_participant_names(meeting_stem, config.get_person_profiles())
+        except Exception as e:
+            logger.warning(f"Could not read the confirmed speakers of {meeting_stem}: {e}")
         if names:
             return _update_summary_participants(output_dir, meeting_stem, names)
         return _add_callers_to_participants(output_dir, meeting_stem)
@@ -9143,6 +9152,7 @@ def _update_summary_participants(
     section_start = None
     section_end = None
     summary_end = None  # line AFTER "## Summary"'s body, for insertion when no Participants section exists
+    transcript_start = None  # the "## Transcript" line, the insertion point without a Summary
     i = 0
     while i < len(lines):
         m = _MD_SECTION_HEADER_RE.match(lines[i])
@@ -9156,6 +9166,8 @@ def _update_summary_participants(
                 section_start, section_end = i, body_end
             elif header == "summary" and summary_end is None:
                 summary_end = body_end
+            elif header == "transcript" and transcript_start is None:
+                transcript_start = i
             i = body_end
             continue
         i += 1
@@ -9175,10 +9187,14 @@ def _update_summary_participants(
             # branch correctly falls back to [].
             spliced = lines[:section_start] + lines[section_end:]
     elif participant_names:
-        if summary_end is None:
-            # No "## Summary" section found (shouldn't happen for any
-            # summary this codebase writes) -- append at the end rather
-            # than silently dropping the update.
+        if summary_end is None and transcript_start is not None:
+            # The model left out the "## Summary" heading. Never after the
+            # transcript: My notes come last and are read to the end of file.
+            spliced = lines[:transcript_start] + new_section + lines[transcript_start:]
+        elif summary_end is None:
+            # Neither section found (shouldn't happen for any summary this
+            # codebase writes) -- append at the end rather than silently
+            # dropping the update.
             spliced = lines + [""] + new_section
         else:
             # Every section this codebase writes already ends its body with
@@ -9192,10 +9208,8 @@ def _update_summary_participants(
     if spliced == lines:
         return True
 
-    tmp_path = md_path.with_name(md_path.name + ".tmp")
     try:
-        tmp_path.write_text("\n".join(spliced), encoding="utf-8")
-        tmp_path.replace(md_path)
+        _atomic_write_text(md_path, "\n".join(spliced))
     except OSError as e:
         logger.warning(f"Could not write {md_path} to update participants: {e}")
         return False
