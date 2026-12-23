@@ -112,7 +112,9 @@ test('PipeWire helpers run without the backend credentials', async (t) => {
   const loopback = require('./linux-loopback');
   const saved = process.env.STENOAI_CLOUD_API_KEY;
   process.env.STENOAI_CLOUD_API_KEY = 'secret';
+  process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
   t.after(() => {
+    delete process.env.STENOAI_TEST_KEEP;
     if (saved === undefined) delete process.env.STENOAI_CLOUD_API_KEY;
     else process.env.STENOAI_CLOUD_API_KEY = saved;
   });
@@ -141,6 +143,6 @@ test('PipeWire helpers run without the backend credentials', async (t) => {
   assert.strictEqual(envs.length, 4); // two --version probes, pw-dump, pw-record
   for (const env of envs) {
     assert.ok(env && !('STENOAI_CLOUD_API_KEY' in env));
-    assert.strictEqual(env.PATH, process.env.PATH);
+    assert.strictEqual(env.STENOAI_TEST_KEEP, '1');
   }
 });

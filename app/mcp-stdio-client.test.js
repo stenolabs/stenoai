@@ -203,6 +203,7 @@ test('childEnv is minimal plus the user variables', () => {
 test('killTree runs taskkill without the backend credentials', () => {
   const saved = process.env.STENOAI_OAI_API_KEY;
   process.env.STENOAI_OAI_API_KEY = 'secret';
+  process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
   try {
     const seen = [];
     const record = (file, args, opts) => { seen.push(opts.env); };
@@ -212,9 +213,10 @@ test('killTree runs taskkill without the backend credentials', () => {
     assert.equal(seen.length, 2);
     for (const env of seen) {
       assert.ok(env && !('STENOAI_OAI_API_KEY' in env));
-      assert.equal(env.PATH, process.env.PATH);
+      assert.equal(env.STENOAI_TEST_KEEP, '1');
     }
   } finally {
+    delete process.env.STENOAI_TEST_KEEP;
     if (saved === undefined) delete process.env.STENOAI_OAI_API_KEY; else process.env.STENOAI_OAI_API_KEY = saved;
   }
 });

@@ -308,7 +308,8 @@ test('Opus CAF accepts long recordings and still rejects inconsistent packet cou
 test('audio converter runs without the backend credentials', async t => {
   const saved = process.env.STENOAI_OAI_API_KEY;
   process.env.STENOAI_OAI_API_KEY = 'secret';
-  t.after(() => { if (saved === undefined) delete process.env.STENOAI_OAI_API_KEY; else process.env.STENOAI_OAI_API_KEY = saved; });
+  process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
+  t.after(() => { delete process.env.STENOAI_TEST_KEEP; if (saved === undefined) delete process.env.STENOAI_OAI_API_KEY; else process.env.STENOAI_OAI_API_KEY = saved; });
   const child = new EventEmitter();
   child.kill = () => {};
   let seen;
@@ -317,5 +318,5 @@ test('audio converter runs without the backend credentials', async t => {
   await conversion;
   assert.equal(seen.stdio, 'ignore');
   assert.ok(seen.env && !('STENOAI_OAI_API_KEY' in seen.env));
-  assert.equal(seen.env.PATH, process.env.PATH);
+  assert.equal(seen.env.STENOAI_TEST_KEEP, '1');
 });
