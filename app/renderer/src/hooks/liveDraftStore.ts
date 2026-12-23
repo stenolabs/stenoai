@@ -145,17 +145,22 @@ export function bindDraft(sessionName: string, recordingId: string): void {
 // applied at processing-complete must not overwrite such a rename (an instant
 // stop opens the note while the batch pass still runs). An entry is forgotten
 // when a completion for that file asks for it.
+// Keyed by file name: the note page holds the resolved path (get-meeting
+// realpaths it) while a completion carries the path the backend saved under,
+// and the two differ when the storage path crosses a symlink.
 const manualRenames = new Map<string, number>();
+const renameKey = (summaryFile: string) => summaryFile.split(/[\\/]/).pop() ?? summaryFile;
 
 export function noteManualRename(summaryFile: string): void {
-  manualRenames.set(summaryFile, Date.now());
+  manualRenames.set(renameKey(summaryFile), Date.now());
 }
 
 /** Whether `summaryFile` was renamed by hand at or after `sinceMs` (the start
  *  of the recording whose title is about to be applied). An older rename, for
  *  a note the recording continued, does not count. Forgets it once asked. */
 export function takeManualRename(summaryFile: string, sinceMs: number): boolean {
-  const renamedAt = manualRenames.get(summaryFile);
-  manualRenames.delete(summaryFile);
+  const key = renameKey(summaryFile);
+  const renamedAt = manualRenames.get(key);
+  manualRenames.delete(key);
   return renamedAt !== undefined && renamedAt >= sinceMs;
 }

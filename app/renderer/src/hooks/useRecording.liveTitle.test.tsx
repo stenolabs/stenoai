@@ -147,4 +147,21 @@ describe('live title applied at processing-complete', () => {
     expect(h.update).not.toHaveBeenCalled();
     expect(useLiveDraftStore.getState().drafts.Note).toBeUndefined();
   });
+
+  test('a rename by hand counts when the note page saw the path through a symlink', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 1_000, recordingId: 'rec-e' });
+      s.setTitle('Note', 'Live title');
+    });
+    // The note page holds the resolved path (get-meeting realpaths it), the
+    // completion the path the backend saved under.
+    noteManualRename('/private/var/steno/output/e_summary.md');
+
+    complete('rec-e', '/var/steno/output/e_summary.md');
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.update).not.toHaveBeenCalled();
+  });
 });
