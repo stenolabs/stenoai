@@ -1934,6 +1934,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
 
             print("SUMMARY_SKIPPED", flush=True)
             print(f"SAVED:{summary_path}", flush=True)
+            return summary_path
 
         # An early note already has a summary, so a toggle flipped mid-run must
         # not strip it back to a transcript-only note.
@@ -1982,7 +1983,13 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 # not pass for a finished note, but the transcript is good:
                 # keep it and My notes, and offer "Generate notes".
                 logger.warning(f"{_stream_error}; saving the transcript without a summary")
-                _save_transcript_only_note()
+                summary_path = _save_transcript_only_note()
+                # The template report is a request of its own and may well fit.
+                # "Generate notes" does not make it later, so try it here.
+                generate_default_template_report(
+                    summary_path, text_for_summary, notes_text, output_language,
+                    duration_minutes, config, recorder.summarizer,
+                )
                 return
             elif _stream_error is not None:
                 # Surface a summarization failure (e.g. a long-meeting map-reduce

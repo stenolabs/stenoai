@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from src import report_store
 from src.config import Config
 from src.summarizer import OllamaSummarizer, SummaryTruncatedError
 
@@ -100,7 +101,7 @@ class OllamaTests(unittest.TestCase):
 
 
 class NewRecordingTests(unittest.TestCase):
-    def _run(self, error, placeholder=None, keep_recordings=True, keep_existing_note=False):
+    def _run(self, error, placeholder=None, keep_recordings=True, keep_existing_note=False, report=None):
         from click.testing import CliRunner
         import simple_recorder
         from simple_recorder import MeetingPipeline
@@ -121,11 +122,14 @@ class NewRecordingTests(unittest.TestCase):
         recorder.transcripts_dir = root / "transcripts"
         recorder.transcripts_dir.mkdir()
 
-        def stream(*_args, **_kwargs):
+        def stream(*_args, template_prompt=None, **_kwargs):
+            if template_prompt:
+                yield report
+                return
             yield "## Summary\n\nHalf a sent"
             raise error
 
-        recorder.summarizer = mock.Mock()
+        recorder.summarizer = mock.Mock(model_name="synthetic-model")
         recorder.summarizer.summarize_transcript_streaming.side_effect = stream
 
         async def _transcribe(_audio, _name):
@@ -136,6 +140,9 @@ class NewRecordingTests(unittest.TestCase):
         config.get_language.return_value = "en"
         config.get_keep_recordings.return_value = keep_recordings
         config.get_auto_summarize_enabled.return_value = True
+        config.get_default_template_id.return_value = "status" if report else "standard"
+        config.get_template.return_value = {
+            "name": "Status", "prompt": "Write a status update.", "language": "auto"}
         with (
             mock.patch.dict("os.environ", {"STENOAI_USER_DATA_DIR": tmp.name}),
             mock.patch("simple_recorder.MeetingPipeline", return_value=recorder),
@@ -175,6 +182,13 @@ class NewRecordingTests(unittest.TestCase):
         text = note.read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^folders:.*space-1")
         self.assertIn("Ship it on Friday.", text)
+
+    def test_truncation_still_makes_the_default_template_report(self):
+        result, note = self._run(SummaryTruncatedError(), report="## Status\n\nOn track.")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("notes_generated: false", note.read_text(encoding="utf-8"))
+        sidecar = report_store.load_sidecar(note)
+        self.assertEqual([r["content"] for r in sidecar["reports"]], ["## Status\n\nOn track."])
 
     def test_audio_follows_the_keep_recordings_setting(self):
         for keep in (True, False):
