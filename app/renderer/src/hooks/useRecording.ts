@@ -9,7 +9,9 @@ import {
   bindDraft,
   draftBelongsTo,
   getLiveDraft,
+  noteRecordingFinished,
   parkLiveTitle,
+  restoreDraft,
   takeManualRename,
   takePendingTitle,
   useLiveDraftStore,
@@ -175,7 +177,7 @@ export function useRecordingActions() {
       // "recording" pill until an invalidate round-trips.
       await qc.cancelQueries({ queryKey: queueKey });
       if (requestStopVersion !== recordingStopVersion) {
-        if (priorDraft) useLiveDraftStore.getState().restore(optimisticName, priorDraft);
+        if (priorDraft) restoreDraft(optimisticName, priorDraft);
         return;
       }
       const priorQueue = qc.getQueryData<QueueStatus>(queueKey);
@@ -207,7 +209,7 @@ export function useRecordingActions() {
           // above still belongs to the previous session. Restore it even when
           // that Stop already owns the queue cache.
           if (priorDraft && requestStartVersion === recordingStartVersion) {
-            useLiveDraftStore.getState().restore(optimisticName, priorDraft);
+            restoreDraft(optimisticName, priorDraft);
           }
           if (requestStopVersion !== recordingStopVersion) return;
           qc.setQueryData(queueKey, priorQueue);
@@ -232,7 +234,7 @@ export function useRecordingActions() {
         // recording never started so the previous session (probably still
         // mid-processing) shouldn't lose its in-memory title / notes.
         if (priorDraft) {
-          useLiveDraftStore.getState().restore(optimisticName, priorDraft);
+          restoreDraft(optimisticName, priorDraft);
         }
         qc.setQueryData(queueKey, priorQueue);
         qc.invalidateQueries({ queryKey: queueKey });
@@ -802,11 +804,14 @@ export function useRecordingProcessingEffects() {
       // default 'Note') may already own the key, and its title must survive.
       // If that later recording displaced this job's draft, its title was
       // parked under this job's recording id.
+      // The own draft wins over a parked title: it is the newer one when a
+      // refused start put the draft back.
       const parked = takePendingTitle(data.recordingId);
+      noteRecordingFinished(data.recordingId);
       const draft = data.sessionName ? getLiveDraft(data.sessionName) : undefined;
       const ownDraft =
         data.sessionName && draftBelongsTo(draft, data.recordingId) ? draft : undefined;
-      const live = parked ?? ownDraft;
+      const live = ownDraft ?? parked;
       if (live) {
         // The job's own saved file. meetingData can come from main's fallback
         // lookup by name, which may find another note called 'Note'.

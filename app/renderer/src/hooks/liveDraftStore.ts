@@ -46,13 +46,29 @@ interface PendingTitle {
   startedAtMs: number;
 }
 const pendingTitles = new Map<string, PendingTitle>();
+// Recordings whose processing-complete has arrived, so a start that fails
+// afterwards does not put their finished draft back.
+const finishedRecordings = new Set<string>();
+// Both only grow when a recording never completes (its capture failed), so
+// the oldest entries are dropped past this size.
+const TRACKED_LIMIT = 20;
+
+function trim(entries: Map<string, unknown> | Set<string>): void {
+  if (entries.size <= TRACKED_LIMIT) return;
+  const oldest = entries.keys().next().value;
+  if (oldest !== undefined) entries.delete(oldest);
+}
 
 /** Keep the live title of `draft` for its recording's processing-complete
  *  before a new recording under `sessionName` clears or replaces it. Only a
- *  bound draft whose title was changed has anything to keep. */
+ *  bound draft whose title was changed has anything to keep; a title changed
+ *  back drops what was kept earlier. */
 export function parkLiveTitle(sessionName: string, draft: DraftEntry | undefined): void {
-  if (!draft?.recordingId || !draft.title || draft.title === sessionName) return;
+  if (!draft?.recordingId) return;
+  pendingTitles.delete(draft.recordingId);
+  if (!draft.title || draft.title === sessionName) return;
   pendingTitles.set(draft.recordingId, { title: draft.title, startedAtMs: draft.startedAtMs });
+  trim(pendingTitles);
 }
 
 /** The parked live title of `recordingId`, if any; forgets it once asked. */
@@ -61,6 +77,31 @@ export function takePendingTitle(recordingId: string | null | undefined): Pendin
   const pending = pendingTitles.get(recordingId);
   pendingTitles.delete(recordingId);
   return pending;
+}
+
+/** Record that `recordingId`'s processing-complete arrived. */
+export function noteRecordingFinished(recordingId: string | null | undefined): void {
+  if (!recordingId) return;
+  finishedRecordings.add(recordingId);
+  trim(finishedRecordings);
+}
+
+/** Put back a draft cleared for a start that then failed or was cancelled.
+ *  The draft carries its title again, so anything parked for it is dropped,
+ *  and a draft whose recording completed meanwhile stays gone. */
+export function restoreDraft(sessionName: string, draft: DraftEntry): void {
+  if (draft.recordingId) {
+    pendingTitles.delete(draft.recordingId);
+    if (finishedRecordings.has(draft.recordingId)) return;
+  }
+  useLiveDraftStore.getState().restore(sessionName, draft);
+}
+
+/** Forget parked titles, finished recordings and hand renames (tests). */
+export function resetLiveTitleState(): void {
+  pendingTitles.clear();
+  finishedRecordings.clear();
+  manualRenames.clear();
 }
 
 export const useLiveDraftStore = create<LiveDraftStore>((set) => ({

@@ -6,6 +6,9 @@ import {
   renameByHand,
   renameMarkDepthForTest,
   takeManualRename,
+  parkLiveTitle,
+  resetLiveTitleState,
+  takePendingTitle,
   useLiveDraftStore,
   type DraftEntry,
 } from './liveDraftStore';
@@ -43,6 +46,7 @@ describe('draftBelongsTo', () => {
 describe('ensure', () => {
   beforeEach(() => {
     useLiveDraftStore.setState({ drafts: {} });
+    resetLiveTitleState();
   });
 
   test('binds the recording id that arrives after the optimistic start', () => {
@@ -147,3 +151,36 @@ describe('renameByHand', () => {
   });
 });
 
+describe('parkLiveTitle', () => {
+  const bound = (title: string, recordingId: string | null = 'rec-a'): DraftEntry => ({
+    title,
+    notes: '',
+    startedAtMs: 5,
+    recordingId,
+  });
+
+  beforeEach(() => {
+    resetLiveTitleState();
+  });
+
+  test('keeps a changed title of a bound draft once', () => {
+    parkLiveTitle('Note', bound('Budget review'));
+    expect(takePendingTitle('rec-a')).toEqual({ title: 'Budget review', startedAtMs: 5 });
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+  });
+
+  test('keeps nothing for an unbound draft, an empty title or the default name', () => {
+    parkLiveTitle('Note', bound('Budget review', null));
+    parkLiveTitle('Note', bound(''));
+    parkLiveTitle('Note', bound('Note'));
+    parkLiveTitle('Note', undefined);
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+    expect(takePendingTitle(null)).toBeUndefined();
+  });
+
+  test('a title changed back to the default drops what was kept', () => {
+    parkLiveTitle('Note', bound('Budget review'));
+    parkLiveTitle('Note', bound('Note'));
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+  });
+});
