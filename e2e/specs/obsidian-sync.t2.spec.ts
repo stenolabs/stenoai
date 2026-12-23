@@ -316,8 +316,11 @@ test('a note changed in Obsidian can be handed back to Steno from Connect', asyn
   writeFileSync(copy, 'HAND-EDITED IN OBSIDIAN', 'utf8');
   await page.evaluate((f) => (window as StenoWin).stenoai.meetings.update(f, { name: 'Renamed Planning' }), summaryPath);
 
-  await page.evaluate(() => { window.location.hash = '#/connect'; });
+  // The note says so itself, and Connect lists it.
   const list = page.locator('[data-obsidian-conflicts]');
+  await page.evaluate((f) => { window.location.hash = `#/meetings/${encodeURIComponent(f)}`; }, summaryPath);
+  await expect(list.getByText(/^The copy in Obsidian was edited/)).toBeVisible();
+  await page.evaluate(() => { window.location.hash = '#/connect'; });
   await expect(list.getByText('2026-07-20 Quarterly Planning', { exact: true })).toBeVisible();
   expect(vaultFiles(vault)).toEqual(['2026-07-20 Quarterly Planning.md']);
   await list.getByRole('button', { name: /^Use Steno’s version of/ }).click();

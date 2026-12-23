@@ -91,6 +91,12 @@ function registerObsidianIpc({
     } catch (e) { return { success: false, error: e.message }; }
   });
 
+  ipcMain.handle('get-obsidian-note-state', async (event, summaryFile) => {
+    try {
+      return { success: true, state: obsidianSync.noteState(summaryFile) };
+    } catch (e) { return { success: false, error: e.message }; }
+  });
+
   ipcMain.handle('replace-obsidian-copy', async (event, stem, confirmedPath) => {
     const { status } = await obsidianSync.replaceEditedCopy(stem, confirmedPath);
     return status === 'synced' ? { success: true } : { success: false, error: status };

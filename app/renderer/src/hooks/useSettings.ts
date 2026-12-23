@@ -600,6 +600,17 @@ export function useObsidianConflicts() {
   });
 }
 
+/** Why the vault copy of one note is behind, polled for the same reason. Its key
+ *  sits under the conflicts, so whatever refreshes those refreshes this too. */
+export function useObsidianNoteState(summaryFile: string) {
+  return useQuery({
+    queryKey: [...settingsKeys.obsidianConflicts(), summaryFile],
+    queryFn: async () => unwrap(await ipc().settings.getObsidianNoteState(summaryFile)).state ?? null,
+    refetchInterval: 4000,
+    gcTime: 0, // sync may be off by the time the note is opened again
+  });
+}
+
 /** Hand a note whose vault copy was changed outside Steno back to Steno. */
 export function useReplaceObsidianCopy() {
   const qc = useQueryClient();

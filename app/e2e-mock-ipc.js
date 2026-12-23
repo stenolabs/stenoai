@@ -1645,6 +1645,7 @@ function install({ ipcMain }) {
       return { success: true, obsidian_vault_path: vaultPath };
     },
     'get-obsidian-conflicts': async () => ({ success: true, conflicts: {} }),
+    'get-obsidian-note-state': async () => ({ success: true, state: null }),
     // Keep the seeded error even after disable/clear to exercise the renderer's
     // guard against stale query data, before its next polling refetch.
     'get-obsidian-failures': async () => ({
