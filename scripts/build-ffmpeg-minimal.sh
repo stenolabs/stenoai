@@ -8,7 +8,7 @@
 # that from source gives a ~3 MB macOS binary with no third-party download in
 # the supply chain beyond ffmpeg.org's own release tarball. Linux uses musl
 # for a static binary with no distribution-specific shared-library dependency.
-# Windows uses mingw-w64 for a static ffmpeg.exe: natively in an MSYS2 MINGW64
+# Windows uses mingw-w64 for a static ffmpeg.exe: natively in an MSYS2 UCRT64
 # shell (what scripts/download-ollama.sh uses on Windows), or cross-compiled on
 # Linux x86_64 with FFMPEG_TARGET=windows-x86_64.
 # No external codec, GPL, or nonfree FFmpeg option is enabled; FFmpeg's default
