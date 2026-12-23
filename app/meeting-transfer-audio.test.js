@@ -112,7 +112,8 @@ function nativeChild() {
 test('native converter passes only inherited FDs and parses success after close', async t => {
   const saved = process.env.STENOAI_ADAPTER_TOKEN;
   process.env.STENOAI_ADAPTER_TOKEN = 'secret';
-  t.after(() => { if (saved === undefined) delete process.env.STENOAI_ADAPTER_TOKEN; else process.env.STENOAI_ADAPTER_TOKEN = saved; });
+  process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
+  t.after(() => { delete process.env.STENOAI_TEST_KEEP; if (saved === undefined) delete process.env.STENOAI_ADAPTER_TOKEN; else process.env.STENOAI_ADAPTER_TOKEN = saved; });
   const child = nativeChild();
   const promise = runNativeAudioConverter('helper', 12, 13, { spawnProcess: (binary, args, options) => {
     assert.equal(binary, 'helper');
@@ -120,6 +121,7 @@ test('native converter passes only inherited FDs and parses success after close'
     const { env, ...rest } = options;
     assert.deepEqual(rest, { shell: false, stdio: ['ignore', 'pipe', 'pipe', 12, 13] });
     assert.ok(env && !('STENOAI_ADAPTER_TOKEN' in env));
+    assert.equal(env.STENOAI_TEST_KEEP, '1');
     return child;
   } });
   child.stdout.write('{"codec":"aac"}\n');
