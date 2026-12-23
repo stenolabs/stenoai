@@ -62,7 +62,9 @@ editor changes are not part of the export.
   Opus tracks, are re-exported byte-identically, so a 24-bit or float PCM CAF
   stays as it is.
   Gaps of more than about a tenth of a second in the recording's timestamps
-  are filled with silence, so the track keeps its length. A recording that is
+  are filled with silence, so the track keeps its length. In a file whose
+  timestamps also jump backwards, a gap can be missed or some audio around the
+  jump dropped. A recording that is
   recognisably cut short fails the audio export: ffmpeg runs with `-v error`
   and any message it prints fails the conversion (it exits 0 for a truncated
   WebM), and a WAV whose data chunk is shorter than its header declares is
