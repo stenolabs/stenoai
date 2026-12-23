@@ -103,7 +103,7 @@ import { pendingTitleRegens, streamCache, type StreamPhase } from '@/lib/meeting
 import { useReprocessBridge } from '@/hooks/reprocessBridgeStore';
 import { useRecording } from '@/hooks/useRecording';
 import { useAutoSummarizeSetting } from '@/hooks/useSettings';
-import { hasUserNotesSectionBoundary, type NoteDraft } from '@/lib/noteDraft';
+import type { NoteDraft } from '@/lib/noteDraft';
 import { isEditableNoteFile, noteEditLock } from '@/lib/noteEditability';
 import {
   IDLE_SAVE_STATE,
@@ -2342,7 +2342,6 @@ function MyNotesEditor({
   const pendingRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const errorId = React.useId();
-  const invalidHeading = summaryFile.endsWith('.md') && hasUserNotesSectionBoundary(value);
 
   const flush = React.useCallback(function flush() {
     if (timerRef.current !== null) {
@@ -2351,7 +2350,6 @@ function MyNotesEditor({
     }
     const next = valueRef.current;
     if (pendingRef.current || next === savedRef.current) return;
-    if (summaryFile.endsWith('.md') && hasUserNotesSectionBoundary(next)) return;
     pendingRef.current = true;
     void (async () => {
       try {
@@ -2386,9 +2384,7 @@ function MyNotesEditor({
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(flush, 800);
   };
-  const error = invalidHeading
-    ? t('myNotes.headingError')
-    : saveFailed ? t('myNotes.saveError') : null;
+  const error = saveFailed ? t('myNotes.saveError') : null;
 
   return (
     <section className="flex flex-col gap-2" data-testid="my-notes">
@@ -2396,7 +2392,6 @@ function MyNotesEditor({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onBlur={flush}
-        aria-invalid={invalidHeading || undefined}
         aria-describedby={error ? errorId : undefined}
         placeholder={t('meeting.writeNotesPlaceholder')}
         spellCheck
@@ -2415,9 +2410,7 @@ function MyNotesEditor({
           <p id={errorId} role="alert" className="text-sm" style={{ color: 'var(--danger)' }}>
             {error}
           </p>
-          {saveFailed && !invalidHeading && (
-            <Button variant="outline" size="sm" onClick={flush}>{t('myNotes.retry')}</Button>
-          )}
+          <Button variant="outline" size="sm" onClick={flush}>{t('myNotes.retry')}</Button>
         </div>
       )}
     </section>

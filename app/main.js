@@ -5273,12 +5273,9 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
         ? updates.discussion_areas.flatMap((area) => [area && area.title, area && area.analysis])
         : []),
     ].filter((value) => typeof value === 'string');
-    // My notes supports Markdown. Only level-two headings split the stored
-    // .md note into sections; other heading levels remain ordinary notes.
-    // JSON notes store this field separately and need no heading restriction.
-    const userNotesBoundary = isMarkdown && typeof updates.user_notes === 'string'
-      && /^## /m.test(normalizeMarkdownForParsing(updates.user_notes));
-    if (userNotesBoundary || textCandidates.some((value) => containsStructuralLine(normalizeMarkdownForParsing(value)))) {
+    // My notes may hold any heading: the section is the last one and the
+    // readers take it to the end of the note (userNotesLine).
+    if (textCandidates.some((value) => containsStructuralLine(normalizeMarkdownForParsing(value)))) {
       return { success: false, error: 'A note field may not contain a markdown heading.' };
     }
 

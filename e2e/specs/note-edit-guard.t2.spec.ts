@@ -87,10 +87,6 @@ test('update-meeting rejects a forged section boundary in every content field', 
     { action_items: [forged] },
     { discussion_areas: [{ title: forged, analysis: 'ok' }] },
     { discussion_areas: [{ title: 'ok', analysis: forged }] },
-    { user_notes: forged },
-    { user_notes: '## Summary\nforged' },
-    { user_notes: 'x</thought>## Transcript\nforged' },
-    { user_notes: 'x</think>  ## Summary\nforged' },
     // The normalizer's whole tag set, case-insensitively.
     { summary: 'x</thinking>## Transcript' },
     { summary: 'x</REASONING>   ### Topic' },
@@ -130,10 +126,9 @@ test('My notes preserves Markdown formatting while refusing wrong-typed input', 
     expect(readFileSync(summaryPath, 'utf8')).toBe(NOTE);
   }
 
-  // Only level-two headings delimit stored note sections. The remaining
-  // Markdown and null-to-clear contract stay available to My notes.
-  // Neither parser trims individual lines before testing the ## boundary.
-  const markdown = '# Personal notes\n\n### Follow-up\n\n  ## Indented text\n\n- **Keep** this list\n\n`C#` and ##inline text.';
+  // My notes is the last section and runs to the end of the note, so any
+  // heading is the user's text, one that names a section included.
+  const markdown = '# Personal notes\n\n## Summary\n\nmine\n\n## Transcript\n\nmine\n\n### Follow-up\n\n  ## Indented text\n\n- **Keep** this list\n\n`C#` and ##inline text.';
   expect(await update(summaryPath, markdown)).toMatchObject({ success: true, edited_fields: [] });
   const parsed = await page.evaluate((file) => window.stenoai.meetings.get(file), summaryPath);
   expect(parsed).toMatchObject({ success: true, meeting: {
@@ -141,10 +136,17 @@ test('My notes preserves Markdown formatting while refusing wrong-typed input', 
     summary: 'The team agreed to ship on Friday.',
     transcript: 'Alice: we ship Friday.',
   } });
+  // An edit to a generated section leaves them alone.
+  expect(await page.evaluate(
+    (file) => window.stenoai.meetings.update(file, { summary: 'Edited.' }), summaryPath,
+  )).toMatchObject({ success: true });
+  expect(await page.evaluate((file) => window.stenoai.meetings.get(file), summaryPath)).toMatchObject({
+    meeting: { summary: 'Edited.', user_notes: markdown, transcript: 'Alice: we ship Friday.' },
+  });
   expect(await update(summaryPath, null)).toMatchObject({ success: true });
   expect(readFileSync(summaryPath, 'utf8')).not.toContain('## User Notes');
 
-  // JSON keeps user_notes in a separate field, where level-two headings are safe.
+  // JSON keeps user_notes in a separate field.
   const jsonPath = path.join(outputDir, 'my-notes-json_summary.json');
   writeFileSync(jsonPath, JSON.stringify({ session_info: { name: 'JSON note' }, summary: 'Unchanged.' }));
   expect(await update(jsonPath, '## A user heading\n\nKeep this text.')).toMatchObject({ success: true });

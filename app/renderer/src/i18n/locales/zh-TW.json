@@ -53,7 +53,6 @@
   "noteInline.reportPlaceholder": "撰寫報告…",
   "noteInline.reportReasoningTag": "報告不能包含 <think> 之類的推理標籤。",
   "noteInline.reportFrontmatter": "報告不能以「---」區塊開頭，否則會被當成屬性讀取。",
-  "myNotes.headingError": "這些筆記尚未儲存。此處不支援以「## 」開頭的標題，請改用「### 」或純文字。",
   "myNotes.saveError": "無法儲存您的筆記，您輸入的文字仍保留在此。請在離開前重試。",
   "myNotes.retry": "重試",
   "settings.ai.diarization.label": "發言者偵測",

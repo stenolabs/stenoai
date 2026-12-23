@@ -337,3 +337,13 @@ test('trimAscii is linear in long inner and outer whitespace runs', () => {
   assert.strictEqual(trimAscii(`\t${run}\n`), '');
   assert.ok(performance.now() - started < 1000, 'trimAscii took over 1 s on 600k spaces');
 });
+
+test('parseMarkdownNote keeps the headings inside My notes in that section', async () => {
+  const { parseMarkdownNote: parse } = await import('./store.mjs');
+  const note = parse('## Summary\nBody\n\n## Transcript\nA\n\n## User Notes\nOne\n\n## Transcript\nTwo\n');
+  assert.deepStrictEqual(note.sections, [
+    { heading: 'Summary', text: 'Body' },
+    { heading: 'Transcript', text: 'A' },
+    { heading: 'User Notes', text: 'One\n\n## Transcript\nTwo' },
+  ]);
+});

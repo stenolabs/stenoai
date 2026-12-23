@@ -3586,6 +3586,24 @@ def test():
         return
 
 
+def _user_notes_line(lines) -> int:
+    """Index of the '## User Notes' heading that opens My notes, or len(lines).
+
+    My notes is the last section and runs to the end of the note, so a '## '
+    line below this one is the user's own text, not a section. One above the
+    transcript is not it (a model wrote it into the summary). Mirrors
+    userNotesLine in app/note-sections.js and app/steno-mcp/store.mjs.
+    """
+    def heading(line):
+        return line[3:].strip().lower() if line.startswith('## ') else None
+
+    transcript = next((i for i, line in enumerate(lines) if heading(line) == 'transcript'), -1)
+    return next(
+        (i for i in range(transcript + 1, len(lines)) if heading(lines[i]) == 'user notes'),
+        len(lines),
+    )
+
+
 def _parse_meeting_markdown(md_path):
     """Parse a .md meeting file into the standard meeting dict.
 
@@ -3639,8 +3657,10 @@ def _parse_meeting_markdown(md_path):
     current_section = None
     current_lines = []
 
-    for line in body.split('\n'):
-        if line.startswith('## '):
+    lines = body.split('\n')
+    notes_at = _user_notes_line(lines)
+    for i, line in enumerate(lines):
+        if line.startswith('## ') and i <= notes_at:
             if current_section:
                 sections[current_section] = '\n'.join(current_lines).strip()
             current_section = line[3:].strip().lower()
@@ -9271,7 +9291,8 @@ def _splice_participants(lines: list, participant_names: list) -> list:
     summary_end = None  # line AFTER "## Summary"'s body, for insertion when no Participants section exists
     transcript_start = None  # the "## Transcript" line, the insertion point without a Summary
     i = 0
-    while i < len(lines):
+    notes_at = _user_notes_line(lines)  # headings in My notes are the user's
+    while i < notes_at:
         m = _MD_SECTION_HEADER_RE.match(lines[i])
         if m:
             header = m.group(1).strip().lower()

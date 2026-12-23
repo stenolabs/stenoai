@@ -54,14 +54,28 @@ function canonicalRank(heading) {
   return i === -1 ? SECTION_ORDER.length : i;
 }
 
+// The line of the '## User Notes' heading that opens My notes, or -1. My notes
+// is the last section and runs to the end of the note, so a '## ' line below
+// this one is the user's own text, not a section. One above the transcript is
+// not it (a model wrote it into the summary). Mirrors _user_notes_line in
+// simple_recorder.py and userNotesLine in steno-mcp/store.mjs.
+function userNotesLine(lines) {
+  const isHeading = (line, name) => line.startsWith('## ')
+    && line.slice(3).trim().toLowerCase() === name;
+  const transcript = lines.findIndex((line) => isHeading(line, 'transcript'));
+  return lines.findIndex((line, i) => i > transcript && isHeading(line, 'user notes'));
+}
+
 // Split the body into ordered blocks. The first block carries any preamble
 // before the first '## ' heading and has heading === null.
 function splitSections(body) {
   const blocks = [{ heading: null, lines: [] }];
-  for (const line of normalizeMarkdownForParsing(String(body ?? '')).split('\n')) {
+  const lines = normalizeMarkdownForParsing(String(body ?? '')).split('\n');
+  const notesAt = userNotesLine(lines);
+  for (const [i, line] of lines.entries()) {
     // '### Topic' does NOT match: index 2 is '#', not a space. Same rule as
     // parseMeetingMarkdown, so topics stay inside their parent section.
-    if (line.startsWith('## ')) {
+    if (line.startsWith('## ') && (notesAt === -1 || i <= notesAt)) {
       blocks.push({ heading: line.slice(3).trim(), lines: [] });
     } else {
       blocks[blocks.length - 1].lines.push(line);
@@ -172,6 +186,7 @@ const setDiscussionAreas = (body, areas) => setSection(body, 'Key Topics', rende
 module.exports = {
   SECTION_ORDER,
   normalizeMarkdownForParsing,
+  userNotesLine,
   containsStructuralLine,
   setSection,
   setSummary,

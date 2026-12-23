@@ -191,6 +191,16 @@ export function trimAscii(text) {
   return text.slice(start, end);
 }
 
+// The '## User Notes' heading that opens My notes, or -1: they run to the end
+// of the note, '## ' lines included. Mirrors userNotesLine in
+// app/note-sections.js.
+function userNotesLine(lines) {
+  const isHeading = (line, name) => line.startsWith('## ')
+    && line.slice(3).trim().toLowerCase() === name;
+  const transcript = lines.findIndex((line) => isHeading(line, 'transcript'));
+  return lines.findIndex((line, i) => i > transcript && isHeading(line, 'user notes'));
+}
+
 export function parseMarkdownNote(content) {
   let meta = {};
   // The app's own frontmatter boundaries (frontmatter.mjs mirrors
@@ -209,8 +219,10 @@ export function parseMarkdownNote(content) {
   }
   const sections = [];
   let current = null;
-  for (const line of body.split(/\r?\n/)) {
-    if (line.startsWith('## ')) {
+  const lines = body.split(/\r?\n/);
+  const notesAt = userNotesLine(lines);
+  for (const [i, line] of lines.entries()) {
+    if (line.startsWith('## ') && (notesAt === -1 || i <= notesAt)) {
       current = { heading: line.slice(3).trim(), lines: [] };
       sections.push(current);
     } else if (current) {
