@@ -3,6 +3,7 @@ import path from 'path';
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { writeUserConfig } from '../fixtures/user-config';
+import { mainWindow } from '../fixtures/main-window';
 
 type RecordingResult = { success: boolean; recordingId?: string; error?: string };
 type QueueStatus = { hasRecording: boolean; isPaused: boolean; recordingId: string | null; sessionName: string | null; pendingRecordingStarts?: number };
@@ -68,7 +69,9 @@ test('immediate stop and restart keeps the second capture alive after a late fir
   expect(first.success).toBe(true);
   expect(first.recordingId).toBeTruthy();
   await expect.poll(() => bytes('Restart_A')).toBeGreaterThan(0);
-  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible())).toBe(false);
+  // The main window, not getAllWindows()[0]: on macOS the "Recording mic-only"
+  // toast is open here and comes first in that list.
+  expect(await (await mainWindow(app)).evaluate((win) => win.isVisible())).toBe(false);
   // A normal SPA hash route must not count as a renderer navigation/reload.
   await page.evaluate(() => { window.location.hash = '#/settings'; });
   expect((await page.evaluate(() => (window as StenoWindow).stenoai.recording.getQueue())).recordingId).toBe(first.recordingId);
