@@ -205,7 +205,13 @@ test('the real process reader finds a running process by its command line', { sk
 });
 
 test('the ps and powershell.exe probes never pass on an ambient credential', () => {
-  const names = ['STENOAI_CLOUD_API_KEY', 'stenoai_adapter_token', 'STENOAI_OAI_API_KEY'];
+  const names = [
+    'STENOAI_CLOUD_API_KEY',
+    'stenoai_adapter_token',
+    'STENOAI_OAI_API_KEY',
+    'STENOAI_OAI_API_ORIGIN',
+    'STENOAI_OAI_API_URL',
+  ];
   const prior = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   try {
     for (const name of names) process.env[name] = `ambient-secret-${name}`;
