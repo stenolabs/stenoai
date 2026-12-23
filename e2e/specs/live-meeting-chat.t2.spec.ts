@@ -80,6 +80,9 @@ test(`live context, saved notes and general chat work during capture and persist
     longNote.user_notes = 'Ask finance before extending the pilot.';
     writeFileSync(longPath, JSON.stringify(longNote));
     const { page, app } = await launchApp({ fakeAudio: true });
+    // Settle the launch's setup redirect first: if it lands on #/setup, the
+    // reload below keeps that route and the gate never marks itself again.
+    await settleSetupGate(page);
     // Replace only the ASR sidecar with a deterministic producer. The real main
     // stdout parser, recording lifecycle, preload bridge, bundled query CLI,
     // provider HTTP call and chat persistence all stay in the loop.
