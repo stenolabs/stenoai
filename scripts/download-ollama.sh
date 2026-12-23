@@ -270,7 +270,11 @@ mkdir -p licenses/ollama
 rm -f licenses/ollama/LICENSE
 ollama_license="$(mktemp)"
 curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L \
-    "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" -o "$ollama_license"
+    "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" -o "$ollama_license" || {
+    rm -f "$ollama_license"
+    echo "Could not download the Ollama LICENSE" >&2
+    exit 1
+}
 if ! grep -q "MIT License" "$ollama_license"; then
     rm -f "$ollama_license"
     echo "Downloaded Ollama LICENSE does not look like the MIT licence" >&2
