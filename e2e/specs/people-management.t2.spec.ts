@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { makeWav } from '../fixtures/make-wav';
+import { settleSetupGate } from '../fixtures/setup-gate';
 import {
   enableSpeakerIdentification,
   fixtureDiarizationRunId,
@@ -60,6 +61,9 @@ test('People settings sorts profiles and deletes one through the real backend', 
   const realDirBefore = fileSig(realUserDataDir());
   const configPath = path.join(userDataDir, 'config.json');
   const { page } = await launchApp({ releaseHighlightsSeen: true });
+  // No ASR model in the model-free bundle: let the one-shot setup redirect
+  // land first, or it can replace Settings right after the navigation below.
+  await settleSetupGate(page);
 
   const zora = await page.evaluate(() =>
     (window as StenoWindow).stenoai.speakers.createProfile('Zora Quinn'),

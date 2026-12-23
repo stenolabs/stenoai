@@ -3,6 +3,7 @@ import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
 import { writeUserConfig } from '../fixtures/user-config';
 import type { ElectronApplication, Page } from '@playwright/test';
+import { settleSetupGate } from '../fixtures/setup-gate';
 
 /**
  * T2 — Auto-record detected meetings (#463), end to end in the real app: a
@@ -54,6 +55,9 @@ test('a detected call records without asking, leaves the view alone, and its toa
 }) => {
   configure(userDataDir);
   const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  // The one-shot setup redirect would change the route on its own; settle it
+  // before taking the route this test expects to stay.
+  await settleSetupGate(page);
   const routeBefore = await page.evaluate(() => window.location.hash);
 
   await detect(app, CALL);
