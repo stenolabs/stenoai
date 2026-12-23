@@ -204,11 +204,11 @@ export function usePullModel() {
     // A second request for a tag already being pulled (a double-click before
     // the button disables) is refused by main. Its failure must not drop the
     // selection the first, still-running pull will apply on completion.
+    // The selection always follows the latest request, a duplicate included:
+    // after A, B, A the running pull of A is what the user chose last.
     const duplicate = inFlightPullsRef.current.has(pullTarget);
-    if (!duplicate) {
-      inFlightPullsRef.current.add(pullTarget);
-      pendingSelectRef.current = { name, pullTarget };
-    }
+    pendingSelectRef.current = { name, pullTarget };
+    if (!duplicate) inFlightPullsRef.current.add(pullTarget);
     try {
       unwrap(await ipc().models.pull(pullTarget));
     } catch (err) {
@@ -990,6 +990,9 @@ export function useSetActiveTranscription() {
       engine: TranscriptionEngine;
       whisperModel?: string;
     }) => {
+      // An engine chosen by hand supersedes the selection a running Parakeet
+      // download would apply when it completes.
+      parakeetPull.pendingSelect = null;
       if (engine === 'parakeet') {
         await coerceLanguageForParakeet();
       }
