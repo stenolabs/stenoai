@@ -137,9 +137,34 @@ async function existingImport(summaryFile, sourceID, digest, { recover = false }
   return { summaryFile, duplicate: true };
 }
 
+// Delete a media directory that another computer sharing this library may
+// replace or publish at any moment. A check followed by a delete could hit the
+// other one's audio, so move the directory out of reach first (one atomic
+// rename), look again, and put it back when it is not the expected one.
+async function removeMediaIf(directory, expected) {
+  if (!await expected(directory)) return false;
+  const holder = await fs.mkdtemp(path.join(path.dirname(directory), 'import-'));
+  const aside = path.join(holder, 'media');
+  let removed = false;
+  try {
+    await fs.rename(directory, aside);
+    removed = await expected(aside);
+    if (removed) await fs.rm(aside, { recursive: true, force: true });
+    else await fs.rename(aside, directory);
+  } finally {
+    // Only ever empty here, unless putting the media back failed: then it stays.
+    await fs.rmdir(holder).catch(() => {});
+  }
+  return removed;
+}
+
+function identityOf(file) {
+  return fs.lstat(file, { bigint: true }).catch(() => null);
+}
+
 // own: the document this import has just staged on the same volume, so both
 // times come from one clock even on a network share.
-async function removeInterruptedMedia(directory, own) {
+async function removeInterruptedMedia(directory, own, summaryFile) {
   let stat;
   try { stat = await fs.lstat(directory); } catch (error) {
     if (error.code === 'ENOENT') return;
@@ -150,7 +175,10 @@ async function removeInterruptedMedia(directory, own) {
   if (!staged?.isFile()) throw new StoreError('transfer_conflict');
   // Another computer sharing this library may be publishing right now.
   if (own.mtimeMs - staged.mtimeMs < INTERRUPTED_AFTER_MS) throw new StoreError('import_unfinished');
-  await fs.rm(directory, { recursive: true, force: true });
+  const identity = await identityOf(path.join(directory, STAGED_DOCUMENT));
+  const abandoned = async candidate => sameIdentity(identity, await identityOf(path.join(candidate, STAGED_DOCUMENT)))
+    && !await fs.lstat(summaryFile).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (!await removeMediaIf(directory, abandoned)) throw new StoreError('import_unfinished');
 }
 
 function transcriptFingerprint(text) {
@@ -239,7 +267,7 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       // Media without that document may belong to a pending deletion and is
       // never replaced implicitly.
       const own = path.join(owned, STAGED_DOCUMENT);
-      await removeInterruptedMedia(mediaDestination, await fs.lstat(own));
+      await removeInterruptedMedia(mediaDestination, await fs.lstat(own), summaryFile);
       stagedIdentity = await fs.lstat(own, { bigint: true });
       await fs.rename(owned, mediaDestination);
       owned = mediaDestination;
@@ -260,11 +288,15 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
     if (!audio.length) await fs.rmdir(owned).catch(() => {});
     return { summaryFile, duplicate: false };
   } finally {
-    // An import that stalled after moving its media can find another computer's
-    // import in its place. That one's audio is not this import's to remove.
-    const mine = !published && (!stagedIdentity || path.basename(owned) !== mediaName || sameIdentity(stagedIdentity,
-      await fs.lstat(path.join(owned, STAGED_DOCUMENT), { bigint: true }).catch(() => null)));
-    if (mine) await fs.rm(owned, { recursive: true, force: true });
+    if (!published && path.basename(owned) !== mediaName) await fs.rm(owned, { recursive: true, force: true });
+    else if (!published) {
+      // An import that stalled after moving its media can find another
+      // computer's import in its place, or its own document published by it.
+      // That audio is not this import's to remove.
+      await removeMediaIf(owned, async candidate =>
+        sameIdentity(stagedIdentity, await identityOf(path.join(candidate, STAGED_DOCUMENT)))
+        && !sameIdentity(stagedIdentity, await identityOf(summaryFile))).catch(() => {});
+    }
   }
 }
 

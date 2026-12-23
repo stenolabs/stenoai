@@ -282,6 +282,51 @@ test('a stalled import leaves the audio of the import that replaced it alone', a
   assert.deepEqual(await fs.readdir(path.join(output, '.meeting-transfer')), []);
 });
 
+test('audio another import puts in place or publishes during a cleanup survives it', async t => {
+  const root = await setup(t);
+  const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));
+  t.after(pkg.cleanup);
+  const name = `transfer_${pkg.manifest.sourceMeetingID.toLowerCase()}`;
+  const age = async staged => { const earlier = new Date(Date.now() - 120000); await fs.utimes(staged, earlier, earlier); };
+  // Runs at the last moment before the media directory is moved or deleted.
+  let media; let meanwhile = null;
+  for (const method of ['rm', 'rename']) {
+    const original = fs[method];
+    t.mock.method(fs, method, async (...args) => {
+      if (args[0] === media && meanwhile) { const run = meanwhile; meanwhile = null; await run(); }
+      return original.apply(fs, args);
+    });
+  }
+  const audioIn = async output => {
+    assert.equal(meanwhile, null);
+    assert.deepEqual(await fs.readdir(path.join(output, '.meeting-transfer')), [name]);
+    const summary = path.join(output, `${name}_summary.json`);
+    return (await importedAudioSources(JSON.parse(await fs.readFile(summary, 'utf8')), summary)).length;
+  };
+  await t.test('a failed import checks its own media, then another import replaces it', async () => {
+    const output = path.join(root, 'replaced');
+    await fs.mkdir(output); media = path.join(await fs.realpath(output), '.meeting-transfer', name);
+    const failing = async staged => {
+      await age(staged);
+      meanwhile = () => importIntoLibrary(pkg, output);
+      throw Object.assign(new Error('disk'), { code: 'EIO' });
+    };
+    await assert.rejects(importIntoLibrary(pkg, output, { link: failing }), { code: 'EIO' });
+    assert.equal(await audioIn(output), 1);
+  });
+  await t.test('a stalled import publishes just as another one clears it away', async () => {
+    const output = path.join(root, 'published');
+    await fs.mkdir(output); media = path.join(await fs.realpath(output), '.meeting-transfer', name);
+    const stalled = async (staged, target) => {
+      await age(staged);
+      meanwhile = async () => { await fs.link(staged, target); await fs.unlink(staged); };
+      await importIntoLibrary(pkg, output).catch(error => assert.equal(error.code, 'import_unfinished'));
+    };
+    await importIntoLibrary(pkg, output, { link: stalled });
+    assert.equal(await audioIn(output), 1);
+  });
+});
+
 test('other hard-link failures are not mistaken for a missing feature', async t => {
   const root = await setup(t);
   const output = path.join(root, 'output');
