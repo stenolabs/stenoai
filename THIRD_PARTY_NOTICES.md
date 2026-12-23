@@ -14,5 +14,4 @@ which component each one covers and where its source comes from.
 FFmpeg runs as a separate program; Steno does not link against it. To rebuild the
 macOS or Linux binary from the same source, run `scripts/build-ffmpeg-minimal.sh`.
 
-Python and JavaScript dependencies keep the licence metadata of their own
-packages; they are not listed here.
+Python and JavaScript dependencies are not listed here.
