@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   setEngine: vi.fn(),
   whisperPull: vi.fn(),
   getLanguage: vi.fn(),
+  setLanguage: vi.fn(),
   complete: new Set<CompleteListener>(),
 }));
 
@@ -33,7 +34,7 @@ vi.mock('@/lib/ipc', () => ({
     },
     settings: {
       getLanguage: h.getLanguage,
-      setLanguage: vi.fn().mockResolvedValue({ success: true }),
+      setLanguage: h.setLanguage,
     },
     on: {
       parakeetPullProgress: () => () => {},
@@ -90,6 +91,7 @@ beforeEach(() => {
   h.complete.clear();
   h.setEngine.mockResolvedValue({ success: true });
   h.getLanguage.mockResolvedValue({ success: true, language: 'auto' });
+  h.setLanguage.mockResolvedValue({ success: true });
   h.pull.mockImplementation(pendingPull);
 });
 
@@ -113,6 +115,20 @@ describe('usePullParakeetModel and a later engine choice', () => {
 
     await complete();
     expect(h.setEngine).toHaveBeenCalledTimes(1);
+    expect(h.setEngine).toHaveBeenCalledWith('parakeet');
+  });
+
+  test('a download started before Settings was reopened still selects Parakeet', async () => {
+    const pull = renderHook(() => usePullParakeetModel(), { wrapper });
+    await act(async () => {
+      void pull.result.current.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(h.pull).toHaveBeenCalledTimes(1);
+    pull.unmount();
+    renderHook(() => usePullParakeetModel(), { wrapper });
+
+    await complete();
     expect(h.setEngine).toHaveBeenCalledWith('parakeet');
   });
 
@@ -165,35 +181,55 @@ describe('usePullParakeetModel and a later engine choice', () => {
     expect(h.setEngine).not.toHaveBeenCalledWith('parakeet');
   });
 
-  test('an engine chosen while the completion coerces the language is not switched back', async () => {
-    const pull = renderHook(
-      () => ({ pull: usePullParakeetModel(), setActive: useSetActiveTranscription() }),
-      { wrapper }
-    );
-    await act(async () => {
-      void pull.result.current.pull.mutateAsync(MODEL).catch(() => {});
-      await new Promise((r) => setTimeout(r, 0));
-    });
-    expect(h.pull).toHaveBeenCalledTimes(1);
+  test.each([
+    ['the cloud engine set directly', 'cloud'],
+    ['a Whisper download', 'whisper'],
+  ] as const)(
+    '%s while the completion reads the language is not switched back',
+    async (_label, choice) => {
+      h.whisperPull.mockReturnValue(new Promise(() => {}));
+      const hook = renderHook(
+        () => ({
+          pull: usePullParakeetModel(),
+          setActive: useSetActiveTranscription(),
+          whisper: usePullWhisperModel(),
+        }),
+        { wrapper }
+      );
+      await act(async () => {
+        void hook.result.current.pull.mutateAsync(MODEL).catch(() => {});
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(h.pull).toHaveBeenCalledTimes(1);
 
-    // The completion's language read is still on its way when the user
-    // picks the cloud engine.
-    const language = deferred<{ success: boolean; language: string }>();
-    h.getLanguage.mockReturnValueOnce(language.promise);
-    let completing!: Promise<void>;
-    act(() => {
-      completing = Promise.all(
-        [...h.complete].map((cb) => cb({ model: MODEL, success: true }))
-      ).then(() => undefined);
-    });
-    await act(async () => {
-      await pull.result.current.setActive.mutateAsync({ engine: 'openai-asr' });
-    });
-    await act(async () => {
-      language.resolve({ success: true, language: 'auto' });
-      await completing;
-    });
-    expect(h.setEngine).toHaveBeenCalledWith('openai-asr');
-    expect(h.setEngine).not.toHaveBeenCalledWith('parakeet');
-  });
+      // The completion's language read is still on its way when the user
+      // makes another choice. The pin is Whisper-only, so a Parakeet switch
+      // would reset it.
+      const language = deferred<{ success: boolean; language: string }>();
+      h.getLanguage.mockReturnValueOnce(language.promise);
+      let completing!: Promise<void>;
+      act(() => {
+        completing = Promise.all(
+          [...h.complete].map((cb) => cb({ model: MODEL, success: true }))
+        ).then(() => undefined);
+      });
+      if (choice === 'cloud') {
+        await act(async () => {
+          await hook.result.current.setActive.mutateAsync({ engine: 'openai-asr' });
+        });
+        expect(h.setEngine).toHaveBeenCalledWith('openai-asr');
+      } else {
+        act(() => {
+          hook.result.current.whisper.mutate('large-v3-turbo');
+        });
+        await waitFor(() => expect(h.whisperPull).toHaveBeenCalled());
+      }
+      await act(async () => {
+        language.resolve({ success: true, language: 'ja' });
+        await completing;
+      });
+      expect(h.setEngine).not.toHaveBeenCalledWith('parakeet');
+      expect(h.setLanguage).not.toHaveBeenCalled();
+    }
+  );
 });

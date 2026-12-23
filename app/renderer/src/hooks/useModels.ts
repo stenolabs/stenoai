@@ -779,9 +779,11 @@ export function usePullParakeetModel() {
         if (success) {
           // Same coercion as an explicit switch: auto-selecting Parakeet after a
           // download must not leave a Whisper-only pin (e.g. 'ja') in config.
-          await coerceLanguageForParakeet();
-          // An engine chosen while the language was coerced wins.
-          if (parakeetPull.choices === choices) await ipc().transcriptionEngine.set('parakeet');
+          // An engine chosen while the language is coerced wins, and keeps
+          // its language pin.
+          const stillWanted = () => parakeetPull.choices === choices;
+          await coerceLanguageForParakeet(stillWanted);
+          if (stillWanted()) await ipc().transcriptionEngine.set('parakeet');
           // Coercion may have reset the pin to 'auto'; refresh the language query
           // so the Settings dropdown + live dock toggle don't show the stale
           // pre-coercion code. Mirrors useSetActiveTranscription's onSuccess.
@@ -982,10 +984,12 @@ export function useLiveTranscriptAvailable(): boolean {
 // survives. Shared by every Parakeet-activation path: the explicit engine
 // switch (useSetActiveTranscription) and the post-download auto-select
 // (usePullParakeetModel's complete handler).
-async function coerceLanguageForParakeet(): Promise<void> {
+// `stillWanted` is asked once the language has been read: an activation that
+// was superseded meanwhile leaves the pin alone.
+async function coerceLanguageForParakeet(stillWanted: () => boolean = () => true): Promise<void> {
   try {
     const current = unwrap(await ipc().settings.getLanguage()).language;
-    if (!PARAKEET_LANGUAGE_CODES.has(current)) {
+    if (stillWanted() && !PARAKEET_LANGUAGE_CODES.has(current)) {
       unwrap(await ipc().settings.setLanguage('auto'));
     }
   } catch {
