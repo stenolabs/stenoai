@@ -104,11 +104,34 @@ export function useOllamaStatus() {
   });
 }
 
+// The model a running Ollama download selects when it completes. Shared by
+// every mount of usePullModel and cleared by useSetCurrentModel, so the
+// latest choice wins and the selection does not depend on Settings staying
+// open. `name` is the canonical GGUF id -- what models.set() must receive once
+// the pull succeeds. `pullTarget` is what was actually requested from Ollama,
+// which on Apple Silicon is the NVFP4 sibling (see pullAndSelect below) -- IPC
+// progress/completion events report THAT string, so matching against it (not
+// `name`) is what lets this resolve correctly.
+const ollamaSelect: { pending: { name: string; pullTarget: string } | null } = {
+  pending: null,
+};
+
+// Hands out the pending selection for `pullTarget` once: the completion event
+// and the pull request both report the outcome, and only one may apply it.
+function takeOllamaSelect(pullTarget: string) {
+  const pending = ollamaSelect.pending;
+  if (pending?.pullTarget !== pullTarget) return null;
+  ollamaSelect.pending = null;
+  return pending;
+}
+
 export function useSetCurrentModel() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (name: string) => unwrap(await ipc().models.set(name)),
     onMutate: async (name) => {
+      // Before the first await, so a download completing now cannot undo this.
+      ollamaSelect.pending = null;
       await qc.cancelQueries({ queryKey: modelsKeys.current() });
       const previous = qc.getQueryData(modelsKeys.current());
       qc.setQueryData(modelsKeys.current(), name);
@@ -156,12 +179,6 @@ function useByteRateTracker() {
 export function usePullModel() {
   const qc = useQueryClient();
   const [progress, setProgress] = React.useState<Record<string, string>>({});
-  // `name` is the canonical GGUF id -- what models.set() must receive once
-  // the pull succeeds. `pullTarget` is what was actually requested from
-  // Ollama, which on Apple Silicon is the NVFP4 sibling (see pullAndSelect
-  // below) -- IPC progress/completion events report THAT string, so
-  // matching against it (not `name`) is what lets this resolve correctly.
-  const pendingSelectRef = React.useRef<{ name: string; pullTarget: string } | null>(null);
   const inFlightPullsRef = React.useRef(new Set<string>());
   const { bytesPerSecond, sample, drop } = useByteRateTracker();
 
@@ -176,18 +193,15 @@ export function usePullModel() {
         return rest;
       });
       drop(model);
-      // Clear pendingSelect on ANY outcome for its own pullTarget, not just
-      // success -- modelPullComplete is a global event with no per-hook
-      // filtering, so a stale pendingSelect left behind by a cancelled/failed
-      // pull could otherwise be matched later by an unrelated pull of the
-      // same tag (e.g. a "switch to faster build" for the same model),
-      // silently calling models.set() for a selection change nothing asked for.
-      const pending = pendingSelectRef.current;
-      if (pending?.pullTarget === model) {
-        pendingSelectRef.current = null;
-        if (success) {
-          await ipc().models.set(pending.name);
-        }
+      // Clear the pending selection on ANY outcome for its own pullTarget, not
+      // just success -- modelPullComplete is a global event with no per-hook
+      // filtering, so a stale selection left behind by a cancelled/failed pull
+      // could otherwise be matched later by an unrelated pull of the same tag
+      // (e.g. a "switch to faster build" for the same model), silently calling
+      // models.set() for a selection change nothing asked for.
+      const pending = takeOllamaSelect(model);
+      if (pending && success) {
+        await ipc().models.set(pending.name);
       }
       qc.invalidateQueries({ queryKey: modelsKeys.all });
     });
@@ -207,23 +221,24 @@ export function usePullModel() {
     // The selection always follows the latest request, a duplicate included:
     // after A, B, A the running pull of A is what the user chose last.
     const duplicate = inFlightPullsRef.current.has(pullTarget);
-    pendingSelectRef.current = { name, pullTarget };
+    ollamaSelect.pending = { name, pullTarget };
     if (!duplicate) inFlightPullsRef.current.add(pullTarget);
     try {
       unwrap(await ipc().models.pull(pullTarget));
+      // Still pending means no mounted hook heard the completion event
+      // (Settings is closed), so the request that started the pull applies it.
+      const pending = takeOllamaSelect(pullTarget);
+      if (pending) {
+        await ipc().models.set(pending.name);
+        void qc.invalidateQueries({ queryKey: modelsKeys.all });
+      }
     } catch (err) {
       // main's refusal of a duplicate means a pull of this tag is running,
       // started by an earlier mount of this hook (Settings was left and
       // reopened); that pull still completes, so keep the selection for it.
       const refusedAsDuplicate =
         err instanceof Error && /already in progress/i.test(err.message);
-      if (
-        !duplicate &&
-        !refusedAsDuplicate &&
-        pendingSelectRef.current?.pullTarget === pullTarget
-      ) {
-        pendingSelectRef.current = null;
-      }
+      if (!duplicate && !refusedAsDuplicate) takeOllamaSelect(pullTarget);
       throw err;
     } finally {
       if (!duplicate) inFlightPullsRef.current.delete(pullTarget);
