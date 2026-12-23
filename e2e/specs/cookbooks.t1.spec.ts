@@ -86,8 +86,9 @@ test("Cookbooks search and category filter narrow the gallery", async ({ launchA
 test("Cookbook cards open the cookbook editor; Create opens it blank", async ({
   launchApp,
 }) => {
-  // Long multi-step flow that sits near the per-test budget on slow runners.
-  test.slow();
+  // Long multi-step flow: 30-40 s locally, past T1's local 30 s budget.
+  // 90 s matches the CI budget, which stays as it is.
+  test.setTimeout(90_000);
   const { page, app } = await launchApp({ mockIpc: true, releaseHighlightsSeen: true });
   await openCookbooks(page);
 
