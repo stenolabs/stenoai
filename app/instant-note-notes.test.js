@@ -120,11 +120,15 @@ function handoff({ stopNotes, draft, engine = 'parakeet' }) {
   // What the renderer's flush did a moment later.
   fs.writeFileSync(userNotesFilePath(outputDir, 'Weekly'), draft);
   const queued = [];
+  const debugLog = [];
   const sandbox = {
     fs, path, os, pendingRecordings, userNotesFilePath,
     instantNoteNotes: new Map([[note, stopNotes]]),
     syncInstantNoteNotes: (...args) => sync()(...args),
-    sendDebugLog() {},
+    sendDebugLog: (m) => { debugLog.push(m); },
+    trackEvent() {},
+    lastClosedSysAudio: null,
+    classifyErrorReason: () => "x",
     getAllowedBaseDirs: () => [dir],
     validateSafeFilePath: () => true,
     ALLOW_E2E_PATH_SEAMS: false,
@@ -141,6 +145,7 @@ function handoff({ stopNotes, draft, engine = 'parakeet' }) {
     run: () => sandbox.result(audio, 'Weekly'),
     note,
     queued,
+    debugLog,
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -148,7 +153,8 @@ function handoff({ stopNotes, draft, engine = 'parakeet' }) {
 test('the handoff puts the notes typed last into the instant note', async () => {
   const t = handoff({ stopNotes: 'Ask Dana', draft: 'Ask Dana about the budget' });
   try {
-    assert.equal((await t.run()).success, true);
+    const r = await t.run();
+    assert.equal(r.success, true, `${r.error} ${t.debugLog.join(" | ")}`);
     assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana about the budget\n'));
     assert.equal(t.queued.length, 1);
   } finally { t.cleanup(); }
@@ -159,7 +165,8 @@ test('an empty flush keeps the notes Stop saved', async () => {
   // then flushes empty; the notes on disk at Stop are the user's.
   const t = handoff({ stopNotes: 'Ask Dana', draft: '' });
   try {
-    assert.equal((await t.run()).success, true);
+    const r = await t.run();
+    assert.equal(r.success, true, `${r.error} ${t.debugLog.join(" | ")}`);
     assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana\n'));
   } finally { t.cleanup(); }
 });
@@ -168,7 +175,8 @@ test('the handoff updates the instant note after a switch away from Parakeet', a
   // process-streaming prefers the instant note's notes whatever the engine.
   const t = handoff({ stopNotes: 'Ask Dana', draft: 'Ask Dana about the budget', engine: 'whisper' });
   try {
-    assert.equal((await t.run()).success, true);
+    const r = await t.run();
+    assert.equal(r.success, true, `${r.error} ${t.debugLog.join(" | ")}`);
     assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana about the budget\n'));
   } finally { t.cleanup(); }
 });
