@@ -244,7 +244,7 @@ test('media of an import that never published is replaced, any other media is ke
   assert.equal(await fs.readFile(path.join(media, 'track-1.caf'), 'utf8'), 'retained');
   await fs.writeFile(path.join(media, 'meeting.json'), '{}');
   // Fresh: another computer on a shared library may be about to publish it.
-  await assert.rejects(importIntoLibrary(pkg, output), { code: 'transfer_conflict' });
+  await assert.rejects(importIntoLibrary(pkg, output), { code: 'import_unfinished' });
   assert.equal(await fs.readFile(path.join(media, 'track-1.caf'), 'utf8'), 'retained');
   const earlier = new Date(Date.now() - 120000);
   await fs.utimes(path.join(media, 'meeting.json'), earlier, earlier);
@@ -253,6 +253,33 @@ test('media of an import that never published is replaced, any other media is ke
   assert.deepEqual(await fs.readdir(media), ['track-1.caf']);
   const meeting = JSON.parse(await fs.readFile(result.summaryFile, 'utf8'));
   assert.equal((await importedAudioSources(meeting, result.summaryFile)).length, 1);
+});
+
+test('a stalled import leaves the audio of the import that replaced it alone', async t => {
+  const root = await setup(t);
+  const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));
+  t.after(pkg.cleanup);
+  const output = path.join(root, 'output');
+  const media = path.join(output, '.meeting-transfer', `transfer_${pkg.manifest.sourceMeetingID.toLowerCase()}`);
+  let other;
+  // While this import stalls before publishing, another computer takes it for
+  // an interrupted one, replaces its media and publishes the meeting.
+  const stalled = async (staged, target) => {
+    const earlier = new Date(Date.now() - 120000);
+    await fs.utimes(staged, earlier, earlier);
+    other = await importIntoLibrary(pkg, output);
+    return fs.link(staged, target);
+  };
+  await importIntoLibrary(pkg, output, { link: stalled }).catch(() => {});
+  assert.equal(other.duplicate, false);
+  assert.deepEqual(await fs.readdir(media), ['track-1.caf']);
+  const meeting = JSON.parse(await fs.readFile(other.summaryFile, 'utf8'));
+  assert.equal((await importedAudioSources(meeting, other.summaryFile)).length, 1);
+  // Its own media still goes when its own publishing fails.
+  await fs.rm(output, { recursive: true });
+  const failing = async () => { throw Object.assign(new Error('disk'), { code: 'EIO' }); };
+  await assert.rejects(importIntoLibrary(pkg, output, { link: failing }), { code: 'EIO' });
+  assert.deepEqual(await fs.readdir(path.join(output, '.meeting-transfer')), []);
 });
 
 test('other hard-link failures are not mistaken for a missing feature', async t => {

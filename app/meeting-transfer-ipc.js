@@ -20,6 +20,7 @@ const COPY = {
   transfer_conflict: 'A different version of this meeting has already been imported. The existing meeting was kept.',
   unsafe_storage: 'Steno could not safely access the meeting storage.',
   empty_package: 'This meeting has no notes, transcript, or selected audio to export.',
+  import_unfinished: 'Another import of this meeting is still running or was just interrupted. Wait a minute and import the package again.',
   delete_pending: 'This meeting was just deleted. Undo the deletion, or wait a few seconds and import the package again.',
   busy: 'Wait until recording and processing have finished, then try again.',
   transfer_failed: 'The Steno package could not be transferred. Check available disk space and try again.',

@@ -147,8 +147,9 @@ async function removeInterruptedMedia(directory, own) {
   }
   const staged = stat.isDirectory()
     ? await fs.lstat(path.join(directory, STAGED_DOCUMENT)).catch(() => null) : null;
+  if (!staged?.isFile()) throw new StoreError('transfer_conflict');
   // Another computer sharing this library may be publishing right now.
-  if (!staged?.isFile() || own.mtimeMs - staged.mtimeMs < INTERRUPTED_AFTER_MS) throw new StoreError('transfer_conflict');
+  if (own.mtimeMs - staged.mtimeMs < INTERRUPTED_AFTER_MS) throw new StoreError('import_unfinished');
   await fs.rm(directory, { recursive: true, force: true });
 }
 
@@ -180,6 +181,7 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
   let owned = await fs.mkdtemp(path.join(root, 'import-'));
   const mediaName = `transfer_${sourceID.toLowerCase()}`;
   let published = false;
+  let stagedIdentity = null;
   try {
     const audio = pkg.audio.map((track, index) => ({ name: `track-${index + 1}.caf`, metadata: track.metadata }));
     const text = transcriptText(pkg.transcript);
@@ -236,7 +238,9 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       const mediaDestination = path.join(root, mediaName);
       // Media without that document may belong to a pending deletion and is
       // never replaced implicitly.
-      await removeInterruptedMedia(mediaDestination, await fs.lstat(path.join(owned, STAGED_DOCUMENT)));
+      const own = path.join(owned, STAGED_DOCUMENT);
+      await removeInterruptedMedia(mediaDestination, await fs.lstat(own));
+      stagedIdentity = await fs.lstat(own, { bigint: true });
       await fs.rename(owned, mediaDestination);
       owned = mediaDestination;
     }
@@ -256,7 +260,11 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
     if (!audio.length) await fs.rmdir(owned).catch(() => {});
     return { summaryFile, duplicate: false };
   } finally {
-    if (!published) await fs.rm(owned, { recursive: true, force: true });
+    // An import that stalled after moving its media can find another computer's
+    // import in its place. That one's audio is not this import's to remove.
+    const mine = !published && (!stagedIdentity || path.basename(owned) !== mediaName || sameIdentity(stagedIdentity,
+      await fs.lstat(path.join(owned, STAGED_DOCUMENT), { bigint: true }).catch(() => null)));
+    if (mine) await fs.rm(owned, { recursive: true, force: true });
   }
 }
 
