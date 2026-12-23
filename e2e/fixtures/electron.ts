@@ -4,11 +4,12 @@ import {
   expect,
   type ElectronApplication,
   type Page,
+  type TestInfo,
 } from '@playwright/test';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import { version } from '../../app/package.json';
 
 // Repo-root/app — the Electron app dir (package.json main: main.js). Resolved
@@ -37,12 +38,135 @@ type LaunchOptions = {
 
 type LaunchResult = { app: ElectronApplication; page: Page };
 
+// Every live descendant of `pid`, children first collected breadth-first. Read
+// before the app goes away: once Electron exits its children are reparented to
+// launchd/init and can no longer be traced back to the test that started them.
+export function descendantPids(pid: number): number[] {
+  const found: number[] = [];
+  const queue = [pid];
+  while (queue.length) {
+    const parent = queue.shift()!;
+    let out = '';
+    try {
+      out = execSync(`pgrep -P ${parent}`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      continue; // pgrep exits 1 when there are no children
+    }
+    for (const line of out.split('\n')) {
+      const child = Number(line.trim());
+      if (child > 0) {
+        found.push(child);
+        queue.push(child);
+      }
+    }
+  }
+  return found;
+}
+
+// Backend subcommands that only read a setting or a list and exit. The app
+// fires a burst of them at startup, so a test that closes the app quickly
+// finds several still running; that is expected and is summed up in one line.
+// An explicit list, so anything else - a recording, a transcription, Ollama,
+// an unknown process - is always named in full.
+const ONE_SHOT_QUERIES = new Set([
+  'get-ai-provider',
+  'get-auto-summarize',
+  'get-launch-on-login',
+  'get-microphone',
+  'get-notifications',
+  'get-obsidian-sync',
+  'get-obsidian-vault-path',
+  'get-privacy-notice-seen',
+  'get-silence-auto-stop',
+  'get-system-audio',
+  'get-telemetry',
+  'get-transcription-engine',
+  'get-user-name',
+  'list-folders',
+  'list-meetings',
+  'list-templates',
+  'list-whisper-models',
+  'parakeet-status',
+  'speaker-model-status',
+]);
+
+// The subcommand when `cmd` is the bundled backend running a one-shot query.
+function oneShotQuery(cmd: string): string | null {
+  const [exe, sub] = cmd.split(/\s+/);
+  const name = (exe ?? '').split(/[\\/]/).pop();
+  return name === 'stenoai' && sub && ONE_SHOT_QUERIES.has(sub) ? sub : null;
+}
+
+// Kill a process the app left behind and say so, so a leak stays visible in
+// the test output instead of being cleaned up silently (#598). A process that
+// is already gone is skipped without a line; a one-shot query is counted in
+// `queries` and reported by the caller in one summary line.
+function killLeftover(pid: number, why: string, queries: string[]): void {
+  let cmd = '';
+  try {
+    cmd = execFileSync('ps', ['-o', 'args=', '-p', String(pid)], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return; // ps exits 1 when the process no longer exists
+  }
+  if (!cmd) return;
+  const query = oneShotQuery(cmd);
+  if (query) queries.push(query);
+  else console.warn(`[e2e teardown] killing leftover process ${pid} (${why}): ${cmd.slice(0, 200)}`);
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    /* exited in between */
+  }
+}
+
+// Every live process whose command line mentions this test's user-data dir.
+// The backend children are handed paths below it (`process-streaming
+// <dir>/recordings/...`), and the directory name is unique per test, so this
+// finds them even after Electron has exited and they were reparented - which
+// the tree walk above cannot do for an app the spec closed itself.
+// execFileSync, not execSync: a shell's own command line would match too.
+export function pidsMentioning(dir: string): number[] {
+  let out = '';
+  try {
+    out = execFileSync('pgrep', ['-f', path.basename(dir)], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return []; // pgrep exits 1 when nothing matches
+  }
+  return out
+    .split('\n')
+    .map((line) => Number(line.trim()))
+    .filter((pid) => pid > 0 && pid !== process.pid);
+}
+
+// When each test started, for helpers that must finish inside its timeout
+// (runBackend). Playwright does not expose the start time itself.
+const testStarts = new WeakMap<TestInfo, number>();
+
+export function testStartedAt(info: TestInfo): number | undefined {
+  return testStarts.get(info);
+}
+
 type Fixtures = {
+  testClock: void;
   userDataDir: string;
   launchApp: (opts?: LaunchOptions) => Promise<LaunchResult>;
 };
 
 export const test = base.extend<Fixtures>({
+  testClock: [
+    async ({}, use, testInfo) => {
+      testStarts.set(testInfo, Date.now());
+      await use();
+    },
+    { auto: true },
+  ],
+
   // Per-test isolated user-data dir. The keystone (STENOAI_USER_DATA_DIR) routes
   // every app + backend write here instead of the real ~/Library/... dir, so a
   // test can never corrupt real user data. Removed after the test.
@@ -132,14 +256,65 @@ export const test = base.extend<Fixtures>({
 
     await use(launch);
 
+    const queries: string[] = [];
     for (const { app, proc } of launched) {
       // app.close() can hang on Windows: the app spawns children (the backend
       // pipeline subprocess, a stray `ollama serve`) that keep the Electron main
       // process alive, so a graceful close never returns and Playwright's worker
       // teardown times out. Race the close with a grace window, then force-kill
-      // the whole process tree. macOS closes well within the window, so the
-      // fallback never fires there.
-      if (proc.exitCode !== null || proc.signalCode !== null) continue;
+      // the whole process tree.
+      //
+      // macOS and Linux close well within the window, but a stopped recording
+      // leaves its `stenoai process-streaming` child running: it outlives the
+      // app and keeps transcribing on the CPU (1-2 GB, most of a core each).
+      // Several of those stacked up across specs and starved the macOS runner
+      // until most later specs timed out (#598). Snapshot the tree now and kill
+      // whatever is left once the app is gone.
+      // A non-zero exit is an app that ended without quitting (a main-process
+      // crash ends through process.exit(1), skipping its own teardown); say
+      // so, since leftovers are then expected and the crash is the finding.
+      // A death by signal is reported too, unless it is this fixture's own
+      // kill below (already reported as such).
+      let killedHere = false;
+      const reportExit = () => {
+        if (killedHere) return;
+        if (proc.exitCode !== null && proc.exitCode !== 0) {
+          console.warn(`[e2e teardown] the app exited with code ${proc.exitCode} instead of quitting`);
+        } else if (proc.signalCode !== null) {
+          console.warn(`[e2e teardown] the app was killed by ${proc.signalCode} instead of quitting`);
+        }
+      };
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        reportExit();
+        continue;
+      }
+      const children = process.platform !== 'win32' && proc.pid ? descendantPids(proc.pid) : [];
+      // Answer the in-app quit dialog with "quit". A test that ends while a
+      // recording runs or its processing is queued gets that dialog from
+      // app.close(); unanswered, it counts as "cancel" after 5 s, the app
+      // stays open and is killed below, and the app's own quit teardown
+      // (which stops its backend jobs) never runs. Answered, every close goes
+      // the way a user's confirmed quit does, so a process still listed below
+      // is a real leak. Installed only now, so a spec about the dialog itself
+      // is unaffected.
+      // Bounded: a wedged renderer must not keep teardown from reaching the
+      // close timeout and force-kill below, so each registration gets 2 s.
+      for (const win of app.windows()) {
+        const registered = win
+          .evaluate(() => {
+            const steno = (window as unknown as {
+              stenoai?: {
+                on?: { showQuitDialog?: (cb: () => void) => unknown };
+                dialog?: { respondQuit?: (confirmed: boolean) => void };
+              };
+            }).stenoai;
+            steno?.on?.showQuitDialog?.(() => steno.dialog?.respondQuit?.(true));
+          })
+          .catch(() => {
+            /* window gone or no bridge (mock IPC): nothing to answer */
+          });
+        await Promise.race([registered, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+      }
       try {
         await Promise.race([
           app.close(),
@@ -147,10 +322,18 @@ export const test = base.extend<Fixtures>({
             setTimeout(() => reject(new Error('close-timeout')), 10_000),
           ),
         ]);
-      } catch {
+      } catch (err) {
+        console.warn(
+          (err as Error)?.message === 'close-timeout'
+            ? '[e2e teardown] the app did not close within 10 s; killing it'
+            : `[e2e teardown] closing the app failed (${(err as Error)?.message}); killing it`,
+        );
         try {
           const pid = proc?.pid;
           if (pid) {
+            // Only a kill of a running app is this fixture's own; a death
+            // before it is still reported.
+            killedHere = proc.exitCode === null && proc.signalCode === null;
             if (process.platform === 'win32') {
               execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
             } else {
@@ -161,6 +344,17 @@ export const test = base.extend<Fixtures>({
           /* already gone */
         }
       }
+      reportExit();
+      for (const child of children) killLeftover(child, 'outlived the app', queries);
+    }
+    // An app the spec closed itself (a restart spec) was skipped above, and its
+    // children are already orphans. Sweep by the user-data dir to catch those.
+    if (process.platform !== 'win32') {
+      for (const pid of pidsMentioning(userDataDir)) killLeftover(pid, 'still uses the test dir', queries);
+    }
+    if (queries.length) {
+      const names = [...new Set(queries)].sort().join(', ');
+      console.warn(`[e2e teardown] ended ${queries.length} short backend queries still running at close: ${names}`);
     }
   },
 });

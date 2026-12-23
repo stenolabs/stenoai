@@ -11,6 +11,7 @@ import {
   realpathSync,
 } from 'fs';
 import path from 'path';
+import { createHash } from 'crypto';
 
 /**
  * T2 — Obsidian vault sync (#413). Model-free: seeds a note file directly in
@@ -198,6 +199,87 @@ test('a vault changed while closed drops persisted failures for a same-name targ
   await page.evaluate(() => (window as StenoWin).stenoai.settings.setObsidianSync(true));
   expect(await page.evaluate(() => (window as StenoWin).stenoai.settings.getObsidianFailures()))
     .toEqual({ success: true, failures: [] });
+});
+
+test('a delete still pending from another vault never removes a file in the current one', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.skip(!existsSync(BACKEND), 'backend bundle not built');
+  // Long form on Windows, as in the tests around this one.
+  const dataDir = process.platform === 'win32' ? realpathSync.native(userDataDir) : userDataDir;
+  const oldVault = path.join(dataDir, 'old-vault');
+  const newVault = path.join(dataDir, 'new-vault');
+  mkdirSync(oldVault, { recursive: true });
+  mkdirSync(newVault, { recursive: true });
+  writeFileSync(path.join(newVault, 'Shared name.md'), 'my own note', 'utf8');
+  writeFileSync(path.join(newVault, 'Legacy name.md'), 'my own note too', 'utf8');
+  writeFileSync(path.join(newVault, 'Leftover.md'), 'written by Steno', 'utf8');
+  writeUserConfig(dataDir, {
+    obsidian_sync_enabled: true,
+    obsidian_vault_path: newVault,
+  });
+  const pending = (vaultPath: string, vaultRelPath: string, content: string) => ({
+    vaultPath,
+    vaultRelPath,
+    lastWrittenHash: createHash('sha256').update(content).digest('hex'),
+  });
+  const statePath = path.join(dataDir, '.obsidian-sync-state.json');
+  writeFileSync(statePath, JSON.stringify({
+    version: 1, notes: {}, conflicts: {}, failures: {}, failureVaultPath: newVault,
+    // What builds before this format wrote: a path without its vault.
+    stale: ['Legacy name.md'],
+    pendingDeletes: [
+      pending(oldVault, 'Shared name.md', 'my own note'),
+      pending(newVault, 'Leftover.md', 'written by Steno'),
+    ],
+  }));
+
+  await launchApp({ env: { STENOAI_USER_DATA_DIR: dataDir } });
+  // The leftover of this vault going away proves that the launch reconcile ran.
+  await expect.poll(() => vaultFiles(newVault).sort()).toEqual(['Legacy name.md', 'Shared name.md']);
+  await expect
+    .poll(() => {
+      const { pendingDeletes, stale } = JSON.parse(readFileSync(statePath, 'utf8'));
+      return { pendingDeletes, stale };
+    })
+    .toEqual({ pendingDeletes: [pending(oldVault, 'Shared name.md', 'my own note')], stale: undefined });
+});
+
+test('a launch without the drive some notes are on keeps their vault copies', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.skip(!existsSync(BACKEND), 'backend bundle not built');
+  // Long form on Windows, as in the tests around this one.
+  const dataDir = process.platform === 'win32' ? realpathSync.native(userDataDir) : userDataDir;
+  const outputDir = path.join(dataDir, 'output');
+  const vault = path.join(dataDir, 'obs-vault');
+  mkdirSync(outputDir, { recursive: true });
+  mkdirSync(vault, { recursive: true });
+  writeFileSync(path.join(outputDir, `${STEM}_summary.md`), NOTE_MD, 'utf8');
+  writeUserConfig(dataDir, { obsidian_sync_enabled: true, obsidian_vault_path: vault });
+  // Both copies are what Steno wrote and neither note is found at launch: one was
+  // deleted from the default folder, the other one's drive is not connected.
+  const exported = (vaultRelPath: string, sourceDir: string) => {
+    writeFileSync(path.join(vault, vaultRelPath), vaultRelPath, 'utf8');
+    const lastWrittenHash = createHash('sha256').update(vaultRelPath).digest('hex');
+    return { vaultRelPath, lastWrittenHash, sourceDir, lastSyncedAt: '2026-07-20T10:00:00.000Z' };
+  };
+  writeFileSync(path.join(dataDir, '.obsidian-sync-state.json'), JSON.stringify({
+    version: 1, conflicts: {}, failures: {}, failureVaultPath: vault, pendingDeletes: [],
+    notes: {
+      // Steno records the folder with links resolved; on macOS the temp folder is one.
+      gone: exported('Deleted note.md', realpathSync.native(outputDir)),
+      away: exported('Note on the drive.md', path.join(dataDir, 'missing-drive', 'output')),
+    },
+  }));
+
+  await launchApp({ env: { STENOAI_USER_DATA_DIR: dataDir } });
+  // The launch reconcile exports the present note after it has cleaned up.
+  await expect
+    .poll(() => vaultFiles(vault).sort(), { timeout: 20_000, intervals: [250] })
+    .toEqual(['2026-07-20 Quarterly Planning.md', 'Note on the drive.md']);
 });
 
 test("a call recording's caller reaches the vault copy by name, its number nowhere", async ({

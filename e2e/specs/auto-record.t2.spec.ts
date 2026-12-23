@@ -124,6 +124,65 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   await page.evaluate(() => window.stenoai.recording.stop());
 });
 
+// Record the auto-pause / auto-summarise requests main sends the renderer,
+// read back with autoRequests().
+const recordAutoRequests = (app: ElectronApplication) =>
+  app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('#/notification'));
+    const contents = main!.webContents;
+    const send = contents.send.bind(contents);
+    (globalThis as any).__autoRequests = [];
+    contents.send = (channel: string, ...args: unknown[]) => {
+      if (channel === 'auto-pause-requested' || channel === 'auto-summarise-requested') {
+        (globalThis as any).__autoRequests.push(channel);
+      }
+      return send(channel, ...args);
+    };
+  });
+
+const autoRequests = (app: ElectronApplication): Promise<string[]> =>
+  app.evaluate(() => (globalThis as any).__autoRequests);
+
+test("the call releasing the mic pauses the detected recording when nobody stopped it", async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // The positive control for the case below: without a stop by hand, the
+  // same release does send auto-pause-requested after the debounce, so an
+  // empty list there means the stop cleared it, not that nothing was wired.
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  await recordAutoRequests(app);
+
+  await detect(app, CALL);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  await detect(app, { event: 'stop', app_id: CALL.app_id, pid: CALL.pid });
+  await expect.poll(() => autoRequests(app), { timeout: 10_000 }).toContain('auto-pause-requested');
+});
+
+test("stopping a detected call by hand ends its meeting, so the call's release does not pause anything later", async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // #652: a stop by hand used to leave the auto-started session and its pause
+  // timer behind, so the call releasing the mic just before the stop still sent
+  // auto-pause-requested (and scheduled an auto-stop) about 3 s later.
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  await recordAutoRequests(app);
+
+  await detect(app, CALL);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  await detect(app, { event: 'stop', app_id: CALL.app_id, pid: CALL.pid });
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+
+  await page.waitForTimeout(4500);
+  expect(await autoRequests(app)).toEqual([]);
+});
+
 test('a browser using the mic with no calendar event is not a meeting', async ({ launchApp, userDataDir }) => {
   // #262: dictation, voice search or any WebRTC site opens the mic through the
   // browser too. With no calendar connected there is no running event, so
@@ -193,4 +252,96 @@ test('a browser does not count in the minutes before its event starts', async ({
   await page.waitForTimeout(1500);
   expect(await hasRecording(page)).toBe(false);
   expect(await startedToasts(app)).toHaveLength(0);
+});
+
+test('a browser that joined just before its event is picked up when the event starts', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // Joining a minute early is the usual case, and the mic is already open
+  // when the event starts, so no second start ever comes: the first one is
+  // looked at again at the event's start.
+  configure(userDataDir);
+  const calendar = writeCalendar(userDataDir, null);
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+
+  // Written after launch, so the few seconds to the start are not used up by it.
+  writeCalendar(userDataDir, [calendarEvent(6_000, 30 * 60_000)]);
+  await detect(app, CHROME);
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+
+  await expect.poll(() => hasRecording(page), { timeout: 20_000 }).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+});
+
+test('a browser that released the mic before its event starts is not picked up', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  configure(userDataDir);
+  const calendar = writeCalendar(userDataDir, null);
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+
+  writeCalendar(userDataDir, [calendarEvent(8_000, 30 * 60_000)]);
+  await detect(app, CHROME);
+  await detect(app, { event: 'stop', app_id: CHROME.app_id, pid: CHROME.pid });
+  await page.waitForTimeout(12_000);
+  expect(await hasRecording(page)).toBe(false);
+  expect(await startedToasts(app)).toHaveLength(0);
+});
+
+test('a browser meeting resumes after a short mic drop even when the calendar no longer lists it', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // A device switch releases and reopens the mic. The recording was started in
+  // a known event, so it resumes without asking the calendar again: a lookup
+  // that fails, or one made after the scheduled end, must not end the recording.
+  test.setTimeout(90_000);
+  configure(userDataDir);
+  const calendar = writeCalendar(userDataDir, [calendarEvent(-60_000, 30 * 60_000)]);
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+  await app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('#/notification'));
+    const contents = main!.webContents;
+    const send = contents.send.bind(contents);
+    (globalThis as any).__autoRequests = [];
+    contents.send = (channel: string, ...args: unknown[]) => {
+      if (channel.startsWith('auto-') && channel !== 'auto-record-requested') {
+        (globalThis as any).__autoRequests.push(channel);
+      }
+      return send(channel, ...args);
+    };
+  });
+  const requests = () => app.evaluate(() => (globalThis as any).__autoRequests as string[]);
+
+  await detect(app, CHROME);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+
+  // The calendar stops listing the event; the mic drops and comes back.
+  writeCalendar(userDataDir, []);
+  await detect(app, { event: 'stop', app_id: CHROME.app_id, pid: CHROME.pid });
+  await expect.poll(requests, { timeout: 10_000 }).toContain('auto-pause-requested');
+  await detect(app, CHROME);
+  await expect.poll(requests).toContain('auto-resume-requested');
+
+  // Past the auto-stop grace: the recording is still running.
+  await page.waitForTimeout(12_000);
+  expect(await requests()).not.toContain('auto-summarise-requested');
+  expect(await hasRecording(page)).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
 });
