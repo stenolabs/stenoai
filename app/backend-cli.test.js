@@ -24,6 +24,7 @@ afterEach(() => {
   spawnCalls = [];
   stubChild = { fake: true };
   mock.restoreAll();
+  mock.timers.reset();
 });
 
 // A controllable child-process double: runPythonScript registers stdout/stderr/
@@ -296,4 +297,35 @@ test('runPythonScript rejects and logs on a spawn error event', async () => {
 // Restore the real child_process.spawn once this file's tests are done.
 test('teardown: restore child_process.spawn', () => {
   cp.spawn = realSpawn;
+});
+
+test('runPythonScript ends a command that does not answer within its limit', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubChild = Object.assign(fakeChild(), { pid: 4242 });
+  const killed = [];
+  if (process.platform === 'win32') {
+    mock.method(cp, 'execFileSync', (_cmd, args) => { killed.push(Number(args[1])); });
+  } else {
+    mock.method(process, 'kill', (pid) => { killed.push(pid); });
+  }
+  const { run } = recordingDeps();
+  const result = run('x', ['get-system-audio'], true, {}, null, 15_000);
+  mock.timers.tick(14_999);
+  assert.deepStrictEqual(killed, []);
+  mock.timers.tick(1);
+  await assert.rejects(result, /did not answer within 15000 ms/);
+  assert.strictEqual(killed[0], 4242);
+});
+
+test('runPythonScript leaves a command alone that answered in time', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubChild = Object.assign(fakeChild(), { pid: 4242 });
+  const kill = mock.method(process, 'kill', () => {});
+  const { run } = recordingDeps();
+  const result = run('x', [], true, {}, null, 15_000);
+  stubChild.emit('stdout', 'data', '{}');
+  stubChild.emit('proc', 'close', 0);
+  assert.strictEqual(await result, '{}');
+  mock.timers.tick(20_000);
+  assert.strictEqual(kill.mock.callCount(), 0);
 });

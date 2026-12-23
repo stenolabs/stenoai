@@ -267,7 +267,7 @@ function createBackendCli({
     }
   }
 
-  function runPythonScript(script, args = [], silent = false, extraEnv = {}, logLabel = null) {
+  function runPythonScript(script, args = [], silent = false, extraEnv = {}, logLabel = null, timeoutMs = 0) {
     return new Promise((resolve, reject) => {
       const backendPath = getBackendPath();
 
@@ -292,6 +292,15 @@ function createBackendCli({
       // Default null → generic backend calls (config reads, chat query, …) are
       // NOT persisted, preserving the no-global-tee privacy boundary.
       if (logLabel) attachProcessingStderr(process, logLabel);
+
+      // Opt-in limit for short reads that something waits for. Most commands
+      // may run for as long as they need.
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+          reject(new Error(`Python script did not answer within ${timeoutMs} ms`));
+          killProcessTree(process.pid);
+        }, timeoutMs)
+        : null;
 
       let stdout = '';
       let stderr = '';
@@ -323,6 +332,7 @@ function createBackendCli({
       });
 
       process.on('close', (code) => {
+        clearTimeout(timer);
         if (!silent) {
           sendDebugLog(`Command completed with exit code: ${code}`);
         }
@@ -341,6 +351,7 @@ function createBackendCli({
       });
 
       process.on('error', (error) => {
+        clearTimeout(timer);
         sendDebugLog(`Command error: ${error.message}`);
         reject(error);
       });

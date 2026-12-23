@@ -101,7 +101,7 @@ class FakeMediaRecorder {
 }
 
 function Wrapper({ children }: { children: React.ReactNode }) {
-  const [qc] = React.useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  const [qc] = React.useState(() => new QueryClient({ defaultOptions: { queries: { retry: 1 } } }));
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
@@ -188,52 +188,32 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     expect(sources).toHaveBeenCalledWith('system');
   });
 
-  test.each([
-    ['fails', async () => ({ success: false, error: 'spawn failed' })],
-    ['never answers', () => new Promise(() => {})],
-  ])('a settings read that %s records the microphone only and says so', async (_name, read) => {
-    h.getSystemAudio.mockImplementation(read);
+  test('a settings read that keeps failing records the microphone only and says so', async () => {
+    h.getSystemAudio.mockImplementation(async () => ({ success: false, error: 'spawn failed' }));
     record('a');
     renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
-    await advance(2_000);
+    await advance(100);
     expect(isLive('a')).toBe(true);
-    await advance(20_000);
+    expect(h.getSystemAudio).toHaveBeenCalledTimes(2);
     expect(h.getDisplayMedia).not.toHaveBeenCalled();
     expect(h.micOnly.mock.calls).toEqual([[{ permissionDenied: false }]]);
   });
 
-  test('a hanging settings read is asked again by the next recording', async () => {
-    h.getSystemAudio.mockImplementationOnce(() => new Promise(() => {}));
+  test('a recording that joins a failing settings read asks again itself', async () => {
+    let failFirst: (v: unknown) => void = () => {};
+    h.getSystemAudio.mockImplementationOnce(() => new Promise((resolve) => { failFirst = resolve; }));
     h.getDisplayMedia.mockImplementation(async () => fakeStream('system'));
     record('a');
     const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
-    await advance(20_000);
-    expect(h.micOnly).toHaveBeenCalledTimes(1);
+    await advance(2_000);
     h.rec = { status: 'processing', sessionName: 'Note', recordingId: null };
     rerender();
     await advance(0);
     record('b');
     rerender();
     await advance(100);
-    expect(sources).toHaveBeenCalledWith('system');
-  });
-
-  test("a recording that ended while waiting does not spoil the next one's read", async () => {
-    let answer: (v: unknown) => void = () => {};
-    h.getSystemAudio
-      .mockImplementationOnce(() => new Promise(() => {}))
-      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
-    h.getDisplayMedia.mockImplementation(async () => fakeStream('system'));
-    record('a');
-    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
-    await advance(2_000);
-    h.rec = { status: 'processing', sessionName: 'Note', recordingId: null };
-    rerender();
-    await advance(8_000);
-    record('b');
-    rerender();
-    await advance(6_000); // past the first recording's limit
-    answer({ success: true, system_audio_enabled: true });
+    expect(h.getSystemAudio).toHaveBeenCalledTimes(1); // shared
+    failFirst({ success: false, error: 'did not answer' });
     await advance(100);
     expect(sources).toHaveBeenCalledWith('system');
     expect(h.micOnly).not.toHaveBeenCalled();
