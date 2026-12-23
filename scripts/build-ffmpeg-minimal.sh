@@ -265,7 +265,10 @@ chmod +x "$OUTPUT"
 # the toolchain package the Linux binary was statically linked against, and the
 # mingw-w64 runtime's from the toolchain the Windows binary was linked against.
 LICENSE_DIR="$(dirname "$OUTPUT")/licenses"
-rm -rf "$LICENSE_DIR/ffmpeg" "$LICENSE_DIR/musl" "$LICENSE_DIR/mingw-w64"
+# Only the files these scripts write themselves: the output path is the caller's.
+rm -f "$LICENSE_DIR/ffmpeg/COPYING.LGPLv2.1" "$LICENSE_DIR/ffmpeg/LICENSE.md" \
+    "$LICENSE_DIR/ffmpeg/LICENSE.txt" "$LICENSE_DIR/musl/COPYRIGHT" \
+    "$LICENSE_DIR/mingw-w64/COPYING" "$LICENSE_DIR/mingw-w64/COPYING.winpthreads"
 mkdir -p "$LICENSE_DIR/ffmpeg"
 cp COPYING.LGPLv2.1 LICENSE.md "$LICENSE_DIR/ffmpeg/"
 if [ "$TARGET" = "windows" ]; then

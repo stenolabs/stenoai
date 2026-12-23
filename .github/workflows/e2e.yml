@@ -366,7 +366,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**', 'diarize-sidecar/**', 'native-audio-helper/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**', 'diarize-sidecar/**', 'native-audio-helper/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
@@ -682,7 +682,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
@@ -1224,7 +1224,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-gpupruned-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"

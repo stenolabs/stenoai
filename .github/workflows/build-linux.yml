@@ -35,6 +35,7 @@ on:
       - 'scripts/thin-macos-bin.sh'
       - 'scripts/diarize_bundle_guard.py'
       - 'stenoai.spec'
+      - 'THIRD_PARTY_NOTICES.md'
       - 'requirements.txt'
       - 'simple_recorder.py'
       - 'src/**'

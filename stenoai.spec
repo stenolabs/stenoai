@@ -325,6 +325,14 @@ if os.path.exists(ollama_bin_dir):
 # summary that says which component each one covers.
 datas += [(os.path.join(SPECPATH, 'THIRD_PARTY_NOTICES.md'), 'licenses')]
 _license_dir = os.path.join(ollama_bin_dir, 'licenses')
+# A bin/ from before the scripts wrote licences would ship binaries without them.
+for _binary, _component in (('ffmpeg', 'ffmpeg'), ('ffmpeg.exe', 'ffmpeg'),
+                            ('ollama', 'ollama'), ('ollama.exe', 'ollama')):
+    if os.path.isfile(os.path.join(ollama_bin_dir, _binary)) and not os.path.isdir(
+        os.path.join(_license_dir, _component)
+    ):
+        raise SystemExit(f'bin/{_binary} has no licence texts in bin/licenses/{_component}. '
+                         'Run scripts/download-ollama.sh again.')
 if os.path.isdir(_license_dir):
     for root, _dirs, files in os.walk(_license_dir):
         for filename in files:
