@@ -1941,6 +1941,7 @@ export interface StenoaiBridge {
     trayOpenSettings: Subscribe<void>;
     meetingTransferImported: Subscribe<MeetingTransferImportedEvent>;
     showQuitDialog: Subscribe<{ type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number }>;
+    hideQuitDialog: Subscribe<void>;
     showNotification: Subscribe<{
       id?: string;
       title: string;

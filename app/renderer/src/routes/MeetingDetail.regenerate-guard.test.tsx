@@ -298,6 +298,21 @@ test('an idle markdown note is editable in place', () => {
   expect(screen.queryByTestId('note-readonly-hint')).toBeNull();
 });
 
+test('a note with no transcript (a recording never processed) offers Re-transcribe, not Generate notes', () => {
+  // The note the next launch gives a recording the app quit before processing
+  // (pending-recordings.js): reprocess needs a transcript and would only fail.
+  h.recordingAvailable = { data: true };
+  renderDetail(makeMeeting({
+    session_info: {
+      name: 'Weekly sync', summary_file: SUMMARY_FILE, date: '2026-07-28T10:00:00', notes_generated: false,
+    },
+    summary: '', key_points: [], action_items: [], discussion_areas: [], participants: [], transcript: '',
+  } as Partial<Meeting>));
+  expect(screen.queryByRole('button', { name: 'Generate notes' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /more options/i }));
+  expect(screen.getByTestId('retranscribe-action')).toBeTruthy();
+});
+
 describe('the regenerate guard', () => {
   test('asks before regenerating a note that has edits, naming the sections', () => {
     renderDetail(makeMeeting({ edited_fields: ['summary', 'action_items'] }));
