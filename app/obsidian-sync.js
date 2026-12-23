@@ -407,6 +407,22 @@ function registerObsidianSync({
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
+  // The conflicts, each with the `path` of its file. An entry that does not name a
+  // file inside the vault is left out: the state on disk may be damaged, and the
+  // user can send what is listed here to the trash.
+  function listConflicts() {
+    const vault = currentVaultPath();
+    const listed = {};
+    for (const [stem, conflict] of Object.entries(loadIndex().conflicts)) {
+      if (!conflict || typeof conflict.vaultRelPath !== 'string') continue;
+      const abs = path.join(vault, conflict.vaultRelPath);
+      const rel = path.relative(vault, abs);
+      if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
+      listed[stem] = { ...conflict, path: abs };
+    }
+    return listed;
+  }
+
   // Core: reconcile the vault copy of one note from disk. Returns a status.
   function syncNoteBySummaryPath(summaryPath, { idx } = {}) {
     if (!isActive()) return { status: 'disabled' };
@@ -589,17 +605,26 @@ function registerObsidianSync({
 
   // The user prefers Steno's version over the copy they edited. That copy goes to
   // the system trash rather than away for good, then the note is written afresh.
-  async function replaceEditedCopy(stem) {
+  // `confirmedPath` is the file the user was asked about. It may be another one by
+  // now, after a rename or with another vault, and then nothing happens.
+  async function replaceEditedCopy(stem, confirmedPath) {
     if (!isActive()) return { status: 'disabled' };
+    let trashed = false;
     try {
-      const conflict = loadIndex().conflicts[stem];
+      const conflict = listConflicts()[stem];
       const summaryPath = listSummaryFiles().files
         .filter((p) => stemFromSummaryPath(p) === stem).pop();
-      if (!conflict || !summaryPath) return { status: 'skipped' };
+      if (!conflict || conflict.path !== confirmedPath || !summaryPath) return { status: 'skipped' };
       fs.accessSync(currentVaultPath()); // writing would create it anew
-      const abs = path.join(currentVaultPath(), conflict.vaultRelPath);
-      if (fs.existsSync(abs)) await trashItem(abs);
-      return syncNoteBySummaryPath(summaryPath);
+      // Throws for a note that cannot be written, before its copy is gone.
+      transformNote(fs.readFileSync(summaryPath, 'utf8'), { stem, resolveFolderName });
+      if (fs.existsSync(conflict.path)) {
+        if (!fs.statSync(conflict.path).isFile()) return { status: 'skipped' };
+        await trashItem(conflict.path);
+        trashed = true;
+      }
+      const result = syncNoteBySummaryPath(summaryPath);
+      return trashed && result.status !== 'synced' ? { status: 'trashed' } : result;
     } catch (e) {
       log(`replacing the edited copy failed: ${e.code || e.message}`);
       return { status: 'error' };
@@ -677,7 +702,7 @@ function registerObsidianSync({
     setCachedConfig, getCachedConfig,
     syncNoteBySummaryPath, removeNoteBySummaryPath, replaceEditedCopy,
     backfillAll, reconcileOnLaunch,
-    loadIndex, saveIndex, listFailures,
+    loadIndex, saveIndex, listFailures, listConflicts,
     // exported for tests:
     transformNote, deriveFilename, sanitizeFilename, parseFrontmatter,
   };

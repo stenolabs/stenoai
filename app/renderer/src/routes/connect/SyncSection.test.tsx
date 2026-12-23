@@ -85,6 +85,7 @@ describe('Obsidian failure alert', () => {
 describe('Notes changed in Obsidian', () => {
   const conflict = (name: string, reason = 'external-edit') => ({
     vaultRelPath: `Sales/${name}.md`,
+    path: `/synthetic/vault/Sales/${name}.md`,
     detectedAt: '2026-11-15T10:00:00.000Z',
     reason,
   });
@@ -92,12 +93,16 @@ describe('Notes changed in Obsidian', () => {
     a: conflict('Kickoff'),
     b: conflict('Old call', 'external-edit-on-delete'),
   };
-  const useButtons = () => screen.queryAllByRole('button', { name: /^Use Steno’s version of/ });
+  // `hidden`: also while a dialog covers the page.
+  const useButtons = (hidden = false) =>
+    screen.queryAllByRole('button', { name: /^Use Steno’s version of/, hidden });
 
-  async function chooseStenoVersion() {
+  async function chooseStenoVersion(calls = 1) {
     fireEvent.click(screen.getByRole('button', { name: 'Use Steno’s version of Sales/Kickoff' }));
-    expect(screen.getByRole('dialog').textContent).toContain('“Sales/Kickoff” was changed');
-    expect(h.replaceObsidianCopy).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog').textContent).toContain(
+      '/synthetic/vault/Sales/Kickoff.md holds text that Steno did not write'
+    );
+    expect(h.replaceObsidianCopy).toHaveBeenCalledTimes(calls - 1);
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
     });
@@ -107,13 +112,13 @@ describe('Notes changed in Obsidian', () => {
   test('names each note and replaces a copy only after a confirmation', async () => {
     h.replaceObsidianCopy.mockResolvedValue({ success: true });
     setup(true, '/synthetic/vault', conflicts);
-    expect(screen.getByText('2 notes edited in Obsidian weren\'t overwritten.')).toBeTruthy();
+    expect(screen.getByText("2 notes edited in Obsidian weren't overwritten.")).toBeTruthy();
     expect(screen.getByText('Sales/Old call').parentElement?.textContent).toContain(
       'Deleted in Steno'
     );
     expect(useButtons()).toHaveLength(1);
     await chooseStenoVersion();
-    expect(h.replaceObsidianCopy.mock.calls).toEqual([['a']]);
+    expect(h.replaceObsidianCopy.mock.calls).toEqual([['a', '/synthetic/vault/Sales/Kickoff.md']]);
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -121,7 +126,29 @@ describe('Notes changed in Obsidian', () => {
     h.replaceObsidianCopy.mockResolvedValue({ success: false, error: 'error' });
     setup(true, '/synthetic/vault', conflicts);
     await chooseStenoVersion();
-    expect(screen.getByRole('alert').textContent).toContain('“Sales/Kickoff” could not be replaced');
+    expect(screen.getByRole('alert').textContent).toContain('“Sales/Kickoff” was not replaced');
+    h.replaceObsidianCopy.mockResolvedValue({ success: false, error: 'trashed' });
+    await chooseStenoVersion(2);
+    expect(screen.getByRole('alert').textContent).toContain('“Sales/Kickoff” is in the trash');
+  });
+
+  test('forgets its question and its error once the conflict is gone', async () => {
+    h.replaceObsidianCopy.mockResolvedValue({ success: false, error: 'error' });
+    const { client } = setup(true, '/synthetic/vault', conflicts);
+    const list = async (c: Record<string, ObsidianConflict>, buttons: number) => {
+      act(() => void client.setQueryData(settingsKeys.obsidianConflicts(), c));
+      await waitFor(() => expect(useButtons(true)).toHaveLength(buttons));
+    };
+    await chooseStenoVersion();
+    await list({ b: conflicts.b }, 0);
+    await list(conflicts, 1);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.click(useButtons()[0]);
+    await list({ ...conflicts, a: { ...conflicts.a, reason: 'external-edit-on-delete' } }, 0);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await list(conflicts, 1);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   test('offers nothing to replace while sync is off', () => {

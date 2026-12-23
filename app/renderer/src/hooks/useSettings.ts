@@ -602,7 +602,8 @@ export function useObsidianConflicts() {
 export function useReplaceObsidianCopy() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (stem: string) => unwrap(await ipc().settings.replaceObsidianCopy(stem)),
+    mutationFn: async ({ stem, path }: { stem: string; path: string }) =>
+      unwrap(await ipc().settings.replaceObsidianCopy(stem, path)),
     onSettled: () => qc.invalidateQueries({ queryKey: settingsKeys.obsidianConflicts() }),
   });
 }

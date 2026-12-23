@@ -87,13 +87,12 @@ function registerObsidianIpc({
 
   ipcMain.handle('get-obsidian-conflicts', async () => {
     try {
-      const idx = obsidianSync.loadIndex();
-      return { success: true, conflicts: idx.conflicts || {} };
+      return { success: true, conflicts: obsidianSync.listConflicts() };
     } catch (e) { return { success: false, error: e.message }; }
   });
 
-  ipcMain.handle('replace-obsidian-copy', async (event, stem) => {
-    const { status } = await obsidianSync.replaceEditedCopy(stem);
+  ipcMain.handle('replace-obsidian-copy', async (event, stem, confirmedPath) => {
+    const { status } = await obsidianSync.replaceEditedCopy(stem, confirmedPath);
     return status === 'synced' ? { success: true } : { success: false, error: status };
   });
 

@@ -287,18 +287,22 @@ test('a note changed in Obsidian can be handed back to Steno from Connect', asyn
   userDataDir,
 }) => {
   test.skip(!existsSync(BACKEND), 'backend bundle not built');
-  const outputDir = path.join(userDataDir, 'output');
-  const vault = path.join(userDataDir, 'obs-vault');
+  // The long form of a Windows short path, see the unusable-vault test below.
+  const dataDir = process.platform === 'win32' ? realpathSync.native(userDataDir) : userDataDir;
+  const outputDir = path.join(dataDir, 'output');
+  const vault = path.join(dataDir, 'obs-vault');
   mkdirSync(outputDir, { recursive: true });
   mkdirSync(vault, { recursive: true });
   const summaryPath = path.join(outputDir, `${STEM}_summary.md`);
   writeFileSync(summaryPath, NOTE_MD, 'utf8');
-  writeUserConfig(userDataDir, {
+  writeUserConfig(dataDir, {
     obsidian_sync_enabled: true, obsidian_vault_path: vault, privacy_notice_seen: true,
   });
 
-  const { app, page } = await launchApp({ releaseHighlightsSeen: true });
-  const trash = path.join(userDataDir, 'trash');
+  const { app, page } = await launchApp({
+    env: { STENOAI_USER_DATA_DIR: dataDir }, releaseHighlightsSeen: true,
+  });
+  const trash = path.join(dataDir, 'trash');
   mkdirSync(trash);
   // A CI runner has no trash to speak of; keep what would go there.
   await app.evaluate(({ shell }, dir) => {

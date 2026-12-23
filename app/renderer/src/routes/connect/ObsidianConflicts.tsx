@@ -19,12 +19,18 @@ export function ObsidianConflicts({
 }) {
   const replace = useReplaceObsidianCopy();
   const [asking, setAsking] = useState<string | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{ stem: string; trashed: boolean } | null>(null);
+
+  const isReplaceable = (stem: string) =>
+    canReplace && !!conflicts[stem] && conflicts[stem].reason !== 'external-edit-on-delete';
+  // The list is polled, so a conflict can go away while its question or error is
+  // on screen. Neither may come back with a later conflict of the same note.
+  if (asking && !isReplaceable(asking)) setAsking(null);
+  if (failed && !isReplaceable(failed.stem)) setFailed(null);
 
   const stems = Object.keys(conflicts);
   if (stems.length === 0) return null;
-  const nameOf = (stem: string | null) =>
-    (stem && conflicts[stem]?.vaultRelPath.replace(/\.md$/, '')) || '';
+  const nameOf = (stem: string) => conflicts[stem]?.vaultRelPath.replace(/\.md$/, '') ?? '';
 
   return (
     <div className="mt-3 text-[12.5px]" style={{ color: 'var(--fg-2)' }} data-obsidian-conflicts>
@@ -36,7 +42,11 @@ export function ObsidianConflicts({
       <ul className="mt-1.5 max-h-56 overflow-y-auto">
         {stems.map((stem) => (
           <li key={stem} className="flex min-h-[30px] items-center justify-between gap-3">
-            <span className="min-w-0 truncate" style={{ color: 'var(--fg-1)' }} title={nameOf(stem)}>
+            <span
+              className="min-w-0 truncate"
+              style={{ color: 'var(--fg-1)' }}
+              title={nameOf(stem)}
+            >
               {nameOf(stem)}
             </span>
             {conflicts[stem].reason === 'external-edit-on-delete' ? (
@@ -57,26 +67,35 @@ export function ObsidianConflicts({
           </li>
         ))}
       </ul>
-      {failed && conflicts[failed] && (
+      {failed && (
         <p role="alert" className="mt-1.5" style={{ color: 'var(--danger)' }}>
-          {t('connect.obsidian.conflicts.replaceFailed', { name: nameOf(failed) })}
+          {failed.trashed
+            ? t('connect.obsidian.conflicts.replaceUnwritten', { name: nameOf(failed.stem) })
+            : t('connect.obsidian.conflicts.replaceFailed', { name: nameOf(failed.stem) })}
         </p>
       )}
-      <ConfirmDialog
-        open={asking !== null}
-        onOpenChange={(open) => !open && setAsking(null)}
-        title={t('connect.obsidian.conflicts.replaceTitle')}
-        description={t('connect.obsidian.conflicts.replaceDescription', { name: nameOf(asking) })}
-        confirmLabel={t('connect.obsidian.conflicts.replaceConfirm')}
-        cancelLabel={t('actions.cancel')}
-        destructive
-        onConfirm={async () => {
-          if (!asking) return;
-          setFailed(null);
-          await replace.mutateAsync(asking).catch(() => setFailed(asking));
-          setAsking(null);
-        }}
-      />
+      {asking && conflicts[asking] && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => !open && setAsking(null)}
+          title={t('connect.obsidian.conflicts.replaceTitle')}
+          description={
+            <span className="[overflow-wrap:anywhere]">
+              {t('connect.obsidian.conflicts.replaceDescription', { path: conflicts[asking].path })}
+            </span>
+          }
+          confirmLabel={t('connect.obsidian.conflicts.replaceConfirm')}
+          cancelLabel={t('actions.cancel')}
+          destructive
+          onConfirm={async () => {
+            setFailed(null);
+            await replace
+              .mutateAsync({ stem: asking, path: conflicts[asking].path })
+              .catch((e: Error) => setFailed({ stem: asking, trashed: e.message === 'trashed' }));
+            setAsking(null);
+          }}
+        />
+      )}
     </div>
   );
 }

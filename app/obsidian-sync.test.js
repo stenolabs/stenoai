@@ -1169,12 +1169,14 @@ function editedCopy(t, trashItem) {
   h.writeNote('n1', NOTE.replace('Friday', 'Thursday'));
   const sync = () => eng.syncNoteBySummaryPath(summaryPath).status;
   assert.equal(sync(), 'conflict');
-  return { ...h, eng, trashed, copy, sync };
+  // Agrees to what the list shows at this moment.
+  const replace = () => eng.replaceEditedCopy('n1', eng.listConflicts().n1?.path);
+  return { ...h, eng, trashed, copy, sync, replace };
 }
 
 test("choosing Steno's version writes the note and moves the edited copy to the trash", async (t) => {
   const s = editedCopy(t);
-  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'synced' });
+  assert.deepEqual(await s.replace(), { status: 'synced' });
   assert.match(fs.readFileSync(s.copy, 'utf8'), /pricing page Thursday/);
   assert.deepEqual(s.trashed, ['my edit']);
   assert.deepEqual(s.eng.loadIndex().conflicts, {});
@@ -1188,33 +1190,86 @@ test("choosing Steno's version of a renamed note leaves only the new file", asyn
   const s = editedCopy(t);
   s.writeNote('n1', NOTE.replace('Acme Q3 Planning', 'Acme Q4'));
   assert.equal(s.sync(), 'conflict');
-  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'synced' });
+  assert.deepEqual(await s.replace(), { status: 'synced' });
   assert.deepEqual(fs.readdirSync(path.dirname(s.copy)), ['2026-07-15 Acme Q4.md']);
   assert.deepEqual(s.trashed, ['my edit']);
 });
 
 test('an edited copy that cannot go to the trash stays as it is', async (t) => {
   const s = editedCopy(t, async () => { throw new Error('no trash here'); });
-  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'error' });
+  assert.deepEqual(await s.replace(), { status: 'error' });
   assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
   assert.ok(s.eng.loadIndex().conflicts.n1, 'and stays a conflict');
 });
 
 test("choosing Steno's version touches nothing without a conflict, a note, a vault or the sync", async (t) => {
   const s = editedCopy(t);
-  assert.deepEqual(await s.eng.replaceEditedCopy('other'), { status: 'skipped' });
+  assert.deepEqual(await s.eng.replaceEditedCopy('other', s.copy), { status: 'skipped' });
   s.eng.setCachedConfig({ enabled: false, vaultPath: s.vault });
-  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'disabled' });
+  assert.deepEqual(await s.replace(), { status: 'disabled' });
   s.eng.setCachedConfig({ enabled: true, vaultPath: s.vault });
 
   const away = `${s.vault}-away`;
   fs.renameSync(s.vault, away);
-  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'error' });
+  assert.deepEqual(await s.replace(), { status: 'error' });
   assert.equal(fs.existsSync(s.vault), false, 'no new folder where the vault was');
   fs.renameSync(away, s.vault);
 
   fs.unlinkSync(path.join(s.output, 'n1_summary.md'));
-  assert.deepEqual(await s.eng.replaceEditedCopy('n1'), { status: 'skipped' });
+  assert.deepEqual(await s.replace(), { status: 'skipped' });
   assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
   assert.deepEqual(s.trashed, []);
+});
+
+test('only the file the user was asked about goes to the trash', async (t) => {
+  const s = editedCopy(t);
+  s.writeNote('n1', NOTE.replace('Acme Q3 Planning', 'Acme Q4'));
+
+  // Another vault is chosen while the question is open; it has a file of the
+  // user's own under the same name.
+  const other = path.join(s.root, 'other');
+  const own = path.join(other, 'Sales', path.basename(s.copy));
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, 'not a note of Steno');
+  s.eng.setCachedConfig({ enabled: true, vaultPath: other });
+  assert.deepEqual(await s.eng.replaceEditedCopy('n1', s.copy), { status: 'skipped' });
+  assert.equal(fs.readFileSync(own, 'utf8'), 'not a note of Steno');
+  s.eng.setCachedConfig({ enabled: true, vaultPath: s.vault });
+
+  // A folder where the file was.
+  fs.unlinkSync(s.copy);
+  fs.mkdirSync(s.copy);
+  assert.deepEqual(await s.replace(), { status: 'skipped' });
+  assert.deepEqual(s.trashed, []);
+});
+
+test('a damaged state offers nothing outside the vault, nor the vault itself', async (t) => {
+  const s = editedCopy(t);
+  const idx = s.eng.loadIndex();
+  const bad = ['', '.', '..', '../data/folders.json', 'Sales/../..', 7, undefined];
+  bad.forEach((vaultRelPath, i) => { idx.conflicts[`bad${i}`] = { ...idx.conflicts.n1, vaultRelPath }; });
+  idx.conflicts.none = null;
+  s.eng.saveIndex(idx);
+  assert.deepEqual(Object.keys(s.eng.listConflicts()), ['n1']);
+  assert.equal(s.eng.listConflicts().n1.path, s.copy);
+  assert.deepEqual(await s.eng.replaceEditedCopy('bad0', s.vault), { status: 'skipped' });
+  assert.deepEqual(s.trashed, []);
+});
+
+test('the edited copy stays if the note cannot be written, and a late failure is told apart', async (t) => {
+  const s = editedCopy(t);
+  s.writeNote('n1', NOTE.replace(/^folders: .*$/m, 'folders: null'));
+  assert.deepEqual(await s.replace(), { status: 'error' });
+  assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
+  s.writeNote('n1', NOTE);
+
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (p, ...rest) => {
+    if (String(p).startsWith(s.vault)) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    return write(p, ...rest);
+  });
+  assert.deepEqual(await s.replace(), { status: 'trashed' });
+  t.mock.restoreAll();
+  assert.deepEqual(s.trashed, ['my edit']);
+  assert.deepEqual(await s.replace(), { status: 'synced' }, 'the next attempt completes it');
 });
