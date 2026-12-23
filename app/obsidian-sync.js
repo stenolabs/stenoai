@@ -673,13 +673,17 @@ function registerObsidianSync({
           if (isGone(stem)) {
             const entry = idx.notes[stem];
             const abs = path.join(cached.vaultPath, entry.vaultRelPath);
-            if (deleteCopy(idx, entry) === 'edited') {
+            const result = deleteCopy(idx, entry);
+            if (result === 'edited') {
               recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');
               continue; // keep the file + entry so the conflict stays visible
             }
             try { fs.rmdirSync(path.dirname(abs)); } catch (_) {}
             delete idx.notes[stem];
-            delete idx.conflicts[stem];
+            // A conflict ends with its file. A locked file or a vault that is not
+            // connected does not tell, nor does this vault about another one.
+            if (result !== 'blocked' && fs.existsSync(currentVaultPath())
+              && idx.conflicts[stem]?.vaultPath === currentVaultPath()) delete idx.conflicts[stem];
           }
         }
       }

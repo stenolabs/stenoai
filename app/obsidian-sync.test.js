@@ -1288,3 +1288,29 @@ test('a conflict goes away with its note and its file, even while the app is clo
   await s.eng.reconcileOnLaunch();
   assert.deepEqual(Object.keys(s.eng.listConflicts()), []);
 });
+
+test('a conflict stays while nobody can tell whether its file is gone', async (t) => {
+  for (const [what, hide] of [
+    ['vault not connected', (s) => fs.renameSync(s.vault, `${s.vault}-away`)],
+    ['file cannot be read', (s) => {
+      const read = fs.readFileSync;
+      t.mock.method(fs, 'readFileSync', (p, ...rest) => {
+        if (p === s.copy) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+        return read(p, ...rest);
+      });
+    }],
+    ['another vault', (s) => {
+      fs.mkdirSync(path.join(s.root, 'other'));
+      s.eng.setCachedConfig({ enabled: true, vaultPath: path.join(s.root, 'other') });
+    }],
+  ]) {
+    const s = editedCopy(t);
+    s.writeNote('n2', NOTE);
+    fs.unlinkSync(path.join(s.output, 'n1_summary.md'));
+    hide(s);
+    await s.eng.reconcileOnLaunch();
+    t.mock.restoreAll();
+    assert.equal(s.eng.loadIndex().conflicts.n1?.vaultPath, s.vault, what);
+    assert.ok(fs.existsSync(s.copy) || what === 'vault not connected', what);
+  }
+});
