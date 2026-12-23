@@ -1094,17 +1094,16 @@ class ConfirmSpeakerCliTests(unittest.TestCase):
                         return_value=0,
                     )
                 else:
-                    real_write_text = Path.write_text
-                    summary_tmp = summary_path.with_name(summary_path.name + ".tmp")
+                    real_write_text = simple_recorder._atomic_write_text
 
                     def fail_participants_write(path, text, *args, **kwargs):
-                        if path == summary_tmp and "## Participants" in text:
+                        if path == summary_path and "## Participants" in text:
                             raise OSError("simulated participants write failure")
                         return real_write_text(path, text, *args, **kwargs)
 
                     failure_patch = mock.patch.object(
-                        Path,
-                        "write_text",
+                        simple_recorder,
+                        "_atomic_write_text",
                         new=fail_participants_write,
                     )
 

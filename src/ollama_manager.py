@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from src.subprocess_env import credential_free_env
+
 logger = logging.getLogger(__name__)
 
 # Platform-specific executable suffix (PyInstaller and Ollama both append .exe on Windows).
@@ -114,17 +116,7 @@ def get_ollama_env() -> dict:
     Returns:
         Dictionary of environment variables
     """
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if name.upper() not in {
-            "STENOAI_OAI_API_KEY",
-            "STENOAI_OAI_API_ORIGIN",
-            "STENOAI_OAI_API_URL",
-            "STENOAI_CLOUD_API_KEY",
-            "STENOAI_ADAPTER_TOKEN",
-        }
-    }
+    env = credential_free_env()
     # Cloud-ASR, cloud-LLM, and org-adapter credentials are injected only for
     # the short-lived backend CLI. Ollama is detached and may outlive that
     # process, so never copy those credentials into its server or runners.
@@ -216,6 +208,7 @@ def _process_start_time(pid: int) -> str:
                 capture_output=True,
                 text=True,
                 timeout=5,
+                env=credential_free_env(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ).stdout
         else:
@@ -224,7 +217,7 @@ def _process_start_time(pid: int) -> str:
                 capture_output=True,
                 text=True,
                 timeout=5,
-                env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+                env=credential_free_env({"LC_ALL": "C", "TZ": "UTC"}),
             ).stdout
         lines = out.splitlines()
         return lines[0].strip() if lines else ""

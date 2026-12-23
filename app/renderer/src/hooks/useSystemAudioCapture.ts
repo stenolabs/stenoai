@@ -14,7 +14,7 @@ import {
 import { startLinuxLoopbackStream, type LinuxLoopbackStream } from '@/lib/linuxLoopbackStream';
 import { flushNotesThenProcess } from '@/lib/notesFlush';
 import { unwrap } from '@/lib/result';
-import { getLiveDraft } from './liveDraftStore';
+import { draftNotesFor } from './liveDraftStore';
 import { useRecordingShellState } from './useRecording';
 import { useTranscriptionEngine } from './useModels';
 import {
@@ -1039,6 +1039,10 @@ export function useSystemAudioCapture() {
       // recording from the same UI flow persisted as "Note" — visible
       // inconsistency in the user's notes list.
       const name = sessionNameRef.current ?? 'Note';
+      // Take the notes now, not after the handoff below: a new recording
+      // started meanwhile clears the draft under the shared default name and
+      // opens an empty one, which would otherwise be flushed over these.
+      const notesAtStop = draftNotesFor(name, captureId ?? null);
       await new Promise<void>((resolve) => {
         recorder.onstop = async () => {
           try {
@@ -1054,7 +1058,7 @@ export function useSystemAudioCapture() {
               await flushNotesThenProcess({
                 name,
                 filePath: closed.filePath,
-                getDraftNotes: (n) => getLiveDraft(n)?.notes,
+                getDraftNotes: () => notesAtStop,
                 // unwrap turns a { success:false } Result into a throw so onFlushError sees it.
                 saveNotes: async (n, notes) => unwrap(await bridge.meetings.saveNotes(n, notes)),
                 processRecording: (fp, n) => bridge.recording.processSystemAudio(fp, n),

@@ -17,7 +17,8 @@ const {
   spawn,
   killProcessTree,
   createBackendCli,
-  withoutOpenAiAsrKey,
+  withoutBackendCredentials,
+  readProcessTable,
 } = require('./backend-cli');
 
 afterEach(() => {
@@ -118,10 +119,46 @@ test('environment helper strips lower and mixed-case keys without mutating input
     stenoai_oai_api_origin: 'https://provider.example',
     StEnOaI_OaI_ApI_Url: 'https://provider.example/v1',
   };
-  assert.deepStrictEqual(withoutOpenAiAsrKey(input), { PATH: '/bin' });
+  assert.deepStrictEqual(withoutBackendCredentials(input), { PATH: '/bin' });
   assert.strictEqual(input.stenoai_oai_api_key, 'lower-secret');
   assert.strictEqual(input.stenoai_oai_api_origin, 'https://provider.example');
   assert.strictEqual(input.StEnOaI_OaI_ApI_Url, 'https://provider.example/v1');
+});
+
+test('the cloud summariser key and the org adapter token are stripped too', () => {
+  const input = {
+    PATH: '/bin',
+    STENOAI_CLOUD_API_KEY: 'cloud-secret',
+    stenoai_adapter_token: 'adapter-jwt',
+    STENOAI_ADAPTER_URL: 'https://adapter.example',
+  };
+  assert.deepStrictEqual(withoutBackendCredentials(input), {
+    PATH: '/bin',
+    STENOAI_ADAPTER_URL: 'https://adapter.example',
+  });
+});
+
+test('spawn never passes an ambient cloud key or adapter token to a child', () => {
+  const names = ['STENOAI_CLOUD_API_KEY', 'StEnOaI_AdApTeR_ToKeN'];
+  const prior = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of names) process.env[name] = `ambient-secret-${name}`;
+    // ollama serve is started through this wrapper with its own env.
+    spawn('ollama', ['serve'], { detached: true, env: { LD_LIBRARY_PATH: '/x' } });
+    const inherited = spawnCalls[0][2].env;
+    const leaked = Object.keys(inherited).filter((name) =>
+      ['STENOAI_CLOUD_API_KEY', 'STENOAI_ADAPTER_TOKEN'].includes(name.toUpperCase()));
+    assert.deepStrictEqual(leaked, []);
+    assert.strictEqual(inherited.LD_LIBRARY_PATH, '/x');
+
+    spawn('backend', ['summarize'], { env: { STENOAI_CLOUD_API_KEY: 'explicit-secret' } });
+    assert.strictEqual(spawnCalls[1][2].env.STENOAI_CLOUD_API_KEY, 'explicit-secret');
+  } finally {
+    for (const name of names) {
+      if (prior[name] === undefined) delete process.env[name];
+      else process.env[name] = prior[name];
+    }
+  }
 });
 
 test('spawn handles the 2-arg (command, options) form', () => {
@@ -148,6 +185,32 @@ test('killProcessTree is a no-op for a falsy pid', () => {
   killProcessTree(null);
   killProcessTree(undefined);
   assert.strictEqual(killMock.mock.callCount(), 0);
+});
+
+test('taskkill and the ps process-table read never pass on an ambient credential', () => {
+  const origPlatform = process.platform;
+  const prior = process.env.STENOAI_ADAPTER_TOKEN;
+  try {
+    process.env.STENOAI_ADAPTER_TOKEN = 'ambient-secret';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const execMock = mock.method(cp, 'execFileSync', () => {});
+    killProcessTree(777);
+    const killEnv = execMock.mock.calls[0].arguments[2].env;
+    assert.ok(killEnv, 'taskkill inherits the whole environment');
+    assert.strictEqual(killEnv.STENOAI_ADAPTER_TOKEN, undefined);
+
+    let psOpts = null;
+    readProcessTable({
+      platform: 'darwin',
+      exec: (_cmd, _args, opts) => { psOpts = opts; return '1 0 S\n'; },
+    });
+    assert.ok(psOpts.env, 'ps inherits the whole environment');
+    assert.strictEqual(psOpts.env.STENOAI_ADAPTER_TOKEN, undefined);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+    if (prior === undefined) delete process.env.STENOAI_ADAPTER_TOKEN;
+    else process.env.STENOAI_ADAPTER_TOKEN = prior;
+  }
 });
 
 test('killProcessTree escalates SIGTERM -> SIGKILL on POSIX', () => {
@@ -295,6 +358,25 @@ test('runPythonScript rejects and logs on a spawn error event', async () => {
 });
 
 // Restore the real child_process.spawn once this file's tests are done.
+test('the live transcribe-stream sidecar gets no cloud key or adapter token', () => {
+  // transcribe-stream is local Parakeet + VAD only (main.js spawns it only for
+  // the parakeet engine), yet it runs for the whole recording. A source check,
+  // because spawnLiveTranscribe lives inside the Electron main process.
+  const fs = require('fs');
+  const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  const start = source.indexOf('function spawnLiveTranscribe(');
+  const call = source.indexOf("spawn(getBackendPath(), ['transcribe-stream']", start);
+  // Through the end of the spawn call, so its options object is checked too.
+  const end = source.indexOf('liveTranscribeSessionName = sessionName;', call);
+  assert.ok(start >= 0 && call > start && end > call, 'spawnLiveTranscribe or its spawn call moved');
+  const setup = source.slice(start, end);
+  assert.doesNotMatch(setup, /getAiEnv\(/);
+  assert.doesNotMatch(setup, /getTranscriptionEnv\(/);
+  assert.doesNotMatch(setup, /process\.env/);
+  assert.match(setup, /const env = getBackendEnv\(\);/);
+  assert.match(source.slice(call, end), /^\s*env,$/m);
+});
+
 test('teardown: restore child_process.spawn', () => {
   cp.spawn = realSpawn;
 });
