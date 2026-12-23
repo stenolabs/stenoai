@@ -162,6 +162,7 @@ function classifySummarizationStreamError(message) {
   // (8.0 GiB)" -- distinct from model_unavailable (the model IS installed).
   if (/requires more system memory/i.test(msg)) return 'insufficient_memory';
   if (/too long to summarize even after chunking/i.test(msg)) return 'context_overflow';
+  if (/reached its output length limit/i.test(msg)) return 'output_truncated';
   // Deliberately matches just "returned (an) empty result/response/summary/
   // report" with no trailing anchor (e.g. NOT "...after retry") -- anchoring
   // to what follows would make this brittle to a copy-edit of the rest of

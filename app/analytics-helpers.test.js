@@ -225,6 +225,10 @@ test('classifySummarizationStreamError maps summarizer.py raise-site text to fix
     classifySummarizationStreamError('Meeting is too long to summarize even after chunking — try a model with a larger context window.'),
     'context_overflow',
   );
+  assert.strictEqual(
+    classifySummarizationStreamError('The model reached its output length limit before the text was finished'),
+    'output_truncated',
+  );
   assert.strictEqual(classifySummarizationStreamError('Reduce step returned empty result'), 'empty_summary');
   assert.strictEqual(
     classifySummarizationStreamError('Chunk 2/5 returned an empty result after retry — Ollama may have run out of context or memory.'),
@@ -296,6 +300,7 @@ test('classifySummarizationStreamError patterns stay in sync with the literal st
     'Failed to ensure model',
     'could not find model',
     'too long to summarize even after chunking',
+    'reached its output length limit',
     'returned empty result',
     'returned an empty result',
     'returned empty response',
