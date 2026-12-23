@@ -23,7 +23,7 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 ### Backend (Python)
 - Build the bundled backend: `source venv/bin/activate && pyinstaller stenoai.spec --noconfirm`
 - Inspect CLI surface: `dist/stenoai/stenoai --help`
-- Most relevant CLI commands for debugging: `status`, `setup-check`, `list-failed`, `reprocess path/to/summary.json`, `query transcript.txt -q "question"`, `process-streaming copy-of-recording.wav` (pass a copy: it deletes the audio file afterwards unless `keep_recordings` is on)
+- Most relevant CLI commands for debugging: `status`, `setup-check`, `list-failed`, `reprocess path/to/summary.json`, `query transcript.txt -q "question"`, `process-streaming copy-of-recording.wav` (pass a copy under a new name: it deletes the audio file afterwards unless `keep_recordings` is on, and overwrites the transcript and note of a recording with the same file name)
 - Ad-hoc Python lint: `ruff check .`
 - Lint and type-check setup requires Python 3.10+ (the application runtime remains Python 3.9+).
 - Enforced Python lint ratchet: `python -m pip install -r requirements-lint.txt && python scripts/ruff_ratchet.py`
@@ -74,11 +74,10 @@ scripts/download-ollama.sh
 pyinstaller stenoai.spec --noconfirm
 ```
 
-`stenoai.spec` bundles `bin/steno-diarize` only when it exists and only on
-macOS (`_IS_DARWIN`). A local development build may omit it and falls back
-to legacy channel-only "You"/"Others" labeling. A macOS release build must
-build it first and assert both `bin/steno-diarize` and the bundled copy are
-executable; the release workflows enforce those checks. A failed individual
+`stenoai.spec` bundles `bin/steno-diarize` only on macOS (`_IS_DARWIN`), and
+there it is required: `scripts/diarize_bundle_guard.py` fails the build when it
+is missing or not executable. The release workflow also checks the bundled
+copy. A failed individual
 diarization run still falls back without failing the meeting. Windows/Linux
 never get acoustic diarization;
 `_resolve_steno_diarize()` returns `None` immediately off-darwin.
@@ -172,8 +171,8 @@ overrides an agent's own test-level defaults.
   - **`@pipeline` (a T2 spec)**: the transcription→summarize smoke drives a synthetic
     WAV through the real pipeline and asserts HEARTBEAT + a summary written. The engine is
     env-selected (`STENOAI_E2E_ENGINE`): **parakeet** locally (the Mac-divergent path) but
-    **whisper** in CI — GitHub-hosted macOS runners have no Metal GPU, so parakeet-mlx can't
-    load there. Models aren't bundled (download on use), so it's tagged `@pipeline` and split
+    **whisper** in the macOS CI job — GitHub-hosted macOS runners have no Metal GPU, so
+    parakeet-mlx can't load there; Windows and Linux CI use parakeet. Models aren't bundled (download on use), so it's tagged `@pipeline` and split
     out: `--grep @pipeline` runs it (CI's `t2-pipeline-macos` job caches a whisper model),
     `--grep-invert @pipeline` keeps the other T2 specs model-free. A dev machine without the
     active engine's model **skips** it (loudly) rather than failing.
@@ -343,7 +342,7 @@ This app ships as a signed DMG to real users.
 The app ships on **macOS** (primary, signed + notarised DMG), **Windows** (alpha, NSIS installer) **and Linux** (alpha, AppImage and `.deb`). **Any change to shared code must be considered for all three platforms** — a fix for one can silently break or regress another. The macOS build is the stable, signed one; never let a Windows or Linux fix change it.
 
 - **Gate platform-specific code on `process.platform`** (JS) / `sys.platform` (Python). Don't apply a platform-only change globally. Examples of macOS-only things that must be gated: `titleBarStyle: 'hiddenInset'` + traffic-light insets (the 82px `sb-top` / toggle offset, behind `html.is-mac`), the `services`/`hide`/`unhide` menu roles, `forceCoreAudioTap`, `app.dock`/dock-icon APIs, `askForMediaAccess`. Windows-only: `windowsHide` on spawns, `setAppUserModelId`, `taskkill` tree-kill, the explicit `BrowserWindow` icon.
-- **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win`/`linux` blocks, or in the installer blocks electron-builder expects at the top level (`dmg`, `nsis`, `deb`).
+- **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win`/`linux` blocks, or in the blocks electron-builder expects at the top level (`dmg`, `nsis`, `deb`, `toolsets`).
 - **Paths must be cross-platform.** Use `os.pathsep` (not `:`), `src.config.get_user_data_dir()` (Python) and `getUserDataDir()` (main.js) — never hardcode `~/Library/Application Support/...`. The `.exe` suffix + `shutil.which` for bundled binaries.
 - **Transcription backend dispatches by platform**: macOS uses `parakeet-mlx` (Apple Silicon GPU); Windows/Linux use `onnx-asr` (ONNX Runtime, CPU) — both behind `src/parakeet.py`. Call sites must not branch on engine. Windows is CPU-only today (slower; DirectML is a tracked follow-up).
 - **PyInstaller spec (`stenoai.spec`) is conditional per `sys.platform`** — MLX hidden-imports/dylibs on darwin, onnx-asr + `copy_metadata('onnx-asr')` + onnxruntime DLLs off-darwin; UPX off and Ollama GPU libs pruned on Windows. Keep new bundling additions gated so they don't bloat or break the other platform's bundle.
@@ -438,7 +437,7 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
      recording are not interrupted; Settings → About can reopen it. Run
      `npm run test:e2e -- --project=t1 whats-new.t1.spec.ts` from `app/`.
 5. **Commit and merge** the README + changelog + version bump to `main` (or push directly if explicitly authorised).
-6. **Draft release notes** as markdown — they become the main part of the GitHub Release body. The first paragraph becomes the tag subject, which appears in the Discord announcement but not in the release body:
+6. **Draft release notes** as markdown — they become the main part of the GitHub Release body. The first paragraph becomes the tag subject, which appears in the Discord announcement but not in the release body (unless the tag has nothing but a subject):
    - One-line summary at the top.
    - Headline features grouped under `### Section` headers (e.g., "System audio", "UX polish", "Under the hood", "Fixes").
    - Migration/upgrade notes if anything changed paths, identifiers, defaults, or requires user action.
@@ -452,7 +451,7 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
    git push origin v0.3.0
    ```
    (If using `-m` instead of `-F`, pass `--cleanup=whitespace` anyway — the comment-stripping default applies to both.)
-9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. `build-linux.yml` skips a file over GitHub's 2 GiB asset limit with a warning, which can leave out the `.deb`. `build-release.yml`:
+9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. A `.deb` of 2 GiB or more is skipped with a warning (GitHub's asset limit); an AppImage that large fails the build. `build-release.yml`:
    - Builds the signed + notarized macOS arm64 DMG and ZIP; the release workflow is Apple-Silicon-only
    - Creates a GitHub Release with the tag message (without its subject line) in the body
    - Uploads the DMG, ZIP, stable download alias, and `latest-mac.yml` update manifest as release assets
