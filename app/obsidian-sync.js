@@ -273,6 +273,42 @@ function registerObsidianSync({
     };
   }
 
+  // Names that may be one file: macOS and Windows do not tell `One.md` from
+  // `one.md`, macOS not even `ß` from `ss`. Some that every drive keeps apart are
+  // among them too, so only `isOneFile` says what this vault does.
+  const folded = new Map();
+  function foldName(vaultRelPath) {
+    if (typeof vaultRelPath !== 'string') return null; // damaged state
+    if (!folded.has(vaultRelPath)) {
+      folded.set(vaultRelPath,
+        path.normalize(vaultRelPath).normalize('NFKD').toUpperCase().normalize('NFKD'));
+    }
+    return folded.get(vaultRelPath);
+  }
+  function isOneFile(a, b) {
+    if (a === b) return true;
+    if (foldName(a) !== foldName(b)) return false;
+    try {
+      const [one, two] = [a, b]
+        .map((rel) => fs.statSync(path.join(currentVaultPath(), rel), { bigint: true }));
+      return one.dev === two.dev && one.ino === two.ino;
+    } catch (_) { return false; } // no such file
+  }
+
+  // Whether the file at this path is another note's, which is the one that wrote it
+  // last. An entry that is kept for a conflict in another vault says nothing about
+  // the files in this one.
+  function belongsToAnother(idx, stem, vaultRelPath) {
+    const own = idx.notes[stem];
+    const writtenAt = own && isOneFile(own.vaultRelPath, vaultRelPath) ? own.lastSyncedAt : '';
+    return Object.entries(idx.notes).some(([other, entry]) => other !== stem && entry
+      && !isInOtherVault(idx.conflicts[other])
+      && isOneFile(entry.vaultRelPath, vaultRelPath) && !(entry.lastSyncedAt < writtenAt));
+  }
+  // Older versions did not record the vault of a conflict.
+  const isInOtherVault = (conflict) =>
+    !!conflict && (conflict.vaultPath ?? currentVaultPath()) !== currentVaultPath();
+
   const isQueuedFor = (d, vaultRelPath) =>
     !!d && d.vaultPath === currentVaultPath() && d.vaultRelPath === vaultRelPath;
   // Every delete in the vault goes through here, so a copy is queued exactly as
@@ -292,6 +328,9 @@ function registerObsidianSync({
     }
     return result;
   }
+  // The same for the copy of a note, unless another note has written that file since.
+  const deleteCopyOf = (idx, stem) => (belongsToAnother(idx, stem, idx.notes[stem].vaultRelPath)
+    ? 'absent' : deleteCopy(idx, idx.notes[stem]));
   // Vault copies whose unlink was blocked by a persistent Windows lock during a
   // rename/delete. Re-attempt them on every sync/reconcile so a transiently-
   // locked file is never permanently orphaned (self-healing). By then the user
@@ -409,13 +448,6 @@ function registerObsidianSync({
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
-  // `One.md` and `one.md` are the same file on most drives, and a vault may be shared
-  // with one of them, so this does not depend on the system.
-  const sameFile = (a, b) => typeof a === 'string'
-    && a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase();
-  const belongsToAnother = (idx, stem, vaultRelPath) => Object.entries(idx.notes)
-    .some(([other, entry]) => other !== stem && sameFile(entry?.vaultRelPath, vaultRelPath));
-
   // The conflicts in this vault, each with the `path` of its file. An entry that
   // does not name a file inside the vault is left out: the state on disk may be
   // damaged, and the user can send what is listed here to the trash. So is a
@@ -449,12 +481,15 @@ function registerObsidianSync({
     const entry = idx.notes[stem];
     const takenBy = (name) => {
       const rel = path.join(sub, name);
-      if (belongsToAnother(idx, stem, rel)) return true;
+      if (entry && isOneFile(entry.vaultRelPath, rel)) return belongsToAnother(idx, stem, rel);
+      // Names that another note has are left to it even where they could be two
+      // files: the vault may be shared with a computer that keeps one for both.
+      if (Object.values(idx.notes).some((e) => e && foldName(e.vaultRelPath) === foldName(rel)
+        && e !== entry)) return true;
       // A pre-existing, untracked file with this name is the user's own — never
       // clobber it; disambiguate with the stem instead so the mirror lands on a
       // free path and the user's file survives (H1).
-      const ownedByUs = entry && entry.vaultRelPath === rel;
-      return !ownedByUs && fs.existsSync(path.join(cached.vaultPath, rel));
+      return fs.existsSync(path.join(cached.vaultPath, rel));
     };
     return { vaultBody, vaultRelPath: path.join(sub, deriveFilename(dateStr, title, stem, takenBy)) };
   }
@@ -492,7 +527,7 @@ function registerObsidianSync({
         const absOld = path.join(cached.vaultPath, entry.vaultRelPath);
         // If a persistent Windows lock blocks the unlink, the old path is queued
         // so a later sync/reconcile removes it — never a permanent orphan.
-        if (deleteCopy(idx, entry) === 'edited') {
+        if (deleteCopyOf(idx, stem) === 'edited') {
           recordConflict(idx, stem, entry.vaultRelPath, 'external-edit');
           if (ownIdx) saveIndex(idx);
           return { status: 'conflict' };
@@ -556,7 +591,7 @@ function registerObsidianSync({
         return { status: 'absent' };
       }
       const abs = path.join(cached.vaultPath, entry.vaultRelPath);
-      if (deleteCopy(idx, entry) === 'edited') {
+      if (deleteCopyOf(idx, stem) === 'edited') {
         recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');
         saveIndex(idx);
         return { status: 'conflict' };
@@ -695,9 +730,9 @@ function registerObsidianSync({
             // An edited copy in another vault is for the launch with that vault. A
             // file of the same name in this one has nothing to do with it.
             const conflict = idx.conflicts[stem];
-            if (conflict && (conflict.vaultPath ?? currentVaultPath()) !== currentVaultPath()) continue;
+            if (isInOtherVault(conflict)) continue;
             const abs = path.join(cached.vaultPath, entry.vaultRelPath);
-            const result = deleteCopy(idx, entry);
+            const result = deleteCopyOf(idx, stem);
             if (result === 'edited') {
               recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');
               continue; // keep the file + entry so the conflict stays visible
