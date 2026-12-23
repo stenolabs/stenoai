@@ -1,10 +1,10 @@
 import { test, expect } from '../fixtures/electron';
+import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { writeUserConfig } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
-import { spawn } from 'child_process';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import path from 'path';
 
@@ -25,15 +25,6 @@ import path from 'path';
  * --live-transcript; the summary goes to the mock Ollama.
  */
 
-const BACKEND = path.resolve(
-  __dirname,
-  '..',
-  '..',
-  'dist',
-  'stenoai',
-  process.platform === 'win32' ? 'stenoai.exe' : 'stenoai',
-);
-
 const LIVE_TRANSCRIPT =
   'Welcome to the sync. We shipped onboarding on Tuesday and cut the release Friday.';
 
@@ -43,21 +34,6 @@ const EDITED_NOTES = 'EDITED: ping Dana about the migration.\n\n## Follow-ups\n-
 const OLD_DRAFT_NOTES = 'OLD DRAFT: this should be overwritten by the edit.';
 
 const FIXED_REPLY = ['## Summary', 'Onboarding shipped; release cut Friday.', '', '## Key Points', '- shipped', ''].join('\n');
-
-type SpawnResult = { code: number | null; stdout: string; stderr: string };
-function runBackend(args: string[], userDataDir: string): Promise<SpawnResult> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(BACKEND, args, {
-      env: { ...process.env, STENOAI_USER_DATA_DIR: userDataDir },
-    });
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => (stdout += d.toString()));
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-    proc.on('error', reject);
-    proc.on('close', (code) => resolve({ code, stdout, stderr }));
-  });
-}
 
 // A placeholder note as main.js writes it at stop: processing:true, a live
 // transcript, and My notes the user has since edited.

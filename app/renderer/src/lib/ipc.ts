@@ -886,7 +886,9 @@ export type GetPremeetingNotificationsResponse = Result<{
   premeeting_notifications_enabled: boolean;
 }>;
 export type GetAutoRecordMeetingsResponse = Result<{ auto_record_meetings_enabled: boolean }>;
-export type GetLaunchOnLoginResponse = Result<{ launch_on_login: boolean }>;
+// `supported` is false where launch on login is not offered (a Flatpak);
+// launch_on_login is then false too.
+export type GetLaunchOnLoginResponse = Result<{ launch_on_login: boolean; supported?: boolean }>;
 export type GetWhisperModelResponse = Result<{ whisper_model: string; supported_models: string[] }>;
 export type GetKeepRecordingsResponse = Result<{ keep_recordings: boolean }>;
 
@@ -1941,7 +1943,7 @@ export interface StenoaiBridge {
     navigateToMeeting: Subscribe<{ summaryFile: string }>;
     trayOpenSettings: Subscribe<void>;
     meetingTransferImported: Subscribe<MeetingTransferImportedEvent>;
-    showQuitDialog: Subscribe<{ type: 'recording' | 'processing'; jobCount?: number }>;
+    showQuitDialog: Subscribe<{ type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number }>;
     showNotification: Subscribe<{
       id?: string;
       title: string;

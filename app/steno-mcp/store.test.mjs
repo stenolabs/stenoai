@@ -12,6 +12,7 @@ import {
   searchMeetings,
   ToolError,
   ConfigUnreadableError,
+  trimAscii,
 } from './store.mjs';
 import { callTool } from './server.mjs';
 import { makeTempDir, seedStore, writeConfig, writeNote, writeTranscript } from './test-fixtures.mjs';
@@ -306,4 +307,33 @@ test('parseMarkdownNote reads frontmatter by the app rules (dashed values, glued
   assert.deepStrictEqual(legacy.meta.folders, ['a']);
   assert.strictEqual(legacy.sections[0].heading, 'Summary');
   assert.strictEqual(legacy.sections[0].text, 'Body');
+});
+
+// Same rules as app/meeting-markdown.js trimAscii (Python's strip(' \t\n\r\f\v')).
+const TRIM_ASCII_CASES = [
+  ['', ''],
+  [' \t\n\r\f\v', ''],
+  ['  a  b\t\tc  ', 'a  b\t\tc'],
+  ['\t\n\r\f\v a \v\f\r\n\t', 'a'],
+  [' a ', ' a '],
+  ['　a　', '　a　'],
+  ['﻿## Summary\n', '﻿## Summary'],
+  ['  a\u0085 ', ' a\u0085'],
+];
+
+test('trimAscii strips exactly the six ASCII whitespace characters at both ends', () => {
+  for (const [input, expected] of TRIM_ASCII_CASES) {
+    assert.strictEqual(trimAscii(input), expected, JSON.stringify(input));
+  }
+});
+
+// A long whitespace run that is not at the end made the old regex retry its
+// trailing alternative at every position of the run: quadratic, about 7 s for
+// 200k spaces. The linear scan needs a few milliseconds; the bound is generous.
+test('trimAscii is linear in long inner and outer whitespace runs', () => {
+  const run = ' '.repeat(200_000);
+  const started = performance.now();
+  assert.ok(trimAscii(`${run}a${run}b${run}`) === `a${run}b`);
+  assert.strictEqual(trimAscii(`\t${run}\n`), '');
+  assert.ok(performance.now() - started < 1000, 'trimAscii took over 1 s on 600k spaces');
 });
