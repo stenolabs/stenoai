@@ -1195,7 +1195,10 @@ def generate_default_template_report(summary_path, transcript, notes, language,
                 template_prompt=tmpl["prompt"],
             ):
                 chunks.append(chunk)
-                # The text is collected silently, so report that it is flowing.
+                # From here on only real text counts as progress, so a model that
+                # hangs mid-report is still stopped. It is collected silently,
+                # so say that it is flowing.
+                heartbeat.set()
                 now = time.monotonic()
                 if now - last_beat >= 10:
                     last_beat = now

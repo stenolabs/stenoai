@@ -202,7 +202,71 @@ class LongTemplateReportTests(unittest.TestCase):
         with mock.patch.object(s, "_stream_completion", side_effect=overflowing):
             out, calls, _ = self._run(s, "Speaker: dense words.\n" * 100)
         self.assertEqual(out, "## Risks\nnone\n")
-        self.assertIn(self.TEMPLATE, calls[-1]["messages"][0]["content"])
+        self.assertEqual([c["stream"] for c in calls], [False, True])  # extract, then merge
+        self.assertIn("dense words", calls[0]["messages"][0]["content"])
+        self.assertIn(self.TEMPLATE, calls[1]["messages"][0]["content"])
+
+    def test_split_never_cuts_or_joins_a_number(self):
+        for sep in ("\n", " "):
+            text = sep.join(str(n) for n in range(10_000, 14_000))
+            parts = OllamaSummarizer._split_report_material(text, 1000)
+            self.assertGreater(len(parts), 1)
+            self.assertTrue(all(len(p) <= 1000 for p in parts))
+            seen = [n for p in parts for n in p.split()]
+            self.assertEqual(set(seen), set(text.split()))
+        unbroken = "x" * 5000
+        self.assertGreaterEqual(sum(map(len, OllamaSummarizer._split_report_material(unbroken, 1000))), 5000)
+
+    def test_halving_does_not_split_off_only_the_heading(self):
+        s = _s()
+        sent = []
+
+        def fake_chat(**kwargs):
+            material = kwargs["messages"][0]["content"].split("MATERIAL:\n")[1]
+            if len(material) > 3000:
+                raise Exception("the prompt is longer than the context length (status code: 400)")
+            sent.append(material)
+            return {"message": {"content": "x"}}
+
+        with mock.patch.object(s, "_ensure_ollama_ready"), \
+                mock.patch.object(s.client, "chat", side_effect=fake_chat):
+            s._summarize_chunk("USER NOTES:\n" + "word " * 1000, 1, 1,
+                               template_prompt=self.TEMPLATE, max_tokens=1000)
+        self.assertEqual(len(sent), 2)
+        self.assertGreater(min(map(len, sent)), 1000)
+
+    def test_merge_overflow_condenses_and_retries(self):
+        s = _s()
+        merges = []
+
+        def merge(prompt):
+            merges.append(prompt)
+            if len(merges) == 1:
+                raise Exception("the prompt is longer than the context length (status code: 400)")
+            yield "report"
+
+        caps = []
+
+        def extract(*_args, max_tokens, **_kwargs):
+            caps.append(max_tokens)
+            return "- extract"
+
+        with mock.patch.object(s, "_stream_direct", side_effect=merge), \
+                mock.patch.object(s, "_summarize_chunk", side_effect=extract):
+            out = "".join(s._report_in_parts("Speaker: hi.\n" * 1000, "T" * MAX_PROMPT_LEN))
+        self.assertEqual(out, "report")
+        self.assertEqual(len(merges), 2)
+        # Two parts share the room, then one extract gets half of it.
+        self.assertEqual(len(caps), 3)
+        self.assertLessEqual(caps[2], (caps[0] + caps[1]) // 2 + 10)
+
+    def test_no_calls_when_the_instructions_leave_no_room(self):
+        s = _s()
+        s.meeting_context = "c" * 8000
+        with mock.patch.object(s, "_summarize_chunk") as extract:
+            with self.assertRaisesRegex(ValueError, "too long"):
+                list(s._report_in_parts("Speaker: hi.", "T" * MAX_PROMPT_LEN))
+        extract.assert_not_called()
 
 
 if __name__ == "__main__":

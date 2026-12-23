@@ -93,6 +93,26 @@ class DefaultTemplateReportTests(unittest.TestCase):
         self.assertEqual(out.getvalue().splitlines(),
                          [f"HEARTBEAT:default-report:{x}" for x in ("1/2", "2/2", "merge", "stream")])
 
+    def test_timed_heartbeat_stops_at_the_first_text(self):
+        # Otherwise a model that hangs mid-report would look alive for 30 minutes.
+        running = []
+
+        class _Hangs(_FakeSummarizer):
+            def summarize_transcript_streaming(self, *args, **kwargs):
+                yield "## Report"
+                running.append(beat.is_set())
+                yield " text"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c, _ = _cfg(tmp, "custom")
+            mp = Path(tmp) / "m_summary.md"
+            mp.write_text("---\n---\n\n## Summary\nx\n", encoding="utf-8")
+            beat = simple_recorder._start_summary_heartbeat()
+            with mock.patch.object(simple_recorder, "_start_summary_heartbeat", return_value=beat):
+                simple_recorder.generate_default_template_report(
+                    mp, "Alice: hi.", None, "en", 1, c, _Hangs([]))
+        self.assertEqual(running, [True])
+
     def test_noop_when_default_is_standard(self):
         with tempfile.TemporaryDirectory() as tmp:
             c, _ = _cfg(tmp, "standard")

@@ -446,13 +446,9 @@ class OllamaSummarizer:
         content_tokens = num_ctx - MAP_PROMPT_OVERHEAD_TOKENS - MAP_OUTPUT_MAX_TOKENS
         return int(content_tokens * _CHUNK_SAFETY_CHARS_PER_TOKEN)
 
-    def _split_into_chunks(self, transcript: str, budget: Optional[int] = None) -> list[str]:
-        """Split transcript into overlapping chunks that each fit within the model context.
-
-        ``budget`` is the size limit in characters; by default the summary's.
-        """
-        if budget is None:
-            budget = self._chunk_budget_chars()
+    def _split_into_chunks(self, transcript: str) -> list[str]:
+        """Split transcript into overlapping chunks that each fit within the model context."""
+        budget = self._chunk_budget_chars()
         overlap_chars = int(budget * _OVERLAP_RATIO)
         content_budget = budget - overlap_chars
 
@@ -586,7 +582,12 @@ class OllamaSummarizer:
                 raise
             # The chunk was denser in tokens than the budget assumed. Halve it at
             # a line break and extract each half; the reduce step merges them.
-            mid = chunk.rfind("\n", 0, len(chunk) // 2 + 1)
+            # A report's part may be one long line under a heading: there, only a
+            # break near the middle counts, else the heading alone would be a half.
+            lowest = len(chunk) // 4 if template_prompt else 0
+            mid = chunk.rfind("\n", lowest, len(chunk) // 2 + 1)
+            if mid <= 0 and template_prompt:
+                mid = chunk.rfind(" ", lowest, len(chunk) // 2 + 1)
             if mid <= 0:
                 mid = len(chunk) // 2
             logger.warning(
@@ -600,6 +601,8 @@ class OllamaSummarizer:
                 for half in (chunk[:mid], chunk[mid:])
             )
         result = (response.get("message", {}).get("content") or "").strip()
+        if template_prompt and response.get("done_reason") == "length":
+            logger.warning(f"Extract {chunk_num}/{total_chunks} was cut at its {max_tokens}-token cap")
         if not result:
             if _retry:
                 logger.warning(
@@ -713,6 +716,30 @@ class OllamaSummarizer:
             f"{self._report_language_instruction(language)}\n\nEXTRACTS:\n{combined}"
         )
 
+    @staticmethod
+    def _split_report_material(text: str, budget: int) -> list[str]:
+        """Split into overlapping parts of at most ``budget`` characters.
+
+        Every part is a contiguous piece of ``text`` that starts and ends at
+        whitespace where there is any, so no number or name is cut or joined.
+        """
+        overlap = int(budget * _OVERLAP_RATIO)
+        size = budget - overlap
+        parts = []
+        start = pos = 0  # start includes the overlap with the previous part
+        while len(text) - pos > size:
+            end = pos + size
+            cut = text.rfind("\n", end - size // 5, end)
+            if cut < 0:
+                cut = text.rfind(" ", end - size // 5, end)
+            cut = cut + 1 if cut >= 0 else end
+            parts.append(text[start:cut])
+            boundary = re.search(r"\s", text[cut - overlap:cut])
+            start = cut - overlap + (boundary.end() if boundary else 0)
+            pos = cut
+        parts.append(text[start:])
+        return parts
+
     def _report_in_parts(self, transcript: str, template_prompt: str, language: str = "en",
                          notes: str = None, progress_callback=None):
         """Template report over a transcript too long for one local/remote Ollama call.
@@ -729,7 +756,7 @@ class OllamaSummarizer:
             return -(-chars // _CHUNK_SAFETY_CHARS_PER_TOKEN)
 
         # Long notes would eat the final call's budget, so they are extracted too.
-        parts_of_notes = notes if notes and len(notes) > num_ctx // 4 else None
+        parts_of_notes = notes if len((notes or "").strip()) > num_ctx // 4 else None
         if parts_of_notes:
             notes = None
 
@@ -743,11 +770,13 @@ class OllamaSummarizer:
         scaffold = len(self._create_report_map_prompt("", 1000, 1000, template_prompt, extract_cap))
         budget = (num_ctx - extract_cap) * _CHUNK_SAFETY_CHARS_PER_TOKEN - scaffold - len(notes_label)
 
-        parts = self._split_into_chunks(transcript, budget)
+        parts = self._split_report_material(transcript, budget)
         if parts_of_notes:
-            parts = [notes_label + part for part in self._split_into_chunks(parts_of_notes, budget)] + parts
+            parts = [notes_label + part for part in self._split_report_material(parts_of_notes, budget)] + parts
 
         for _ in range(_REPORT_MAX_CONDENSE_ROUNDS):
+            if room < _REPORT_PART_MIN_TOKENS + 10:
+                break  # not even one extract would fit next to the instructions
             n = len(parts)
             # Tokens per extract if all n share the room (10 for each part's header).
             share = room // n - 10
@@ -760,19 +789,32 @@ class OllamaSummarizer:
                     progress_callback(i + 1, n)
                 extracts.append(self._summarize_chunk(
                     part, i + 1, n, template_prompt=template_prompt, max_tokens=max_tokens))
-            if fits:
-                break
-            parts = self._split_into_chunks("\n\n".join(extracts), budget)
-        else:
-            raise ValueError(
-                "Meeting is too long to summarize even after chunking — "
-                "try a model with a larger context window."
-            )
 
-        if progress_callback:
-            progress_callback(n + 1, n)  # step > total: now merging
-        yield from self._stream_direct(
-            self._create_report_merge_prompt(extracts, template_prompt, language, notes))
+            if fits:
+                if progress_callback:
+                    progress_callback(n + 1, n)  # step > total: now merging
+                stream = iter(self._stream_direct(
+                    self._create_report_merge_prompt(extracts, template_prompt, language, notes)))
+                try:
+                    first = next(stream)
+                except StopIteration:
+                    return
+                except Exception as e:
+                    if not _is_context_overflow(e):
+                        raise
+                    # The instructions or notes are denser than assumed.
+                    logger.warning("Extracts exceeded the model context; condensing them further")
+                    room //= 2
+                else:
+                    yield first
+                    yield from stream
+                    return
+            parts = self._split_report_material("\n\n".join(extracts), budget)
+
+        raise ValueError(
+            "Meeting is too long to summarize even after chunking — "
+            "try a model with a larger context window."
+        )
 
     def _needs_chunking(self, transcript: str, notes: str = None) -> bool:
         """True iff transcript is too long for a single Ollama call on the configured model.
