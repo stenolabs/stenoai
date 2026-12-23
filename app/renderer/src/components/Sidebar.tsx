@@ -228,21 +228,21 @@ export function Sidebar({
     (e: React.MouseEvent) => {
       e.preventDefault();
       const startX = e.clientX;
-      // The displayed width, which can be below the chosen one (sidebarCssWidth).
-      const startWidth = e.currentTarget.closest('[data-sidebar]')?.getBoundingClientRect().width ?? width;
+      // On Windows the displayed width can be below the chosen one (sidebarCssWidth).
+      const displayed = isWindows
+        ? e.currentTarget.closest('[data-sidebar]')?.getBoundingClientRect().width
+        : undefined;
+      const narrowed = displayed !== undefined && displayed < width - 0.5;
+      const startWidth = narrowed ? displayed : width;
       isDraggingRef.current = true;
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
 
-      const narrowed = startWidth < width - 1;
       const onMove = (ev: MouseEvent) => {
-        // Already as wide as the window allows: keep the chosen width for when
-        // there is room again.
-        if (narrowed && ev.clientX >= startX) {
-          onWidthChange(width);
-          return;
-        }
-        onWidthChange(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startWidth + ev.clientX - startX)));
+        const next = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startWidth + ev.clientX - startX));
+        // Not narrower than what is on screen: keep the chosen width for when
+        // the window has room again.
+        onWidthChange(narrowed && next >= startWidth ? width : next);
       };
       const onUp = () => {
         isDraggingRef.current = false;

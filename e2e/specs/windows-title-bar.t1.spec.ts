@@ -99,12 +99,11 @@ test('Windows: dragging a sidebar the window has narrowed keeps the chosen width
   });
   await page.evaluate(() => localStorage.setItem('steno-sidebar-width', '480'));
   await page.reload();
-  await page.evaluate(() => {
-    window.location.hash = '#/';
-    // Leaves the sidebar 350px, as a small or zoomed window does.
-    document.documentElement.style.setProperty(
-      '--title-bar-overlay-right', `${window.innerWidth - 235 - 350}px`);
-  });
+  await page.evaluate(() => { window.location.hash = '#/'; });
+  // Leaves the sidebar this much room, as a small or zoomed window does.
+  const leaveRoom = (room: number) => page.evaluate((px) => document.documentElement.style.setProperty(
+    '--title-bar-overlay-right', `${window.innerWidth - 235 - px}px`), room);
+  await leaveRoom(350);
   const sidebar = page.locator('[data-sidebar]');
   const width = async () => Math.round((await sidebar.boundingBox())!.width);
   const chosen = () => page.evaluate(() => localStorage.getItem('steno-sidebar-width'));
@@ -119,6 +118,27 @@ test('Windows: dragging a sidebar the window has narrowed keeps the chosen width
   await page.mouse.up();
   await expect.poll(width).toBe(350);
   expect(await chosen()).toBe('480');
+
+  // Below the minimum width a drag cannot make it any narrower.
+  await leaveRoom(200);
+  await expect.poll(width).toBe(200);
+  await page.mouse.move(198, 400);
+  await page.mouse.down();
+  await page.mouse.move(150, 400);
+  await page.mouse.up();
+  expect(await chosen()).toBe('480');
+
+  // Narrowed by a single pixel, a drag to the right still changes nothing.
+  await leaveRoom(479);
+  await expect.poll(width).toBe(479);
+  await page.mouse.move(477, 400);
+  await page.mouse.down();
+  await page.mouse.move(470, 400);
+  await page.mouse.move(490, 400);
+  await page.mouse.up();
+  expect(await chosen()).toBe('480');
+  await leaveRoom(350);
+  await expect.poll(width).toBe(350);
 
   // A drag that ends narrower is a choice.
   await page.mouse.move(348, 400);
