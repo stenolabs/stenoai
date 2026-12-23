@@ -53,7 +53,7 @@ LINUX_REFERENCE_ENCODED = [
     ("tone_ima.wav", ["-c:a", "adpcm_ima_wav"]),
     ("tone_yamaha.wav", ["-c:a", "adpcm_yamaha"]),
     ("tone_gsm.wav", ["-ar", "8000", "-ac", "1", "-c:a", "libgsm_ms"]),
-    ("tone_mp2.wav", ["-c:a", "mp2"]),
+    ("tone_mp2.wav", ["-c:a", "mp2", "-b:a", "128k"]),
     ("tone_s8.aiff", ["-c:a", "pcm_s8", "-f", "aiff"]),
     ("tone_ac3.mp4", ["-ar", "48000", "-c:a", "ac3"]),
     ("tone_eac3.mov", ["-ar", "48000", "-c:a", "eac3"]),

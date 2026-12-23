@@ -281,6 +281,7 @@ if ! grep -q "MIT License" "$ollama_license"; then
     exit 1
 fi
 cp "$ollama_license" licenses/ollama/LICENSE
+chmod 644 licenses/ollama/LICENSE  # mktemp files are owner-only
 rm -f "$ollama_license"
 
 # Ollama's darwin tarball is universal (x86_64 + arm64) and additionally carries
