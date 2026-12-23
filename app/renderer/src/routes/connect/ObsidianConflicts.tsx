@@ -5,6 +5,9 @@ import { useReplaceObsidianCopy } from '@/hooks/useSettings';
 import { t } from '@/i18n';
 import type { ObsidianConflict } from '@/lib/ipc';
 
+/** The file a question or an error is about. */
+type Copy = { stem: string; path: string };
+
 /**
  * Notes whose vault copy was changed outside Steno, so the sync leaves it alone.
  * Each one can be handed back to Steno, which is the only way out of the
@@ -18,15 +21,18 @@ export function ObsidianConflicts({
   canReplace: boolean;
 }) {
   const replace = useReplaceObsidianCopy();
-  const [asking, setAsking] = useState<string | null>(null);
-  const [failed, setFailed] = useState<{ stem: string; trashed: boolean } | null>(null);
+  const [asking, setAsking] = useState<Copy | null>(null);
+  const [failed, setFailed] = useState<(Copy & { trashed: boolean }) | null>(null);
 
-  const isReplaceable = (stem: string) =>
-    canReplace && !!conflicts[stem] && conflicts[stem].reason !== 'external-edit-on-delete';
-  // The list is polled, so a conflict can go away while its question or error is
-  // on screen. Neither may come back with a later conflict of the same note.
+  const isReplaceable = ({ stem, path }: Copy) =>
+    canReplace &&
+    conflicts[stem]?.path === path &&
+    conflicts[stem].reason !== 'external-edit-on-delete';
+  // The list is polled, so a conflict can go away or name another file while its
+  // question or error is on screen. The question must not pass on to that file, and
+  // neither may come back with a later conflict of the same note.
   if (asking && !isReplaceable(asking)) setAsking(null);
-  if (failed && !isReplaceable(failed.stem)) setFailed(null);
+  if (failed && !isReplaceable(failed)) setFailed(null);
 
   const stems = Object.keys(conflicts);
   if (stems.length === 0) return null;
@@ -58,7 +64,7 @@ export function ObsidianConflicts({
                   size="sm"
                   className="h-[26px] shrink-0 px-2 text-[12.5px]"
                   aria-label={t('connect.obsidian.conflicts.replaceAria', { name: nameOf(stem) })}
-                  onClick={() => setAsking(stem)}
+                  onClick={() => setAsking({ stem, path: conflicts[stem].path })}
                 >
                   {t('connect.obsidian.conflicts.replace')}
                 </Button>
@@ -74,14 +80,14 @@ export function ObsidianConflicts({
             : t('connect.obsidian.conflicts.replaceFailed', { name: nameOf(failed.stem) })}
         </p>
       )}
-      {asking && conflicts[asking] && (
+      {asking && (
         <ConfirmDialog
           open
           onOpenChange={(open) => !open && setAsking(null)}
           title={t('connect.obsidian.conflicts.replaceTitle')}
           description={
             <span className="[overflow-wrap:anywhere]">
-              {t('connect.obsidian.conflicts.replaceDescription', { path: conflicts[asking].path })}
+              {t('connect.obsidian.conflicts.replaceDescription', { path: asking.path })}
             </span>
           }
           confirmLabel={t('connect.obsidian.conflicts.replaceConfirm')}
@@ -90,9 +96,9 @@ export function ObsidianConflicts({
           onConfirm={async () => {
             setFailed(null);
             await replace
-              .mutateAsync({ stem: asking, path: conflicts[asking].path })
-              .catch((e: Error) => setFailed({ stem: asking, trashed: e.message === 'trashed' }));
-            setAsking(null);
+              .mutateAsync(asking)
+              .catch((e: Error) => setFailed({ ...asking, trashed: e.message === 'trashed' }));
+            setAsking((now) => (now === asking ? null : now)); // by now maybe another one
           }}
         />
       )}

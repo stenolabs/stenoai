@@ -149,6 +149,17 @@ describe('Notes changed in Obsidian', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     await list(conflicts, 1);
     expect(screen.queryByRole('dialog')).toBeNull();
+
+    // The same note, but another file than the one in the question.
+    fireEvent.click(useButtons()[0]);
+    act(
+      () =>
+        void client.setQueryData(settingsKeys.obsidianConflicts(), {
+          a: { ...conflicts.a, path: '/other/vault/Sales/Kickoff.md' },
+        })
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(h.replaceObsidianCopy).toHaveBeenCalledTimes(1);
   });
 
   test('offers nothing to replace while sync is off', () => {

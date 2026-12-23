@@ -364,7 +364,9 @@ function registerObsidianSync({
   }
 
   function recordConflict(idx, stem, vaultRelPath, reason) {
-    idx.conflicts[stem] = { vaultRelPath, detectedAt: new Date().toISOString(), reason };
+    idx.conflicts[stem] = {
+      vaultPath: currentVaultPath(), vaultRelPath, detectedAt: new Date().toISOString(), reason,
+    };
     // The vault copy was read to find the conflict, so the vault is reachable
     // again: an earlier write failure of this note is no longer its state, and
     // no later sync would clear it while the conflict stands.
@@ -407,14 +409,17 @@ function registerObsidianSync({
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
-  // The conflicts, each with the `path` of its file. An entry that does not name a
-  // file inside the vault is left out: the state on disk may be damaged, and the
-  // user can send what is listed here to the trash.
+  // The conflicts in this vault, each with the `path` of its file. An entry that
+  // does not name a file inside the vault is left out: the state on disk may be
+  // damaged, and the user can send what is listed here to the trash. Entries from
+  // an older version do not say which vault they are from.
   function listConflicts() {
     const vault = currentVaultPath();
-    const listed = {};
+    const listed = Object.create(null); // a stem may be any name, `toString` too
+    if (!vault) return listed;
     for (const [stem, conflict] of Object.entries(loadIndex().conflicts)) {
       if (!conflict || typeof conflict.vaultRelPath !== 'string') continue;
+      if (conflict.vaultPath !== undefined && conflict.vaultPath !== vault) continue;
       const abs = path.join(vault, conflict.vaultRelPath);
       const rel = path.relative(vault, abs);
       if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
@@ -674,6 +679,7 @@ function registerObsidianSync({
             }
             try { fs.rmdirSync(path.dirname(abs)); } catch (_) {}
             delete idx.notes[stem];
+            delete idx.conflicts[stem];
           }
         }
       }

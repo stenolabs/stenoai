@@ -1232,7 +1232,10 @@ test('only the file the user was asked about goes to the trash', async (t) => {
   fs.mkdirSync(path.dirname(own), { recursive: true });
   fs.writeFileSync(own, 'not a note of Steno');
   s.eng.setCachedConfig({ enabled: true, vaultPath: other });
-  assert.deepEqual(await s.eng.replaceEditedCopy('n1', s.copy), { status: 'skipped' });
+  assert.deepEqual(Object.keys(s.eng.listConflicts()), [], 'it belongs to the first vault');
+  for (const file of [s.copy, own]) {
+    assert.deepEqual(await s.eng.replaceEditedCopy('n1', file), { status: 'skipped' });
+  }
   assert.equal(fs.readFileSync(own, 'utf8'), 'not a note of Steno');
   s.eng.setCachedConfig({ enabled: true, vaultPath: s.vault });
 
@@ -1253,6 +1256,7 @@ test('a damaged state offers nothing outside the vault, nor the vault itself', a
   assert.deepEqual(Object.keys(s.eng.listConflicts()), ['n1']);
   assert.equal(s.eng.listConflicts().n1.path, s.copy);
   assert.deepEqual(await s.eng.replaceEditedCopy('bad0', s.vault), { status: 'skipped' });
+  assert.equal(s.eng.listConflicts().toString, undefined, 'nor what no entry names');
   assert.deepEqual(s.trashed, []);
 });
 
@@ -1272,4 +1276,15 @@ test('the edited copy stays if the note cannot be written, and a late failure is
   t.mock.restoreAll();
   assert.deepEqual(s.trashed, ['my edit']);
   assert.deepEqual(await s.replace(), { status: 'synced' }, 'the next attempt completes it');
+});
+
+test('a conflict goes away with its note and its file, even while the app is closed', async (t) => {
+  const s = editedCopy(t);
+  s.writeNote('n2', NOTE); // deletes need another note in the folder
+  fs.unlinkSync(path.join(s.output, 'n1_summary.md'));
+  await s.eng.reconcileOnLaunch();
+  assert.equal(s.eng.listConflicts().n1.reason, 'external-edit-on-delete');
+  fs.unlinkSync(s.copy);
+  await s.eng.reconcileOnLaunch();
+  assert.deepEqual(Object.keys(s.eng.listConflicts()), []);
 });
