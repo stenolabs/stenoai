@@ -39,7 +39,8 @@ def _placeholder(title):
 class KeepManualTitleTests(unittest.TestCase):
     def _run(self, *, rename_at_stop=None, rename_during=None, auto_summarize=True,
              early=False, batch=BATCH, live_transcript=True,
-             rename_in_title_gen=None, name="Note", keep_existing_note=False):
+             rename_in_title_gen=None, name="Note", keep_existing_note=False,
+             note_text=None):
         from click.testing import CliRunner
         import simple_recorder
         from simple_recorder import MeetingPipeline
@@ -52,7 +53,9 @@ class KeepManualTitleTests(unittest.TestCase):
         live = root / "live.txt"
         live.write_text("Let's review the budget.", encoding="utf-8")
         note = root / "meeting_summary.md"
-        note.write_text(_placeholder(rename_at_stop or "Note"), encoding="utf-8")
+        note.write_text(
+            note_text or _placeholder(rename_at_stop or "Note"), encoding="utf-8",
+        )
 
         recorder = MeetingPipeline.__new__(MeetingPipeline)
         recorder.output_dir = root
@@ -169,6 +172,22 @@ class KeepManualTitleTests(unittest.TestCase):
     def test_an_untouched_placeholder_keeps_its_name_with_auto_summarize_off(self):
         _result, title, _ = self._run(auto_summarize=False)
         self.assertEqual(title, "Note")
+
+    def test_a_rerun_over_a_finished_note_takes_the_given_name(self):
+        finished = _placeholder("Old").replace("processing: true\n", "")
+        _result, title, _ = self._run(note_text=finished, name="New")
+        self.assertEqual(title, "New")
+
+    def test_a_note_without_frontmatter_does_not_give_its_file_stem_as_title(self):
+        result, title, generate_title = self._run(note_text="## Summary\nOld.\n")
+        self.assertEqual(title, "Budget sync")
+        generate_title.assert_called_once()
+        self.assertIn("TITLE:Budget sync", result.output)
+
+    def test_a_placeholder_without_a_title_does_not_give_its_file_stem(self):
+        untitled = _placeholder("Note").replace('title: "Note"\n', "")
+        _result, title, _ = self._run(note_text=untitled)
+        self.assertEqual(title, "Budget sync")
 
 
 if __name__ == "__main__":

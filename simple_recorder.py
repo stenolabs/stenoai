@@ -1625,12 +1625,27 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # The title counterpart: main wrote the placeholder with `title: name`,
         # so a different title on disk is a rename the user made while this
         # pass ran (or the early note's own title). Re-read before each write.
+        # Only a note still marked in progress counts: a finished one (a
+        # re-run) takes --name, and the file stem is never a title.
         # Not for full-reprocess: its title comes from the meeting's own note,
         # which may be a .json beside an older .md at this path.
         def _refresh_edited_title(current):
             if placeholder_note is None or keep_existing_note:
                 return current
-            on_disk = _read_note_edits(placeholder_note).get('title')
+            try:
+                content = placeholder_note.read_text(encoding='utf-8')
+                frontmatter = split_frontmatter(content).frontmatter or ''
+                info = _parse_meeting_markdown(placeholder_note)['session_info']
+            except Exception as e:
+                logger.debug(f"Could not re-read the note's title: {e}")
+                return current
+            has_title = any(
+                line.partition(':')[0].strip() == 'title'
+                for line in frontmatter.split('\n')
+            )
+            if not has_title or not (info.get('processing') or info.get('refining')):
+                return current
+            on_disk = info.get('name')
             if isinstance(on_disk, str) and on_disk.strip() and on_disk != name:
                 return on_disk
             return current
