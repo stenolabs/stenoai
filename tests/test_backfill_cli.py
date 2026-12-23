@@ -62,6 +62,8 @@ class FindRecordingFileTests(unittest.TestCase):
             recordings_dir = Path(tmp)
             (recordings_dir / "meeting1.webm").write_bytes(b"stub")
             (recordings_dir / "meeting[1].webm").write_bytes(b"stub")
+            # Sorts first, but its stem is another meeting's.
+            (recordings_dir / "meeting[1].en.webm").write_bytes(b"stub")
             found = _find_recording_file(recordings_dir, "meeting[1]")
             self.assertEqual(found, recordings_dir / "meeting[1].webm")
 

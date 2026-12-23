@@ -8454,7 +8454,10 @@ def _find_recording_file(recordings_dir, stem, extension=None):
     if wav_path.exists():
         return wav_path
     # Imported names can contain [ ] * ?, which must not act as a pattern.
-    matches = sorted(recordings_dir.glob(f"{glob.escape(stem)}.*"))
+    # `<stem>.*` also matches `<stem>.en.webm`, another meeting's recording.
+    matches = sorted(
+        p for p in recordings_dir.glob(f"{glob.escape(stem)}.*") if p.stem == stem
+    )
     return matches[0] if matches else None
 
 
