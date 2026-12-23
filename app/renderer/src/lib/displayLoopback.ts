@@ -17,10 +17,25 @@ export const LOOPBACK_START_GRACE_MS = 1_500;
 /** Pauses between attempts; one more attempt than there are entries. */
 export const LOOPBACK_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000];
 
+/** How long to wait for the saved "Record system audio" value. Generous, since
+ *  a cold backend start takes seconds and the microphone records meanwhile. */
+export const SYSTEM_AUDIO_SETTING_TIMEOUT_MS = 15_000;
+
 export type LoopbackResult =
   | { kind: 'stream'; stream: MediaStream }
   | { kind: 'failed'; error: unknown }
-  | { kind: 'cancelled' };
+  | { kind: 'cancelled' }
+  /** Not wanted: turned off in Settings, or the OS has no support. */
+  | { kind: 'off' };
+
+/** Rejects with `message` when `promise` has not settled after `ms`. */
+export function withTimeLimit<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
 
 export const isPermissionDenied = (e: unknown): boolean =>
   e instanceof DOMException && e.name === 'NotAllowedError';
@@ -74,7 +89,11 @@ export async function acquireLoopback(opts: {
     } catch (error) {
       if (isCancelled()) return { kind: 'cancelled' };
       const willRetry = attempt <= delays.length && !isPermissionDenied(error);
-      onAttemptFailed?.(error, attempt, willRetry);
+      try {
+        onAttemptFailed?.(error, attempt, willRetry);
+      } catch {
+        // Reporting must not change the outcome.
+      }
       if (!willRetry) return { kind: 'failed', error };
       await new Promise((resolve) => setTimeout(resolve, delays[attempt - 1]));
     }

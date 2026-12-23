@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as React from 'react';
 import { act, renderHook } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 
 /**
  * System audio that is still being requested while the recording already runs
@@ -11,7 +11,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const h = vi.hoisted(() => ({
   rec: { status: 'idle', sessionName: 'Note', recordingId: null as string | null },
-  systemAudioOn: true,
   getSystemAudio: vi.fn(),
   openFile: vi.fn(),
   micOnly: vi.fn(async (_payload?: unknown) => ({ success: true })),
@@ -34,7 +33,7 @@ vi.mock('./useSettings', () => ({
     systemAudio: () => ['settings', 'systemAudio'],
   },
   useMicrophoneSetting: () => ({ data: { device_id: null, label: null } }),
-  useSystemAudioSetting: () => ({ data: h.systemAudioOn }),
+  useSystemAudioSetting: () => ({ data: true }),
   useSystemAudioSupport: () => ({ data: { supported: true } }),
   useSilenceAutoStopSetting: () => ({ data: { enabled: false, minutes: 15 } }),
 }));
@@ -120,11 +119,12 @@ function record(id: string) {
   h.rec = { status: 'recording', sessionName: 'Note', recordingId: id };
 }
 
+let qc: QueryClient | null = null;
+
 describe('useSystemAudioCapture with late system audio (#694)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
-    h.systemAudioOn = true;
     FakeMediaRecorder.failStart = false;
     h.getSystemAudio.mockImplementation(async () => ({ success: true, system_audio_enabled: true }));
     h.openFile.mockImplementation(async () => ({ success: true }));
@@ -157,18 +157,62 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     expect(sources).toHaveBeenCalledWith('system');
   });
 
-  test('a saved "off" that is still loading is waited for, not taken as on', async () => {
+  test('a setting that is still loading holds back system audio, not the microphone', async () => {
     let answer: (v: unknown) => void = () => {};
     h.getSystemAudio.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     record('a');
     renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
-    await advance(500);
-    expect(h.getDisplayMedia).not.toHaveBeenCalled();
-    answer({ success: true, system_audio_enabled: false });
-    await advance(0);
+    await advance(2_000);
     expect(isLive('a')).toBe(true);
     expect(h.getDisplayMedia).not.toHaveBeenCalled();
+    answer({ success: true, system_audio_enabled: false });
+    await advance(20_000);
+    expect(h.getDisplayMedia).not.toHaveBeenCalled();
     expect(h.micOnly).not.toHaveBeenCalled();
+  });
+
+  test('a late "on" lets system audio join the running recording', async () => {
+    let answer: (v: unknown) => void = () => {};
+    h.getSystemAudio.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    h.getDisplayMedia.mockImplementation(async () => fakeStream('system'));
+    record('a');
+    renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(2_000);
+    expect(isLive('a')).toBe(true);
+    answer({ success: true, system_audio_enabled: true });
+    await advance(0);
+    expect(sources).toHaveBeenCalledWith('system');
+  });
+
+  test.each([
+    ['fails', async () => ({ success: false, error: 'spawn failed' })],
+    ['never answers', () => new Promise(() => {})],
+  ])('a settings read that %s records the microphone only and says so', async (_name, read) => {
+    h.getSystemAudio.mockImplementation(read);
+    record('a');
+    renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(2_000);
+    expect(isLive('a')).toBe(true);
+    await advance(20_000);
+    expect(h.getDisplayMedia).not.toHaveBeenCalled();
+    expect(h.micOnly.mock.calls).toEqual([[{ permissionDenied: false }]]);
+  });
+
+  test('the switch no longer matters once the recording has started', async () => {
+    let grantMic: (s: unknown) => void = () => {};
+    h.getUserMedia.mockImplementation(() => new Promise((resolve) => { grantMic = resolve; }));
+    h.getDisplayMedia.mockImplementation(async () => fakeStream('system'));
+    record('a');
+    const { rerender } = renderHook(
+      () => { qc = useQueryClient(); useSystemAudioCapture(); },
+      { wrapper: Wrapper },
+    );
+    await advance(100);
+    qc!.setQueryData(['settings', 'systemAudio'], false);
+    rerender();
+    grantMic(fakeStream());
+    await advance(100);
+    expect(sources).toHaveBeenCalledWith('system');
   });
 
   test('stopping during the grace period releases the audio and never records', async () => {
@@ -183,18 +227,6 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     await advance(2_000);
     expect(late.audio.stop).toHaveBeenCalled();
     expect(h.openFile).not.toHaveBeenCalled();
-  });
-
-  test('turning the setting off mid-recording does not drop the pending audio', async () => {
-    const open = holdRequests();
-    record('a');
-    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
-    await advance(2_000);
-    h.systemAudioOn = false;
-    rerender();
-    open[0].resolve(fakeStream('system'));
-    await advance(0);
-    expect(sources).toHaveBeenCalledWith('system');
   });
 
   test('audio arriving for a stopped recording is released, not given to the next one', async () => {

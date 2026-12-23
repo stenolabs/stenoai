@@ -12088,6 +12088,7 @@ ipcMain.handle('close-system-audio-file', async (_event, recordingId) => {
 // renderer instead of going through Chromium's capture path (see
 // ./linux-loopback.js for why). Module-level, like activeSysAudioWriteStream.
 let activeLinuxLoopback = null;
+let lastLinuxLoopbackId = 0;
 
 // Serialises start/stop — see createSerialQueue in ./linux-loopback.js for why.
 const queueLinuxLoopback = createSerialQueue();
@@ -12125,17 +12126,22 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
         mainWindow?.webContents.send('linux-loopback-ended', { code, signal });
       }
     });
+    capture.id = ++lastLinuxLoopbackId;
     activeLinuxLoopback = capture;
     sendDebugLog(`[linux-loopback] capturing from ${capture.target}`);
-    return { success: true, sampleRate: capture.sampleRate, channels: capture.channels };
+    return { success: true, id: capture.id, sampleRate: capture.sampleRate, channels: capture.channels };
   } catch (error) {
     sendDebugLog(`[linux-loopback] start failed: ${error.message}`);
     return { success: false, error: error.message };
   }
 }));
 
-function stopActiveLinuxLoopback() {
+// With an id, stops only that capture: a recording stopped while its own start
+// was still running asks late, when the next recording's capture may be active.
+// The start above has already reclaimed the older one by then.
+function stopActiveLinuxLoopback(id) {
   return queueLinuxLoopback(async () => {
+    if (id != null && activeLinuxLoopback?.id !== id) return { success: true };
     const capture = activeLinuxLoopback;
     activeLinuxLoopback = null;
     if (!capture) return { success: true };
@@ -12146,7 +12152,7 @@ function stopActiveLinuxLoopback() {
   });
 }
 
-ipcMain.handle('stop-linux-loopback', () => stopActiveLinuxLoopback());
+ipcMain.handle('stop-linux-loopback', (_event, id) => stopActiveLinuxLoopback(id));
 
 // A failed renderer-side capture (mic permission denied, no audio device)
 // would otherwise be silent — the optimistic "recording" pill is dropped via

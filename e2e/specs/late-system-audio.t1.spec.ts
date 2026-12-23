@@ -150,7 +150,7 @@ test('stopping while system audio is still pending ends cleanly', async ({ launc
   await expect.poll(() => sendsOn(app, 'system-audio-recording-state'), SLOW).toContain('true');
 
   await page.evaluate(() => window.stenoai.recording.stop());
-  await expect.poll(() => sendsOn(app, 'system-audio-recording-state')).toContain('false');
+  await expect.poll(() => sendsOn(app, 'system-audio-recording-state'), SLOW).toContain('false');
   await page.evaluate(() => (window as Window & { __release?: () => void }).__release!());
   await page.waitForTimeout(500);
   expect(await ipcCalls(app)).not.toContain(MIC_ONLY);

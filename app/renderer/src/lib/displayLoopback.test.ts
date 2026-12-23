@@ -88,6 +88,17 @@ describe('acquireLoopback', () => {
     expect(getDisplayMedia).toHaveBeenCalledTimes(1);
   });
 
+  test('a throwing status callback does not change the outcome', async () => {
+    getDisplayMedia.mockRejectedValue(timeout());
+    const result = await acquireLoopback({
+      enableLoopback,
+      isCancelled: () => false,
+      onAttemptFailed: () => { throw new Error('report failed'); },
+      retryDelaysMs: [],
+    });
+    expect(result).toMatchObject({ kind: 'failed', error: { name: 'AbortError' } });
+  });
+
   test('treats a stream without audio as a failure and stops its video', async () => {
     const silent = fakeStream(['video']);
     getDisplayMedia.mockResolvedValue(silent);

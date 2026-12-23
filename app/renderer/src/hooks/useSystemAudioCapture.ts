@@ -9,6 +9,8 @@ import {
   isPermissionDenied,
   LOOPBACK_RETRY_DELAYS_MS,
   LOOPBACK_START_GRACE_MS,
+  SYSTEM_AUDIO_SETTING_TIMEOUT_MS,
+  withTimeLimit,
   type LoopbackResult,
 } from '@/lib/displayLoopback';
 import { startLinuxLoopbackStream, type LinuxLoopbackStream } from '@/lib/linuxLoopbackStream';
@@ -24,6 +26,9 @@ import {
   useSystemAudioSupport,
   useSilenceAutoStopSetting,
 } from './useSettings';
+
+// Thrown when system audio is not wanted, which is not a failure.
+const LOOPBACK_OFF = new Error('loopback off');
 
 /** Hardcoded RMS floor (0..1, computed on the time-domain samples from an
  *  AnalyserNode). Above this on either mic OR system audio counts as
@@ -55,7 +60,8 @@ const SILENCE_SAMPLE_INTERVAL_MS = 1_000;
  */
 export function useSystemAudioCapture() {
   const { status, sessionName, recordingId } = useRecordingShellState();
-  const systemAudio = useSystemAudioSetting();
+  // Mounted to warm the query cache; startCapture reads the value.
+  useSystemAudioSetting();
   const systemAudioSupport = useSystemAudioSupport();
   const engineQuery = useTranscriptionEngine();
   // Whisper recordings have no live transcript: the transcribe-stream
@@ -85,23 +91,19 @@ export function useSystemAudioCapture() {
   // that supplies the requesting frame as the required video track and catches
   // callback failures. That keeps the CoreAudio Process Tap independent of
   // Screen Recording permission; this renderer gate only needs the user's
-  // setting and the OS support check.
-  const loopbackEnabled = isMac
-    ? (systemAudio.data ?? true) && loopbackSupported
-    : loopbackSupported;
-  // Read into a ref so startCapture (closed over once) sees the current value
-  // without the capture effect depending on it — toggling mid-recording must
-  // not tear down or restart the active capture.
-  const loopbackEnabledRef = React.useRef(loopbackEnabled);
+  // setting (read in startCapture) and the OS support check.
+  // In a ref so startCapture (closed over once) sees the current value without
+  // the capture effect depending on it.
+  const loopbackSupportedRef = React.useRef(loopbackSupported);
   React.useEffect(() => {
-    loopbackEnabledRef.current = loopbackEnabled;
-  }, [loopbackEnabled]);
+    loopbackSupportedRef.current = loopbackSupported;
+  }, [loopbackSupported]);
 
   // The pinned microphone device (Settings > Microphone). Kept mounted here
   // (App-level, per this hook's own docstring) purely to warm react-query's
   // cache from launch, so the ensureQueryData call in startCapture below is
   // normally an instant cache hit. Deliberately NOT read into a ref the way
-  // loopbackEnabledRef is: a ref populated by an effect can still be stale
+  // loopbackSupportedRef is: a ref populated by an effect can still be stale
   // (null/unset) if a recording starts before that effect has run even once
   // — e.g. a fast user right after a cold launch — silently capturing the
   // system default instead of the pin. startCapture instead reads the query
@@ -256,21 +258,26 @@ export function useSystemAudioCapture() {
         //    getUserMedia fall through to the system default below.
         let pinnedDeviceId: string | null = null;
         // Whether THIS recording wants system audio, fixed here: a change in
-        // Settings applies to the next one. On macOS it waits for the saved
-        // value, because the ref still says "on" while that is loading and a
-        // user who turned system audio off must not get it recorded.
-        const systemAudioSetting = isMac
-          ? qc
-              .ensureQueryData({
-                queryKey: settingsKeys.systemAudio(),
-                queryFn: async () =>
-                  unwrap(await bridge.settings.getSystemAudio()).system_audio_enabled,
-              })
-              .catch((prefErr: unknown) => {
-                console.warn('[systemAudioCapture] failed to read system audio preference', prefErr);
-                return true;
-              })
-          : Promise.resolve(true);
+        // Settings applies to the next one. On macOS system audio is requested
+        // only once the saved value is known to be "on"; a value that cannot be
+        // read counts as unavailable, never as "on". The microphone does not
+        // wait for any of this. Null means go ahead.
+        const loopbackSupportedNow = loopbackSupportedRef.current;
+        const loopbackVeto: Promise<LoopbackResult | null> =
+          isMac && loopbackSupportedNow
+            ? withTimeLimit(
+                qc.ensureQueryData({
+                  queryKey: settingsKeys.systemAudio(),
+                  queryFn: async () =>
+                    unwrap(await bridge.settings.getSystemAudio()).system_audio_enabled,
+                }),
+                SYSTEM_AUDIO_SETTING_TIMEOUT_MS,
+                'system audio setting could not be read in time',
+              ).then(
+                (on) => (on ? null : { kind: 'off' }),
+                (error: unknown) => ({ kind: 'failed', error }),
+              )
+            : Promise.resolve(loopbackSupportedNow ? null : { kind: 'off' });
         try {
           pinnedDeviceId = (
             await qc.ensureQueryData({
@@ -281,8 +288,6 @@ export function useSystemAudioCapture() {
         } catch (micPrefErr) {
           console.warn('[systemAudioCapture] failed to read microphone preference, using system default', micPrefErr);
         }
-        const systemAudioOn = await systemAudioSetting;
-        const loopbackWanted = systemAudioOn && loopbackEnabledRef.current;
         if (cancelled()) { stopAcquired(); return; }
         // Set when the machine has no audio input device at all (#517).
         // Routine on a Windows desktop. Rather than failing outright, the
@@ -379,10 +384,8 @@ export function useSystemAudioCapture() {
         //    the roles swap: loopback becomes the only source, and its failure
         //    aborts the start instead.
         try {
-          if (!loopbackWanted) {
-            throw new Error('loopback disabled');
-          }
           if (isLinux) {
+            if (!loopbackSupportedNow) throw LOOPBACK_OFF;
             // Bypasses getDisplayMedia — see lib/linuxLoopbackStream.ts.
             const linuxLoopback = await startLinuxLoopbackStream({
               // pw-record died mid-recording: the track is already closed, so
@@ -430,7 +433,7 @@ export function useSystemAudioCapture() {
             const firstFailure = new Promise<null>((resolve) => {
               firstAttemptFailed = () => resolve(null);
             });
-            const pending = acquireLoopback({
+            const acquire = () => acquireLoopback({
               enableLoopback: () => bridge.recording.enableLoopbackAudio(),
               isCancelled: () => cancelled() || startFailed,
               onAttemptFailed: (error, attempt, willRetry) => {
@@ -442,7 +445,8 @@ export function useSystemAudioCapture() {
               // Without a microphone there is nothing to record meanwhile and
               // the start has to wait, so it asks only once more.
               ...(noInputDeviceErr ? { retryDelaysMs: LOOPBACK_RETRY_DELAYS_MS.slice(0, 1) } : {}),
-            }).then((result) => {
+            });
+            const pending = loopbackVeto.then((veto) => veto ?? acquire()).then((result) => {
               // Own the stream from the moment it exists: whoever ends this
               // capture tears down what the refs hold.
               if (result.kind !== 'stream') return result;
@@ -468,7 +472,7 @@ export function useSystemAudioCapture() {
             } else if (early.kind === 'stream') {
               sysStream = early.stream;
             } else {
-              throw early.kind === 'failed' ? early.error : new Error('loopback disabled');
+              throw early.kind === 'failed' ? early.error : LOOPBACK_OFF;
             }
           }
           if (!lateLoopback) sysStreamRef.current = sysStream;
@@ -476,10 +480,10 @@ export function useSystemAudioCapture() {
           // Stopped meanwhile: the refs and main's pw-record may already belong
           // to the next recording, so only this attempt's own streams go.
           if (cancelled()) { stopAcquired(); return; }
-          // Intentionally-disabled loopback (toggle off) is the expected
-          // mic-only case — don't log it as a failure; only a genuine
+          // Intentionally-disabled loopback (toggle off, no OS support) is the
+          // expected mic-only case — don't log it as a failure; only a genuine
           // unavailability warrants a warning.
-          if (loopbackWanted && !noInputDeviceErr) {
+          if (loopbackErr !== LOOPBACK_OFF && !noInputDeviceErr) {
             micOnlyReason = loopbackErr;
           }
           sysStream?.getTracks().forEach((t) => t.stop());
@@ -932,7 +936,8 @@ export function useSystemAudioCapture() {
         if (lateLoopback) {
           bridge.recording.reportLoopbackStatus('recording started before system audio was ready');
           void lateLoopback.then(async (result) => {
-            if (cancelled() || startFailed || result.kind === 'cancelled') return;
+            if (cancelled() || startFailed) return;
+            if (result.kind === 'cancelled' || result.kind === 'off') return;
             if (result.kind === 'failed') {
               warnMicOnly(result.error);
               try { await bridge.recording.disableLoopbackAudio(); } catch { /* */ }
@@ -1098,7 +1103,7 @@ export function useSystemAudioCapture() {
     // recording path, so it always runs while recording (mic-only when loopback
     // is off/unsupported). The system-audio toggle no longer starts or stops
     // capture; it only affects whether loopback is mixed in on the NEXT start
-    // (read via loopbackEnabledRef inside startCapture).
+    // (read once, inside startCapture).
     if (activeRef.current && recordingId && activeRecordingIdRef.current !== recordingId) {
       stopThenMaybeRestart();
     } else if ((status === 'recording' || status === 'paused') && recordingId && !activeRef.current && !stopInFlightRef.current) {
