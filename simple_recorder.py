@@ -1155,10 +1155,19 @@ def generate_default_template_report(summary_path, transcript, notes, language,
         # recording AFTER the Standard note was already saved. Heartbeat keeps it
         # alive; a distinct label avoids polluting the parsed summary stream.
         heartbeat = _start_summary_heartbeat(label="default-report")
+
+        def _beat_part(step, total):
+            # A long meeting is worked through in parts, which can outlast the
+            # heartbeat's cap on a slow machine. Not PROGRESS: that would restart
+            # the summary's progress bar after the note is already done.
+            sys.stdout.write(f"HEARTBEAT:default-report:part-{step}/{total}\n")
+            sys.stdout.flush()
+
         try:
             chunks = []
             for chunk in summarizer.summarize_transcript_streaming(
                 transcript, duration_minutes, report_language, notes,
+                progress_callback=_beat_part,
                 template_prompt=tmpl["prompt"],
             ):
                 chunks.append(chunk)

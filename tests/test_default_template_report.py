@@ -1,4 +1,6 @@
 # tests/test_default_template_report.py
+import contextlib
+import io
 import json, tempfile, unittest
 from pathlib import Path
 from unittest import mock
@@ -68,6 +70,27 @@ class DefaultTemplateReportTests(unittest.TestCase):
                 persisted = json.loads(path.read_text())
                 self.assertEqual(persisted["custom_templates"], custom)
                 self.assertEqual(persisted["default_template_id"], template["id"])
+
+    def test_each_part_of_a_long_report_prints_a_heartbeat(self):
+        # The parts can outlast the timed heartbeat's cap; without these lines the
+        # inactivity watchdog would stop a recording whose note is already saved.
+        class _Parts(_FakeSummarizer):
+            def summarize_transcript_streaming(self, *args, progress_callback=None, **kwargs):
+                progress_callback(1, 2)
+                progress_callback(2, 2)
+                yield from super().summarize_transcript_streaming(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c, _ = _cfg(tmp, "custom")
+            mp = Path(tmp) / "m_summary.md"
+            mp.write_text("---\n---\n\n## Summary\nx\n", encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                report = simple_recorder.generate_default_template_report(
+                    mp, "Alice: hi.", None, "en", 1, c, _Parts(["## Report"]))
+        self.assertIsNotNone(report)
+        self.assertEqual(out.getvalue().splitlines(),
+                         ["HEARTBEAT:default-report:part-1/2", "HEARTBEAT:default-report:part-2/2"])
 
     def test_noop_when_default_is_standard(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,7 +1,8 @@
 import unittest
 from unittest import mock
 from src.config import Config
-from src.summarizer import OllamaSummarizer
+from src.summarizer import MAP_OUTPUT_MAX_TOKENS, OllamaSummarizer
+from src.templates import MAX_PROMPT_LEN
 
 
 def _s(model="llama3.2:3b"):
@@ -30,9 +31,8 @@ class TemplatePromptTests(unittest.TestCase):
         p = s._create_template_report_prompt("t", "Summarise.", language="auto")
         self.assertNotIn("CRITICAL: Write", p)
 
-    def test_streaming_with_template_uses_direct_path_and_template_prompt(self):
+    def test_short_transcript_uses_one_direct_call_with_template_prompt(self):
         s = _s()
-        long_t = "Speaker: words.\n" * 4000  # would chunk on the summary path
         seen = {}
 
         def fake_chat(**kwargs):
@@ -43,8 +43,7 @@ class TemplatePromptTests(unittest.TestCase):
         with mock.patch.object(s, "_ensure_ollama_ready"):
             with mock.patch.object(s.client, "chat", side_effect=fake_chat) as mock_chat:
                 out = "".join(s.summarize_transcript_streaming(
-                    long_t, 0, "en", None, template_prompt="Write a status update."))
-        # one direct chat call (NOT N+1 map-reduce), template prompt used, think disabled
+                    "Speaker: words.\n" * 20, 0, "en", None, template_prompt="Write a status update."))
         self.assertEqual(mock_chat.call_count, 1)
         self.assertIn("Write a status update.", seen["content"])
         self.assertIs(seen["think"], False)
@@ -91,6 +90,87 @@ class TemplatePromptTests(unittest.TestCase):
         self.assertIn("Write a status update.", captured["content"])
         self.assertTrue(captured["stream"])
         self.assertIn("## Status", out)
+
+
+class LongTemplateReportTests(unittest.TestCase):
+    """A template report over a transcript that does not fit one local call used
+    to be sent whole: Ollama rejected it (or cut the instructions off) and the
+    report never appeared next to the note."""
+
+    TEMPLATE = "Write a status update with a Risks section."
+
+    def _run(self, s, transcript, template=TEMPLATE, language="en", notes=None, map_reply="- an extract"):
+        """Drive the real path against an Ollama that enforces num_ctx at 2 chars/token."""
+        calls = []
+
+        def fake_chat(**kwargs):
+            prompt = kwargs["messages"][0]["content"]
+            options = kwargs["options"]
+            tokens = len(prompt) / 2 + options.get("num_predict", 0)
+            if tokens > options["num_ctx"]:
+                raise Exception("the prompt is longer than the context length (status code: 400)")
+            calls.append(kwargs)
+            if kwargs["stream"]:
+                return iter([{"message": {"content": "## Risks\nnone\n"}}])
+            return {"message": {"content": map_reply}}
+
+        progress = []
+        with mock.patch.object(s, "_ensure_ollama_ready"), \
+                mock.patch.object(s.client, "chat", side_effect=fake_chat):
+            out = "".join(s.summarize_transcript_streaming(
+                transcript, 0, language, notes,
+                progress_callback=lambda step, total: progress.append((step, total)),
+                template_prompt=template))
+        return out, calls, progress
+
+    def test_every_part_is_read_and_merged_by_the_template(self):
+        s = _s()
+        lines = [f"Speaker: line {i} of the meeting." for i in range(1500)]
+        out, calls, progress = self._run(s, "\n".join(lines), language="de", notes="ask about budget")
+
+        maps = [c["messages"][0]["content"] for c in calls if not c["stream"]]
+        reduces = [c["messages"][0]["content"] for c in calls if c["stream"]]
+        self.assertEqual(out, "## Risks\nnone\n")
+        self.assertGreater(len(maps), 1)
+        self.assertTrue(all(self.TEMPLATE in m for m in maps))
+        joined = "\n".join(maps)
+        self.assertEqual([ln for ln in lines if ln not in joined], [])
+
+        self.assertEqual(len(reduces), 1)
+        self.assertIn(self.TEMPLATE, reduces[0])
+        self.assertIn("ask about budget", reduces[0])
+        self.assertIn("German", reduces[0])
+        self.assertEqual(reduces[0].count("- an extract"), len(maps))
+        # The summary's fixed sections must not override the template's shape.
+        self.assertNotIn("## Key Topics", reduces[0])
+        self.assertEqual(progress, [(i + 1, len(maps)) for i in range(len(maps))] + [(len(maps) + 1, len(maps))])
+        self.assertTrue(all(c["think"] is False for c in calls))
+
+    def test_longest_allowed_template_still_fits_the_smallest_context(self):
+        s = _s()
+        template = "T" * MAX_PROMPT_LEN
+        # Extracts that use their whole output cap force the extra merge round.
+        reply = "e" * (s._map_output_max_tokens(template) * 3)
+        out, calls, _ = self._run(s, "Speaker: words.\n" * 6000, template=template, map_reply=reply)
+        self.assertIn("## Risks", out)
+        self.assertIn(template, calls[-1]["messages"][0]["content"])
+
+    def test_report_extracts_get_more_room_than_summary_extracts(self):
+        s = _s("gemma4:e2b-it-qat")
+        self.assertEqual(s._map_output_max_tokens(), MAP_OUTPUT_MAX_TOKENS)
+        self.assertGreater(s._map_output_max_tokens(self.TEMPLATE), MAP_OUTPUT_MAX_TOKENS)
+
+    def test_single_call_overflow_falls_back_to_parts(self):
+        s = _s()
+
+        def overflowing(_prompt):
+            raise Exception("the prompt is longer than the context length (status code: 400)")
+            yield  # pragma: no cover - makes this a generator
+
+        with mock.patch.object(s, "_stream_completion", side_effect=overflowing):
+            out, calls, _ = self._run(s, "Speaker: dense words.\n" * 100)
+        self.assertEqual(out, "## Risks\nnone\n")
+        self.assertIn(self.TEMPLATE, calls[-1]["messages"][0]["content"])
 
 
 if __name__ == "__main__":

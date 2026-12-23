@@ -195,6 +195,57 @@ test('generate-report on a .md meeting writes the sidecar and get-meeting merges
 });
 
 /**
+ * A transcript too long for one local model call is worked through in parts and
+ * merged by the template. It used to be sent whole, which the model rejected, so
+ * the report was missing.
+ */
+test('a template report over a long transcript is generated in parts', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  const realDirBefore = fileSig(realUserDataDir());
+
+  // The smallest context window of the known models.
+  writeUserConfig(userDataDir, { ai_provider: 'local', model: 'llama3.2:3b' });
+  const lines = Array.from({ length: 1000 }, (_, i) => `Alice: remark ${i} about the pipeline.`);
+  const summaryFile = writeMeetingMarkdown(userDataDir, 'md-report-long', {
+    name: 'MD Long Report Meeting',
+    summaryMarkdown: SUMMARY_MARKDOWN,
+    transcript: lines.join('\n'),
+  });
+  const sidecarPath = sidecarFor(summaryFile);
+
+  const ollama = await startMockOllama({ chatReply: REPORT_REPLY });
+  try {
+    const { page } = await launchApp();
+    const res = await page.evaluate(
+      (f) =>
+        (window as unknown as StenoWindow).stenoai.meetings.generateReport(f, 'builtin_detailed'),
+      summaryFile,
+    );
+    expect(res.success).toBe(true);
+    await expect.poll(() => readSidecar(sidecarPath).reports.length, { timeout: 15_000 }).toBe(1);
+    expect(readSidecar(sidecarPath).reports[0].content).toBe(REPORT_REPLY);
+
+    const requests = ollama.chatRequests() as Array<{
+      stream?: boolean;
+      messages: Array<{ content: string }>;
+    }>;
+    const parts = requests.filter((r) => r.stream === false).map((r) => r.messages[0].content);
+    const merges = requests.filter((r) => r.stream !== false).map((r) => r.messages[0].content);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(lines.filter((line) => !parts.some((p) => p.includes(line)))).toEqual([]);
+    expect(merges).toHaveLength(1);
+    expect(merges[0]).toContain('Write a thorough, complete summary');
+    expect(merges[0]).not.toContain(lines[0]);
+
+    expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+  } finally {
+    await ollama.close();
+  }
+});
+
+/**
  * Fix 1 (#249) — reprocessing a REAL `.md` meeting must snapshot the prior
  * Standard note into the sidecar as a `standard-backup`. Before the fix the
  * snapshot lived only in the `.json` branch, so a `.md` reprocess silently lost
