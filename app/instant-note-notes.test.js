@@ -160,14 +160,14 @@ test('the handoff puts the notes typed last into the instant note', async () => 
   } finally { t.cleanup(); }
 });
 
-test('an empty flush keeps the notes Stop saved', async () => {
-  // A finished recording of the same name resets the renderer's draft, which
-  // then flushes empty; the notes on disk at Stop are the user's.
+test('notes cleared just before Stop are cleared in the instant note too', async () => {
+  // The renderer flushes '' only when the user emptied the notes; a finished
+  // recording of the same name no longer resets this recording's draft.
   const t = handoff({ stopNotes: 'Ask Dana', draft: '' });
   try {
     const r = await t.run();
     assert.equal(r.success, true, `${r.error} ${t.debugLog.join(" | ")}`);
-    assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana\n'));
+    assert.ok(!fs.readFileSync(t.note, 'utf-8').includes('## User Notes'));
   } finally { t.cleanup(); }
 });
 

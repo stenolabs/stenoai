@@ -12264,7 +12264,9 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     if (fs.existsSync(notesFile)) {
       try {
         const draft = fs.readFileSync(notesFile, 'utf-8');
-        if (draft.trim()) draftNotes = draft;
+        // An empty draft is the user clearing their notes (the renderer flushes
+        // '' only then), so it reaches the instant note too.
+        draftNotes = draft;
         // Kept with the recording before the draft goes: a quit stops the job
         // below, and the next launch puts them in the note it shows for it.
         if (draft.trim()) {
