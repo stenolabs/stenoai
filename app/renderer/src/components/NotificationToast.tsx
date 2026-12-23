@@ -149,7 +149,7 @@ export function NotificationToast() {
         >
           <button
             onClick={handleClose}
-            className="absolute -top-1.5 -left-1.5 flex h-5 w-5 items-center justify-center rounded-full border shadow-sm opacity-0 transition-opacity group-hover:opacity-100 bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-hover)]"
+            className="absolute -top-1.5 -left-1.5 flex h-5 w-5 items-center justify-center rounded-full border shadow-sm opacity-0 transition-opacity group-hover:opacity-100 bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)]"
             style={{
               borderColor: 'var(--border-subtle)',
               color: 'var(--fg-2)',
@@ -198,7 +198,7 @@ export function NotificationToast() {
                 <button
                   key={action.id}
                   onClick={(e) => handleGenericAction(action.id, e)}
-                  className="flex items-center justify-center rounded-[10px] border px-3 py-1.5 text-[12px] font-medium transition-all bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-hover)] hover:shadow-sm active:scale-[0.98] shrink-0"
+                  className="flex items-center justify-center rounded-[10px] border px-3 py-1.5 text-[12px] font-medium transition-all bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)] hover:shadow-sm active:scale-[0.98] shrink-0"
                   style={{
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--fg-1)',
@@ -212,7 +212,7 @@ export function NotificationToast() {
             hasValidUrl ? (
               <button
                 onClick={data.autoOpen === 'ask' ? handleOpen : handleJoin}
-                className="flex items-center gap-2 rounded-[10px] border px-3 py-1.5 text-[13px] font-medium transition-all bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-hover)] hover:shadow-sm active:scale-[0.98] shrink-0"
+                className="flex items-center gap-2 rounded-[10px] border px-3 py-1.5 text-[13px] font-medium transition-all bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)] hover:shadow-sm active:scale-[0.98] shrink-0"
                 style={{
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--fg-1)',
