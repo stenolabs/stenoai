@@ -289,9 +289,10 @@ class LongTemplateReportTests(unittest.TestCase):
                 self.assertEqual("".join(read).split(), numbers)
                 self.assertTrue(all(set(part.split()) <= set(numbers) for part in read))
 
-    def test_extracts_keep_the_language_of_the_material_on_auto(self):
+    def test_extracts_keep_the_language_of_the_material_unless_one_is_set(self):
         extract = self._extract_prompt(_s())
-        self.assertIn("in the language of the material", extract("Hallo.", 1, 2, 500, language="auto"))
+        for language in ("auto", "en"):  # "en" also stands for a language nobody recognised
+            self.assertIn("in the language of the material", extract("Hallo.", 1, 2, 500, language=language))
         pinned = extract("Hallo.", 1, 2, 500, language="de")
         self.assertIn("in German", pinned)
         self.assertNotIn("in the language of the material", pinned)

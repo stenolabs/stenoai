@@ -706,10 +706,12 @@ class OllamaSummarizer:
         instructions in front, a small model writes a finished report about its
         part, in English, and drops most of the facts.
         """
-        language_instruction = self._report_language_instruction(language, "bullet points")
-        if language == "auto":
-            # The final call sees only the extracts, so they must keep the language.
-            language_instruction = "\n\nWrite the bullet points in the language of the material."
+        # The final call sees only the extracts, so they must keep the language. An
+        # unrecognised one arrives here as "en", which adds no instruction either.
+        language_instruction = (
+            self._report_language_instruction(language, "bullet points")
+            or "\n\nWrite the bullet points in the language of the material."
+        )
         return (
             f"This is part {chunk_num} of {total_chunks} of the material from one meeting: its "
             "transcript, notes the user typed during it, or extracts already made from them. "
