@@ -74,3 +74,42 @@ test('a quit cancelled in the quit dialog leaves meeting detection running', asy
   assert.deepEqual(calls, [], 'nothing stopped, and the app stays');
   assert.equal(sandbox.isQuitting, false);
 });
+
+test('once the quit is agreed, a detected meeting starts no unattended recording', () => {
+  const fn = functionNamed('requestAutoRecord');
+  assert.ok(fn, 'requestAutoRecord must exist in main.js');
+  const run = ({ isQuitting = false, quitting = false, focus }) => {
+    const sent = [];
+    const sandbox = {
+      isQuitting,
+      backendJobs: { quitting },
+      currentRecordingProcess: null,
+      systemAudioRecordingActive: false,
+      currentRecordingSessionName: null,
+      autoStartedSession: null,
+      sendDebugLog() {},
+      exposeMainWindow() {},
+      mainWindow: { isDestroyed: () => false, webContents: { send: (channel) => sent.push(channel) } },
+    };
+    const started = vm.runInNewContext(
+      `${fn.getText(file)}; requestAutoRecord('Zoom', { pid: 1, app_id: 'us.zoom' }, null, { focus: ${focus} });`,
+      sandbox,
+    );
+    return { started, sent, session: sandbox.autoStartedSession };
+  };
+  // While the quit dialog is still open nothing is decided: detection works.
+  assert.deepEqual(run({ focus: false }).sent, ['auto-record-requested']);
+  for (const state of [{ isQuitting: true }, { quitting: true }]) {
+    const refused = run({ ...state, focus: false });
+    assert.equal(refused.started, false);
+    assert.deepEqual(refused.sent, []);
+    assert.equal(refused.session, null, 'no session for auto-stop to follow');
+  }
+  // A tap on the toast is the person's own request.
+  assert.deepEqual(run({ quitting: true, focus: true }).sent, ['auto-record-requested']);
+});
+
+test('will-quit keeps tearing down when stopping meeting detection throws', () => {
+  const [handler] = listenersOf('will-quit');
+  assert.match(handler.arguments[1].getText(file), /try \{ stopMeetingDetection\(\); \} catch/);
+});

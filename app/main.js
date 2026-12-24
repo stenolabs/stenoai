@@ -3140,7 +3140,7 @@ if (!gotSingleInstanceLock) {
   app.on('will-quit', async () => {
     globalShortcut.unregisterAll();
     destroyTray();
-    stopMeetingDetection();
+    try { stopMeetingDetection(); } catch (_) {}
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
     // computer): kill each process tree so none outlives the app.
     try { if (mcpActionsService) mcpActionsService.shutdown(); } catch (_) {}
@@ -7802,6 +7802,11 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     if (systemAudioRecordingActive) {
       return { success: false, error: 'Recording already in progress' };
     }
+    // An auto-record request sent just before the person agreed to quit.
+    if (trigger === 'auto_record' && (isQuitting || backendJobs.quitting)) {
+      autoStarts.startFailed();
+      return { success: false, cancelled: true, error: 'The app is quitting' };
+    }
 
     // Validate the append target up front: it must be an existing, canonical
     // meeting file (`*_summary.md`/`.json`) scoped to an `output/` dir — the
@@ -9317,6 +9322,12 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   if (currentRecordingProcess || systemAudioRecordingActive || currentRecordingSessionName) {
     sendDebugLog('[auto-detect] record request ignored: a recording is already running');
     if (focus) exposeMainWindow();
+    return false;
+  }
+  // Detection runs until will-quit. Once the person has agreed to quit, an
+  // unattended start would begin a recording the quit then cuts off.
+  if (!focus && (isQuitting || backendJobs.quitting)) {
+    sendDebugLog('[auto-detect] auto-record not started: the app is quitting');
     return false;
   }
   sendDebugLog(
