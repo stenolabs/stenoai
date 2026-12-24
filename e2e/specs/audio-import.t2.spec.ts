@@ -4,6 +4,8 @@ import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { selectEngine, isEngineModelReady, E2E_ENGINE, ENGINE_TIME_FACTOR } from '../fixtures/engine';
 import { killOllama } from '../fixtures/kill-ollama';
+import { expectSuccessfulNote, PIPELINE_SUMMARY_REPLY } from '../fixtures/pipeline-note';
+import { writeUserConfig } from '../fixtures/user-config';
 import { mkdirSync, existsSync, rmSync } from 'fs';
 import path from 'path';
 
@@ -33,6 +35,7 @@ type StenoWindow = Window & {
     recording: {
       processFile: (filePath: string, name: string) => Promise<{ success?: boolean; error?: string }>;
       getDir: () => Promise<{ success?: boolean; path?: string }>;
+      getQueue: () => Promise<{ success?: boolean; isProcessing?: boolean; queueSize?: number }>;
     };
   };
 };
@@ -48,7 +51,16 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
   // Mock Ollama on 11434 so summarisation never reaches a real LLM (kill any
   // stray real one first so the successful bind proves the port is ours).
   killOllama();
-  const ollama = await startMockOllama();
+  const ollama = await startMockOllama({ chatReply: PIPELINE_SUMMARY_REPLY });
+
+  // Auto-summarize is off by default: without it the run stops at a
+  // transcript-only note. The engine is seeded too, because the backend reads a
+  // config without one as an upgrade and moves it to whisper.
+  writeUserConfig(userDataDir, {
+    auto_summarize_enabled: true,
+    transcription_engine: E2E_ENGINE,
+    privacy_notice_seen: true,
+  });
 
   const realDirBefore = fileSig(realUserDataDir());
 
@@ -101,8 +113,27 @@ test('@pipeline importing a file creates a note and leaves the original on disk'
       .poll(() => existsSync(summaryPath), { timeout: 120_000 * ENGINE_TIME_FACTOR, intervals: [1000] })
       .toBe(true);
 
-    // The regression guard: the summary exists, so transcription succeeded and
-    // process-streaming has run its post-success cleanup (the unlink). The
+    expectSuccessfulNote(summaryPath);
+
+    // The note is written before the cleanup, so wait until the job has left
+    // the queue (the backend process has exited after its unlink) and the copy
+    // is gone. Waiting on the queue too keeps the guard honest if the copy is
+    // never made: then the copy check alone would pass at once.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const q = await (window as StenoWindow).stenoai.recording.getQueue();
+            // An error answer must not count as an empty queue.
+            return q?.success === true && q.isProcessing === false && q.queueSize === 0;
+          }),
+        { timeout: 30_000, intervals: [500] },
+      )
+      .toBe(true);
+    expect(existsSync(path.join(recordingsDir!, 'imported.wav'))).toBe(false);
+
+    // The regression guard: process-streaming has run its post-success cleanup
+    // (the unlink). The
     // user's ORIGINAL file must still be on disk — it would be gone here on the
     // pre-fix code, which fed the original straight to the pipeline.
     expect(existsSync(srcPath)).toBe(true);
