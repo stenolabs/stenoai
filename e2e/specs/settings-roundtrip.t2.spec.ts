@@ -3,6 +3,7 @@ import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { readUserConfig } from '../fixtures/user-config';
 import { existsSync } from 'fs';
 import path from 'path';
+import { settleSetupGate } from '../fixtures/setup-gate';
 
 /**
  * T2 — settings get/set round-trip. Drives the real backend's settings IPC and
@@ -255,8 +256,12 @@ test('Advanced-tab Reset button clears the custom storage path (#304); real dir 
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const realDirBefore = fileSig(realUserDataDir());
   const { page } = await launchApp({ releaseHighlightsSeen: true });
+  // Settle the setup redirect before leaving '#/', or it can replace Settings.
+  await settleSetupGate(page);
 
   // Setup (not under test): seed a custom path via the bridge so the Reset
   // button is rendered (it only shows when custom_path differs from default).

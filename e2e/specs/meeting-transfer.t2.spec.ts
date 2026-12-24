@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "fs";
 import path from "path";
+import { settleSetupGate } from "../fixtures/setup-gate";
 
 const { makeWav } = require("../fixtures/make-wav.js") as {
   makeWav: (
@@ -326,12 +327,16 @@ test.describe("macOS meeting transfer", () => {
     launchApp,
     userDataDir,
   }) => {
+    // The settle below alone may take 30 s on a loaded runner.
+    test.setTimeout(60_000);
     const fixtureDir = path.join(userDataDir, "transfer-fixtures");
     mkdirSync(fixtureDir, { recursive: true });
     const importFile = path.join(fixtureDir, "warm-duplicate.stenomeeting");
     await codec.writePackage(importFile, payload());
 
     const { app, page } = await launchApp();
+    // A setup redirect still pending could replace the note the import opens.
+    await settleSetupGate(page);
     await stubNativeDialogs(app, {});
     const first = await importPackage(page, importFile);
     expect(first).toMatchObject({ success: true, duplicate: false });
