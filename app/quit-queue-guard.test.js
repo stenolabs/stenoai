@@ -206,6 +206,7 @@ async function stopDuringQuestion({ secondQuestion }) {
   await tick();
   if (secondQuestion === true) answer(false);
   await tick();
+  if (secondQuestion !== 'fails') assert.deepEqual(app.failures, [], 'the quit flow did not fail');
   return { sandbox, spawned, quits };
 }
 
@@ -228,7 +229,7 @@ test('cancelling a later question lifts the lock: the queued recording runs', as
 test('a quit flow that fails after Stop & quit gives the queue back', async () => {
   const { sandbox, quits } = await stopDuringQuestion({ secondQuestion: 'fails' });
   assert.equal(quits.length, 0, 'the app keeps running');
-  assert.equal(sandbox.app.failures.length, 1);
+  assert.deepEqual(sandbox.app.failures.map((err) => err.message), ['dialog gone']);
   assert.equal(sandbox.backendJobs.quitting, false);
   assert.equal(sandbox.currentProcessingJob?.sessionName, 'Synthetic');
 });

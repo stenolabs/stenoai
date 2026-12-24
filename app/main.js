@@ -2442,11 +2442,11 @@ async function confirmQuit({ restart = false } = {}) {
       // Agreed to quit: a Stop that hands a recording over from here on (the
       // wait above included) marks it for the next launch, but no run of it
       // may start.
+      if (!backendJobs.quitting) held = true;
       backendJobs.quitting = true;
-      held = true;
     }
+    if (!backendJobs.quitting) held = true;
     backendJobs.quitting = true;
-    held = true;
     if (systemAudioRecordingActive) {
       // Stop the way the Stop button does, so the renderer finalises its WebM,
       // flushes the typed notes and hands the recording over (and a Parakeet
