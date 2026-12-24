@@ -116,6 +116,8 @@ export function CloudProviderConfig() {
       );
       setCustomModelMode(false);
       testConnection.reset();
+      // A key typed for the previous service must not be saved for this one.
+      setApiKey('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider.data?.cloud_provider]);

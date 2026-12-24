@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { readUserConfig } from '../fixtures/user-config';
-import { existsSync, writeFileSync } from 'fs';
+import { existsSync, readdirSync, writeFileSync } from 'fs';
 import path from 'path';
 
 /**
@@ -43,6 +43,12 @@ type StenoWindow = Window & {
     };
   };
 };
+
+// The encrypted cloud summariser keys: one file per service (app/cloud-key-store.js).
+function cloudKeyFiles(userDataDir: string): string[] {
+  const dir = path.join(userDataDir, 'cloud-api-keys');
+  return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith('.bin')) : [];
+}
 
 const getProvider = (page: import('@playwright/test').Page) =>
   page.evaluate(() => (window as StenoWindow).stenoai.ai.getProvider());
@@ -148,14 +154,53 @@ test('cloud API key is stored encrypted (safeStorage) in the temp dir, not confi
     (window as StenoWindow).stenoai.ai.setCloudApiKey('sk-e2e-secret-123'),
   );
 
-  // Encrypted blob lands in the temp dir...
-  await expect
-    .poll(() => existsSync(path.join(userDataDir, '.cloud-api-key')), { timeout: 10_000 })
-    .toBe(true);
+  // Encrypted blob lands in the temp dir, one file per cloud service...
+  await expect.poll(() => cloudKeyFiles(userDataDir), { timeout: 10_000 }).toHaveLength(1);
   // ...the snapshot reports it set...
   await expect.poll(async () => (await getProvider(page)).cloud_api_key_set).toBe(true);
   // ...and the plaintext key never appears in config.json.
   expect(JSON.stringify(readUserConfig(userDataDir))).not.toContain('sk-e2e-secret-123');
+});
+
+test('a cloud key stays with the service it was entered for', async ({ launchApp, userDataDir }) => {
+  test.setTimeout(90_000);
+  const { app, page } = await launchApp();
+  const encryptionAvailable = await app.evaluate(({ safeStorage }) =>
+    safeStorage.isEncryptionAvailable(),
+  );
+  test.skip(!encryptionAvailable, 'safeStorage unavailable on this runner');
+  const setCloud = (provider: string) =>
+    page.evaluate((p) => (window as StenoWindow).stenoai.ai.setCloudProvider(p), provider);
+  const setKey = (key: string) =>
+    page.evaluate((k) => (window as StenoWindow).stenoai.ai.setCloudApiKey(k), key);
+  const keySet = async () => (await getProvider(page)).cloud_api_key_set;
+
+  await setCloud('openai');
+  expect((await setKey('sk-e2e-openai')).success).toBe(true);
+  expect(await keySet()).toBe(true);
+
+  // Another service has no key of its own yet, and does not get this one.
+  await setCloud('openrouter');
+  expect(await keySet()).toBe(false);
+  expect((await setKey('sk-or-v1-e2e')).success).toBe(true);
+  expect(cloudKeyFiles(userDataDir)).toHaveLength(2);
+
+  // Back on the first service its key is still there; removing it leaves the other.
+  await setCloud('openai');
+  expect(await keySet()).toBe(true);
+  expect((await setKey('')).success).toBe(true);
+  expect(await keySet()).toBe(false);
+  await setCloud('openrouter');
+  expect(await keySet()).toBe(true);
+
+  // A custom endpoint needs its address first, and keeps its key per address.
+  await setCloud('custom');
+  expect((await setKey('sk-custom')).success).toBe(false);
+  await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudApiUrl('https://one.example/v1'));
+  expect((await setKey('sk-custom')).success).toBe(true);
+  expect(await keySet()).toBe(true);
+  await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudApiUrl('https://two.example/v1'));
+  expect(await keySet()).toBe(false);
 });
 
 test('OpenRouter is a first-class cloud provider: config keys, its own default model, encrypted key', async ({
@@ -198,9 +243,7 @@ test('OpenRouter is a first-class cloud provider: config keys, its own default m
   const encryptionAvailable = await app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable());
   if (encryptionAvailable) {
     await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudApiKey('sk-or-v1-e2e-secret-456'));
-    await expect
-      .poll(() => existsSync(path.join(userDataDir, '.cloud-api-key')), { timeout: 10_000 })
-      .toBe(true);
+    await expect.poll(() => cloudKeyFiles(userDataDir), { timeout: 10_000 }).toHaveLength(1);
     await expect.poll(async () => (await getProvider(page)).cloud_api_key_set).toBe(true);
     expect(JSON.stringify(readUserConfig(userDataDir))).not.toContain('sk-or-v1-e2e-secret-456');
   } else {

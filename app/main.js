@@ -139,6 +139,8 @@ const {
   withAddedNotes,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
+const { createCloudKeyStore, readCloudTarget } = require('./cloud-key-store');
+const { createSecretStore } = require('./mcp-secret-store');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
 const { readSnapshot, captureSnapshot, markEdited, editedFieldNames } = require('./note-snapshot');
 const { updateReportInSidecar } = require('./report-body');
@@ -11624,36 +11626,67 @@ function getCloudKeyPath() {
   return path.join(getUserDataDir(), '.cloud-api-key');
 }
 
-function saveCloudApiKey(key) {
-  try {
-    const keyDir = path.dirname(getCloudKeyPath());
-    if (!fs.existsSync(keyDir)) {
-      fs.mkdirSync(keyDir, { recursive: true });
+// The key of earlier versions: one for every service. cloud-key-store.js moves
+// it to the service selected at the time and removes this file.
+const legacyCloudKey = {
+  exists: () => {
+    try {
+      migrateLegacyCredentialFile(getCloudKeyPath(), '.cloud-api-key');
+      return fs.existsSync(getCloudKeyPath());
+    } catch (_) {
+      return false;
     }
-    const encrypted = getSafeStorage().encryptString(key);
-    fs.writeFileSync(getCloudKeyPath(), encrypted);
-    return true;
-  } catch (error) {
-    console.error('Failed to save cloud API key:', error.message);
-    return false;
+  },
+  read: () => {
+    try {
+      return getSafeStorage().decryptString(fs.readFileSync(getCloudKeyPath()));
+    } catch (error) {
+      console.error('Failed to load cloud API key:', error.message);
+      return null;
+    }
+  },
+  remove: () => {
+    try {
+      fs.rmSync(getCloudKeyPath(), { force: true });
+    } catch (error) {
+      console.error('Failed to remove the earlier cloud API key:', error.message);
+    }
+  },
+};
+
+// One key per cloud service (see cloud-key-store.js), so a change of provider
+// or of the custom address never sends a key to a party it was not entered for.
+let cloudKeyStore = null;
+function getCloudKeyStore() {
+  if (!cloudKeyStore) {
+    cloudKeyStore = createCloudKeyStore({
+      secretStore: createSecretStore({
+        dir: path.join(getUserDataDir(), 'cloud-api-keys'),
+        safeStorage: getSafeStorage,
+      }),
+      readTarget: () => readCloudTarget({ fs, configPath: configJsonPath() }),
+      legacy: legacyCloudKey,
+    });
   }
+  return cloudKeyStore;
 }
 
-function loadCloudApiKey() {
-  try {
-    const keyPath = getCloudKeyPath();
-    migrateLegacyCredentialFile(keyPath, '.cloud-api-key');
-    if (!fs.existsSync(keyPath)) return null;
-    const encrypted = fs.readFileSync(keyPath);
-    return getSafeStorage().decryptString(encrypted);
-  } catch (error) {
-    console.error('Failed to load cloud API key:', error.message);
-    return null;
-  }
+// Environment for a backend job that may call the cloud service: its key, and
+// which service that key belongs to. The backend reads the provider and the
+// address from config.json itself and drops the key when they are no longer
+// the ones named here (src/config.py get_cloud_api_key).
+function cloudKeyEnv() {
+  const cloud = getCloudKeyStore().load();
+  if (!cloud) return {};
+  return {
+    STENOAI_CLOUD_API_KEY: cloud.key,
+    STENOAI_CLOUD_API_KEY_PROVIDER: cloud.provider,
+    STENOAI_CLOUD_API_KEY_URL: cloud.url,
+  };
 }
 
 function hasCloudApiKey() {
-  return fs.existsSync(getCloudKeyPath());
+  return getCloudKeyStore().has();
 }
 
 // --- OpenAI-compatible ASR (transcription) API key -------------------------
@@ -11808,9 +11841,7 @@ async function migrateLegacyOpenAiAsrApiKey(legacy = readLegacyOpenAiAsrCredenti
 // the right path based on the configured ai_provider, and we just
 // surface whatever's available.
 function getAiEnv() {
-  const env = {};
-  const cloudKey = loadCloudApiKey();
-  if (cloudKey) env.STENOAI_CLOUD_API_KEY = cloudKey;
+  const env = { ...cloudKeyEnv() };
   const session = loadOrgSession();
   if (session && session.adapterUrl && session.token && !isJwtExpired(session.token)) {
     env.STENOAI_ADAPTER_URL = session.adapterUrl;
@@ -12213,11 +12244,10 @@ ipcMain.handle('set-cloud-api-url', async (event, url) => {
 
 ipcMain.handle('set-cloud-api-key', async (event, key) => {
   try {
-    const saved = saveCloudApiKey(key);
-    if (saved) {
-      trackEvent(key ? 'ai_key_added' : 'ai_key_removed');
-    }
-    return { success: saved, cloud_api_key_set: saved };
+    const result = getCloudKeyStore().save(key);
+    if (!result.success) return { success: false, error: result.error, cloud_api_key_set: hasCloudApiKey() };
+    trackEvent(key ? 'ai_key_added' : 'ai_key_removed');
+    return { success: true, cloud_api_key_set: Boolean(key) };
   } catch (error) {
     return { success: false, error: error.message };
   }
@@ -12288,8 +12318,7 @@ ipcMain.handle('test-remote-ollama', async (event, url) => {
 ipcMain.handle('test-cloud-api', async () => {
   try {
     sendDebugLog('Testing cloud API connection...');
-    const apiKey = loadCloudApiKey();
-    const env = apiKey ? { STENOAI_CLOUD_API_KEY: apiKey } : {};
+    const env = cloudKeyEnv();
     const result = await runPythonScript('simple_recorder.py', ['test-cloud-api'], false, env);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);

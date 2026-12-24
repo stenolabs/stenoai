@@ -468,6 +468,11 @@ function callerIdSettings(state) {
   };
 }
 
+// The cloud key of the selected service.
+function cloudKeyOf(state) {
+  return (state.cloudKeys && state.cloudKeys[state.cloudProvider]) || '';
+}
+
 function install({ ipcMain }) {
   // Renderer tests can save and reopen chat turns without a backend or disk.
   let chatSessions = { sessions: [] };
@@ -1548,7 +1553,7 @@ function install({ ipcMain }) {
       cloud_model: state.cloudModel,
       model: state.model,
       remote_ollama_url: state.remoteUrl,
-      cloud_api_key_set: Boolean(state.cloudKey),
+      cloud_api_key_set: Boolean(cloudKeyOf(state)),
     }),
 
     // Mirror the real hard-lock: while a valid session exists the provider is
@@ -1587,14 +1592,15 @@ function install({ ipcMain }) {
       return { success: true, cloud_model: model };
     },
     'set-cloud-api-key': async (_event, key) => {
-      state.cloudKey = key || '';
+      // One key per cloud service, like app/cloud-key-store.js.
+      state.cloudKeys = { ...(state.cloudKeys || {}), [state.cloudProvider]: key || '' };
       return { success: true, cloud_api_key_set: Boolean(key) };
     },
     'test-cloud-api': async () => {
       const tests = global.__cloudKeyTests ||= { calls: 0, providers: [] };
       tests.calls++;
       tests.providers.push(state.cloudProvider);
-      const key = state.cloudKey || '';
+      const key = cloudKeyOf(state);
       if (!key) return { success: false, error: 'No API key configured' };
       if (key.includes('bad')) {
         return { success: false, error: "Error code: 401 - {'error': {'code': 'invalid_api_key'}}", error_code: 'invalid_key' };
