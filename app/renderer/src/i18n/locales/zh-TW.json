@@ -502,6 +502,7 @@
   "settings.general.oauth.waitingHint": "請在瀏覽器中完成授權，取得存取權限後此對話框會自動關閉。",
   "settings.general.oauth.waiting": "等待授權中…",
   "settings.general.close": "關閉",
+  "notificationToast.close": "關閉",
   "settings.general.tryAgain": "重試",
   "settings.general.cancel": "取消",
   "cookbooks.editor.defaultHint": "新會議會自動使用，除非您選擇其他食譜集",

@@ -69,7 +69,27 @@ export function NotificationToast() {
     return off;
   }, []);
 
-  if (!data) return null;
+  // Each toast is a fresh window, and a live region that mounts with its text
+  // is often not announced. So the status region is rendered, empty, before
+  // the notification arrives, and the toast is rendered into it.
+  const shell = (toast?: React.ReactNode) => (
+    <>
+      <style>{`
+        html, body, #root {
+          background: transparent !important;
+        }
+      `}</style>
+      <div
+        className="flex h-screen w-screen items-center justify-center bg-transparent p-3"
+        role="status"
+        aria-live="polite"
+      >
+        {toast}
+      </div>
+    </>
+  );
+
+  if (!data) return shell();
 
   const isPremeeting = !!data.premeeting;
   const premeetingType = data.autoOpen === 'ask' ? 'meeting_open_ask' : 'premeeting';
@@ -129,14 +149,7 @@ export function NotificationToast() {
   const barColor = data.color;
   const iconMeta = notificationIconMeta(data.iconType);
 
-  return (
-    <>
-      <style>{`
-        html, body, #root {
-          background: transparent !important;
-        }
-      `}</style>
-      <div className="flex h-screen w-screen items-center justify-center bg-transparent p-3">
+  return shell(
         <div
           className="group relative flex w-full cursor-pointer items-center justify-between rounded-[20px] p-2.5 pr-3 border shadow-sm"
           style={{
@@ -148,15 +161,17 @@ export function NotificationToast() {
           onClick={handleBody}
         >
           <button
+            type="button"
             onClick={handleClose}
-            className="absolute -top-1.5 -left-1.5 flex h-5 w-5 items-center justify-center rounded-full border shadow-sm opacity-0 transition-opacity group-hover:opacity-100 bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)]"
+            aria-label={t('notificationToast.close')}
+            className="absolute -top-2 -left-2 flex h-6 w-6 items-center justify-center rounded-full border shadow-sm opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring)] bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)]"
             style={{
               borderColor: 'var(--border-subtle)',
               color: 'var(--fg-2)',
             }}
-            title="Close"
+            title={t('notificationToast.close')}
           >
-            <svg width="8" height="8" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <svg width="8" height="8" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
               <path d="M1 1L13 13M1 13L13 1" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
             </svg>
           </button>
@@ -196,9 +211,10 @@ export function NotificationToast() {
             <div className="flex items-center gap-1.5 shrink-0 pl-2">
               {data.actions!.map((action) => (
                 <button
+                  type="button"
                   key={action.id}
                   onClick={(e) => handleGenericAction(action.id, e)}
-                  className="flex items-center justify-center rounded-[10px] border px-3 py-1.5 text-[12px] font-medium transition-all bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)] hover:shadow-sm active:scale-[0.98] shrink-0"
+                  className="flex items-center justify-center rounded-[10px] border px-3 py-1.5 text-[12px] font-medium transition-all bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)] hover:shadow-sm active:scale-[0.98] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring)]"
                   style={{
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--fg-1)',
@@ -211,8 +227,9 @@ export function NotificationToast() {
           ) : isPremeeting ? (
             hasValidUrl ? (
               <button
+                type="button"
                 onClick={data.autoOpen === 'ask' ? handleOpen : handleJoin}
-                className="flex items-center gap-2 rounded-[10px] border px-3 py-1.5 text-[13px] font-medium transition-all bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)] hover:shadow-sm active:scale-[0.98] shrink-0"
+                className="flex items-center gap-2 rounded-[10px] border px-3 py-1.5 text-[13px] font-medium transition-all bg-[color:var(--surface-raised)] hover:bg-[color:var(--surface-active)] hover:shadow-sm active:scale-[0.98] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring)]"
                 style={{
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--fg-1)',
@@ -231,17 +248,18 @@ export function NotificationToast() {
           ) : (
             <div className="flex items-center justify-center shrink-0 pr-1" style={{ color: 'var(--fg-2)' }}>
               {iconMeta ? (
-                <span className="flex" style={{ color: iconMeta.color }}>
+                <span className="flex" style={{ color: iconMeta.color }} aria-hidden="true">
                   <iconMeta.Icon size={20} />
                 </span>
               ) : (
-                <AppIcon size={24} color="currentColor" />
+                // The leading mark already names Steno.
+                <span className="flex" aria-hidden="true">
+                  <AppIcon size={24} color="currentColor" />
+                </span>
               )}
             </div>
           )}
         </div>
-      </div>
-    </>
   );
 }
 
