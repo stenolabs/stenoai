@@ -2,7 +2,7 @@
 
 // Extracted from main.js (RFC #327 phase 1). Pure: no electron, fs or module state.
 const path = require('path');
-const { normalizeMarkdownForParsing } = require('./note-sections');
+const { normalizeMarkdownForParsing, userNotesLine } = require('./note-sections');
 const { splitFrontmatter } = require('./frontmatter');
 
 // Mirrors simple_recorder._parse_meeting_markdown so the detail page (get-meeting)
@@ -68,8 +68,10 @@ function parseMeetingMarkdown(content, mdPath) {
   const sections = {};
   let currentSection = null;
   let currentLines = [];
-  for (const line of body.split('\n')) {
-    if (line.startsWith('## ')) {
+  const lines = body.split('\n');
+  const notesAt = userNotesLine(lines);
+  for (const [i, line] of lines.entries()) {
+    if (line.startsWith('## ') && (notesAt === -1 || i <= notesAt)) {
       if (currentSection) sections[currentSection] = currentLines.join('\n').trim();
       currentSection = line.slice(3).trim().toLowerCase();
       currentLines = [];

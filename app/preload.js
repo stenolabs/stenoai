@@ -91,6 +91,8 @@ const stenoai = {
   window: {
     focus: () => send('focus-window'),
     readyToShow: () => send('renderer-ready-to-show'),
+    // Windows only: recolours the caption buttons drawn over the toolbar.
+    setTitleBarTheme: (theme) => send('set-title-bar-theme', theme),
   },
 
   shell: {
@@ -500,7 +502,8 @@ const stenoai = {
   },
 
   dialog: {
-    respondQuit: (confirmed) => send('quit-dialog-response', { confirmed }),
+    quitShown: (id) => send('quit-dialog-shown', { id }),
+    respondQuit: (id, confirmed) => send('quit-dialog-response', { id, confirmed }),
   },
 
   notification: {

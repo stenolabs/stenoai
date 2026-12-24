@@ -1395,7 +1395,12 @@ export interface StenoaiBridge {
     getVersion: RequestFn<[], AppVersionResponse>;
   };
 
-  window: { focus: SendFn<[]>; readyToShow: SendFn<[]> };
+  window: {
+    focus: SendFn<[]>;
+    readyToShow: SendFn<[]>;
+    /** Windows: recolour the caption-button overlay to match the theme. */
+    setTitleBarTheme: SendFn<[theme: 'light' | 'dark']>;
+  };
 
   shell: {
     openExternal: RequestFn<[url: string, eventId?: string], Result<Record<string, never>>>;
@@ -1940,7 +1945,7 @@ export interface StenoaiBridge {
     navigateToMeeting: Subscribe<{ summaryFile: string }>;
     trayOpenSettings: Subscribe<void>;
     meetingTransferImported: Subscribe<MeetingTransferImportedEvent>;
-    showQuitDialog: Subscribe<{ type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number }>;
+    showQuitDialog: Subscribe<{ id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number }>;
     hideQuitDialog: Subscribe<void>;
     showNotification: Subscribe<{
       id?: string;
@@ -2000,7 +2005,9 @@ export interface StenoaiBridge {
   };
 
   dialog: {
-    respondQuit: SendFn<[confirmed: boolean]>;
+    /** The quit dialog is in the page: main then waits for the answer without a limit. */
+    quitShown: SendFn<[id: number]>;
+    respondQuit: SendFn<[id: number, confirmed: boolean]>;
   };
 
   notification: {

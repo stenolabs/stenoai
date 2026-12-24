@@ -110,6 +110,7 @@ export function ImportDropZone() {
       // pointer-events:none so the overlay never intercepts the drop — the
       // window-level listeners handle it. Ink-based scrim + ~120ms fade match
       // the design system (mirrors DialogOverlay) rather than a hard pop.
+      data-modal-backdrop
       className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/40 backdrop-blur-sm animate-in fade-in-0 duration-fast ease-steno"
       style={{ pointerEvents: 'none' }}
     >
