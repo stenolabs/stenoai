@@ -272,14 +272,13 @@ describe('My notes autosave', () => {
     expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: SUMMARY_FILE, userNotes: 'A new note.' });
   });
 
-  test('keeps H2 headings valid for a JSON note', async () => {
-    const jsonFile = '/tmp/output/quarterly_summary.json';
-    renderDetail(makeMeeting({ user_notes: '' }), jsonFile);
+  test.each([SUMMARY_FILE, '/tmp/output/quarterly_summary.json'])('saves H2 headings in %s', async (file) => {
+    renderDetail(makeMeeting({ user_notes: '' }), file);
     fireEvent.click(screen.getByTestId('tab-notes'));
     const input = screen.getByTestId('my-notes-input');
     fireEvent.change(input, { target: { value: '## My heading' } });
     await act(async () => { fireEvent.blur(input); });
-    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: jsonFile, userNotes: '## My heading' });
+    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: file, userNotes: '## My heading' });
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
