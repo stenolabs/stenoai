@@ -330,9 +330,10 @@ test('a handover that never finishes is asked about, and does not keep the app f
     await settle();
     assert.deepEqual(t.quits, [], 'Cancel keeps the app');
 
-    t.quit();
+    assert.equal(t.quit(), true);
     t.expire();
     await settle();
+    assert.equal(t.sent.length, 2, 'a quit after Cancel asks again');
     t.answer(true);
     await settle();
     assert.equal(t.stops.length, 0, 'it is stopped already');

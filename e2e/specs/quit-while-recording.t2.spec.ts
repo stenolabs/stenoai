@@ -531,7 +531,7 @@ test('a page that hangs right after Stop is asked about before the app quits', a
 
   // 8 s for the handover, then 5 s for the page to draw the question.
   await app.evaluate(({ app: electronApp }) => electronApp.quit());
-  await expect.poll(boxes, { timeout: 25_000 }).toHaveLength(1);
+  await expect.poll(boxes, { timeout: 25_000 }).toEqual(['Recording in progress']);
   expect(app.process().exitCode, 'Cancel keeps the app running').toBeNull();
 
   await app.evaluate(() => { (globalThis as Boxes).quitBoxAnswer = 1; });
