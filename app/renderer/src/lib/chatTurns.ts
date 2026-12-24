@@ -64,7 +64,9 @@ export function chatTurnInMessages(
   turn: ChatTurn | null,
   messages: ReadonlyArray<{ role: string; ts?: number }>,
 ): boolean {
-  if (turn?.savingTs === undefined) return false;
+  // A failed save took its message back out, so nothing in the session can
+  // stand in for the answer, even a message with the same timestamp.
+  if (turn?.savingTs === undefined || turn.saveFailed) return false;
   return messages.some((m) => m.role === 'assistant' && m.ts === turn.savingTs);
 }
 
