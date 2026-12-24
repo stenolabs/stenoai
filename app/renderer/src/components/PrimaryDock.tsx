@@ -1,6 +1,6 @@
 import { cn } from '@/lib/utils';
 import { AskBar, TranscriptToggle } from '@/components/AskBar';
-import { LiveDock } from '@/components/LiveDock';
+import { LiveDock, RecordingStatusAnnouncer } from '@/components/LiveDock';
 import { LiveTranscriptBar } from '@/components/LiveTranscriptBar';
 import { useLiveTranscriptOpen } from '@/hooks/liveTranscriptOpenStore';
 import { useRecording } from '@/hooks/useRecording';
@@ -26,6 +26,7 @@ export function PrimaryDock({ showAskBar }: { showAskBar: boolean }) {
 
   return (
     <>
+    {recordingActive && <RecordingStatusAnnouncer paused={recording.status === 'paused'} />}
     {transcriptExpanded && <LiveTranscriptBar />}
     <div
       data-testid="primary-dock-row"

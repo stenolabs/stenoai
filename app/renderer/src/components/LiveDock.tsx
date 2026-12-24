@@ -9,6 +9,33 @@ import { useLiveTranscriptAvailable } from '@/hooks/useModels';
 import { t } from '@/i18n';
 
 /**
+ * Announces Recording / Paused to screen readers. PrimaryDock renders it
+ * outside the dock row, which the open live transcript hides, so a pause is
+ * still announced then.
+ *
+ * A live region that mounts with its text is often not announced, so the
+ * region mounts empty and gets the status a frame later; changes after that
+ * are announced as they happen.
+ */
+export function RecordingStatusAnnouncer({ paused }: { paused: boolean }) {
+  const [regionReady, setRegionReady] = React.useState(false);
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => setRegionReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const announcement = regionReady
+    ? paused
+      ? t('liveDock.paused')
+      : t('liveDock.recording')
+    : '';
+  return (
+    <span className="sr-only" role="status" aria-live="polite">
+      {announcement}
+    </span>
+  );
+}
+
+/**
  * Compact (Granola-style) transcription pill shown whenever a recording is
  * active — recording coexists with whatever the user is viewing; PrimaryDock
  * places this either adjacent to the Ask bar or alone. Icon-only: wave +
