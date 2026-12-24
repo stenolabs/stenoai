@@ -131,3 +131,85 @@ test('a crash exit (process.exit, no will-quit) still stops the backend jobs', (
   handlers[0](1);
   assert.deepEqual(stopped, ['the-tree-kill'], 'stops them synchronously, with the tree kill');
 });
+
+// A Stop started (hotkey, tray, auto-stop) while the question is open, still
+// handing over when Stop & quit is confirmed: the loop waits for it, and its
+// hand-over must not start a run either. Cancelling a later question lifts
+// the lock again, and the queued recording runs.
+async function stopDuringQuestion({ secondQuestion }) {
+  const find = (node, match) => (match(node) ? node : ts.forEachChild(node, (c) => find(c, match)));
+  const parts = [
+    find(file, (node) => ts.isVariableStatement(node) &&
+      node.declarationList.declarations.some((d) => d.name.getText(file) === 'quitFlowRunning')),
+    processNext,
+    find(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
+      node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation(')),
+  ];
+  const app = new EventEmitter();
+  const quits = [];
+  app.quit = () => quits.push(true);
+  const ipcMain = new EventEmitter();
+  const sent = [];
+  const mainWindow = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents: Object.assign(new EventEmitter(), { send: (channel, payload) => sent.push([channel, payload]) }),
+  });
+  const spawned = [];
+  const sandbox = {
+    app, quitConfirmation, coversWork,
+    quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
+    isQuitting: false, systemAudioRecordingActive: true, pendingCaptureStop: null,
+    isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
+    activeReprocessJobs: new Map(), backendJobs: new Map(),
+    QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000, setTimeout: () => 0, clearTimeout() {},
+    mainWindow, updateTrayIcon() {}, sendDebugLog() {},
+    console: { log() {}, error() {}, warn() {} },
+    spawn: (...args) => { spawned.push(args); throw new Error('stop here'); },
+    stopRecordingUi: async () => {},
+  };
+  vm.runInNewContext(parts.map((node) => node.getText(file)).join(';\n'), sandbox);
+  // The rest of the pipeline is not stubbed; only whether a run began matters.
+  const processNextInQueue = sandbox.processNextInQueue;
+  sandbox.processNextInQueue = () => processNextInQueue().catch(() => {});
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  const answer = (confirmed) => {
+    const { id } = sent.findLast(([channel]) => channel === 'show-quit-dialog')[1];
+    ipcMain.emit('quit-dialog-response', {}, { id, confirmed });
+  };
+  app.emit('before-quit', { preventDefault() {} });
+  await tick();
+  // The Stop begins while the question is open.
+  let handedOver;
+  sandbox.systemAudioRecordingActive = false;
+  sandbox.pendingCaptureStop = { promise: new Promise((resolve) => { handedOver = resolve; }) };
+  answer(true);
+  await tick();
+  // Its hand-over queues the recording while the quit flow waits for it.
+  sandbox.processingQueue.push({ audioFile: '/synthetic/rec.webm', sessionName: 'Synthetic' });
+  await sandbox.processNextInQueue();
+  if (secondQuestion) sandbox.activeReprocessJobs.set('/synthetic/note.json', {});
+  sandbox.pendingCaptureStop = null;
+  handedOver();
+  await tick();
+  if (secondQuestion) {
+    answer(false);
+    await tick();
+  }
+  return { sandbox, spawned, quits };
+}
+
+test('a Stop still handing over when Stop & quit is confirmed queues its recording but starts no run', async () => {
+  const { sandbox, spawned, quits } = await stopDuringQuestion({ secondQuestion: false });
+  assert.equal(sandbox.processingQueue.length, 1, 'the recording stays queued');
+  assert.equal(sandbox.currentProcessingJob, null);
+  assert.equal(spawned.length, 0);
+  assert.equal(quits.length, 1);
+});
+
+test('cancelling a later question lifts the lock: the queued recording runs', async () => {
+  const { sandbox, quits } = await stopDuringQuestion({ secondQuestion: true });
+  assert.equal(quits.length, 0, 'the app keeps running');
+  assert.equal(sandbox.backendJobs.quitting, false);
+  assert.equal(sandbox.processingQueue.length, 0, 'the job was taken off the queue');
+  assert.equal(sandbox.currentProcessingJob?.sessionName, 'Synthetic');
+});

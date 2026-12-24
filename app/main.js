@@ -2382,11 +2382,19 @@ if (!gotSingleInstanceLock) {
         // detected meeting, the hotkey, a shortcut) was not part of it.
         const ask = whatToAsk();
         if (!ask || coversWork(agreed, ask)) break;
-        if (!(await quitDialog.ask(ask))) return;
+        if (!(await quitDialog.ask(ask))) {
+          // Not quitting after all: what a Stop handed over while the question
+          // was open runs now.
+          backendJobs.quitting = false;
+          processNextInQueue();
+          return;
+        }
         agreed = ask;
+        // Agreed to quit: a Stop that hands a recording over from here on (the
+        // wait above included) marks it for the next launch, but no run of it
+        // may start.
+        backendJobs.quitting = true;
       }
-      // The quit goes ahead: its Stop still hands the recording over (which
-      // marks it for the next launch), but no run of it may start.
       backendJobs.quitting = true;
       if (systemAudioRecordingActive) {
         // Stop the way the Stop button does, so the renderer finalises its WebM,
