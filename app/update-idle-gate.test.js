@@ -181,6 +181,10 @@ function updaterOn(platform, state = {}) {
     mainWindow: { webContents: { send: (...args) => sent.push(args) } },
     isQuitting: false,
     installingUpdate: false,
+    updateHoldsQueue: false,
+    backendJobs: { quitting: false },
+    queueRuns: 0,
+    processNextInQueue() { main.queueRuns += 1; },
     updateDownloadedReady: false,
     updateAtSquirrel: null,
     updaterCheckRunning: false,
@@ -308,4 +312,14 @@ test('the app counts as quitting once the updater closes it, and no longer when 
   assert.strictEqual(main.isQuitting, true);
   assert.strictEqual(main.pendingUpdateVersion, '9.9.9');
   assert.strictEqual(sent.at(-1)[1].installFailed, false);
+});
+
+test('a failed restart into an update gives the queue back that the restart held', () => {
+  const { main } = updaterOn('win32', {
+    installingUpdate: true, updateHoldsQueue: true, backendJobs: { quitting: true },
+  });
+  main.autoUpdater.emit('error', new Error('EPERM: operation not permitted'));
+  assert.strictEqual(main.backendJobs.quitting, false);
+  assert.strictEqual(main.updateHoldsQueue, false);
+  assert.strictEqual(main.queueRuns, 1, 'work queued meanwhile runs now');
 });

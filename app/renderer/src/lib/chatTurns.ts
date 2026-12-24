@@ -18,6 +18,12 @@ export interface ChatTurn {
    * never dropped silently (ChatTurnPersister, ChatConversation).
    */
   saveFailed?: boolean;
+  /**
+   * `ts` of the assistant message being saved for this turn. The session
+   * shows that message as soon as the save starts, so the live bubble steps
+   * aside while it is there (ChatConversation), instead of both showing.
+   */
+  savingTs?: number;
 }
 
 let turns: ChatTurn[] = [];
@@ -41,8 +47,30 @@ export function untrackChatTurn(streamId: string) {
 export function setChatTurnSaveFailed(streamId: string, saveFailed: boolean) {
   const current = turns.find((t) => t.streamId === streamId);
   if (!current || Boolean(current.saveFailed) === saveFailed) return;
-  turns = turns.map((t) => (t.streamId === streamId ? { ...t, saveFailed } : t));
+  // A failed save's message is gone; a retry records the ts of its own.
+  turns = turns.map((t) => (t.streamId === streamId
+    ? { ...t, saveFailed, ...(saveFailed ? { savingTs: undefined } : {}) }
+    : t));
   notify();
+}
+
+/** Record which message a turn's save wrote (see ChatTurn.savingTs). */
+export function setChatTurnSaving(streamId: string, savingTs: number) {
+  const current = turns.find((t) => t.streamId === streamId);
+  if (!current || current.savingTs === savingTs) return;
+  turns = turns.map((t) => (t.streamId === streamId ? { ...t, savingTs } : t));
+  notify();
+}
+
+/** The turn's answer is already in the session's messages (being saved). */
+export function chatTurnInMessages(
+  turn: ChatTurn | null,
+  messages: ReadonlyArray<{ role: string; ts?: number }>,
+): boolean {
+  // A failed save took its message back out, so nothing in the session can
+  // stand in for the answer, even a message with the same timestamp.
+  if (turn?.savingTs === undefined || turn.saveFailed) return false;
+  return messages.some((m) => m.role === 'assistant' && m.ts === turn.savingTs);
 }
 
 function subscribe(listener: () => void) {
