@@ -376,7 +376,6 @@
   "recording.backHome": "Home",
   "recording.titlePlaceholder": "New note",
   "recording.startedAt": "Started {{time}}",
-  "recording.addToFolder": "Add to space",
   "recording.myNotes": "My notes",
   "recording.notesPlaceholder": "Type anything you want to capture — decisions, questions, follow-ups. Steno handles the transcript.",
   "home.connectCalendar.prompt": "Connect your calendar to see today's meetings.",

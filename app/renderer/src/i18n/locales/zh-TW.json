@@ -262,7 +262,6 @@
   "recording.backHome": "首頁",
   "recording.titlePlaceholder": "新筆記",
   "recording.startedAt": "開始於 {{time}}",
-  "recording.addToFolder": "加入空間",
   "recording.myNotes": "我的筆記",
   "recording.notesPlaceholder": "輸入任何您想記錄的內容：決策、問題、待辦事項。逐字稿由 Steno 為您處理。",
   "home.connectCalendar.prompt": "連結行事曆以查看今日會議。",

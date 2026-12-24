@@ -3661,9 +3661,9 @@
     },
     "renderer/src/routes/Recording.tsx": {
       "copy": [
-        "Add to space",
         "Back to home",
         "Home",
+        "My notes",
         "My notes",
         "New note",
         "Note title",
