@@ -70,7 +70,8 @@ const { createDebugLog } = require('./debug-log');
 const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
-const { quitConfirmation } = require('./quit-confirmation');
+const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { registerQuitDialog } = require('./quit-dialog-ipc');
 const pendingRecordings = require('./pending-recordings');
 const { syncInstantNoteNotes } = require('./instant-note-notes');
 const { registerFoldersIpc } = require('./folders-ipc');
@@ -2331,31 +2332,7 @@ if (!gotSingleInstanceLock) {
     exposeMainWindow();
   });
 
-  let answerQuitDialog = null;
-  // Sends the custom in-app quit dialog to the renderer and waits for a response.
-  // Falls back to true (allow quit) if the window is unavailable. A 5s timeout
-  // guards against a wedged React tree — on timeout we resolve false to
-  // preserve any active recording rather than killing it silently.
-  async function showCustomQuitDialog(type, jobCount, noteJobCount) {
-    if (!mainWindow || mainWindow.isDestroyed()) return true;
-    exposeMainWindow();
-    mainWindow.webContents.send('show-quit-dialog', { type, jobCount, noteJobCount });
-    return new Promise((resolve) => {
-      const handler = (_event, data) => answerQuitDialog(data?.confirmed === true);
-      const timer = setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hide-quit-dialog');
-        answerQuitDialog(false);
-      }, 5000);
-      answerQuitDialog = (confirmed) => {
-        answerQuitDialog = null;
-        clearTimeout(timer);
-        ipcMain.removeListener('quit-dialog-response', handler);
-        resolve(confirmed);
-      };
-      ipcMain.once('quit-dialog-response', handler);
-    });
-  }
-
+  const quitDialog = registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow });
   // One quit flow at a time, from the wait for a Stop's handoff and the
   // question to the stop after Stop & quit and app.quit(): a second quit in
   // that span must neither ask again nor skip or cut short that stop.
@@ -2364,7 +2341,7 @@ if (!gotSingleInstanceLock) {
     if (isQuitting) return;
     if (quitFlowRunning) {
       event.preventDefault();
-      if (answerQuitDialog && (!mainWindow || mainWindow.isDestroyed())) answerQuitDialog(true);
+      quitDialog.remind();
       return;
     }
 
@@ -2379,40 +2356,34 @@ if (!gotSingleInstanceLock) {
       noteJobs: activeReprocessJobs.size,
       backendJobs: backendJobs.size,
     });
-    // Stop, then quit straight away: the recording is not running any more but
-    // not handed over yet either. Wait for that the way Stop & quit does, then
-    // ask about the work it queued.
-    const stopping = pendingCaptureStop;
-    let ask = stopping ? null : whatToAsk();
-    if (!stopping && !ask) {
+    if (!pendingCaptureStop && !whatToAsk()) {
       isQuitting = true;
       return;
     }
     event.preventDefault();
     quitFlowRunning = true;
     try {
-      if (stopping) {
-        await Promise.race([
-          stopping.promise,
-          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-        ]);
-        ask = whatToAsk();
+      let agreed = null;
+      let waitedFor = null;
+      for (;;) {
+        // Stop, then quit straight away: the recording is not running any more
+        // but not handed over yet either. Wait for that the way Stop & quit
+        // does, then ask about the work it queued.
+        while (pendingCaptureStop && pendingCaptureStop !== waitedFor) {
+          waitedFor = pendingCaptureStop;
+          await Promise.race([
+            waitedFor.promise,
+            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+          ]);
+        }
+        // The question may have been open for long. Work that began since then (a
+        // detected meeting, the hotkey, a shortcut) was not part of it.
+        const ask = whatToAsk();
+        if (!ask || coversWork(agreed, ask)) break;
+        if (!(await quitDialog.ask(ask))) return;
+        agreed = ask;
       }
-      if (ask) {
-        const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
-        if (!confirmed) return;
-      }
-      // Also a recording started (hotkey, tray) while another question was open.
-      const recording = (ask && ask.type === 'recording') || systemAudioRecordingActive;
-      if (!recording && pendingCaptureStop && pendingCaptureStop !== stopping) {
-        // ...and stopped again before the answer: its Stop is still handing
-        // it over, so wait for that as above (not again for one waited for).
-        await Promise.race([
-          pendingCaptureStop.promise,
-          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-        ]);
-      }
-      if (recording) {
+      if (systemAudioRecordingActive) {
         // Stop the way the Stop button does, so the renderer finalises its WebM,
         // flushes the typed notes and hands the recording over (and a Parakeet
         // recording gets its instant note) before the app goes. Bounded: a
