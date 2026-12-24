@@ -132,6 +132,103 @@ describe('usePullParakeetModel and a later engine choice', () => {
     expect(h.setEngine).toHaveBeenCalledWith('parakeet');
   });
 
+  test('a download that completes while Settings is closed selects Parakeet and coerces the language', async () => {
+    h.getLanguage.mockResolvedValue({ success: true, language: 'ja' });
+    const pull = renderHook(() => usePullParakeetModel(), { wrapper });
+    await act(async () => {
+      void pull.result.current.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    pull.unmount();
+    expect(h.complete.size).toBe(0);
+
+    pulls[0].resolve({ success: true });
+    await waitFor(() => expect(h.setEngine).toHaveBeenCalledWith('parakeet'));
+    expect(h.setLanguage).toHaveBeenCalledWith('auto');
+    expect(h.setEngine).toHaveBeenCalledTimes(1);
+  });
+
+  test('the event and the finished request together select Parakeet once', async () => {
+    const pull = renderHook(() => usePullParakeetModel(), { wrapper });
+    await act(async () => {
+      void pull.result.current.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await complete();
+    await act(async () => {
+      pulls[0].resolve({ success: true });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(h.setEngine).toHaveBeenCalledTimes(1);
+  });
+
+  test('an engine chosen after Settings was reopened wins over a download that ends once it is closed again', async () => {
+    const pull = renderHook(() => usePullParakeetModel(), { wrapper });
+    await act(async () => {
+      void pull.result.current.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    pull.unmount();
+    const reopened = renderHook(() => useSetActiveTranscription(), { wrapper });
+    await act(async () => {
+      await reopened.result.current.mutateAsync({ engine: 'openai-asr' });
+    });
+    reopened.unmount();
+    h.setEngine.mockClear();
+
+    await act(async () => {
+      pulls[0].resolve({ success: true });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(h.setEngine).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['is refused', () => h.setEngine.mockResolvedValue({ success: false, error: 'busy' })],
+    ['fails', () => h.setEngine.mockRejectedValue(new Error('bridge gone'))],
+  ])('the download stays a success when the engine switch %s', async (_label, breakSwitch) => {
+    breakSwitch();
+    const pull = renderHook(() => usePullParakeetModel(), { wrapper });
+    let request!: Promise<void>;
+    act(() => {
+      request = pull.result.current.mutateAsync(MODEL);
+    });
+    await waitFor(() => expect(h.pull).toHaveBeenCalled());
+    await act(async () => {
+      pulls[0].resolve({ success: true });
+      await expect(request).resolves.toBeUndefined();
+    });
+    expect(h.setEngine).toHaveBeenCalledWith('parakeet');
+  });
+
+  test('Parakeet chosen again while an outdated selection is being dropped is selected', async () => {
+    const language = deferred<{ success: boolean; language: string }>();
+    h.getLanguage.mockReturnValueOnce(language.promise);
+    const hook = renderHook(
+      () => ({ pull: usePullParakeetModel(), setActive: useSetActiveTranscription() }),
+      { wrapper }
+    );
+    await act(async () => {
+      void hook.result.current.pull.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+      pulls[0].resolve({ success: true });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await act(async () => {
+      await hook.result.current.setActive.mutateAsync({ engine: 'openai-asr' });
+      void hook.result.current.pull.mutateAsync(MODEL).catch(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+      language.resolve({ success: true, language: 'auto' });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(h.pull).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      pulls[1].resolve({ success: true });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(h.setEngine).toHaveBeenLastCalledWith('parakeet');
+  });
+
   test('a download that completes after another engine was chosen does not select Parakeet', async () => {
     const pull = renderHook(() => usePullParakeetModel(), { wrapper });
     await act(async () => {
