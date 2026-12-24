@@ -3007,7 +3007,6 @@
         "(prefers-reduced-motion: reduce)",
         "(prefers-reduced-motion: reduce)",
         ", ask anything",
-        "@keyframes cursor-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }",
         "Ask about your notes",
         "Ask anything",
         "Failed to send",
@@ -3629,6 +3628,7 @@
         "Home",
         "My notes",
         "New note",
+        "Note title",
         "Started {{…}}",
         "Type anything you want to capture — decisions, questions, follow-ups. Steno handles the transcript."
       ],

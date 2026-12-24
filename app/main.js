@@ -51,7 +51,7 @@ const path = require('path');
 // Backend CLI seam (spawn wrapper, process-tree kill, bundled-backend paths,
 // runPythonScript), the debug-log sink, and the quit teardown registry are
 // carved out of this file (RFC #327, Phase 0); wired once below via factories.
-const { spawn, killProcessTree, createBackendCli, withoutOpenAiAsrKey } = require('./backend-cli');
+const { spawn, killProcessTree, createBackendCli, withoutBackendCredentials } = require('./backend-cli');
 const { takeOwnedOllamaPid, writeOllamaPid } = require('./ollama-pid');
 const {
   isEncryptedKeyCleared,
@@ -72,6 +72,7 @@ const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation } = require('./quit-confirmation');
 const pendingRecordings = require('./pending-recordings');
+const { syncInstantNoteNotes } = require('./instant-note-notes');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -4123,7 +4124,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
     const runPlain = () => {
       const query = runChatQuery({
-        spawn: require('child_process').spawn,
+        spawn,
         backend: getBackendPath(), env: getBackendEnv(getAiEnv()), cwd: getBackendCwd(),
         payload, send, onFinish: cleanup,
       });
@@ -4386,8 +4387,14 @@ ipcMain.on('query-cancel', (_event, queryId) => {
 });
 
 ipcMain.on('query-transcript-stream', async (event, queryId, summaryFile, question) => {
-  console.log(`[QUERY] IPC received: question="${question.substring(0, 50)}" file="${summaryFile}"`);
-  sendDebugLog(`🤖 Streaming query (${String(question || '').length} chars)`);
+  if (typeof question !== 'string') {
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('query-done', { queryId, success: false, error: 'Invalid question' });
+    }
+    return;
+  }
+  console.log(`[QUERY] IPC received: question_len=${question.length} file="${summaryFile}"`);
+  sendDebugLog(`🤖 Streaming query (${question.length} chars)`);
   const env = getBackendEnv(getAiEnv());
 
   // chat_message_sent restores visibility into single-meeting chat (dormant
@@ -4472,10 +4479,9 @@ ipcMain.on('query-transcript-stream', async (event, queryId, summaryFile, questi
   let proc;
   try {
     const backendPath = getBackendPath();
-    proc = require('child_process').spawn(backendPath, ['query-streaming', validated.realPath, '-q', question], {
+    proc = spawn(backendPath, ['query-streaming', validated.realPath, '-q', question], {
       env,
       cwd: getBackendCwd(),
-      windowsHide: true,
     });
   } catch (err) {
     sendDone({ success: false, error: err.message });
@@ -4602,10 +4608,10 @@ ipcMain.on('chat-global-stream', (event, queryId, question, folderId) => {
 
   let proc;
   try {
-    proc = require('child_process').spawn(
+    proc = spawn(
       getBackendPath(),
       args,
-      { env, cwd: getBackendCwd(), windowsHide: true },
+      { env, cwd: getBackendCwd() },
     );
   } catch (err) {
     event.sender.send('query-done', { queryId, success: false, error: err.message });
@@ -6111,8 +6117,9 @@ function spawnLiveTranscribe(sessionName) {
     liveTranscribeSessionName = null;
     liveTranscribeStdoutBuf = '';
   }
-  const aiEnv = { ...getAiEnv(), ...getTranscriptionEnv() };
-  const env = getBackendEnv(aiEnv);
+  // Local Parakeet + VAD only (spawned for the parakeet engine alone), so it
+  // needs neither the cloud key, the adapter token nor cloud ASR credentials.
+  const env = getBackendEnv();
   parakeetLoadStartedAt = Date.now();
   liveTranscribeProcess = spawn(getBackendPath(), ['transcribe-stream'], {
     cwd: getBackendCwd(),
@@ -7007,6 +7014,7 @@ async function processNextInQueue() {
           // Its note is written: the recording no longer waits.
           pendingRecordings.clearPending(currentProcessingJob.audioFile);
           const sessionNameAtClose = currentProcessingJob.sessionName;
+          const recordingIdAtClose = currentProcessingJob.recordingId;
           // Mirror the finished note into an Obsidian vault when sync is on
           // (#413). Best-effort — a vault write must never affect processing.
           try {
@@ -7045,6 +7053,7 @@ async function processNextInQueue() {
                 mainWindow.webContents.send('processing-complete', {
                   success: true,
                   sessionName: sessionNameAtClose,
+                  recordingId: recordingIdAtClose,
                   summaryFile: savedSummaryFile || undefined,
                   message: transcriptionFailedMsg
                     ? 'Transcription failed; recording preserved (not deleted)'
@@ -7064,6 +7073,7 @@ async function processNextInQueue() {
                 mainWindow.webContents.send('processing-complete', {
                   success: true,
                   sessionName: sessionNameAtClose,
+                  recordingId: recordingIdAtClose,
                   summaryFile: savedSummaryFile || undefined,
                   message: transcriptionFailedMsg
                     ? 'Transcription failed; recording preserved (not deleted)'
@@ -7116,6 +7126,7 @@ async function processNextInQueue() {
       mainWindow.webContents.send('processing-complete', {
         success: false,
         sessionName: currentProcessingJob.sessionName,
+        recordingId: currentProcessingJob.recordingId,
         error: error.message,
         // The source audio is preserved above; hand its path to the renderer
         // so the Processing screen's "Try again" can re-queue it via
@@ -7270,6 +7281,10 @@ function liveTranscriptForPlaceholder(sessionName) {
   return { text: (isDiarised ? diarisedText : plainText) || '', isDiarised };
 }
 
+// The notes each instant note got from Stop, by its summary file, until its
+// recording is handed to the queue (see instant-note-notes.js).
+const instantNoteNotes = new Map();
+
 // Write the instant-stop placeholder note atomically. `processing: true` marks
 // it as still upgrading; process-streaming rewrites it fresh on success (which
 // drops the flag), and a failure/startup sweep clears it otherwise. Always
@@ -7388,7 +7403,7 @@ function sweepStuckProcessingFlags() {
   }
 }
 
-function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile) {
+function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId) {
   // Until a run writes its note, the recording waits (pending-recordings.js),
   // and its marker keeps the job's typed notes (else the ones it has).
   let notesText;
@@ -7398,7 +7413,7 @@ function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptF
   const marked = pendingRecordings.markPending(audioFile, {
     sessionName, appendTo: appendTo || null, notesText, queued: true,
   });
-  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile });
+  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null });
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
   return marked;
@@ -7882,6 +7897,7 @@ async function stopRecordingUi(sender) {
             isDiarised,
             notesText,
           });
+          instantNoteNotes.set(activeSysAudioSummaryFile, notesText.trim());
           instantSummaryFile = activeSysAudioSummaryFile;
           sendDebugLog(`[instant-stop] wrote placeholder note: ${path.basename(activeSysAudioSummaryFile)}`);
         }
@@ -10091,11 +10107,18 @@ ipcMain.handle('get-transcription-engine', async () => {
   } catch (e) { return { success: false, error: e.message }; }
 });
 
+const ALLOWED_TRANSCRIPTION_ENGINES = new Set(['parakeet', 'whisper', 'openai-asr']);
+
 ipcMain.handle('set-transcription-engine', async (event, engine) => {
+  if (typeof engine !== 'string' || !ALLOWED_TRANSCRIPTION_ENGINES.has(engine)) {
+    return { success: false, error: 'Unknown transcription engine' };
+  }
   try {
     const result = await runPythonScript('simple_recorder.py', ['set-transcription-engine', engine]);
     const jsonData = JSON.parse(result.trim());
-    trackEvent('model_changed', { model: engine, kind: 'transcription_engine' });
+    if (jsonData.success) {
+      trackEvent('model_changed', { model: engine, kind: 'transcription_engine' });
+    }
     return { success: true, ...jsonData };
   } catch (e) { return { success: false, error: e.message }; }
 });
@@ -10268,7 +10291,7 @@ ipcMain.handle('pull-whisper-model', (event, modelName, options) => {
 
 // Waits for a running download of modelName; never starts one.
 ipcMain.handle('join-whisper-pull', (event, modelName) => {
-  if (typeof modelName !== 'string' || !modelName) {
+  if (typeof modelName !== 'string' || !modelName.trim()) {
     return { success: false, error: 'Invalid model name' };
   }
   return whisperPulls.join(modelName);
@@ -11423,7 +11446,7 @@ function getAiEnv() {
 }
 
 function getBackendEnv(extra = {}) {
-  return { ...withoutOpenAiAsrKey(require('process').env), ...extra };
+  return { ...withoutBackendCredentials(require('process').env), ...extra };
 }
 
 // Env additions a transcription subprocess needs. Only when openai-asr is the
@@ -11952,6 +11975,8 @@ ipcMain.handle('get-recordings-dir', async () => {
 let activeSysAudioWriteStream = null;
 let activeSysAudioFilePath = null;
 let activeSysAudioFileRecordingId = null;
+// The last file close-system-audio-file finished, and its recording.
+let lastClosedSysAudio = null;
 let activeSysAudioBytesWritten = 0;
 // Deterministic summary-file path for the current recording, derived from the
 // audio filename at open. Kept separate from activeSysAudioFilePath (which the
@@ -12058,6 +12083,7 @@ ipcMain.handle('close-system-audio-file', async (_event, recordingId) => {
   const stream = activeSysAudioWriteStream;
   const filePath = activeSysAudioFilePath;
   const bytesWritten = activeSysAudioBytesWritten;
+  lastClosedSysAudio = filePath ? { filePath, recordingId: activeSysAudioFileRecordingId } : null;
   activeSysAudioWriteStream = null;
   activeSysAudioFilePath = null;
   activeSysAudioFileRecordingId = null;
@@ -12235,9 +12261,13 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     // in the queue's finally.
     const notesFile = userNotesFilePath(getOutputDir(), actualSessionName);
     let notesPath;
+    let draftNotes;
     if (fs.existsSync(notesFile)) {
       try {
         const draft = fs.readFileSync(notesFile, 'utf-8');
+        // An empty draft reaches the instant note too: the user cleared the
+        // notes, or never typed any and Stop saved none either.
+        draftNotes = draft;
         // Kept with the recording before the draft goes: a quit stops the job
         // below, and the next launch puts them in the note it shows for it.
         if (draft.trim()) {
@@ -12255,6 +12285,22 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         }
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);
+      }
+    }
+
+    // Stop wrote the instant note before the renderer flushed the notes typed
+    // last: they go into it now, before anything below can wait and before the
+    // job (which prefers its notes) starts. An empty flush goes in too (see
+    // the snapshot above).
+    const instantNote = currentRecordingAppendTarget ? undefined : summaryFileForAudio(audioFilePath);
+    const stopNotes = instantNoteNotes.get(instantNote);
+    instantNoteNotes.delete(instantNote);
+    if (stopNotes !== undefined && draftNotes !== undefined) {
+      try {
+        const done = syncInstantNoteNotes(instantNote, stopNotes, draftNotes);
+        if (done !== 'same') sendDebugLog(`[instant-stop] notes at handoff: ${done}`);
+      } catch (e) {
+        sendDebugLog(`[instant-stop] could not update the instant note's notes: ${e.message}`);
       }
     }
 
@@ -12283,7 +12329,11 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         : undefined;
 
     // Use the existing processing queue to avoid concurrent Ollama/Whisper runs
-    addToProcessingQueue(audioFilePath, actualSessionName, notesPath, liveTranscriptFile, appendTo, jobSummaryFile);
+    // The recording this file was captured for, so its processing-complete
+    // can be told apart from a later recording with the same name.
+    const recordingId = lastClosedSysAudio && lastClosedSysAudio.filePath === audioFilePath
+      ? lastClosedSysAudio.recordingId : null;
+    addToProcessingQueue(audioFilePath, actualSessionName, notesPath, liveTranscriptFile, appendTo, jobSummaryFile, recordingId);
 
     // recording_stopped is NOT tracked here -- stop-recording-ui already
     // fires it (with the real duration_bucket) for every stop. This handler

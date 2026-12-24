@@ -1217,6 +1217,8 @@ export interface NoteUpdatedEvent {
 }
 export interface ProcessingCompleteEvent {
   success: boolean;
+  /** The recording this job came from, when it came from one. */
+  recordingId?: string | null;
   /** Fixed reprocess failure code; never raw backend diagnostics. */
   error_code?: string;
   sessionName: string;
