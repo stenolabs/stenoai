@@ -13,10 +13,14 @@ test('an unhandled promise rejection in the main process leaves the app running'
 
   await app.evaluate(() => {
     void Promise.reject(new Error('e2e: rejection nobody handles'));
+    // A reason that cannot be turned into a string must not make the handler
+    // itself reject.
+    void Promise.reject(Object.create(null));
   });
 
   // Main's handler ran (it logs the rejection) ...
   await expect.poll(() => stderr).toContain('unhandled promise rejection: Error: e2e: rejection nobody handles');
+  await expect.poll(() => stderr).toContain('unhandled promise rejection: Error: unhandled rejection');
   // ... and did not end the app. The old handler flushed telemetry for up to
   // about a second, then exited; wait without touching the page, which is
   // gone if the app is.

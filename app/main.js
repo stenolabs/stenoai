@@ -1347,6 +1347,16 @@ async function captureExceptionAndFlush(err) {
   await withTimeout(posthogClient.flush(), 1000);
 }
 
+// A promise can reject with anything, and String() throws for some values (an
+// object whose toString throws, Object.create(null)). Never throws itself.
+function toError(reason, fallbackMessage) {
+  try {
+    return reason instanceof Error ? reason : new Error(String(reason));
+  } catch (_) {
+    return new Error(fallbackMessage);
+  }
+}
+
 // Startup itself failed. An unhandled rejection no longer ends the app (see
 // the unhandledRejection handler below), and here that would leave a process
 // with no window that still holds the single-instance lock, so every later
@@ -1355,12 +1365,7 @@ let exitingAfterFailedStart = false;
 function exitAfterFailedStart(kind, reason) {
   if (exitingAfterFailedStart) return;
   exitingAfterFailedStart = true;
-  let err;
-  try {
-    err = reason instanceof Error ? reason : new Error(String(reason));
-  } catch (_) {
-    err = new Error(`${kind} failed`);
-  }
+  const err = toError(reason, `${kind} failed`);
   try { console.error(`[main] ${kind} failed:`, err); } catch (_) { /* closed stderr */ }
   // The crash log file is for Windows and Linux only (see the top of the file).
   if (process.platform !== 'darwin') _logStartupCrash(kind, err);
@@ -1392,7 +1397,9 @@ process.on('uncaughtException', async (err) => {
 const MAX_REPORTED_UNHANDLED_REJECTIONS = 5;
 let reportedUnhandledRejections = 0;
 process.on('unhandledRejection', async (reason) => {
-  const err = reason instanceof Error ? reason : new Error(String(reason));
+  // Must not throw: this listener's own rejection would come back here, and the
+  // original one would go unreported.
+  const err = toError(reason, 'unhandled rejection');
   try {
     console.error('[main] unhandled promise rejection:', err);
   } catch (_) { /* a closed stderr must not turn this into a second failure */ }
