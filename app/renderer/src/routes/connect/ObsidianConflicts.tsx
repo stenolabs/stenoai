@@ -25,9 +25,7 @@ export function ObsidianConflicts({
   const [failed, setFailed] = useState<(Copy & { trashed: boolean }) | null>(null);
 
   const isReplaceable = ({ stem, path }: Copy) =>
-    canReplace &&
-    conflicts[stem]?.path === path &&
-    conflicts[stem].reason !== 'external-edit-on-delete';
+    canReplace && conflicts[stem]?.path === path && conflicts[stem].replaceable;
   // The list is polled, so a conflict can go away or name another file while its
   // question or error is on screen. The question must not pass on to that file, and
   // neither may come back with a later conflict of the same note.
@@ -58,7 +56,7 @@ export function ObsidianConflicts({
             {conflicts[stem].reason === 'external-edit-on-delete' ? (
               <span className="shrink-0 px-2">{t('connect.obsidian.conflicts.deleted')}</span>
             ) : (
-              canReplace && (
+              isReplaceable({ stem, path: conflicts[stem].path }) && (
                 <Button
                   variant="ghost"
                   size="sm"

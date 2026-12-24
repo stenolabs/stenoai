@@ -1250,6 +1250,75 @@ test('only the file the user was asked about goes to the trash', async (t) => {
   assert.deepEqual(s.trashed, []);
 });
 
+test('a file of the user in another vault is not offered, a copy that Steno made there is', async (t) => {
+  const s = editedCopy(t, undefined, { title: 'Weekly' });
+  const other = path.join(s.root, 'other');
+  const own = path.join(other, 'Sales', path.basename(s.copy));
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, '---\nsource: me\n---\n\nnot a note of Steno');
+  fs.writeFileSync(s.copy, `${s.written.replaceAll('"', "'")}my edit`);
+  const moveTo = (vaultPath) => {
+    s.eng.setCachedConfig({ enabled: true, vaultPath });
+    return s.sync();
+  };
+  assert.equal(moveTo(other), 'conflict');
+  assert.equal(s.eng.listConflicts().n1.replaceable, false);
+  assert.deepEqual(await s.replace(), { status: 'skipped' });
+  assert.deepEqual(s.trashed, []);
+
+  // Steno writes to the other vault once the name is free. Back in the first one,
+  // only the text of the copy says that it is Steno's.
+  fs.unlinkSync(own);
+  assert.equal(moveTo(other), 'synced');
+  assert.equal(moveTo(s.vault), 'conflict');
+  assert.equal(s.eng.listConflicts().n1.replaceable, true);
+  assert.deepEqual(await s.replace(), { status: 'synced' });
+  assert.deepEqual(s.trashed, [`${s.written.replaceAll('"', "'")}my edit`]);
+
+  // Nor one that turns up in this vault just as the note gets its name.
+  const idx = s.eng.loadIndex();
+  const vaultRelPath = path.join('Sales', '2026-07-15 Daily.md');
+  fs.writeFileSync(path.join(s.vault, vaultRelPath), 'not a note of Steno');
+  idx.conflicts.n1 = { vaultPath: s.vault, vaultRelPath, reason: 'external-edit' };
+  s.eng.saveIndex(idx);
+  assert.equal(s.eng.listConflicts().n1.replaceable, false);
+});
+
+test('of two notes with one stem, the one that Steno shows is written', async (t) => {
+  const bases = [];
+  const s = editedCopy(t, undefined, { getAllowedBaseDirs: () => bases });
+  const storage = path.join(s.root, 'storage');
+  bases.push(storage, s.dataDir);
+  const twin = path.join(storage, 'output', 'n1_summary.md');
+  fs.mkdirSync(path.dirname(twin), { recursive: true });
+  fs.writeFileSync(twin, NOTE.replace('Friday', 'never'));
+  const text = () => fs.readFileSync(s.copy, 'utf8');
+  assert.deepEqual(await s.replace(), { status: 'synced' });
+  assert.match(text(), /pricing page Thursday/);
+
+  // Steno shows the other one as long as the drive of the first is away.
+  fs.renameSync(s.output, `${s.output}-away`);
+  await s.eng.reconcileOnLaunch();
+  assert.match(text(), /pricing page never/);
+  fs.writeFileSync(s.copy, 'my edit');
+  await s.eng.reconcileOnLaunch();
+  assert.deepEqual(await s.replace(), { status: 'synced' });
+  assert.match(text(), /pricing page never/);
+  fs.renameSync(`${s.output}-away`, s.output);
+  await s.eng.reconcileOnLaunch();
+  assert.match(text(), /pricing page Thursday/, 'and the first one again after that');
+});
+
+test('the edited copy of a deleted note is not offered', async (t) => {
+  const s = editedCopy(t);
+  const file = path.join(s.output, 'n1_summary.md');
+  fs.unlinkSync(file);
+  assert.equal(s.eng.removeNoteBySummaryPath(file).status, 'conflict');
+  assert.equal(s.eng.listConflicts().n1.replaceable, false);
+  assert.deepEqual(await s.replace(), { status: 'skipped' });
+  assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
+});
+
 test('a note Steno may not read does not reach the vault, not even as a trial', async (t) => {
   let allowed = true;
   const s = editedCopy(t, undefined, { validateSafeFilePath: () => allowed });
@@ -1295,9 +1364,14 @@ test('a damaged state offers nothing outside the vault, nor the vault itself', a
 
 test('the edited copy stays if the note cannot be written, and a late failure is told apart', async (t) => {
   const s = editedCopy(t);
+  // From an older version, which did not say in which vault the copy is.
+  fs.writeFileSync(s.copy, `${s.written}my edit`);
+  const idx = s.eng.loadIndex();
+  delete idx.notes.n1.vaultPath;
+  s.eng.saveIndex(idx);
   s.writeNote('n1', NOTE.replace(/^folders: .*$/m, 'folders: null'));
   assert.deepEqual(await s.replace(), { status: 'error' });
-  assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
+  assert.equal(fs.readFileSync(s.copy, 'utf8'), `${s.written}my edit`);
   s.writeNote('n1', NOTE);
 
   const failInVault = (name, pathArg) => {
@@ -1323,7 +1397,7 @@ test('the edited copy stays if the note cannot be written, and a late failure is
   assert.deepEqual(await s.replace(), { status: 'error' });
   t.mock.restoreAll();
   s.writeNote('n1', NOTE);
-  assert.equal(fs.readFileSync(s.copy, 'utf8'), 'my edit');
+  assert.equal(fs.readFileSync(s.copy, 'utf8'), `${s.written}my edit`);
 
   // Something that looks at new files, such as a virus scanner, holds the trial.
   const remove = fs.rmSync;
@@ -1338,7 +1412,7 @@ test('the edited copy stays if the note cannot be written, and a late failure is
   t.mock.restoreAll();
   assert.ok(held < 0);
   assert.deepEqual(fs.readdirSync(path.dirname(s.copy)), [], 'nothing left over');
-  assert.deepEqual(s.trashed, ['my edit']);
+  assert.deepEqual(s.trashed, [`${s.written}my edit`]);
   assert.deepEqual(await s.replace(), { status: 'synced' }, 'the next attempt completes it');
 });
 
@@ -1521,6 +1595,43 @@ test('two files that differ only in case are two conflicts where the drive keeps
   assert.deepEqual(Object.keys(s.eng.listConflicts()).sort(), ['n1', 'n2']);
   assert.deepEqual(fs.readdirSync(path.dirname(theirs)).sort(),
     [path.basename(s.copy), path.basename(theirs)].sort());
+});
+
+test('two names that differ only in case survive a visit to another vault', async (t) => {
+  const s = editedCopy(t);
+  if (fs.existsSync(path.join(s.vault, 'SALES'))) return t.skip('this drive keeps one');
+  fs.writeFileSync(s.copy, s.written);
+  s.writeNote('n1', NOTE);
+  assert.equal(s.sync(), 'synced');
+  const theirs = syncBesideOf(s, 'acme q3 planning');
+  const names = [path.basename(s.copy), path.basename(theirs)].sort();
+  const other = path.join(s.root, 'other');
+  fs.mkdirSync(other);
+  for (const vaultPath of [other, s.vault]) {
+    s.eng.setCachedConfig({ enabled: true, vaultPath });
+    await s.eng.backfillAll();
+    assert.deepEqual(fs.readdirSync(path.join(vaultPath, 'Sales')).sort(), names);
+    assert.deepEqual(s.eng.loadIndex().conflicts, {});
+  }
+});
+
+test('a delete queued for another spelling of the file ends with the next write', (t) => {
+  const s = editedCopy(t);
+  oneFilePerName(t, s.root);
+  fs.writeFileSync(s.copy, s.written);
+  const idx = s.eng.loadIndex();
+  const { lastWrittenHash } = idx.notes.n1;
+  const vaultRelPath = path.join('Sales', '2026-07-15 ACME Q3 PLANNING.md');
+  const elsewhere = { vaultPath: path.join(s.root, 'other'), vaultRelPath, lastWrittenHash };
+  idx.pendingDeletes = [elsewhere, { vaultPath: s.vault, vaultRelPath, lastWrittenHash }];
+  s.eng.saveIndex(idx);
+  const { unlinkSync } = fs; // can be replaced, but not deleted right now
+  t.mock.method(fs, 'unlinkSync', (file) => {
+    if (file.startsWith(s.vault)) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    unlinkSync(file);
+  });
+  assert.equal(s.sync(), 'synced');
+  assert.deepEqual(s.eng.loadIndex().pendingDeletes, [elsewhere]);
 });
 
 test('a new spelling of the title renames the file once', async (t) => {

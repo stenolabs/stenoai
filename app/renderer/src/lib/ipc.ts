@@ -1119,6 +1119,8 @@ export type ObsidianConflict = {
   vaultRelPath: string;
   /** The same file as an absolute path. */
   path: string;
+  /** False for a note deleted in Steno, and for a file that Steno did not make. */
+  replaceable: boolean;
   detectedAt: string;
   reason: string;
 };

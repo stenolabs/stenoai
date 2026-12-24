@@ -317,14 +317,15 @@ function registerObsidianSync({
       if (name === null || isInOtherVault(idx.conflicts[stem])) continue;
       if (!byName.has(name)) { byName.set(name, [stem]); continue; }
       for (const other of byName.get(name)) {
-        if (isOneFile(idx.notes[other].vaultRelPath, entry.vaultRelPath) !== false) {
+        // A name alone proves nothing: in a vault that has neither file yet, or
+        // whose drive is not connected, a drive that tells them apart keeps both.
+        if (isOneFile(idx.notes[other].vaultRelPath, entry.vaultRelPath) !== false
+          && fs.existsSync(path.join(currentVaultPath(), entry.vaultRelPath))) {
           shared.add(other).add(stem);
         }
       }
       byName.get(name).push(stem);
     }
-    // Without its drive no file is there, and a name alone proves nothing.
-    if (!shared.size || !fs.existsSync(currentVaultPath())) return idx;
     for (const stem of shared) {
       // A delete still queued for the file would take it away after all.
       const { vaultRelPath } = idx.notes[stem];
@@ -382,9 +383,11 @@ function registerObsidianSync({
   // `sourceDir` is where the note itself lies, see reconcileOnLaunch.
   function trackNote(idx, stem, vaultRelPath, lastWrittenHash, sourceDir) {
     idx.notes[stem] = {
-      vaultRelPath, lastWrittenHash, sourceDir, lastSyncedAt: new Date().toISOString(),
+      vaultPath: currentVaultPath(), vaultRelPath, lastWrittenHash, sourceDir,
+      lastSyncedAt: new Date().toISOString(),
     };
-    idx.pendingDeletes = idx.pendingDeletes.filter((d) => !isQueuedFor(d, vaultRelPath));
+    idx.pendingDeletes = idx.pendingDeletes.filter((d) =>
+      d?.vaultPath !== currentVaultPath() || isOneFile(d.vaultRelPath, vaultRelPath) === false);
   }
 
   // `stillExpected` is asked right before every attempt to put the file in
@@ -472,11 +475,27 @@ function registerObsidianSync({
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
-  // The conflicts in this vault, each with the `path` of its file. An entry that
-  // does not name a file inside the vault is left out: the state on disk may be
-  // damaged, and the user can send what is listed here to the trash. So is a
-  // file that is another note's, and a conflict from an older version, which
-  // does not name its vault, until the sync at launch has recorded it anew.
+  // Whether the file of a conflict is a copy that Steno made. When the user moves to
+  // another vault, a file of their own may have the name there already, and only
+  // looks like an edited copy. Steno's names the note, unless the user took that out.
+  // A name without a file has nothing to lose, such as after a replacement that
+  // sent the copy to the trash and then could not write.
+  function isStenosCopy(entry, stem, vaultRelPath) {
+    if (entry?.vaultPath === currentVaultPath()
+      && isOneFile(entry.vaultRelPath, vaultRelPath)) return true;
+    try {
+      const text = fs.readFileSync(path.join(currentVaultPath(), vaultRelPath), 'utf8');
+      const made = parseFrontmatter(text).fm.steno_stem;
+      return made === stem || made === `'${stem}'`; // other tools may change the quotes
+    } catch (err) { return err.code === 'ENOENT'; }
+  }
+
+  // The conflicts in this vault, each with the `path` of its file and whether that
+  // is `replaceable` by Steno's version. An entry that does not name a file inside
+  // the vault is left out: the state on disk may be damaged, and the user can send
+  // what is listed here to the trash. So is a file that is another note's, and a
+  // conflict from an older version, which does not name its vault, until the sync
+  // at launch has recorded it anew.
   function listConflicts() {
     const vault = currentVaultPath();
     const listed = Object.create(null); // a stem may be any name, `toString` too
@@ -491,7 +510,11 @@ function registerObsidianSync({
       const abs = path.join(vault, conflict.vaultRelPath);
       const rel = path.relative(vault, abs);
       if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
-      listed[stem] = { ...conflict, path: abs };
+      listed[stem] = {
+        ...conflict, path: abs,
+        replaceable: conflict.reason !== 'external-edit-on-delete'
+          && isStenosCopy(idx.notes[stem], stem, conflict.vaultRelPath),
+      };
     }
     return listed;
   }
@@ -700,11 +723,12 @@ function registerObsidianSync({
     let trashed = false;
     try {
       const conflict = listConflicts()[stem];
+      // Two storage folders may each have a note with this stem. Steno shows the one in
+      // the folder the user chose, which comes last, and the launch syncs that one too.
       const summaryPath = listSummaryFiles().files
         .filter((p) => stemFromSummaryPath(p) === stem).pop();
-      if (!conflict || conflict.path !== confirmedPath || !summaryPath || !mayRead(summaryPath)) {
-        return { status: 'skipped' };
-      }
+      if (!conflict?.replaceable || conflict.path !== confirmedPath
+        || !summaryPath || !mayRead(summaryPath)) return { status: 'skipped' };
       fs.accessSync(currentVaultPath()); // writing would create it anew
       if (fs.existsSync(conflict.path)) {
         if (!fs.statSync(conflict.path).isFile()) return { status: 'skipped' };

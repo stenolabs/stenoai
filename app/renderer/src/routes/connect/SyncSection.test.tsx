@@ -83,15 +83,16 @@ describe('Obsidian failure alert', () => {
 });
 
 describe('Notes changed in Obsidian', () => {
-  const conflict = (name: string, reason = 'external-edit') => ({
+  const conflict = (name: string, reason = 'external-edit', replaceable = true) => ({
     vaultRelPath: `Sales/${name}.md`,
     path: `/synthetic/vault/Sales/${name}.md`,
     detectedAt: '2026-11-15T10:00:00.000Z',
     reason,
+    replaceable,
   });
   const conflicts = {
     a: conflict('Kickoff'),
-    b: conflict('Old call', 'external-edit-on-delete'),
+    b: conflict('Old call', 'external-edit-on-delete', false),
   };
   // `hidden`: also while a dialog covers the page.
   const useButtons = (hidden = false) =>
@@ -145,7 +146,7 @@ describe('Notes changed in Obsidian', () => {
     expect(screen.queryByRole('alert')).toBeNull();
 
     fireEvent.click(useButtons()[0]);
-    await list({ ...conflicts, a: { ...conflicts.a, reason: 'external-edit-on-delete' } }, 0);
+    await list({ ...conflicts, a: conflict('Kickoff', 'external-edit-on-delete', false) }, 0);
     expect(screen.queryByRole('dialog')).toBeNull();
     await list(conflicts, 1);
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -160,6 +161,13 @@ describe('Notes changed in Obsidian', () => {
     );
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(h.replaceObsidianCopy).toHaveBeenCalledTimes(1);
+  });
+
+  test('lists a file that Steno did not make without offering to replace it', () => {
+    setup(true, '/synthetic/vault', { a: conflict('Kickoff', 'external-edit', false) });
+    expect(screen.getByText('Sales/Kickoff')).toBeTruthy();
+    expect(screen.queryByText('Deleted in Steno')).toBeNull();
+    expect(useButtons()).toHaveLength(0);
   });
 
   test('offers nothing to replace while sync is off', () => {
