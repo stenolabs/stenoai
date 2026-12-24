@@ -110,13 +110,23 @@ test('PipeWire helpers run without the backend credentials', async (t) => {
   const childProcess = require('node:child_process');
   const { EventEmitter } = require('node:events');
   const loopback = require('./linux-loopback');
-  const saved = process.env.STENOAI_CLOUD_API_KEY;
-  process.env.STENOAI_CLOUD_API_KEY = 'secret';
+  // Every name withoutBackendCredentials() drops (backend-cli.js).
+  const credentials = [
+    'STENOAI_OAI_API_KEY',
+    'STENOAI_OAI_API_ORIGIN',
+    'STENOAI_OAI_API_URL',
+    'STENOAI_CLOUD_API_KEY',
+    'STENOAI_ADAPTER_TOKEN',
+  ];
+  const names = [...credentials, 'STENOAI_TEST_KEEP'];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  for (const name of credentials) process.env[name] = 'secret';
   process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
   t.after(() => {
-    delete process.env.STENOAI_TEST_KEEP;
-    if (saved === undefined) delete process.env.STENOAI_CLOUD_API_KEY;
-    else process.env.STENOAI_CLOUD_API_KEY = saved;
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
   });
   const platform = Object.getOwnPropertyDescriptor(process, 'platform');
   Object.defineProperty(process, 'platform', { value: 'linux' });
@@ -142,7 +152,8 @@ test('PipeWire helpers run without the backend credentials', async (t) => {
   await loopback.startLoopbackCapture();
   assert.strictEqual(envs.length, 4); // two --version probes, pw-dump, pw-record
   for (const env of envs) {
-    assert.ok(env && !('STENOAI_CLOUD_API_KEY' in env));
+    assert.ok(env);
+    for (const name of credentials) assert.ok(!(name in env), `${name} must not reach a helper`);
     assert.strictEqual(env.STENOAI_TEST_KEEP, '1');
   }
 });

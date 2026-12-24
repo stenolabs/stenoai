@@ -112,8 +112,14 @@ function nativeChild() {
 test('native converter passes only inherited FDs and parses success after close', async t => {
   const saved = process.env.STENOAI_ADAPTER_TOKEN;
   process.env.STENOAI_ADAPTER_TOKEN = 'secret';
+  const savedKeep = process.env.STENOAI_TEST_KEEP;
   process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
-  t.after(() => { delete process.env.STENOAI_TEST_KEEP; if (saved === undefined) delete process.env.STENOAI_ADAPTER_TOKEN; else process.env.STENOAI_ADAPTER_TOKEN = saved; });
+  t.after(() => {
+    if (savedKeep === undefined) delete process.env.STENOAI_TEST_KEEP;
+    else process.env.STENOAI_TEST_KEEP = savedKeep;
+    if (saved === undefined) delete process.env.STENOAI_ADAPTER_TOKEN;
+    else process.env.STENOAI_ADAPTER_TOKEN = saved;
+  });
   const child = nativeChild();
   const promise = runNativeAudioConverter('helper', 12, 13, { spawnProcess: (binary, args, options) => {
     assert.equal(binary, 'helper');
@@ -310,8 +316,14 @@ test('Opus CAF accepts long recordings and still rejects inconsistent packet cou
 test('audio converter runs without the backend credentials', async t => {
   const saved = process.env.STENOAI_OAI_API_KEY;
   process.env.STENOAI_OAI_API_KEY = 'secret';
+  const savedKeep = process.env.STENOAI_TEST_KEEP;
   process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
-  t.after(() => { delete process.env.STENOAI_TEST_KEEP; if (saved === undefined) delete process.env.STENOAI_OAI_API_KEY; else process.env.STENOAI_OAI_API_KEY = saved; });
+  t.after(() => {
+    if (savedKeep === undefined) delete process.env.STENOAI_TEST_KEEP;
+    else process.env.STENOAI_TEST_KEEP = savedKeep;
+    if (saved === undefined) delete process.env.STENOAI_OAI_API_KEY;
+    else process.env.STENOAI_OAI_API_KEY = saved;
+  });
   const child = new EventEmitter();
   child.kill = () => {};
   let seen;
