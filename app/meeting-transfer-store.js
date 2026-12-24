@@ -364,9 +364,16 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
     // just before: then that one was published, perhaps in another version.
     // The content decides, as exFAT may number a file anew when it is moved.
     if (audio.length) {
-      const visible = await fs.lstat(summaryFile, { bigint: true }).catch(() => null);
-      if (visible && !sameDocument(visible, stagedIdentity)
-        && await fs.readFile(summaryFile, 'utf8').catch(() => serialized) !== serialized) return await overtaken();
+      const visible = await fs.lstat(summaryFile, { bigint: true }).catch(error => error);
+      const own = visible.code === 'ENOENT' || sameDocument(visible, stagedIdentity)
+        || await readJSON(summaryFile).then(found => JSON.stringify(found) === serialized, () => false);
+      if (!own) {
+        // Its staged document is published now, so it goes like one's own.
+        if (sameIdentity(await fs.lstat(staged, { bigint: true }).catch(() => null), visible)) {
+          await fs.unlink(staged).catch(() => {});
+        }
+        return await overtaken();
+      }
     }
     published = true;
     await fs.unlink(staged).catch(() => {});

@@ -437,8 +437,13 @@ test('an import overtaken while it publishes reports what happened', async t => 
     if (digest === pkg.manifest.contentDigest) assert.equal((await importing).duplicate, true);
     else await assert.rejects(importing, { code: 'transfer_conflict' });
     const media = path.join(stalled, '.meeting-transfer', path.basename(summaryIn('')).replace('_summary.json', ''));
-    assert.ok((await fs.readdir(media)).includes('track-1.caf'));
+    assert.deepEqual((await fs.readdir(media)).sort(), ['meeting.json.old', 'track-1.caf']);
   }
+
+  // Whatever is there instead of a readable meeting is no success.
+  const unreadable = path.join(root, 'unreadable');
+  await assert.rejects(importIntoLibrary(pkg, unreadable, { link: async (staged, target) => fs.mkdir(target) }),
+    { code: 'unsafe_storage' });
 });
 
 test('an import that meets another one of the same meeting reports what happened', async t => {
