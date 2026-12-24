@@ -31,9 +31,9 @@ function setup(t) {
     getMainWindow: () => h.current,
     exposeMainWindow: () => { exposed += 1; },
   });
-  h.ask = () => {
+  h.ask = (what = QUESTION) => {
     const state = { answer: 'pending' };
-    h.dialog.ask(QUESTION).then((confirmed) => { state.answer = confirmed; });
+    h.dialog.ask(what).then((confirmed) => { state.answer = confirmed; });
     return state;
   };
   // The dialog reports and answers the question it was last sent.
@@ -86,6 +86,25 @@ test('a renderer that never draws the dialog moves the question to a native box'
     assert.equal(question.answer, confirmed);
     assert.equal(h.listeners(), 0);
     t.mock.timers.reset();
+  }
+});
+
+test('the native box names everything that would be stopped', async (t) => {
+  const h = setup(t);
+  h.crashed = true;
+  for (const [question, detail] of [
+    [{ type: 'recording' }, 'Quitting will stop the current recording.'],
+    [{ type: 'recording', jobCount: 2, noteJobCount: 1 },
+      'Quitting will stop the current recording, cancel processing 2 recordings, and cancel updating 1 note.'],
+    [{ type: 'processing', jobCount: 1, noteJobCount: 2, restart: true },
+      'Restarting will cancel processing 1 recording and cancel updating 2 notes.'],
+    [{ type: 'noteJobs', jobCount: 3 }, 'Quitting will cancel updating 3 notes.'],
+  ]) {
+    h.ask(question);
+    const { options, answer } = h.boxes.at(-1);
+    assert.equal(options.detail, `The Steno window is not responding. ${detail}`);
+    answer(0);
+    await h.after(0);
   }
 });
 

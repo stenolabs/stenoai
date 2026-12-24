@@ -101,11 +101,15 @@ function registerQuitDialog({ ipcMain, dialog, getMainWindow, exposeMainWindow, 
 }
 
 // Not the renderer's wording: this one is only seen when the page is stuck.
-function nativeQuestion({ type, restart }) {
+function nativeQuestion({ type, restart, jobCount = 0, noteJobCount = 0 }) {
   const verb = restart ? 'Restart' : 'Quit';
-  const work = type === 'recording'
-    ? 'stop the current recording and cancel any other work still running'
-    : 'cancel the work that is still running';
+  const recordings = type === 'noteJobs' ? 0 : jobCount;
+  const notes = type === 'noteJobs' ? jobCount : noteJobCount;
+  const work = new Intl.ListFormat('en').format([
+    type === 'recording' && 'stop the current recording',
+    recordings > 0 && `cancel processing ${recordings} recording${recordings === 1 ? '' : 's'}`,
+    notes > 0 && `cancel updating ${notes} note${notes === 1 ? '' : 's'}`,
+  ].filter(Boolean));
   return {
     type: 'warning',
     message: type === 'recording' ? 'Recording in progress' : 'Work in progress',
