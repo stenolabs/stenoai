@@ -41,8 +41,12 @@ test('restarting into an update asks before it ends a recording', async ({ launc
 
   const title = page.getByText('Recording in progress');
   const restart = page.getByRole('button', { name: 'Restart', exact: true });
-  await restart.click();
+  // The dialog is there before the second click of a double click.
+  const box = (await restart.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(title).toBeVisible();
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
   await expect(page.getByText('Restarting will stop and save the current recording.')).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(title).toHaveCount(0);

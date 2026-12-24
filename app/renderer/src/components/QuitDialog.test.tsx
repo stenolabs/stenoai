@@ -177,6 +177,16 @@ describe('QuitDialog closing', () => {
     expect(document.body.textContent).toContain('Recording in progress');
   });
 
+  test('the double click that brought the question up does not cancel it', () => {
+    render(<QuitDialog />);
+    act(() => show!({ id: 1, type: 'recording', restart: true }));
+    const backdrop = document.body.lastElementChild!;
+    fireEvent.click(backdrop, { detail: 2 });
+    expect(respondQuit).not.toHaveBeenCalled();
+    fireEvent.click(backdrop, { detail: 1 });
+    expect(respondQuit.mock.calls).toEqual([[1, false]]);
+  });
+
   test('an answer given twice does not close the next question', () => {
     render(<QuitDialog />);
     act(() => show!({ id: 1, type: 'processing', jobCount: 1 }));
