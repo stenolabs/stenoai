@@ -77,6 +77,17 @@ function myNotesText(text) {
   return text.replace(RESERVED_HEADING, '$1###');
 }
 
+// What to store when an editor saves `next`, having last seen `base`: `next`,
+// followed by what was added below `base` in the `stored` My notes meanwhile
+// (the notes typed while the recording was continued).
+function withAddedNotes(next, base, stored) {
+  const seen = base.trim();
+  const now = stored.trim();
+  if (now === seen || !now.startsWith(seen && `${seen}\n\n`)) return next;
+  const added = now.slice(seen.length).trim();
+  return next.trim() ? `${next.trimEnd()}\n\n${added}` : added;
+}
+
 // Split the body into ordered blocks. The first block carries any preamble
 // before the first '## ' heading and has heading === null.
 function splitSections(body) {
@@ -199,6 +210,7 @@ module.exports = {
   normalizeMarkdownForParsing,
   userNotesLine,
   myNotesText,
+  withAddedNotes,
   containsStructuralLine,
   setSection,
   setSummary,

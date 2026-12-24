@@ -1303,8 +1303,41 @@ def _parse_continued_recordings(frontmatter: str) -> list:
     return found
 
 
+def _add_to_my_notes(body: str, notes_text: Optional[str]) -> str:
+    """The note body with `notes_text` at the end of My notes, the last section
+    of a note, which is started when there is none."""
+    if not notes_text:
+        return body
+    lines = body.split('\n')
+    heading = '\n\n## User Notes' if user_notes_line(lines) == len(lines) else ''
+    return f'{body.rstrip()}{heading}\n\n{my_notes_text(notes_text)}\n'
+
+
+def _add_to_json_notes(data: dict, notes_text: Optional[str]) -> None:
+    """The same for a JSON note, which keeps My notes in a field."""
+    if notes_text:
+        data['user_notes'] = f"{(data.get('user_notes') or '').rstrip()}\n\n{notes_text}".lstrip('\n')
+
+
+def _append_typed_notes(target: Path, notes_text: str) -> None:
+    """Add notes typed during a silent continuation to My notes, nothing else."""
+    if target.suffix == '.md':
+        content = target.read_text(encoding='utf-8')
+        split = split_frontmatter(content)
+        if split.frontmatter is None and opens_frontmatter(content):
+            raise ValueError(f"{target.name}: frontmatter is never closed; not appending")
+        body = _add_to_my_notes(split.body, notes_text)
+        _atomic_write_text(
+            target, body if split.frontmatter is None else join_frontmatter(split.frontmatter, body))
+    else:
+        data = json.loads(target.read_text(encoding='utf-8'))
+        _add_to_json_notes(data, notes_text)
+        _atomic_write_json(target, data)
+
+
 def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
-                            recording_stem: Optional[str] = None):
+                            recording_stem: Optional[str] = None,
+                            notes_text: Optional[str] = None):
     """Fold a continue-recording segment into an existing note.
 
     Appends `new_text` (with a resumed-at separator) to the note's Transcript
@@ -1316,6 +1349,8 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
     `recording_stem` (the continuation's recording filename stem) is added to
     the note's `continued_recordings` list, so re-transcribe can find every
     segment's audio: the note's own stem only matches the first recording.
+    `notes_text`, typed during the continuation, goes to the end of My notes in
+    the same write.
     """
     if not target.exists():
         raise FileNotFoundError(f"append target not found: {target}")
@@ -1374,6 +1409,7 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
             content = '\n'.join(lines[:notes_at]) + segment + '\n\n' + '\n'.join(lines[notes_at:])
         else:
             content = split.body.rstrip('\n') + segment + '\n'
+        content = _add_to_my_notes(content, notes_text)
         if fm_lines is not None:
             content = join_frontmatter('\n'.join(fm_lines), content)
         _atomic_write_text(target, content)
@@ -1381,6 +1417,7 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         with open(target, 'r', encoding='utf-8') as f:
             data = json.load(f)
         data['transcript'] = (data.get('transcript') or '').rstrip('\n') + segment
+        _add_to_json_notes(data, notes_text)
         si = data.setdefault('session_info', {})
         si['notes_stale'] = True
         if recording_stem:
@@ -1633,6 +1670,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                     logger.info(f"Loaded user notes ({len(notes_text)} chars)")
             except Exception as e:
                 logger.warning(f"Failed to read notes file: {e}")
+                if append_to:
+                    raise  # finishing without them would drop the marker's copy
 
         # Instant-stop: if a placeholder note already exists at the target path
         # (main wrote it from the live transcript at stop), prefer ITS
@@ -1879,14 +1918,17 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # handled above) but it must not pollute the note with the
             # silence sentinel or mark it stale for nothing. Exit non-zero so
             # the renderer surfaces the failure notification; the target note
-            # is untouched. CONTINUATION_SILENT tells the app this run is
-            # done with the recording (nothing to recover at the next launch).
+            # only gets the notes typed meanwhile. CONTINUATION_SILENT tells
+            # the app this run is done with the recording (nothing to recover
+            # at the next launch), so it comes after that write.
             if not segment_text.strip() or segment_text.strip() == _SILENCE_SENTINEL:
                 print(
                     "No speech detected in continuation; nothing appended "
                     f"to {append_to}",
                     flush=True,
                 )
+                if notes_text:
+                    _append_typed_notes(Path(append_to), notes_text)
                 print("CONTINUATION_SILENT", flush=True)
                 sys.exit(1)
             _append_segment_to_note(
@@ -1894,6 +1936,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 segment_text,
                 duration_seconds,
                 recording_stem=Path(audio_file).stem,
+                notes_text=notes_text,
             )
             audio_path = Path(audio_file)
             if not is_live_transcript and not _get_config().get_keep_recordings():
@@ -1913,9 +1956,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # (reprocess), which regenerates the summary and drops notes_generated.
         from src.config import get_config
         gate_config = get_config()
-        # An early note already has a summary, so a toggle flipped mid-run must
-        # not strip it back to a transcript-only note.
-        if early is None and not gate_config.get_auto_summarize_enabled():
+
+        def _save_transcript_only_note():
+            nonlocal notes_text
             output_language = recorder._resolve_output_language(
                 gate_config.get_language(),
                 transcript_data.get("detected_language"),
@@ -1936,6 +1979,11 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             }
             if is_live_transcript:
                 md_meta['is_live_transcript'] = True
+            # A space the user moved the note into while this ran lives only in
+            # its frontmatter, so carry it over.
+            carried_folders = _read_note_edits(summary_path).get('folders')
+            if carried_folders:
+                md_meta['folders'] = carried_folders
             md_lines = _render_frontmatter(md_meta)
             md_lines.append('')
             md_lines.append('## Transcript')
@@ -1968,6 +2016,12 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
 
             print("SUMMARY_SKIPPED", flush=True)
             print(f"SAVED:{summary_path}", flush=True)
+            return summary_path
+
+        # An early note already has a summary, so a toggle flipped mid-run must
+        # not strip it back to a transcript-only note.
+        if early is None and not gate_config.get_auto_summarize_enabled():
+            _save_transcript_only_note()
             return
 
         # Step 2: Stream summary
@@ -1991,6 +2045,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # covers it, so don't summarise the same text twice.
             streamed_md = early['streamed_md']
         else:
+            from src.summarizer import SummaryTruncatedError
+
             # An early note is already on screen: refine its summary silently
             # (no CHUNK stream replacing what the user is reading).
             streamed_md, _stream_error = _stream_summary_markdown(
@@ -2004,6 +2060,19 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 logger.warning(f"Refine summary failed, keeping the early summary: {_stream_error or 'empty result'}")
                 streamed_md = early['streamed_md']
                 notes_stale = True
+            elif isinstance(_stream_error, SummaryTruncatedError) and not keep_existing_note:
+                # The model stopped at its length limit. Half a summary must
+                # not pass for a finished note, but the transcript is good:
+                # keep it and My notes, and offer "Generate notes".
+                logger.warning(f"{_stream_error}; saving the transcript without a summary")
+                summary_path = _save_transcript_only_note()
+                # The template report is a request of its own and may well fit.
+                # "Generate notes" does not make it later, so try it here.
+                generate_default_template_report(
+                    summary_path, text_for_summary, notes_text, output_language,
+                    duration_minutes, config, recorder.summarizer,
+                )
+                return
             elif _stream_error is not None:
                 # Surface a summarization failure (e.g. a long-meeting map-reduce
                 # that overflows context) as STREAM_ERROR so the renderer shows

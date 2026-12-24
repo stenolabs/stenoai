@@ -182,7 +182,7 @@ describe('get_transcript', () => {
       });
       assert.equal(getNote(store(), { id: 'odd' }).markdown.includes('zebra'), false);
       assert.match(getNote(store(), { id: 'odd' }).markdown, /mine\n\n## Todo\n\nmore/);
-      assert.equal(searchMeetings(store(), { query: 'zebra' }).results.some((r) => r.matched_in === 'note'), false);
+      assert.deepEqual(searchMeetings(store(), { query: 'zebra' }).results, []);
     }
   });
 
