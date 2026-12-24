@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { markerPath, markPending, clearPending, surfaceUnprocessed } = require('./pending-recordings');
+const { markerPath, markPending, clearPending, settleDraft, surfaceUnprocessed } = require('./pending-recordings');
 
 const roots = [];
 after(() => {
@@ -503,4 +503,149 @@ test('a recording that reached the queue does not get a later draft of its name'
   });
   assert.deepStrictEqual(written, ['']);
   assert.deepStrictEqual(store.dropped, []);
+});
+
+test('notes left in the draft of a name reach the recording they were typed in, not the next one', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const older = path.join(recordings, 'sysaudio-1-Note.webm');
+  const crashed = path.join(recordings, 'sysaudio-2-Note.webm');
+  const next = path.join(recordings, 'sysaudio-3-Note.webm');
+  marker(older, { sessionName: 'Note', appendTo: null });
+  marker(crashed, { sessionName: 'Note', appendTo: '/gone_summary.md' });
+  const args = { recordingsDir: recordings, sessionName: 'Note', summaryFileFor };
+  assert.strictEqual(settleDraft({ ...args, text: 'typed before the crash' }), true);
+  // It has its notes now, so a second draft of the name is not its own.
+  assert.strictEqual(settleDraft({ ...args, text: 'typed later' }), false);
+  marker(next, { sessionName: 'Note', appendTo: null });
+  const written = {};
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name, notes) => { written[path.basename(file)] = notes; },
+    draft: draftStore({}).draft,
+  });
+  assert.deepStrictEqual(written, {
+    'sysaudio-1-Note_summary.md': '',
+    'sysaudio-2-Note_summary.md': 'typed before the crash',
+    'sysaudio-3-Note_summary.md': '',
+  });
+});
+
+test('a draft is left to the caller when no note of its recording would show it', () => {
+  const cases = {
+    'no recording': () => {},
+    'another name': (audio) => marker(audio, { sessionName: 'Weekly' }),
+    'reached the queue': (audio) => marker(audio, { sessionName: 'Note', queued: true }),
+    'audio gone': (audio) => { marker(audio, { sessionName: 'Note' }); fs.rmSync(audio); },
+    'audio is a folder': (audio) => { marker(audio, { sessionName: 'Note' }); fs.rmSync(audio); fs.mkdirSync(audio); fs.writeFileSync(path.join(audio, 'x'), 'x'); },
+    'audio empty': (audio) => { marker(audio, { sessionName: 'Note' }); fs.writeFileSync(audio, ''); },
+    'has a note': (audio, summary) => { marker(audio, { sessionName: 'Note' }); fs.writeFileSync(summary, 'note'); },
+    'already appended': (audio, summary, output) => {
+      const appendTo = path.join(output, 'Weekly_summary.json');
+      fs.writeFileSync(appendTo, JSON.stringify({ continued_recordings: ['sysaudio-1-Note'] }));
+      marker(audio, { sessionName: 'Note', appendTo });
+    },
+    'a newer unreadable marker': (audio, _summary, output) => {
+      marker(audio, { sessionName: 'Note' });
+      fs.mkdirSync(path.join(output, '..', 'recordings', '.sysaudio-2-Note.webm.pending'));
+    },
+  };
+  for (const [name, prepare] of Object.entries(cases)) {
+    const { recordings, output, summaryFileFor } = dirs();
+    const audio = path.join(recordings, 'sysaudio-1-Note.webm');
+    prepare(audio, summaryFileFor(audio), output);
+    const before = fs.existsSync(markerPath(audio)) && fs.readFileSync(markerPath(audio), 'utf-8');
+    assert.strictEqual(settleDraft({ recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor }), false, name);
+    if (before) assert.strictEqual(fs.readFileSync(markerPath(audio), 'utf-8'), before, name);
+  }
+});
+
+test('a marker that cannot be rewritten leaves the draft to the caller', (t) => {
+  const { recordings, summaryFileFor } = dirs();
+  marker(path.join(recordings, 'sysaudio-1-Note.webm'), { sessionName: 'Note' });
+  t.mock.method(fs, 'writeFileSync', () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
+  assert.strictEqual(settleDraft({ recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor }), false);
+});
+
+test('notes typed in a recording without audio go to no earlier one', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-1-Note.webm');
+  marker(audio, { sessionName: 'Note', appendTo: null });
+  const start = (text) => settleDraft({ recordingsDir: recordings, sessionName: 'Note', text, summaryFileFor });
+  start(''); // the next one starts, and never writes a byte
+  assert.strictEqual(start('typed in the next one'), false);
+  const written = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (_file, _name, notes) => written.push(notes),
+    draft: draftStore({ Note: 'typed in the next one' }).draft,
+  });
+  assert.deepStrictEqual(written, ['']);
+});
+
+test('a recording in use gets no notes, and its own copy never vouches for the draft', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-1-Note.webm');
+  const args = { recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor };
+  marker(audio, { sessionName: 'Note' });
+  assert.strictEqual(settleDraft({ ...args, inUse: (file) => file === audio }), false);
+  marker(audio, { sessionName: 'Note', notesText: 'typed', queued: true });
+  assert.strictEqual(settleDraft(args), false, 'its marker may go before a note has them');
+});
+
+test('names that differ only in case share a draft where the disk ignores case', (t) => {
+  for (const ignores of [false, true]) {
+    const { recordings, summaryFileFor } = dirs();
+    const first = path.join(recordings, 'sysaudio-1-Call.webm');
+    const second = path.join(recordings, 'sysaudio-2-call.webm');
+    marker(first, { sessionName: 'Call' });
+    marker(second, { sessionName: 'call' });
+    // Stand-in for such a disk, or for one that keeps case, whatever this one does.
+    const mock = t.mock.method(fs, 'existsSync', (file) =>
+      fs.readdirSync(path.dirname(file)).some((name) => (ignores
+        ? name.toLowerCase() === path.basename(file).toLowerCase() : name === path.basename(file))));
+    const kept = settleDraft({ recordingsDir: recordings, sessionName: 'Call', text: 'typed', summaryFileFor });
+    mock.mock.restore();
+    assert.strictEqual(kept, true);
+    const notesOf = (audio) => JSON.parse(fs.readFileSync(markerPath(audio), 'utf-8')).notesText;
+    assert.strictEqual(notesOf(ignores ? second : first), 'typed');
+    assert.strictEqual(notesOf(ignores ? first : second), undefined);
+  }
+});
+
+test('a newer marker of another draft does not cost a recording its notes', (t) => {
+  const long = 'x'.repeat(70);
+  const cases = {
+    // Recordings A__B and a__b, drafts A_B_notes.txt and a__b_notes.txt.
+    'on a disk that ignores case': ['A\u{1F600}B', 'a__b'],
+    // One file name, cut at 64 characters, and a draft each.
+    'with names cut to one file name': [`${long}1`, `${long}2`],
+  };
+  for (const [name, [first, second]] of Object.entries(cases)) {
+    const { recordings, summaryFileFor } = dirs();
+    const stem = (n) => n.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    marker(path.join(recordings, `sysaudio-1-${stem(first)}.webm`), { sessionName: first });
+    marker(path.join(recordings, `sysaudio-2-${stem(second)}.webm`), { sessionName: second });
+    const mock = t.mock.method(fs, 'existsSync', (file) => fs.readdirSync(path.dirname(file))
+      .some((n) => n.toLowerCase() === path.basename(file).toLowerCase()));
+    const written = {};
+    surfaceUnprocessed({
+      recordingsDir: recordings,
+      summaryFileFor,
+      writeNote: (_file, sessionName, notes) => { written[sessionName] = notes; },
+      draft: draftStore({ [first]: 'first', [second]: 'second' }).draft,
+    });
+    mock.mock.restore();
+    assert.deepStrictEqual(written, { [first]: 'first', [second]: 'second' }, name);
+  }
+});
+
+test('a newer marker that tells no name blocks its file name, in any case the disk ignores', (t) => {
+  const { recordings, summaryFileFor } = dirs();
+  marker(path.join(recordings, 'sysaudio-1-Call.webm'), { sessionName: 'Call' });
+  fs.writeFileSync(path.join(recordings, '.sysaudio-2-call.webm.pending'), 'garbled');
+  t.mock.method(fs, 'existsSync', (file) => fs.readdirSync(path.dirname(file))
+    .some((n) => n.toLowerCase() === path.basename(file).toLowerCase()));
+  assert.strictEqual(settleDraft({ recordingsDir: recordings, sessionName: 'Call', text: 'typed', summaryFileFor }), false);
 });
