@@ -44,7 +44,12 @@ function _logStartupCrash(kind, err) {
 // don't want to change the signed/notarised mac build's error handling.
 if (process.platform !== 'darwin') {
   process.on('uncaughtException', (err) => { _logStartupCrash('uncaughtException', err); process.exit(1); });
-  process.on('unhandledRejection', (reason) => { _logStartupCrash('unhandledRejection', reason); });
+  // The app outlives an unhandled rejection (see the handler further down), so
+  // a repeating one must not grow this file without bound.
+  let _loggedRejections = 0;
+  process.on('unhandledRejection', (reason) => {
+    if (_loggedRejections++ < 20) _logStartupCrash('unhandledRejection', reason);
+  });
 }
 
 const path = require('path');
@@ -662,6 +667,9 @@ let isQuitting = false;
 // true once the window has been shown for the first time (React mounted).
 // Prevents activate/focus handlers from showing the window before it's ready.
 let windowReadyToShow = false;
+// Whether any main window of this run ever loaded the interface. Until then a
+// failed load is a failed start (see createWindow).
+let interfaceLoadedOnce = false;
 let shortcutQueue = [];
 let pendingShortcutUrls = [];
 let rendererShortcutReady = false;
@@ -718,7 +726,7 @@ const teardown = createTeardownRegistry();
 const backendJobs = createChildTracker();
 teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 // A main-process crash ends the app through process.exit(1) (the
-// uncaughtException/unhandledRejection handlers below), which skips will-quit
+// uncaughtException handler below), which skips will-quit
 // and with it the teardown above. 'exit' still runs, synchronously, so stop
 // the backend jobs there as well. A no-op after a normal quit (already
 // stopped and closed).
@@ -1301,12 +1309,12 @@ async function shutdownTelemetry() {
 // verbatim -- only classifyErrorReason's fixed enum + the (PII-free) stack
 // frames survive.
 //
-// A registered 'uncaughtException'/'unhandledRejection' listener suppresses
-// Node's default fatal-exception behavior (print + exit) ENTIRELY. Before
-// this handler existed, macOS registered no listener for either (see
-// _logStartupCrash above, non-darwin only), so Node's default applied:
-// print and terminate. Without an explicit exit here, a fatal main-process
-// exception would instead leave Electron running in an undefined state --
+// A registered 'uncaughtException' listener suppresses Node's default
+// fatal-exception behavior (print + exit) ENTIRELY. Before this handler
+// existed, macOS registered no listener for it (see _logStartupCrash above,
+// non-darwin only), so Node's default applied: print and terminate. Without
+// an explicit exit here, a fatal main-process exception would instead leave
+// Electron running in an undefined state --
 // continuing after an uncaught exception is unsafe regardless of whether
 // telemetry succeeded, so the process MUST still exit either way. The
 // bounded flush is a best-effort attempt to let the capture above actually
@@ -1339,6 +1347,33 @@ async function captureExceptionAndFlush(err) {
   await withTimeout(posthogClient.flush(), 1000);
 }
 
+// A promise can reject with anything, and String() throws for some values (an
+// object whose toString throws, Object.create(null)). Never throws itself.
+function toError(reason, fallbackMessage) {
+  try {
+    return reason instanceof Error ? reason : new Error(String(reason));
+  } catch (_) {
+    return new Error(fallbackMessage);
+  }
+}
+
+// Startup itself failed. An unhandled rejection no longer ends the app (see
+// the unhandledRejection handler below), and here that would leave a process
+// with no window that still holds the single-instance lock, so every later
+// launch would quit at once. End it, as the rejection used to.
+let exitingAfterFailedStart = false;
+function exitAfterFailedStart(kind, reason) {
+  if (exitingAfterFailedStart) return;
+  exitingAfterFailedStart = true;
+  const err = toError(reason, `${kind} failed`);
+  try { console.error(`[main] ${kind} failed:`, err); } catch (_) { /* closed stderr */ }
+  // The crash log file is for Windows and Linux only (see the top of the file).
+  if (process.platform !== 'darwin') _logStartupCrash(kind, err);
+  captureExceptionAndFlush(err)
+    .catch(() => {})
+    .finally(() => process.exit(1));
+}
+
 process.on('uncaughtException', async (err) => {
   try {
     await captureExceptionAndFlush(err);
@@ -1349,14 +1384,31 @@ process.on('uncaughtException', async (err) => {
   }
 });
 
+// A rejected promise nobody handled is NOT treated like an uncaught exception.
+// The exception leaves a call stack half-run, so the process state is unknown
+// and the app must go. A rejection is an async operation that failed and whose
+// caller did not look: the rest of the process is intact, which is also how
+// Electron's main process treats it by default (a warning, no exit). Exiting
+// here ended a running recording and every note being processed over, say, one
+// failed fire-and-forget IPC helper. So: report it, log it, keep running.
+//
+// The app now outlives the rejection, so one failing timer could report
+// forever: only the first few of a session go to crash reporting.
+const MAX_REPORTED_UNHANDLED_REJECTIONS = 5;
+let reportedUnhandledRejections = 0;
 process.on('unhandledRejection', async (reason) => {
+  // Must not throw: this listener's own rejection would come back here, and the
+  // original one would go unreported.
+  const err = toError(reason, 'unhandled rejection');
   try {
-    const err = reason instanceof Error ? reason : new Error(String(reason));
+    console.error('[main] unhandled promise rejection:', err);
+  } catch (_) { /* a closed stderr must not turn this into a second failure */ }
+  if (reportedUnhandledRejections >= MAX_REPORTED_UNHANDLED_REJECTIONS) return;
+  reportedUnhandledRejections++;
+  try {
     await captureExceptionAndFlush(err);
   } catch (_) {
-    // Silent fail
-  } finally {
-    process.exit(1);
+    // Silent fail -- telemetry must never turn a survivable error into a crash
   }
 });
 
@@ -2176,11 +2228,28 @@ function createWindow(options = {}) {
 
   const rendererDist = path.join(__dirname, 'renderer', 'dist', 'index.html');
   const hash = process.env.STENOAI_RENDERER_HASH;
-  if (hash) {
-    mainWindow.loadFile(rendererDist, { hash });
-  } else {
-    mainWindow.loadFile(rendererDist);
-  }
+  // loadFile also rejects when nothing is wrong: another navigation superseded
+  // the load (ERR_ABORTED), or the window was closed during it (ERR_FAILED).
+  // An interface that cannot be loaded at all is a failed start and ends the
+  // app, which is what the unhandled rejection did before. Not once a window
+  // has loaded: a reopened one that fails must not take running work with it.
+  const win = mainWindow;
+  let closing = false;
+  const onLoadFailure = async (err) => {
+    // The rejection arrives while a closing window is still being torn down.
+    await new Promise((resolve) => setImmediate(resolve));
+    if (isQuitting || closing || win.isDestroyed()) return;
+    if (err && (err.code === 'ERR_ABORTED' || err.errno === -3)) return;
+    if (!interfaceLoadedOnce) {
+      exitAfterFailedStart('renderer load', err);
+      return;
+    }
+    try { console.error('[main] renderer load failed:', err); } catch (_) { /* closed stderr */ }
+    sendDebugLog(`Renderer load failed: ${err?.message || err}`);
+  };
+  win.loadFile(rendererDist, hash ? { hash } : undefined)
+    .then(() => { interfaceLoadedOnce = true; }, onLoadFailure)
+    .catch(() => { /* reporting the failure failed */ });
 
   windowReadyToShow = false;
 
@@ -2225,7 +2294,9 @@ function createWindow(options = {}) {
     if (process.platform === 'darwin' && !isQuitting) {
       event.preventDefault();
       mainWindow.hide();
+      return;
     }
+    closing = true;
   });
 
   // Returning to the window is the strongest "about to record" signal — keep
@@ -3027,10 +3098,17 @@ if (!gotSingleInstanceLock) {
       pendingShortcutUrls = [];
 
       for (const shortcutUrl of urlsToProcess) {
-        await handleShortcutUrl(shortcutUrl);
+        // The app is up by now, possibly recording: a link that cannot be
+        // handled is not a failed start.
+        try {
+          await handleShortcutUrl(shortcutUrl);
+        } catch (err) {
+          try { console.error('[main] deep link failed:', err); } catch (_) { /* closed stderr */ }
+          sendDebugLog(`Deep link failed: ${err?.message || err}`);
+        }
       }
     }
-  });
+  }).catch((err) => exitAfterFailedStart('startup', err));
 
   // Fallback for launch contexts where deep-link may arrive via argv instead of open-url.
   if (process.platform === 'darwin') {
@@ -3150,6 +3228,8 @@ ipcMain.on('focus-window', () => {
 });
 
 ipcMain.on('shortcut-renderer-ready', () => {
+  // Also covers a first load that a reload superseded (see createWindow).
+  interfaceLoadedOnce = true;
   rendererShortcutReady = true;
   flushShortcutQueue();
 });
@@ -4561,7 +4641,7 @@ ipcMain.on('query-transcript-stream', async (event, queryId, summaryFile, questi
   } catch {
     // Defense-in-depth: validateMeetingFilePath is fail-closed and shouldn't
     // throw, but if it ever does (e.g. a future refactor), don't let it become
-    // an unhandled rejection that can take down the main process.
+    // an unhandled rejection.
     pendingQueryCancels.delete(queryId);
     sendDone({ success: false, error: 'Invalid file path' });
     trackChatOnce(false);
@@ -7830,11 +7910,8 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
         });
       })
       // withTimeout itself never rejects, but the fulfillment handler above
-      // could in principle throw (e.g. a future change to it) -- and since
-      // the global unhandledRejection listener now calls process.exit(1),
-      // ANY floating promise here is a latent full-app-crash risk over
-      // nothing more than a missed telemetry event. Telemetry must never be
-      // able to take down the app.
+      // could in principle throw (e.g. a future change to it). A missed
+      // telemetry event is not worth an unhandled-rejection report.
       .catch(() => {});
     return {
       success: true,
