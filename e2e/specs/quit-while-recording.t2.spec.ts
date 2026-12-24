@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import path from 'node:path';
 import type { ElectronApplication } from '@playwright/test';
 import { test, expect } from '../fixtures/electron';
-import { enableDeterministicRecording, writeUserConfig } from '../fixtures/user-config';
+import { enableDeterministicRecording, writeUserConfig, noParakeetModelEnv, CLOSED_PORT_ASR } from '../fixtures/user-config';
 import { settleSetupGate } from '../fixtures/setup-gate';
 
 // How the app process ended: a crash also ends it (and a recording on disk
@@ -23,7 +23,8 @@ const exitOf = (app: ElectronApplication) =>
  * Stop, also when another recording of its name started in between.
  *
  * Model-free: the Whisper engine without a model, so the handed-over job can
- * never finish before the app is gone, and the renderer-driven capture on
+ * never finish before the app is gone (where a job does run, a closed local ASR
+ * port fails it instead), and the renderer-driven capture on
  * Chromium's fake devices. Skips loudly where that capture path is unsupported
  * (on Linux it needs PipeWire's pw-record).
  */
@@ -175,7 +176,7 @@ test('Stop & quit with Parakeet keeps the notes flushed after the instant note w
   const recordingsDir = path.join(userDataDir, 'recordings');
   const outputDir = path.join(userDataDir, 'output');
 
-  const first = await launchApp({ fakeAudio: true });
+  const first = await launchApp({ fakeAudio: true, env: noParakeetModelEnv(userDataDir) });
   const support = await first.page.evaluate(() =>
     (window as StenoWindow).stenoai.recording.getSystemAudioSupport(),
   );
@@ -310,6 +311,8 @@ test('a recording of the same name does not cost an earlier one the notes still 
   userDataDir,
 }) => {
   enableDeterministicRecording(userDataDir);
+  // No model: a job that runs here fails at once instead of downloading one.
+  writeUserConfig(userDataDir, CLOSED_PORT_ASR);
   writeUserConfig(userDataDir, { privacy_notice_seen: true });
   const recordingsDir = path.join(userDataDir, 'recordings');
   const outputDir = path.join(userDataDir, 'output');
@@ -343,6 +346,8 @@ test('a recording of the same name does not cost an earlier one the notes still 
 
 test('Try again on a failed recording moves its marker to the new run', async ({ launchApp, userDataDir }) => {
   enableDeterministicRecording(userDataDir);
+  // No model: a job that runs here fails at once instead of downloading one.
+  writeUserConfig(userDataDir, CLOSED_PORT_ASR);
   const recordingsDir = path.join(userDataDir, 'recordings');
   const recoveryDone = seedRecoveryProbe(userDataDir);
   const { page } = await launchApp();
@@ -410,6 +415,8 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
 }) => {
   test.setTimeout(120_000);
   enableDeterministicRecording(userDataDir);
+  // No model: a job that runs here fails at once instead of downloading one.
+  writeUserConfig(userDataDir, CLOSED_PORT_ASR);
   writeUserConfig(userDataDir, { privacy_notice_seen: true });
   const recordingsDir = path.join(userDataDir, 'recordings');
 
