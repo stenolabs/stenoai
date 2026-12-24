@@ -230,7 +230,7 @@ for pkg in _DYLIB_PKGS:
 # can't mmap a multi-GB app .7z). GPU acceleration for NVIDIA users is a
 # tracked follow-up (separate build/pack). Linux keeps cuda_v13 and vulkan for
 # GPU inference and leaves out cuda_v12: with it the .deb is close to GitHub's
-# 2 GiB limit, and Ollama runs older NVIDIA cards through Vulkan. macOS remains a
+# 2 GiB limit, and Ollama can run older NVIDIA cards through Vulkan. macOS remains a
 # no-op because Metal is built into its binary + mlx_metal_v3/ runner.
 
 # On darwin and Linux, Ollama's runner tree is routed into a COLLECT-stage TOC

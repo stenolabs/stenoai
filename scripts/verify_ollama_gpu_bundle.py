@@ -19,7 +19,7 @@ _GPU_LIBRARY_PREFIXES = {
 
 # Ollama runner directories that Steno leaves out of the Linux packages. CUDA 12
 # is 1.2 GB and serves only NVIDIA cards or drivers too old for CUDA 13; Ollama
-# runs those through its Vulkan backend instead.
+# runs those through Vulkan if the driver supports it, otherwise on the CPU.
 _LINUX_OMITTED_RUNNERS = ("cuda_v12",)
 
 # The backends a Linux package must ship: Vulkan covers what CUDA 13 does not.
@@ -250,16 +250,25 @@ def _reject_stray_gpu_libraries(source_root: Path, bundle_root: Path) -> None:
 def _reject_changed_ollama_layout(
     source_root: Path, target_root: Path, *, gpu_pruned: bool = False
 ) -> None:
-    """Require the Ollama libraries' symlinks, and the binary's exec bit, as downloaded."""
-    changed = [
-        path.relative_to(source_root).as_posix()
-        for path in sorted((source_root / "lib" / "ollama").rglob("*"))
-        if path.is_symlink()
-        and not should_prune_ollama_gpu_path(
-            path.relative_to(source_root), platform="linux", prune_all=gpu_pruned
-        )
-        and not _is_same_link(path, target_root / path.relative_to(source_root))
-    ]
+    """Require every shipped Ollama library, its symlinks and an executable binary.
+
+    This includes the CPU runners and shared base libraries next to the GPU
+    runner directories, which every backend needs to load.
+    """
+    missing: list[str] = []
+    changed: list[str] = []
+    for path in sorted((source_root / "lib" / "ollama").rglob("*")):
+        relative_path = path.relative_to(source_root)
+        if should_prune_ollama_gpu_path(relative_path, platform="linux", prune_all=gpu_pruned):
+            continue
+        target_path = target_root / relative_path
+        if path.is_symlink():
+            if not _is_same_link(path, target_path):
+                changed.append(relative_path.as_posix())
+        elif path.is_file() and (_payload_problem(target_path, target_root) is not None):
+            missing.append(relative_path.as_posix())
+    if missing:
+        raise FileNotFoundError("Bundled Ollama libraries are missing: " + ", ".join(missing))
     if changed:
         raise ValueError(
             "Bundled Ollama symlinks differ from the download: " + ", ".join(changed)

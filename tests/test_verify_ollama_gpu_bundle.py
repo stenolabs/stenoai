@@ -234,6 +234,16 @@ class OllamaGpuBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "symlinks differ.*libggml-base.so.0"):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
+    def test_rejects_a_missing_cpu_runner_or_base_library(self):
+        for name in ("libggml-cpu-haswell.so", "libggml-base.so.0.1"):
+            for root in (self.source, self.target):
+                self._write(root, f"lib/ollama/{name}", b"library")
+            library = self.target / "lib/ollama" / name
+            library.unlink()
+            with self.subTest(name), self.assertRaisesRegex(FileNotFoundError, f"are missing: .*{name}"):
+                verify_ollama_gpu_bundle(self.source, self.bundle)
+            library.write_bytes(b"library")
+
     def test_rejects_an_ollama_binary_that_is_not_executable(self):
         (self.target / "ollama").chmod(0o644)
 
@@ -286,8 +296,9 @@ class OllamaGpuPrunedBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, "still carries GPU payloads.*cuda_v13"):
             verify_ollama_gpu_pruned(self.source, self.bundle)
 
-    def test_rejects_bundle_whose_cpu_runner_was_pruned_too(self):
-        (self.target / "lib/ollama/libggml-cpu-haswell.so").unlink()
+    def test_rejects_bundle_and_download_without_a_cpu_runner(self):
+        for root in (self.source, self.target):
+            (root / "lib/ollama/libggml-cpu-haswell.so").unlink()
 
         with self.assertRaisesRegex(FileNotFoundError, "no CPU runner"):
             verify_ollama_gpu_pruned(self.source, self.bundle)
@@ -315,6 +326,14 @@ class OllamaGpuPrunedBundleTests(unittest.TestCase):
         (self.bundle / "_internal" / "libggml-cuda.so").write_bytes(b"stray")
 
         with self.assertRaisesRegex(ValueError, "outside the Ollama tree: _internal/libggml-cuda.so"):
+            verify_ollama_gpu_pruned(self.source, self.bundle)
+
+    def test_rejects_a_missing_base_library_behind_an_unchanged_symlink(self):
+        for root in (self.source, self.target):
+            (root / "lib/ollama/libggml-base.so.0").symlink_to("libggml-base.so")
+        (self.target / "lib/ollama/libggml-base.so").unlink()
+
+        with self.assertRaisesRegex(FileNotFoundError, "are missing: lib/ollama/libggml-base.so"):
             verify_ollama_gpu_pruned(self.source, self.bundle)
 
     def test_rejects_a_symlink_that_became_a_copy(self):
