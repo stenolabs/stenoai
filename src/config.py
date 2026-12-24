@@ -1746,8 +1746,31 @@ class Config:
         """All stored person profiles, each `{person_id, display_name,
         created_at, updated_at, prototypes, hard_negatives}`. See
         `add_speaker_prototype` for the `SpeakerPrototype` shape."""
+        return self._usable_person_profiles(self._config.get("person_profiles", []))
+
+    def read_person_profiles(self) -> list:
+        """`get_person_profiles`, but from the file as it is now, for a long
+        run whose loaded config may be out of date. Only reads: a new Config
+        would create a missing file and replace an existing .corrupt backup.
+        Raises OSError or ValueError when the file cannot be read."""
+        for attempt in range(2):
+            try:
+                data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                break
+            except FileNotFoundError:
+                raise
+            except (OSError, ValueError):
+                # As in _load: Windows refuses a read while a writer replaces
+                # the file, which is over in milliseconds.
+                if attempt == 1:
+                    raise
+                time.sleep(0.2)
+        if not isinstance(data, dict):
+            raise ValueError("config.json root is not an object")
+        return self._usable_person_profiles(data.get("person_profiles", []))
+
+    def _usable_person_profiles(self, raw) -> list:
         profiles = []
-        raw = self._config.get("person_profiles", [])
         if not isinstance(raw, list):
             return []
         for profile in raw:

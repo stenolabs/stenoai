@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { existsSync, readdirSync, statSync, writeFileSync } from 'fs';
 import path from 'path';
+import { settleSetupGate } from '../fixtures/setup-gate';
 import {
   enableSpeakerIdentification,
   writeUserConfig,
@@ -24,6 +25,8 @@ test('the Speakers section appears in the open note when processing completes', 
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const stem = 'e2e-speakers-after-processing';
   enableSpeakerIdentification(userDataDir);
   writeUserConfig(userDataDir, { privacy_notice_seen: true });
@@ -35,6 +38,8 @@ test('the Speakers section appears in the open note when processing completes', 
   });
 
   const { app, page } = await launchApp({ releaseHighlightsSeen: true });
+  // Settle the setup redirect before leaving '#/', or it can replace the note.
+  await settleSetupGate(page);
   await page.evaluate((f) => {
     window.location.hash = `#/meetings/${encodeURIComponent(f)}`;
   }, summaryFile);
@@ -95,6 +100,8 @@ test('processing completion refreshes cached speaker suggestions in the open not
   launchApp,
   userDataDir,
 }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const stem = 'e2e-speakers-refreshed-analysis';
   enableSpeakerIdentification(userDataDir);
   writeUserConfig(userDataDir, { privacy_notice_seen: true });
@@ -117,6 +124,8 @@ test('processing completion refreshes cached speaker suggestions in the open not
   });
 
   const { app, page } = await launchApp({ releaseHighlightsSeen: true });
+  // Settle the setup redirect before leaving '#/', or it can replace the note.
+  await settleSetupGate(page);
   await page.evaluate((file) => {
     window.location.hash = `#/meetings/${encodeURIComponent(file)}`;
   }, summaryFile);

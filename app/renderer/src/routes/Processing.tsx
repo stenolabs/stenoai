@@ -10,8 +10,7 @@ import { create } from 'zustand';
 import { MeetingsShell } from '@/components/MeetingsShell';
 import { useNavigate } from '@/lib/router';
 import { useRecording } from '@/hooks/useRecording';
-import { useUpdateMeeting } from '@/hooks/useMeetings';
-import { getLiveDraft, useLiveDraftStore } from '@/hooks/liveDraftStore';
+import { useLiveDraftStore } from '@/hooks/liveDraftStore';
 import { ipc } from '@/lib/ipc';
 import { NoteMarkdown, stripReasoning } from '@/lib/markdown';
 import { UI_LOCALE } from '@/lib/locale';
@@ -91,7 +90,6 @@ const WATCHDOG_IDLE_TICKS = 8;
 export function Processing() {
   const navigate = useNavigate();
   const recording = useRecording();
-  const updateMeeting = useUpdateMeeting();
 
   // Capture sessionName when we arrive on this route. The backend clears
   // currentRecordingSessionName once processing-complete fires; we also need
@@ -247,18 +245,9 @@ export function Processing() {
           clearDiarizeTimer();
           setChunkProgress(null);
           setStage('error');
-          return;
         }
-        // Apply title rename if user edited the draft. The global useRecording
-        // listener handles navigation to /meetings/<final>.
-        const d = getLiveDraft(e.sessionName);
-        const summaryFile = e.meetingData?.session_info.summary_file;
-        if (summaryFile && d?.title && d.title !== e.sessionName) {
-          updateMeeting.mutate({
-            summaryFile,
-            patch: { name: d.title },
-          });
-        }
+        // A custom live title is applied by the global useRecording listener,
+        // which also handles navigation to /meetings/<final>.
       }),
       ipc().on.processingProgress((e) => {
         // This screen shows the fresh-recording queue job, which emits bare
@@ -320,7 +309,7 @@ export function Processing() {
       }),
     ];
     return () => offs.forEach((fn) => fn());
-  }, [activeSession, updateMeeting, clearDiarizeTimer]);
+  }, [activeSession, clearDiarizeTimer]);
 
   // Watchdog. Any real processing activity — a streamed chunk, chunk progress,
   // a stage move past 'transcribing' (summaryComplete/processingComplete) —

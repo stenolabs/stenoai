@@ -258,7 +258,7 @@ Issues + feedback welcome on the GitHub issues tracker.
 
 ### Prerequisites
 - Python 3.9+
-- Node.js 18+
+- Node.js 22.12+
 
 ### Setup
 ```bash

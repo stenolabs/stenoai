@@ -113,6 +113,7 @@ import {
   type InlineSaveState,
 } from './InlineNote';
 import { InlineReport } from './InlineReport';
+import { renameByHand } from '@/hooks/liveDraftStore';
 
 import { MEETING_TRANSFER_COPY, useExportMeetingPackage } from '@/hooks/useMeetingTransfer';
 
@@ -1598,8 +1599,12 @@ function DetailContent({
                 const next = (e.currentTarget.textContent ?? '').trim();
                 setIsEditingTitle(false);
                 if (!next || next === info.name) return;
-                void ipc()
-                  .meetings.update(summaryFile, { name: next })
+                void renameByHand(summaryFile, async () =>
+                  unwrap(await ipc().meetings.update(summaryFile, { name: next })),
+                )
+                  .catch(() => {
+                    // The refetch below shows the name the note kept.
+                  })
                   .then(() => qc.invalidateQueries({ queryKey: meetingsKeys.all }));
               }}
               onKeyDown={(e) => {
@@ -2155,7 +2160,7 @@ function NoteViewToggle({
             <span
               aria-hidden="true"
               className="size-1.5 rounded-full"
-              style={{ background: 'var(--accent-primary)' }}
+              style={{ background: 'hsl(var(--accent-primary))' }}
             />
           )}
         </button>
