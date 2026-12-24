@@ -139,6 +139,7 @@ const {
   withAddedNotes,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
+const { createNoteWriteDrain } = require('./note-write-drain');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
 const { readSnapshot, captureSnapshot, markEdited, editedFieldNames } = require('./note-snapshot');
 const { updateReportInSidecar } = require('./report-body');
@@ -313,8 +314,11 @@ function applyRecordHotkey(enabled, accel = recordHotkeyAccelFromDisk()) {
   }
   return false;
 }
+// Note writes still running when the app is asked to go: will-quit waits for
+// them (see note-write-drain.js).
+const noteWrites = createNoteWriteDrain();
 if (IS_E2E_MOCK_IPC) {
-  require('./e2e-mock-ipc').install({ ipcMain, BrowserWindow });
+  require('./e2e-mock-ipc').install({ ipcMain, BrowserWindow, noteWrites });
 }
 
 // Give development runs a distinct dock, About menu, and Cmd+Tab name.
@@ -3152,7 +3156,13 @@ if (!gotSingleInstanceLock) {
     }
   }
 
-  app.on('will-quit', async () => {
+  app.on('will-quit', async (event) => {
+    // The note editor saves what was typed last as its window closes, and that
+    // write may still be running. Hold this exit for it, before any teardown:
+    // the app quits again once the write has settled, and that second pass
+    // runs the rest of this handler. Not on the way into an update, where a
+    // cancelled quit could lose the install.
+    if (!installingUpdate && noteWrites.deferQuit(event, () => app.quit())) return;
     globalShortcut.unregisterAll();
     destroyTray();
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
@@ -4118,7 +4128,7 @@ ipcMain.handle('delete-report', async (_e, summaryFile, reportId) => {
 // slow) and the edit is a pure string transform (app/report-body.js) that
 // keeps the report's frontmatter byte-for-byte and refuses a body that would
 // grow a new one. Only this report's `content` (+ `edited_at`) changes.
-ipcMain.handle('update-report', async (_e, summaryFile, reportId, frontmatter, body) => {
+ipcMain.handle('update-report', noteWrites.track(async (_e, summaryFile, reportId, frontmatter, body) => {
   try {
     const validated = await validateMeetingFilePath(summaryFile);
     if (validated.error) return { success: false, error: validated.error };
@@ -4156,7 +4166,7 @@ ipcMain.handle('update-report', async (_e, summaryFile, reportId, frontmatter, b
   } catch (error) {
     return { success: false, error: error.message };
   }
-});
+}));
 
 ipcMain.handle('regen-meeting-title', async (event, summaryFile, sessionName) => {
   try {
@@ -5386,7 +5396,7 @@ function upsertUserNotesSection(body, notes) {
   return `${head}\n\n## User Notes\n\n${myNotesText(trimmed)}\n`;
 }
 
-ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
+ipcMain.handle('update-meeting', noteWrites.track(async (event, summaryFilePath, updates) => {
   // Which note content fields this call rewrote. Declared at handler scope, not
   // inside the markdown branch, so the single write site further down can record
   // the edit without guessing whether the variable exists. Only the markdown
@@ -5767,7 +5777,7 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
     console.error('Update meeting error:', error);
     return { success: false, error: error.message };
   }
-});
+}));
 
 ipcMain.handle('reveal-meeting-folder', async (event, filePath) => {
   try {

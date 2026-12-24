@@ -22,6 +22,7 @@
 
 const fs = require('fs');
 const { EXPORT_CANCELED } = require('./ipc-sentinels');
+const { NOTE_WRITE_CHANNELS } = require('./note-write-drain');
 
 // A real, silent, 16-bit mono 8kHz WAV -- valid enough for the renderer's
 // blob: URL + <audio> path to actually decode, unlike a placeholder string.
@@ -468,7 +469,7 @@ function callerIdSettings(state) {
   };
 }
 
-function install({ ipcMain }) {
+function install({ ipcMain, noteWrites }) {
   // Renderer tests can save and reopen chat turns without a backend or disk.
   let chatSessions = { sessions: [] };
   let privacyNoticeSeen = true;
@@ -1855,6 +1856,19 @@ function install({ ipcMain }) {
           edited_fields: [...new Set([...existing, ...changed])],
         };
       }
+      // STENOAI_E2E_NOTE_SAVE_DELAY_MS makes the write as slow as a storage
+      // folder that takes its time; STENOAI_E2E_NOTE_SAVE_LOG then gets one
+      // JSON line per write that finished, which a spec can still read after
+      // the app has quit (note-save-on-quit.t1).
+      const delayMs = Number(process.env.STENOAI_E2E_NOTE_SAVE_DELAY_MS) || 0;
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (process.env.STENOAI_E2E_NOTE_SAVE_LOG) {
+        fs.appendFileSync(
+          process.env.STENOAI_E2E_NOTE_SAVE_LOG,
+          JSON.stringify({ summaryFile, patch }) + '\n',
+          'utf-8',
+        );
+      }
       return { success: true, message: 'ok', edited_fields: changed };
     },
 
@@ -2906,9 +2920,12 @@ function install({ ipcMain }) {
       // never installed under mock IPC.
       fn = async () => ({ success: true });
     }
+    // Count the note write channels like main.js does for the real handlers,
+    // so a quit under mock IPC waits for them the same way.
+    const run = noteWrites && NOTE_WRITE_CHANNELS.includes(channel) ? noteWrites.track(fn) : fn;
     return originalHandle(channel, (...args) => {
       global.__mockIpcCalls.push(channel);
-      return fn(...args);
+      return run(...args);
     });
   };
 
