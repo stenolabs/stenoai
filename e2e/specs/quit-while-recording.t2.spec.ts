@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import type { ElectronApplication } from '@playwright/test';
 import { test, expect } from '../fixtures/electron';
@@ -217,7 +218,7 @@ test('Stop & quit with Parakeet keeps the notes flushed after the instant note w
   expect(notesOf(), 'the instant note has the notes typed last').toBe('Ask Dana about the budget');
 
   // The next launch shows that note and drops the marker: the notes stay.
-  await launchApp();
+  await launchApp({ env: noParakeetModelEnv(userDataDir) });
   await expect.poll(() => existsSync(path.join(recordingsDir, `.${file}.pending`)), { timeout: 15_000 }).toBe(false);
   expect(notesOf()).toBe('Ask Dana about the budget');
 });
@@ -415,77 +416,94 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
 }) => {
   test.setTimeout(120_000);
   enableDeterministicRecording(userDataDir);
-  // No model: a job that runs here fails at once instead of downloading one.
-  writeUserConfig(userDataDir, CLOSED_PORT_ASR);
-  writeUserConfig(userDataDir, { privacy_notice_seen: true });
+  // No model, and the handed-over job must still be running when the quit
+  // asks about it: a local ASR endpoint that accepts and never answers keeps
+  // it waiting until the app is gone (a closed port would fail it at once).
+  const held = new Set<net.Socket>();
+  const silentAsr = net.createServer((socket) => {
+    held.add(socket);
+    socket.on('close', () => held.delete(socket));
+  });
+  await new Promise<void>((resolve) => silentAsr.listen(0, '127.0.0.1', resolve));
+  silentAsr.unref();
+  writeUserConfig(userDataDir, {
+    transcription_engine: 'openai-asr',
+    openai_asr_api_url: `http://127.0.0.1:${(silentAsr.address() as net.AddressInfo).port}/v1`,
+    privacy_notice_seen: true,
+  });
   const recordingsDir = path.join(userDataDir, 'recordings');
+  try {
 
-  // No What's new panel over the quit dialog.
-  const { app, page } = await launchApp({ fakeAudio: true, releaseHighlightsSeen: true });
-  const support = await page.evaluate(() => (window as StenoWindow).stenoai.recording.getSystemAudioSupport());
-  if (!support?.supported) {
-    // eslint-disable-next-line no-console
-    console.warn('[t2] SKIPPED quit right after Stop: renderer-driven capture unsupported on this host.');
-  }
-  test.skip(!support?.supported, 'system-audio path unsupported on this runner');
+    // No What's new panel over the quit dialog.
+    const { app, page } = await launchApp({ fakeAudio: true, releaseHighlightsSeen: true });
+    const support = await page.evaluate(() => (window as StenoWindow).stenoai.recording.getSystemAudioSupport());
+    if (!support?.supported) {
+      // eslint-disable-next-line no-console
+      console.warn('[t2] SKIPPED quit right after Stop: renderer-driven capture unsupported on this host.');
+    }
+    test.skip(!support?.supported, 'system-audio path unsupported on this runner');
 
-  // The setup redirect comes before the recording, not at its Stop (as above).
-  await settleSetupGate(page);
-  const started = await page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Stop test'));
-  expect(started.success, started.error).toBe(true);
-  await expect
-    .poll(() => recordingsOf(recordingsDir).map((f) => statSync(path.join(recordingsDir, f)).size)[0] ?? 0, {
-      timeout: 20_000,
-    })
-    .toBeGreaterThan(0);
-  await page.waitForTimeout(1_500);
-  const saved = await page.evaluate(() =>
-    (window as StenoWindow).stenoai.meetings.saveNotes('Stop test', 'Call the venue'),
-  );
-  expect(saved.success).toBe(true);
-  const draft = saved.path!;
-  expect(existsSync(draft), 'the draft file is there before the quit').toBe(true);
-  await page.evaluate(() => {
-    window.location.hash = '#/meetings';
-  });
-
-  // Hold the renderer's handoff of the stopped recording for a moment, so the
-  // quit below surely comes while the recording is stopped but not handed
-  // over yet (test-only: wraps the registered IPC handler).
-  await app.evaluate(({ ipcMain }) => {
-    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => unknown> })
-      ._invokeHandlers;
-    const handoff = handlers.get('process-system-audio-recording')!;
-    handlers.set('process-system-audio-recording', async (...args: unknown[]) => {
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
-      return handoff(...args);
+    // The setup redirect comes before the recording, not at its Stop (as above).
+    await settleSetupGate(page);
+    const started = await page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Stop test'));
+    expect(started.success, started.error).toBe(true);
+    await expect
+      .poll(() => recordingsOf(recordingsDir).map((f) => statSync(path.join(recordingsDir, f)).size)[0] ?? 0, {
+        timeout: 20_000,
+      })
+      .toBeGreaterThan(0);
+    await page.waitForTimeout(1_500);
+    const saved = await page.evaluate(() =>
+      (window as StenoWindow).stenoai.meetings.saveNotes('Stop test', 'Call the venue'),
+    );
+    expect(saved.success).toBe(true);
+    const draft = saved.path!;
+    expect(existsSync(draft), 'the draft file is there before the quit').toBe(true);
+    await page.evaluate(() => {
+      window.location.hash = '#/meetings';
     });
-  });
-  const pageLog: string[] = [];
-  page.on('console', (msg) => pageLog.push(msg.text()));
-  await page.evaluate(() => {
-    (window as StenoWindow).stenoai.on.recordingStopRequested(() => console.log('e2e: recording stop requested'));
-    void (window as StenoWindow).stenoai.recording.stop();
-  });
-  await expect.poll(() => pageLog).toContain('e2e: recording stop requested');
 
-  const exited = exitOf(app);
-  await app.evaluate(({ app: electronApp }) => electronApp.quit());
-  // Before, the app went at once, before the recording was handed over. Now
-  // the quit waits for the handoff and then asks about the queued job.
-  await page.getByRole('button', { name: 'Quit anyway' }).click({ timeout: 15_000 });
-  expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
-  expect(existsSync(draft), 'the handoff ran: the typed notes went to the job').toBe(false);
-  const files = recordingsOf(recordingsDir);
-  expect(files).toHaveLength(1);
+    // Hold the renderer's handoff of the stopped recording for a moment, so the
+    // quit below surely comes while the recording is stopped but not handed
+    // over yet (test-only: wraps the registered IPC handler).
+    await app.evaluate(({ ipcMain }) => {
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => unknown> })
+        ._invokeHandlers;
+      const handoff = handlers.get('process-system-audio-recording')!;
+      handlers.set('process-system-audio-recording', async (...args: unknown[]) => {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        return handoff(...args);
+      });
+    });
+    const pageLog: string[] = [];
+    page.on('console', (msg) => pageLog.push(msg.text()));
+    await page.evaluate(() => {
+      (window as StenoWindow).stenoai.on.recordingStopRequested(() => console.log('e2e: recording stop requested'));
+      void (window as StenoWindow).stenoai.recording.stop();
+    });
+    await expect.poll(() => pageLog).toContain('e2e: recording stop requested');
 
-  // Whether the quit stopped that job before it wrote a note or not (without a
-  // model it can fail fast and write one), the next launch shows the recording
-  // with the notes typed during it.
-  await launchApp();
-  const note = path.join(userDataDir, 'output', `${files[0].replace(/\.webm$/, '')}_summary.md`);
-  await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
-  expect(readFileSync(note, 'utf-8')).toContain('Call the venue');
+    const exited = exitOf(app);
+    await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    // Before, the app went at once, before the recording was handed over. Now
+    // the quit waits for the handoff and then asks about the queued job.
+    await page.getByRole('button', { name: 'Quit anyway' }).click({ timeout: 15_000 });
+    expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
+    expect(existsSync(draft), 'the handoff ran: the typed notes went to the job').toBe(false);
+    const files = recordingsOf(recordingsDir);
+    expect(files).toHaveLength(1);
+
+    // Whether the quit stopped that job before it wrote a note or not (without a
+    // model it can fail fast and write one), the next launch shows the recording
+    // with the notes typed during it.
+    await launchApp();
+    const note = path.join(userDataDir, 'output', `${files[0].replace(/\.webm$/, '')}_summary.md`);
+    await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
+    expect(readFileSync(note, 'utf-8')).toContain('Call the venue');
+  } finally {
+    for (const socket of held) socket.destroy();
+    silentAsr.close();
+  }
 });
 
 test('a page that hangs right after Stop is asked about before the app quits', async ({
