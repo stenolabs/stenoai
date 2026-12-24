@@ -41,6 +41,7 @@ const nodeOs = require('node:os');
 const nodePath = require('node:path');
 
 const { toolSummary, resultLink, resultText } = require('./mcp-remote-client');
+const { withoutBackendCredentials } = require('./backend-cli');
 
 const HANDSHAKE_TIMEOUT_MS = 60 * 1000; // npx/uvx may download the server on first run
 const LIST_TIMEOUT_MS = 30 * 1000;
@@ -202,8 +203,9 @@ function killTree(child, { platform = process.platform, sync = false, execFile =
     if (exited) return; // taskkill needs the parent alive to walk the tree
     const args = ['/PID', String(pid), '/T', '/F'];
     try {
-      if (sync) execFileSync('taskkill', args, { windowsHide: true, stdio: 'ignore' });
-      else execFile('taskkill', args, { windowsHide: true }, () => {});
+      const env = withoutBackendCredentials(process.env);
+      if (sync) execFileSync('taskkill', args, { windowsHide: true, stdio: 'ignore', env });
+      else execFile('taskkill', args, { windowsHide: true, env }, () => {});
     } catch (_) {
       try { child.kill(); } catch (_e) {}
     }

@@ -119,3 +119,55 @@ test('the capture follows the default output instead of pinning one device', () 
   assert.ok(args.includes('--rate=48000') && args.includes('--channels=2'));
   assert.strictEqual(args.at(-1), '-', 'PCM goes to stdout');
 });
+
+test('PipeWire helpers run without the backend credentials', async (t) => {
+  const childProcess = require('node:child_process');
+  const { EventEmitter } = require('node:events');
+  const loopback = require('./linux-loopback');
+  // Every name withoutBackendCredentials() drops (backend-cli.js).
+  const credentials = [
+    'STENOAI_OAI_API_KEY',
+    'STENOAI_OAI_API_ORIGIN',
+    'STENOAI_OAI_API_URL',
+    'STENOAI_CLOUD_API_KEY',
+    'STENOAI_ADAPTER_TOKEN',
+  ];
+  const names = [...credentials, 'STENOAI_TEST_KEEP'];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  for (const name of credentials) process.env[name] = 'secret';
+  process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
+  t.after(() => {
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  const envs = [];
+  const dump = JSON.stringify([{
+    type: 'PipeWire:Interface:Metadata',
+    props: { 'metadata.name': 'default' },
+    metadata: [{ key: 'default.audio.sink', value: { name: 'sink' } }],
+  }]);
+  t.mock.method(childProcess, 'spawnSync', (bin, args, opts) => {
+    envs.push(opts?.env);
+    return { status: 0, stdout: Buffer.from(bin === 'pw-dump' && !args.length ? dump : '') };
+  });
+  t.mock.method(childProcess, 'spawn', (bin, args, opts) => {
+    envs.push(opts?.env);
+    const proc = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    queueMicrotask(() => proc.emit('spawn'));
+    return proc;
+  });
+  assert.strictEqual(loopback.isLinuxLoopbackSupported(), true);
+  await loopback.startLoopbackCapture();
+  assert.strictEqual(envs.length, 4); // two --version probes, pw-dump, pw-record
+  for (const env of envs) {
+    assert.ok(env);
+    for (const name of credentials) assert.ok(!(name in env), `${name} must not reach a helper`);
+    assert.strictEqual(env.STENOAI_TEST_KEEP, '1');
+  }
+});
