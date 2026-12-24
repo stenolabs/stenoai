@@ -363,14 +363,22 @@ jobs:
             echo "$line" >> "$GITHUB_STEP_SUMMARY"
           done
 
-      - name: Upload Linux artifacts
+      # One artifact per package: each is around 2 GB, and testers need only one.
+      - name: Upload Linux AppImage
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: stenoai-linux-${{ steps.package_version.outputs.version }}
-          path: |
-            app/dist/*.deb
-            app/dist/*.AppImage
+          name: stenoai-linux-${{ steps.package_version.outputs.version }}-appimage
+          path: app/dist/*.AppImage
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload Linux .deb
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stenoai-linux-${{ steps.package_version.outputs.version }}-deb
+          path: app/dist/*.deb
           retention-days: 14
           if-no-files-found: warn
 
@@ -381,10 +389,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download verified Linux installers
+      # By name, not by pattern: a missing package then fails the step.
+      - name: Download verified Linux AppImage
         uses: actions/download-artifact@v4
         with:
-          name: stenoai-linux-${{ needs.build-linux.outputs.version }}
+          name: stenoai-linux-${{ needs.build-linux.outputs.version }}-appimage
+          path: app/dist
+
+      - name: Download verified Linux .deb
+        uses: actions/download-artifact@v4
+        with:
+          name: stenoai-linux-${{ needs.build-linux.outputs.version }}-deb
           path: app/dist
 
       # Mirrors build-windows.yml's attach step. Linux publishes no
