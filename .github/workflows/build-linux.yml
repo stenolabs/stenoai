@@ -99,7 +99,29 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      # Same ffmpeg cache as e2e.yml (#604), but never for a tag: the binary a
+      # release ships is built in that run from the checksum-pinned source.
+      - name: Compute ffmpeg cache key
+        id: ffmpeg-key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          FFMPEG_INPUTS_HASH: ${{ hashFiles('scripts/build-ffmpeg-minimal.sh', 'scripts/ffmpeg-source.sh') }}
+        run: echo "key=ffmpeg-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-local}-${FFMPEG_INPUTS_HASH}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore cached ffmpeg build
+        id: ffmpeg-cache
+        if: steps.ffmpeg-key.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
+
       - name: Download bundled binaries (Ollama Linux + ffmpeg)
+        env:
+          STENOAI_FFMPEG_PREBUILT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
@@ -116,6 +138,17 @@ jobs:
         run: |
           pyinstaller stenoai.spec --noconfirm
           ls -lh dist/stenoai
+
+      # Saved only after every check and the PyInstaller licence guard passed.
+      - name: Save ffmpeg build to cache
+        if: steps.ffmpeg-key.outputs.key != '' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Verify bundled Ollama GPU backends
         run: |

@@ -409,8 +409,32 @@ jobs:
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         run: PYTHON=python scripts/install-mlx-macos14.sh
 
+      # The ffmpeg build depends only on its source pin, its build script and
+      # the runner OS, so it is cached apart from the bundle (#604): a bundle
+      # miss then skips the build and does not depend on ffmpeg.org. Nightly
+      # and rebuild_backend runs build it fresh. The checks still run on a hit.
+      - name: Compute ffmpeg cache key
+        id: ffmpeg-key
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          FFMPEG_INPUTS_HASH: ${{ hashFiles('scripts/build-ffmpeg-minimal.sh', 'scripts/ffmpeg-source.sh') }}
+        run: echo "key=ffmpeg-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-local}-${FFMPEG_INPUTS_HASH}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore cached ffmpeg build
+        id: ffmpeg-cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && env.USE_BACKEND_CACHE == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+          key: ${{ steps.ffmpeg-key.outputs.key }}
+
       - name: Download bundled binaries (Ollama + ffmpeg)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
+        env:
+          STENOAI_FFMPEG_PREBUILT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
@@ -448,6 +472,16 @@ jobs:
           test -x dist/stenoai/stenoai
           test -x dist/stenoai/_internal/steno-audio-encode
           test -x dist/stenoai/_internal/steno-diarize
+
+      # Saved only after every check and the PyInstaller licence guard passed.
+      - name: Save ffmpeg build to cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -721,10 +755,30 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      # ffmpeg build cache, as in build-backend-macos (#604).
+      - name: Compute ffmpeg cache key
+        id: ffmpeg-key
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          FFMPEG_INPUTS_HASH: ${{ hashFiles('scripts/build-ffmpeg-minimal.sh', 'scripts/ffmpeg-source.sh') }}
+        run: echo "key=ffmpeg-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-local}-${FFMPEG_INPUTS_HASH}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore cached ffmpeg build
+        id: ffmpeg-cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && env.USE_BACKEND_CACHE == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin/ffmpeg.exe
+            bin/licenses/ffmpeg
+            bin/licenses/mingw-w64
+          key: ${{ steps.ffmpeg-key.outputs.key }}
+
       # The ffmpeg.exe build (scripts/build-ffmpeg-minimal.sh via
       # download-ollama.sh) needs a mingw-w64 toolchain; Git Bash has none.
       - name: Set up MSYS2 (mingw-w64 toolchain for ffmpeg.exe)
-        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         id: msys2
         uses: msys2/setup-msys2@v2
         with:
@@ -740,6 +794,7 @@ jobs:
         shell: bash
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          STENOAI_FFMPEG_PREBUILT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
@@ -755,6 +810,16 @@ jobs:
       - name: Verify bundle layout
         shell: bash
         run: test -f dist/stenoai/stenoai.exe
+
+      - name: Save ffmpeg build to cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg.exe
+            bin/licenses/ffmpeg
+            bin/licenses/mingw-w64
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -1273,14 +1338,37 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      # ffmpeg build cache, as in build-backend-macos (#604).
+      - name: Compute ffmpeg cache key
+        id: ffmpeg-key
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          FFMPEG_INPUTS_HASH: ${{ hashFiles('scripts/build-ffmpeg-minimal.sh', 'scripts/ffmpeg-source.sh') }}
+        run: echo "key=ffmpeg-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-local}-${FFMPEG_INPUTS_HASH}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore cached ffmpeg build
+        id: ffmpeg-cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && env.USE_BACKEND_CACHE == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
+
       - name: Download bundled binaries (Ollama + ffmpeg)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
+        env:
+          STENOAI_FFMPEG_PREBUILT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
 
-      # The Linux ffmpeg is built from pinned source by download-ollama.sh above;
-      # only on a cache miss, since a hit restores the bundle without building.
+      # The Linux ffmpeg is built from pinned source by download-ollama.sh above
+      # or restored from the ffmpeg cache; only on a bundle cache miss, since a
+      # bundle hit restores the bundle without building.
       - name: Verify Linux ffmpeg build and audio formats
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         env:
@@ -1306,6 +1394,16 @@ jobs:
 
       - name: Verify bundle layout and exec bits
         run: test -x dist/stenoai/stenoai
+
+      - name: Save ffmpeg build to cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
