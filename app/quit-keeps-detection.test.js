@@ -105,8 +105,42 @@ test('once the quit is agreed, a detected meeting starts no unattended recording
     assert.deepEqual(refused.sent, []);
     assert.equal(refused.session, null, 'no session for auto-stop to follow');
   }
-  // A tap on the toast is the person's own request.
-  assert.deepEqual(run({ quitting: true, focus: true }).sent, ['auto-record-requested']);
+  // A toast tapped after agreeing to quit would be cut off the same way.
+  assert.deepEqual(run({ quitting: true, focus: true }).sent, []);
+});
+
+test('an auto-record start that arrives after the quit was agreed is refused', async () => {
+  const handlerNode = findAll(file, (node) => ts.isCallExpression(node) &&
+    node.expression.getText(file) === 'ipcMain.handle' &&
+    ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === 'start-recording-ui')[0];
+  assert.ok(handlerNode, 'start-recording-ui must exist in main.js');
+  const run = async (trigger, quitting) => {
+    let handler;
+    let failed = 0;
+    const sandbox = {
+      ipcMain: { handle: (_name, fn) => { handler = fn; } },
+      recordingRequestVersion: 0,
+      pendingCaptureStop: null,
+      currentRecordingProcess: null,
+      systemAudioRecordingActive: false,
+      isQuitting: false,
+      backendJobs: { quitting },
+      autoStarts: { startFailed: () => { failed++; } },
+      // Past the guard the handler is not stubbed: it fails there.
+      console: { log() {}, error() {}, warn() {} },
+      sendDebugLog() {}, trackEvent() {}, resetRecordingRuntimeState() {}, updateTrayIcon() {},
+      classifyErrorReason: () => 'x',
+    };
+    vm.runInNewContext(`${handlerNode.getText(file)};`, sandbox);
+    return { result: await handler({}, 'Note', trigger), failed };
+  };
+  const refused = await run('auto_record', true);
+  assert.equal(refused.result.success, false);
+  assert.equal(refused.result.cancelled, true);
+  assert.equal(refused.failed, 1);
+  // Before the agreement, and for a start by hand, the guard is not what answers.
+  assert.notEqual((await run('auto_record', false)).result.error, 'The app is quitting');
+  assert.notEqual((await run('manual', true)).result.error, 'The app is quitting');
 });
 
 test('will-quit keeps tearing down when stopping meeting detection throws', () => {

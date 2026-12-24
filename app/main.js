@@ -9324,9 +9324,10 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
     if (focus) exposeMainWindow();
     return false;
   }
-  // Detection runs until will-quit. Once the person has agreed to quit, an
-  // unattended start would begin a recording the quit then cuts off.
-  if (!focus && (isQuitting || backendJobs.quitting)) {
+  // Detection runs until will-quit. Once the person has agreed to quit, a
+  // start (unattended, or a tap on a toast left on screen) would begin a
+  // recording the quit then cuts off.
+  if (isQuitting || backendJobs.quitting) {
     sendDebugLog('[auto-detect] auto-record not started: the app is quitting');
     return false;
   }
