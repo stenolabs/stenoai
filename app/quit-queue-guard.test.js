@@ -10,7 +10,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const ts = require('typescript');
-const { quitConfirmation } = require('./quit-confirmation');
+const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { registerQuitDialog } = require('./quit-dialog-ipc');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -60,8 +61,6 @@ async function quitWhileRecording(confirmed) {
     node.declarationList.declarations.some((d) => d.name.getText(file) === name));
   const parts = [
     declaration('quitFlowRunning'),
-    declaration('answerQuitDialog'),
-    find(file, (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'showCustomQuitDialog'),
     processNext,
     find(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
       node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation(')),
@@ -69,14 +68,19 @@ async function quitWhileRecording(confirmed) {
   const app = new EventEmitter();
   app.quit = () => {};
   const ipcMain = new EventEmitter();
+  const sent = [];
+  const mainWindow = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents: Object.assign(new EventEmitter(), { send: (channel, payload) => sent.push([channel, payload]) }),
+  });
   const sandbox = {
-    app, ipcMain, quitConfirmation,
+    app, quitConfirmation, coversWork,
+    quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
     isQuitting: false, systemAudioRecordingActive: true, pendingCaptureStop: null,
     isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
     activeReprocessJobs: new Map(), backendJobs: new Map(),
     QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000, setTimeout: () => 0, clearTimeout() {},
-    mainWindow: { isDestroyed: () => false, webContents: { send() {} } },
-    exposeMainWindow() {}, updateTrayIcon() {}, sendDebugLog() {},
+    mainWindow, updateTrayIcon() {}, sendDebugLog() {},
     console: { log() {}, error() {}, warn() {} },
     spawn: () => { throw new Error('stop here'); },
     stopRecordingUi: async () => {
@@ -86,7 +90,9 @@ async function quitWhileRecording(confirmed) {
   };
   vm.runInNewContext(parts.map((node) => node.getText(file)).join(';\n'), sandbox);
   app.emit('before-quit', { preventDefault() {} });
-  ipcMain.emit('quit-dialog-response', {}, { confirmed });
+  await new Promise((resolve) => setImmediate(resolve));
+  const { id } = sent.findLast(([channel]) => channel === 'show-quit-dialog')[1];
+  ipcMain.emit('quit-dialog-response', {}, { id, confirmed });
   await new Promise((resolve) => setImmediate(resolve));
   // After Cancel the recording goes on and is stopped as usual.
   if (!confirmed) await sandbox.stopRecordingUi();
