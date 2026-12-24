@@ -22,24 +22,68 @@ def sidecar_path(meeting_path) -> Path:
     return p.with_name(p.stem + "_reports.json")
 
 
-def load_sidecar(meeting_path) -> dict:
-    sp = sidecar_path(meeting_path)
-    if sp.exists():
-        try:
-            data = json.loads(sp.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                # Normalize TYPES, not just presence: a hand-edited or
-                # partially-written sidecar could carry a non-list `reports` or a
-                # non-string `active_report`, which would break iteration/append
-                # downstream. setdefault only fills missing keys, so coerce here.
-                reports = data.get("reports")
-                data["reports"] = reports if isinstance(reports, list) else []
-                active = data.get("active_report")
-                data["active_report"] = active if isinstance(active, str) else None
-                return data
-        except Exception:
-            pass
+class SidecarUnreadable(Exception):
+    """The reports sidecar exists but could not be read or set aside.
+
+    Every caller of load_sidecar goes on to write the sidecar back. Handing it
+    an empty one when the file is merely unreadable right now (a lock, a
+    permission, a share that dropped) would make that write replace every
+    saved report and every "Standard" backup with the one new entry. So the
+    load refuses instead, and the caller reports the failure.
+    """
+
+
+def _empty_sidecar() -> dict:
     return {"reports": [], "active_report": None}
+
+
+def _set_corrupt_aside(sp: Path, raw: bytes, why: str) -> None:
+    """Keep the unparseable sidecar as `<name>.corrupt` before the caller's
+    save replaces it. Same recovery as folders.json: the reports may still be
+    recoverable by hand from the copy. If the copy cannot be written, refuse
+    rather than let the save destroy the only one."""
+    backup = sp.with_name(sp.name + ".corrupt")
+    try:
+        backup.write_bytes(raw)
+    except OSError as e:
+        raise SidecarUnreadable(
+            f"{sp.name} is not valid ({why}) and could not be backed up: {e}"
+        ) from e
+
+
+def load_sidecar(meeting_path) -> dict:
+    """The meeting's reports sidecar, or an empty one when there is none.
+
+    Raises SidecarUnreadable when the file is there but cannot be read. A
+    file that reads but does not parse is copied to `<name>.corrupt` first
+    and then treated as empty."""
+    sp = sidecar_path(meeting_path)
+    try:
+        raw = sp.read_bytes()
+    except FileNotFoundError:
+        return _empty_sidecar()
+    except OSError as e:
+        raise SidecarUnreadable(f"{sp.name} could not be read: {e}") from e
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as e:  # JSONDecodeError and UnicodeDecodeError
+        _set_corrupt_aside(sp, raw, str(e))
+        return _empty_sidecar()
+    if not isinstance(data, dict):
+        _set_corrupt_aside(sp, raw, "root is not an object")
+        return _empty_sidecar()
+    # Normalize TYPES, not just presence: a hand-edited or partially-written
+    # sidecar could carry a non-list `reports` or a non-string
+    # `active_report`, which would break iteration/append downstream.
+    # setdefault only fills missing keys, so coerce here.
+    reports = data.get("reports")
+    if reports is not None and not isinstance(reports, list):
+        # Whatever was there is about to be dropped; keep the file as it was.
+        _set_corrupt_aside(sp, raw, "reports is not a list")
+    data["reports"] = reports if isinstance(reports, list) else []
+    active = data.get("active_report")
+    data["active_report"] = active if isinstance(active, str) else None
+    return data
 
 
 def save_sidecar(meeting_path, sidecar: dict) -> None:

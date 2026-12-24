@@ -1,5 +1,6 @@
 # tests/test_report_store.py
 import json, tempfile, unittest
+import unittest.mock
 from pathlib import Path
 from src import report_store as S
 
@@ -61,6 +62,57 @@ class LoadSaveSidecarTests(unittest.TestCase):
             sc = S.load_sidecar(mp)
             self.assertEqual(sc["reports"], [])
             self.assertIsNone(sc["active_report"])
+
+
+class UnreadableSidecarTests(unittest.TestCase):
+    """A sidecar that is there but cannot be used must not be replaced by an
+    empty one: every caller writes back what load_sidecar returned."""
+
+    def _sidecar(self, t, content):
+        mp = Path(t) / "m_summary.md"
+        sp = Path(t) / "m_reports.json"
+        sp.write_bytes(content)
+        return mp, sp
+
+    def test_truncated_file_is_kept_as_corrupt_copy(self):
+        whole = json.dumps({"reports": [{"id": "r1", "markdown": "# kept"}], "active_report": "r1"})
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, whole[: len(whole) // 2].encode("utf-8"))
+            sc = S.load_sidecar(mp)
+            self.assertEqual(sc, {"reports": [], "active_report": None})
+            backup = sp.with_name(sp.name + ".corrupt")
+            self.assertEqual(backup.read_bytes(), whole[: len(whole) // 2].encode("utf-8"))
+            # The write that follows replaces the sidecar; the copy survives it.
+            S.save_sidecar(mp, {"reports": [{"id": "new"}], "active_report": None})
+            self.assertEqual(backup.read_bytes(), whole[: len(whole) // 2].encode("utf-8"))
+
+    def test_non_object_root_is_kept_as_corrupt_copy(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b"[1, 2]")
+            self.assertEqual(S.load_sidecar(mp)["reports"], [])
+            self.assertEqual(sp.with_name(sp.name + ".corrupt").read_bytes(), b"[1, 2]")
+
+    def test_wrong_typed_reports_are_kept_as_corrupt_copy(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b'{"reports": "oops"}')
+            self.assertEqual(S.load_sidecar(mp)["reports"], [])
+            self.assertTrue(sp.with_name(sp.name + ".corrupt").exists())
+
+    def test_read_error_refuses_instead_of_returning_empty(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b'{"reports": [{"id": "r1"}]}')
+            with unittest.mock.patch.object(Path, "read_bytes", side_effect=PermissionError("locked")):
+                with self.assertRaises(S.SidecarUnreadable):
+                    S.load_sidecar(mp)
+            self.assertEqual(json.loads(sp.read_text())["reports"], [{"id": "r1"}])
+
+    def test_refuses_when_the_corrupt_copy_cannot_be_written(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b"{not json")
+            with unittest.mock.patch.object(Path, "write_bytes", side_effect=OSError("disk full")):
+                with self.assertRaises(S.SidecarUnreadable):
+                    S.load_sidecar(mp)
+            self.assertEqual(sp.read_bytes(), b"{not json")
 
 
 class ReadMeetingTests(unittest.TestCase):

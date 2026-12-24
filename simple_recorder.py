@@ -4492,7 +4492,14 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             _backup_md = report_store.read_meeting(summary_path)["summary_markdown"]
             if _backup_md.strip():
                 _stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-                _sidecar = report_store.load_sidecar(summary_path)
+                try:
+                    _sidecar = report_store.load_sidecar(summary_path)
+                except report_store.SidecarUnreadable as e:
+                    # No backup of the current summary can be stored, and a
+                    # blind write would drop the earlier ones: leave the note
+                    # as it is rather than regenerate without a way back.
+                    print(f"STREAM_ERROR:The current summary could not be backed up: {e}", flush=True)
+                    sys.exit(1)
                 _reports.append_report(_sidecar, _reports.make_report(
                     "standard-backup", f"Standard · {_stamp}",
                     existing_data.get("session_info", {}).get("model")
@@ -4938,7 +4945,11 @@ def set_active_report(summary_file, report_id):
     if not Path(summary_file).exists():
         print(json.dumps({"success": False, "error": "Summary file not found"}))
         sys.exit(1)
-    sidecar = report_store.load_sidecar(summary_file)
+    try:
+        sidecar = report_store.load_sidecar(summary_file)
+    except report_store.SidecarUnreadable as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        sys.exit(1)
     ok = _reports.set_active(sidecar, report_id)
     if ok:
         report_store.save_sidecar(summary_file, sidecar)
@@ -4956,7 +4967,11 @@ def delete_report(summary_file, report_id):
     if not Path(summary_file).exists():
         print(json.dumps({"success": False, "error": "Summary file not found"}))
         sys.exit(1)
-    sidecar = report_store.load_sidecar(summary_file)
+    try:
+        sidecar = report_store.load_sidecar(summary_file)
+    except report_store.SidecarUnreadable as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        sys.exit(1)
     ok = _reports.remove_report(sidecar, report_id)
     if ok:
         report_store.save_sidecar(summary_file, sidecar)
@@ -5060,7 +5075,12 @@ def generate_report(summary_file, template_id):
 
     # Write the sidecar BEFORE emitting STREAM_COMPLETE so the renderer's
     # refetch (triggered by the completion event) never reads stale data.
-    sidecar = report_store.load_sidecar(summary_path)
+    try:
+        sidecar = report_store.load_sidecar(summary_path)
+    except report_store.SidecarUnreadable as e:
+        # Saving now would replace the reports the file still holds.
+        print(f"STREAM_ERROR:The report could not be saved: {e}", flush=True)
+        sys.exit(1)
     report = _rpts.make_report(
         template_id, tmpl["name"], recorder.summarizer.model_name, streamed_md
     )
