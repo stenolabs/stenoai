@@ -409,6 +409,71 @@
   }
   .sb-top > * { -webkit-app-region: no-drag; }
 
+  /* Windows: the native caption buttons (min/max/close) are drawn over the
+     window's top-right corner (main.js titleBarOverlay). Their width is the
+     part of the window right of the title bar area Chromium reports through
+     env(titlebar-area-*); the fallbacks match Windows' 138px of buttons in
+     case a build reports none. Everything at the top right moves left by it. */
+  html.has-title-bar-overlay {
+    --title-bar-overlay-right: max(
+      0px,
+      calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)))
+    );
+    --title-bar-overlay-height: env(titlebar-area-height, 40px);
+  }
+  html.has-title-bar-overlay .main-toolbar {
+    padding-right: calc(1.25rem + var(--title-bar-overlay-right));
+    /* The overlay is sized in device pixels, the toolbar in CSS pixels: at
+       a zoom below 100% the buttons are taller than 40 CSS px. */
+    height: auto;
+    min-height: max(2.5rem, var(--title-bar-overlay-height));
+  }
+  /* A modal's backdrop covers the toolbar's drag region, but Chromium hit-
+     tests drag regions, not paint order: without this a click on the
+     backdrop's top strip would move the window instead of closing the modal.
+     The same goes for menus, pickers and tips that open over the strip. */
+  html.has-title-bar-overlay [data-modal-backdrop],
+  html.has-title-bar-overlay [data-floating-surface],
+  html.has-title-bar-overlay [data-radix-popper-content-wrapper] {
+    -webkit-app-region: no-drag;
+  }
+  /* What the sidebar may take: the rest of the window's width after the caption
+     buttons and the toolbar's controls while recording (their widest state). */
+  html.has-title-bar-overlay {
+    --sidebar-room: max(180px, calc(100vw - var(--title-bar-overlay-right) - 235px));
+  }
+  /* The transcript and chat panels grow up from the bottom dock. In a short or
+     zoomed window they stop below the caption buttons, or their header's
+     buttons could not be clicked. 180px / 140px / 170px: dock and panel header,
+     for the live transcript with its search field and footer. */
+  html.has-title-bar-overlay .mv-panel-body {
+    height: min(260px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 180px)));
+  }
+  html.has-title-bar-overlay .mv-chat-body {
+    max-height: min(300px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 140px)));
+  }
+  html.has-title-bar-overlay .mv-live-body {
+    height: min(200px, max(60px, calc(100vh - var(--title-bar-overlay-height) - 170px)));
+  }
+  /* The menu of saved chats is clipped by the panel, so it scrolls instead. */
+  html.has-title-bar-overlay .mv-chat-sessions {
+    max-height: min(288px, max(48px, calc(100vh - var(--title-bar-overlay-height) - 152px)));
+    overflow-y: auto;
+  }
+  html.has-title-bar-overlay .update-toast {
+    right: calc(1rem + var(--title-bar-overlay-right));
+  }
+  /* Pages without the toolbar get a draggable strip of the caption buttons'
+     height instead, so the window can still be moved and nothing sits under
+     the buttons. Rendered by <TitleBarSpacer />, hidden off Windows. */
+  .title-bar-spacer { display: none; }
+  html.has-title-bar-overlay .title-bar-spacer {
+    display: block;
+    flex-shrink: 0;
+    height: var(--title-bar-overlay-height);
+    -webkit-app-region: drag;
+  }
+
   /* Sidebar rows */
   .sb-row {
     display: flex; align-items: center; gap: 10px;
@@ -693,6 +758,10 @@
     text-align: left;
     color: var(--fg-1);
   }
+
+  .mv-panel-body { height: 260px; }
+  .mv-live-body { height: 200px; }
+  .mv-chat-body { max-height: 300px; }
 
   .mv-transcript-label {
     flex: 1;
