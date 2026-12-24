@@ -286,9 +286,10 @@ const setupOverflow = (page: Page) =>
 // The default window is 1188x844 (main.js). Linux shows a classic scrollbar for
 // any overflow and a scrollable first screen reads as unfinished, so each step
 // must fit outright. On Linux 800 leaves room for a desktop's title bar. macOS
-// (hiddenInset) has none: the page is the whole window, with the traffic-light
-// band and the speaker opt-in inside it, so there the window's own 844 count.
-for (const [platform, height] of [['darwin', 844], ['linux', 800]] as const) {
+// (hiddenInset) and Windows (frameless, caption buttons over the page) have
+// none: the page is the whole window, with its own title-bar band inside it
+// (and on macOS the speaker opt-in), so there the window's own 844 count.
+for (const [platform, height] of [['darwin', 844], ['win32', 844], ['linux', 800]] as const) {
   test(`setup fits the default window on every step, with no scrolling (${platform})`, async ({ launchApp }) => {
     const { app, page } = await launchApp({
       mockIpc: true,
@@ -296,7 +297,9 @@ for (const [platform, height] of [['darwin', 844], ['linux', 800]] as const) {
     });
     await resizeWindow(app, page, 1188, height);
     await openSetup(page);
-    if (platform === 'darwin') await expect(page.locator('[data-setup-speakers-opt-in]')).toBeVisible();
+    const speakers = page.locator('[data-setup-speakers-opt-in]');
+    if (platform === 'darwin') await expect(speakers).toBeVisible();
+    else await expect(speakers).toHaveCount(0);
     expect(await setupOverflow(page), 'step 1 (You)').toBeLessThanOrEqual(0);
 
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
