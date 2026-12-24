@@ -3685,7 +3685,7 @@ ipcMain.handle('reprocess-meeting', async (event, summaryFile, regenerateTitle, 
           // Reprocess / generate-notes / re-transcribe rewrote the note — mirror
           // it into the vault (#413) if sync is on. Use the canonical realPath
           // (not the renderer alias) so it indexes under the true summary stem.
-          try { if (realPath) obsidianSync.syncNoteBySummaryPath(realPath); } catch (_) {}
+          try { if (realPath) obsidianSync.syncNoteBySummaryPath(realPath, { regenerated: summarizationCompleted }); } catch (_) {}
           // Look up the saved meeting so the completion event carries meetingData
           // with the note's CURRENT title — reprocess may have generated an LLM
           // title, so `sessionName` here can still be the 'Note' placeholder. The
@@ -7112,7 +7112,9 @@ async function processNextInQueue() {
           try {
             const finishedSummary = savedSummaryFile
               || (currentProcessingJob && currentProcessingJob.summaryFile);
-            if (finishedSummary) obsidianSync.syncNoteBySummaryPath(finishedSummary);
+            if (finishedSummary) {
+              obsidianSync.syncNoteBySummaryPath(finishedSummary, { regenerated: summarizationCompleted });
+            }
           } catch (_) {}
           // Notify frontend that streaming is done and meeting is saved
           if (mainWindow && !mainWindow.isDestroyed()) {
