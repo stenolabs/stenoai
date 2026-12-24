@@ -12264,8 +12264,8 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     if (fs.existsSync(notesFile)) {
       try {
         const draft = fs.readFileSync(notesFile, 'utf-8');
-        // An empty draft is the user clearing their notes (the renderer flushes
-        // '' only then), so it reaches the instant note too.
+        // An empty draft reaches the instant note too: the user cleared the
+        // notes, or never typed any and Stop saved none either.
         draftNotes = draft;
         // Kept with the recording before the draft goes: a quit stops the job
         // below, and the next launch puts them in the note it shows for it.
@@ -12289,9 +12289,8 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
 
     // Stop wrote the instant note before the renderer flushed the notes typed
     // last: they go into it now, before anything below can wait and before the
-    // job (which prefers its notes) starts. An empty flush is left out: a
-    // finished recording of the same name resets the renderer's draft, and
-    // that empty draft must not wipe the notes Stop saved.
+    // job (which prefers its notes) starts. An empty flush goes in too: it
+    // means the notes were cleared.
     const instantNote = currentRecordingAppendTarget ? undefined : summaryFileForAudio(audioFilePath);
     const stopNotes = instantNoteNotes.get(instantNote);
     instantNoteNotes.delete(instantNote);

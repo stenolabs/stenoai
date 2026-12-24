@@ -161,8 +161,8 @@ test('the handoff puts the notes typed last into the instant note', async () => 
 });
 
 test('notes cleared just before Stop are cleared in the instant note too', async () => {
-  // The renderer flushes '' only when the user emptied the notes; a finished
-  // recording of the same name no longer resets this recording's draft.
+  // A finished recording of the same name no longer resets this recording's
+  // draft, so an empty flush is the user's own.
   const t = handoff({ stopNotes: 'Ask Dana', draft: '' });
   try {
     const r = await t.run();
