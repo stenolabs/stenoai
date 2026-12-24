@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts.verify_ollama_gpu_bundle import (
     ollama_gpu_family,
@@ -240,15 +242,44 @@ class OllamaGpuBundleTests(unittest.TestCase):
                 self._write(root, f"lib/ollama/{name}", b"library")
             library = self.target / "lib/ollama" / name
             library.unlink()
-            with self.subTest(name), self.assertRaisesRegex(FileNotFoundError, f"are missing: .*{name}"):
+            with self.subTest(name), self.assertRaisesRegex(FileNotFoundError, f"missing or broken: .*{name}"):
                 verify_ollama_gpu_bundle(self.source, self.bundle)
             library.write_bytes(b"library")
 
     def test_rejects_an_ollama_binary_that_is_not_executable(self):
-        (self.target / "ollama").chmod(0o644)
-
-        with self.assertRaisesRegex(ValueError, "not executable"):
+        # Mocked: Windows ignores the POSIX executable bit.
+        with (
+            mock.patch("scripts.verify_ollama_gpu_bundle.os.access", return_value=False) as access,
+            self.assertRaisesRegex(ValueError, "not executable"),
+        ):
             verify_ollama_gpu_bundle(self.source, self.bundle)
+        access.assert_called_once_with(self.target / "ollama", os.X_OK)
+
+    def test_rejects_an_unchanged_symlink_without_a_valid_target(self):
+        self._write(self.bundle, "_internal/libouter.so", b"outside")
+        self._write(self.source.parent, "libouter.so", b"outside")
+        for link, problem in (
+            ("libgone.so", "missing or broken"),
+            ("../../../libouter.so", "resolves outside the Ollama tree"),
+        ):
+            links = [root / "lib/ollama/libggml-base.so.9" for root in (self.source, self.target)]
+            for path in links:
+                path.symlink_to(Path(link))
+            with (
+                self.subTest(link),
+                self.assertRaisesRegex(FileNotFoundError, rf"libggml-base\.so\.9 \({problem}\)"),
+            ):
+                verify_ollama_gpu_bundle(self.source, self.bundle)
+            for path in links:
+                path.unlink()
+
+    def test_rejects_a_gpu_file_that_is_not_in_the_download(self):
+        for name in ("cuda_v13/libstale.so", "cuda_v14/libggml-cuda.so", "rocm/libggml-hip.so"):
+            path = self.target / "lib/ollama" / name
+            self._write(self.target, f"lib/ollama/{name}", b"extra")
+            with self.subTest(name), self.assertRaisesRegex(ValueError, f"does not ship: lib/ollama/{name}"):
+                verify_ollama_gpu_bundle(self.source, self.bundle)
+            path.unlink()
 
 
 class OllamaGpuPrunedBundleTests(unittest.TestCase):
@@ -333,7 +364,7 @@ class OllamaGpuPrunedBundleTests(unittest.TestCase):
             (root / "lib/ollama/libggml-base.so.0").symlink_to("libggml-base.so")
         (self.target / "lib/ollama/libggml-base.so").unlink()
 
-        with self.assertRaisesRegex(FileNotFoundError, "are missing: lib/ollama/libggml-base.so"):
+        with self.assertRaisesRegex(FileNotFoundError, r"missing or broken: lib/ollama/libggml-base\.so \("):
             verify_ollama_gpu_pruned(self.source, self.bundle)
 
     def test_rejects_a_symlink_that_became_a_copy(self):

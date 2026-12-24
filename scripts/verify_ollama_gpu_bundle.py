@@ -255,20 +255,23 @@ def _reject_changed_ollama_layout(
     This includes the CPU runners and shared base libraries next to the GPU
     runner directories, which every backend needs to load.
     """
-    missing: list[str] = []
+    invalid: list[str] = []
     changed: list[str] = []
     for path in sorted((source_root / "lib" / "ollama").rglob("*")):
         relative_path = path.relative_to(source_root)
         if should_prune_ollama_gpu_path(relative_path, platform="linux", prune_all=gpu_pruned):
             continue
         target_path = target_root / relative_path
-        if path.is_symlink():
-            if not _is_same_link(path, target_path):
-                changed.append(relative_path.as_posix())
-        elif path.is_file() and (_payload_problem(target_path, target_root) is not None):
-            missing.append(relative_path.as_posix())
-    if missing:
-        raise FileNotFoundError("Bundled Ollama libraries are missing: " + ", ".join(missing))
+        if path.is_symlink() and not _is_same_link(path, target_path):
+            changed.append(relative_path.as_posix())
+        elif (path.is_symlink() or path.is_file()) and (
+            problem := _payload_problem(target_path, target_root)
+        ) is not None:
+            invalid.append(f"{relative_path.as_posix()} ({problem})")
+    if invalid:
+        raise FileNotFoundError(
+            "Bundled Ollama libraries are missing or broken: " + ", ".join(invalid)
+        )
     if changed:
         raise ValueError(
             "Bundled Ollama symlinks differ from the download: " + ", ".join(changed)
@@ -343,8 +346,8 @@ def verify_ollama_gpu_bundle(
 ) -> dict[str, object]:
     """Require every GPU payload Steno ships on Linux in a PyInstaller bundle.
 
-    The runners in _LINUX_OMITTED_RUNNERS must be absent, and the remaining ones
-    must still cover every required family.
+    The bundle must carry exactly the GPU files of the download without the
+    runners in _LINUX_OMITTED_RUNNERS, and those must cover every required family.
     """
     target_root = bundle_root / "_internal" / "ollama"
     if not source_root.is_dir():
@@ -356,14 +359,15 @@ def verify_ollama_gpu_bundle(
         source_root, required_families=required_families
     )
 
+    shipped_paths = {path.relative_to(source_root) for path in source_payloads}
     unexpected = sorted(
         path.relative_to(target_root).as_posix()
         for path in _payload_files(target_root)
-        if is_omitted_on_linux(path.relative_to(target_root))
+        if path.relative_to(target_root) not in shipped_paths
     )
     if unexpected:
         raise ValueError(
-            "Bundled Ollama tree carries GPU runners that Steno does not ship: "
+            "Bundled Ollama tree carries GPU files that Steno does not ship: "
             + ", ".join(unexpected)
         )
 
