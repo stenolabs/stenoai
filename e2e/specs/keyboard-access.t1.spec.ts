@@ -50,7 +50,15 @@ test('a note title is edited from the keyboard; Escape cancels', async ({ launch
   });
   const title = page.getByRole('button', { name: 'Epsilon Planning', exact: true });
   await title.focus();
+  // A modified Enter belongs to shortcuts, not to the title.
+  const editor = page.getByTestId('meeting-detail-title').locator('[contenteditable]');
+  for (const chord of ['Control+Enter', 'Meta+Enter', 'Alt+Enter']) {
+    await page.keyboard.press(chord);
+    await expect(editor).toHaveCount(0);
+    await expect(title).toBeFocused();
+  }
   await page.keyboard.press('Enter');
+  await expect(editor).toHaveCount(1);
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('Ignored');
   await page.keyboard.press('Escape');
