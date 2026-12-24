@@ -201,8 +201,7 @@ export function LiveTranscriptBar() {
             page without crowding the notes area above. */}
         <div
           ref={bodyRef}
-          className="scrollbar-clean overflow-auto px-3 pb-2"
-          style={{ height: 200 }}
+          className="mv-live-body scrollbar-clean overflow-auto px-3 pb-2"
         >
           <LiveTranscriptBodyState
             status={status}

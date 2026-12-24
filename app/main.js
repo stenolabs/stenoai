@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard, nativeTheme } = require('electron');
 
 // safeStorage is accessed lazily via getSafeStorage(), NOT destructured from the
 // require above. On macOS, merely retrieving the safeStorage binding at load
@@ -71,6 +71,7 @@ const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { createWindowsMenuKey } = require('./windows-menu-key');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
 const pendingRecordings = require('./pending-recordings');
 const { syncInstantNoteNotes } = require('./instant-note-notes');
@@ -119,7 +120,7 @@ const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
-const { userNotesFilePath } = require('./notes-file');
+const { userNotesFilePath, setDraftAside, takeDraft } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const {
   setSummary,
@@ -130,6 +131,7 @@ const {
   normalizeMarkdownForParsing,
   userNotesLine,
   myNotesText,
+  withAddedNotes,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
@@ -260,6 +262,9 @@ let registeredRecordAccel = null;
 // startup registration and the live-apply set-record-hotkey IPC handler so
 // both bind the exact same behaviour.
 function handleRecordHotkey() {
+  // An Alt+<key> shortcut never reaches the window, so releasing Alt after it
+  // must not count as Alt pressed on its own (windows-menu-key.js).
+  windowsMenuKey.cancel();
   console.log('Global hotkey triggered: toggle recording');
   if (mainWindow) {
     mainWindow.webContents.send('toggle-recording-hotkey');
@@ -1930,6 +1935,72 @@ function hardenWindow(win, { allowExternalLinks = false } = {}) {
   });
 }
 
+// Windows caption-button overlay (see createWindow). Height matches the
+// renderer's 40px MainToolbar; colours are the paper/ink page tokens of each
+// theme (globals.css --page / --fg-1), so the buttons sit on the page itself.
+const TITLE_BAR_OVERLAY_HEIGHT = 40;
+const TITLE_BAR_OVERLAY_COLORS = {
+  light: { color: '#FAF9F5', symbolColor: '#1B1B19' },
+  dark: { color: '#1A1A18', symbolColor: '#EDEAE0' },
+};
+
+// The renderer's theme (stored in its localStorage) is remembered here too, so
+// the next launch draws the caption buttons in it from the first frame
+// instead of flashing light before the renderer reports a dark theme.
+function titleBarThemeFile() {
+  return path.join(getUserDataDir(), 'window-theme.json');
+}
+
+// A Windows contrast theme overrides the app's colours, as it did with the
+// native title bar.
+function titleBarOverlay(theme) {
+  const colors = nativeTheme.inForcedColorsMode
+    ? { color: systemPreferences.getColor('window'), symbolColor: systemPreferences.getColor('window-text') }
+    : TITLE_BAR_OVERLAY_COLORS[theme];
+  return { ...colors, height: TITLE_BAR_OVERLAY_HEIGHT };
+}
+
+let titleBarTheme = null;
+function applyTitleBarOverlay() {
+  if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.setTitleBarOverlay(titleBarOverlay(titleBarTheme || initialTitleBarTheme()));
+  } catch (e) {
+    sendDebugLog(`setTitleBarOverlay failed: ${e.message}`);
+  }
+}
+if (process.platform === 'win32') nativeTheme.on('updated', applyTitleBarOverlay);
+
+function initialTitleBarTheme() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(titleBarThemeFile(), 'utf8')).theme;
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch (_) { /* first launch or unreadable: fall back to the OS */ }
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+}
+
+ipcMain.on('set-title-bar-theme', (event, theme) => {
+  if (process.platform !== 'win32') return;
+  if (theme !== 'light' && theme !== 'dark') return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed() || win !== mainWindow) return;
+  titleBarTheme = theme;
+  applyTitleBarOverlay();
+  try {
+    fs.writeFileSync(titleBarThemeFile(), JSON.stringify({ theme }));
+  } catch (_) { /* cosmetic only */ }
+});
+
+// Alt or F10 opens the application menu (Help included) as a popup at the
+// window's top-left, where the menu bar used to be.
+const windowsMenuKey = createWindowsMenuKey(popupApplicationMenu);
+
+function popupApplicationMenu(win) {
+  const menu = Menu.getApplicationMenu();
+  if (!menu || win.isDestroyed()) return;
+  menu.popup({ window: win, x: 8, y: TITLE_BAR_OVERLAY_HEIGHT });
+}
+
 function createWindow(options = {}) {
   rendererShortcutReady = false;
 
@@ -1962,7 +2033,8 @@ function createWindow(options = {}) {
     },
     // Windows/Linux render the Electron application menu as an in-window menu
     // bar (File/Edit/View/…); macOS puts it in the global bar. Hide it off-mac
-    // so the app keeps its clean custom-toolbar look (Alt still reveals it).
+    // so the app keeps its clean custom-toolbar look (Alt reveals it on
+    // Linux; on Windows see windows-menu-key.js).
     autoHideMenuBar: true,
     show: false,
     backgroundColor: '#FAF9F5',
@@ -1973,7 +2045,17 @@ function createWindow(options = {}) {
           // top band rather than floating above a fixed titlebar.
           trafficLightPosition: { x: 18, y: 18 },
         }
-      : {}),
+      : process.platform === 'win32'
+        ? {
+            // Frameless like macOS: no native title bar above the app's own
+            // toolbar, only the caption buttons drawn over its top-right
+            // corner (Window Controls Overlay). The renderer reserves their
+            // space via the titlebar-area-* CSS env() values and recolours
+            // them on theme changes (set-title-bar-theme).
+            titleBarStyle: 'hidden',
+            titleBarOverlay: titleBarOverlay(titleBarTheme || initialTitleBarTheme()),
+          }
+        : {}),
   };
   if (options.bounds && typeof options.bounds.x === 'number') {
     Object.assign(windowOpts, options.bounds);
@@ -1981,6 +2063,7 @@ function createWindow(options = {}) {
 
   mainWindow = new BrowserWindow(windowOpts);
   hardenWindow(mainWindow, { allowExternalLinks: true });
+  if (process.platform === 'win32') windowsMenuKey.attach(mainWindow);
   const recordingWebContents = mainWindow.webContents;
   recordingWebContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) abandonCaptureForRenderer(recordingWebContents);
@@ -2526,7 +2609,7 @@ if (!gotSingleInstanceLock) {
     // (services/hide/unhide). Windows/Linux get a slimmer, platform-correct
     // menu — kept (editing accelerators, Settings, Help) but hidden by default
     // via autoHideMenuBar so it doesn't clash with the app's custom toolbar;
-    // Alt reveals it (standard Windows behaviour).
+    // Alt reveals it (on Windows as a popup, see windows-menu-key.js).
     const settingsItem = {
       label: 'Settings…',
       accelerator: 'CmdOrCtrl+,',
@@ -5156,6 +5239,8 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
   // branch fills it: the legacy .json format has no snapshot sidecar and keeps
   // its previous behaviour, so it always reports an empty list.
   const changed = [];
+  // My notes as stored, when the caller said what it had last seen of them.
+  let storedNotes;
   try {
     // Security: the renderer is untrusted, so containment-check the summary path
     // (symlink-safe, output/ only) and operate exclusively on the canonical
@@ -5382,7 +5467,17 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
         // matching simple_recorder.py's write order), so replacing from the
         // header to EOF preserves the summary + transcript verbatim.
         if (updates.user_notes !== undefined) {
-          body = upsertUserNotesSection(body, updates.user_notes);
+          if (typeof updates.base_user_notes === 'string') {
+            const bodyLines = body.split('\n');
+            const notesAt = userNotesLine(bodyLines);
+            // All three as they are stored: an older note can hold the names as typed.
+            storedNotes = withAddedNotes(
+              myNotesText(updates.user_notes ?? ''),
+              myNotesText(updates.base_user_notes.trim()),
+              myNotesText((notesAt === -1 ? '' : bodyLines.slice(notesAt + 1).join('\n')).trim()),
+            );
+          }
+          body = upsertUserNotesSection(body, storedNotes ?? updates.user_notes);
         }
 
         // Snapshot BEFORE the first structural edit. For a note that predates
@@ -5494,7 +5589,10 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
         data.action_items = updates.action_items;
       }
       if (updates.user_notes !== undefined) {
-        data.user_notes = updates.user_notes;
+        if (typeof updates.base_user_notes === 'string') {
+          storedNotes = withAddedNotes(updates.user_notes ?? '', updates.base_user_notes, data.user_notes || '');
+        }
+        data.user_notes = storedNotes ?? updates.user_notes;
       }
 
       data.session_info.updated_at = new Date().toISOString();
@@ -5509,6 +5607,7 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       // Markdown notes only: which generated sections this call rewrote. Empty
       // for a title/notes-only save and for the legacy .json format.
       edited_fields: changed,
+      ...(storedNotes !== undefined && { user_notes: storedNotes }),
     };
   } catch (error) {
     console.error('Update meeting error:', error);
@@ -6807,7 +6906,10 @@ async function processNextInQueue() {
     const queueAiEnv = { ...getAiEnv(), ...getTranscriptionEnv() };
     const queueEnv = getBackendEnv(queueAiEnv);
     const processArgs = ['process-streaming', currentProcessingJob.audioFile, '--name', currentProcessingJob.sessionName];
-    if (currentProcessingJob.notesFile && fs.existsSync(currentProcessingJob.notesFile)) {
+    // A continuation without its file has to fail, so that the marker, which has
+    // a copy of the notes, stays.
+    if (currentProcessingJob.notesFile
+      && (currentProcessingJob.appendTo || fs.existsSync(currentProcessingJob.notesFile))) {
       processArgs.push('--notes', currentProcessingJob.notesFile);
     }
     // Live-transcript fallback (#207): hand Python the live transcript snapshot
@@ -6925,7 +7027,11 @@ async function processNextInQueue() {
             // Nobody spoke in this continued recording: the run is done with
             // it, so the next launch must not show it as a note of its own.
             // Only a continuation can be told so.
-            if (currentProcessingJob.appendTo) pendingRecordings.clearPending(currentProcessingJob.audioFile);
+            if (currentProcessingJob.appendTo) {
+              pendingRecordings.clearPending(currentProcessingJob.audioFile);
+              // Notes typed meanwhile are in the note now (#413).
+              try { obsidianSync.syncNoteBySummaryPath(currentProcessingJob.appendTo); } catch (_) {}
+            }
           } else if (line.startsWith('SAVED:')) {
             savedSummaryFile = line.slice(6).trim();
             sendDebugLog(`Summary saved: ${savedSummaryFile}`);
@@ -7125,12 +7231,12 @@ async function processNextInQueue() {
         }
       } catch (_) { /* best-effort cleanup */ }
     }
-    // Remove the per-job notes snapshot temp (only temps under tmpdir reach the
-    // job now; the shared draft was already deleted at queue time).
+    // Remove the per-job notes snapshot temp. A draft that was set aside because
+    // it could not be copied is not in the temp folder, and stays.
     if (
       currentProcessingJob &&
       currentProcessingJob.notesFile &&
-      currentProcessingJob.notesFile.startsWith(os.tmpdir())
+      path.dirname(currentProcessingJob.notesFile) === path.resolve(os.tmpdir())
     ) {
       try {
         if (fs.existsSync(currentProcessingJob.notesFile)) {
@@ -7558,13 +7664,15 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     // Clear any stale name-keyed draft notes before this recording starts, so a
     // PREVIOUS recording that was abandoned (never processed → never
     // consumed-and-cleared) can't leak its notes into this same-named one. The
-    // normal path clears it at processing; this covers the abandoned case. Not
-    // an append (which records into an existing note; its notes stay put).
-    if (!appendTo) {
-      try {
-        const staleDraft = userNotesFilePath(getOutputDir(), actualSessionName);
-        if (fs.existsSync(staleDraft)) fs.unlinkSync(staleDraft);
-      } catch (_) { /* best-effort */ }
+    // normal path clears it at processing; this covers the abandoned case. A
+    // continuation, whose draft goes into the note it continues, sets it aside
+    // instead: it can be the only copy of what was typed.
+    try {
+      const staleDraft = userNotesFilePath(getOutputDir(), actualSessionName);
+      if (appendTo && fs.existsSync(staleDraft)) setDraftAside(staleDraft);
+      else if (fs.existsSync(staleDraft)) fs.unlinkSync(staleDraft);
+    } catch (e) {
+      sendDebugLog(`[notes] could not clear an earlier draft: ${e.message}`);
     }
     // Whisper recordings use the post-stop pipeline (no live drawer, no
     // sidecar). Parakeet recordings spawn the VAD-gated live consumer
@@ -12272,20 +12380,19 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         // An empty draft reaches the instant note too: the user cleared the
         // notes, or never typed any and Stop saved none either.
         draftNotes = draft;
-        // Kept with the recording before the draft goes: a quit stops the job
-        // below, and the next launch puts them in the note it shows for it.
         if (draft.trim()) {
+          // Kept with the recording before the draft goes: a quit stops the job
+          // below, and the next launch puts them in the note it shows for it.
           pendingRecordings.markPending(audioFilePath, {
             sessionName: actualSessionName, appendTo: currentRecordingAppendTarget || null, notesText: draft,
           });
-        }
-        fs.unlinkSync(notesFile);
-        if (draft.trim()) {
           notesPath = path.join(
             os.tmpdir(),
             `stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
           );
-          fs.writeFileSync(notesPath, draft, 'utf-8');
+          notesPath = takeDraft(notesFile, notesPath);
+        } else {
+          fs.unlinkSync(notesFile);
         }
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);

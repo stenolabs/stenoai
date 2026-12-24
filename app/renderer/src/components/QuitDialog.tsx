@@ -132,6 +132,7 @@ export function QuitDialog() {
 
   return createPortal(
     <div
+      data-modal-backdrop
       // The second click of a double click on "Restart" lands here, not on the button.
       onClick={(e) => { if (e.target === e.currentTarget && e.detail < 2) handleCancel(); }}
       style={{

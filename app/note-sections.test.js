@@ -9,6 +9,7 @@ const {
   setDiscussionAreas,
   containsStructuralLine,
   myNotesText,
+  withAddedNotes,
 } = require('./note-sections');
 
 // A note body in the exact shape simple_recorder.py writes: the model's
@@ -266,5 +267,21 @@ test('a heading inside My notes is the user\'s text, not the section an edit wri
 test('section names typed into My notes are stored one level down', () => {
   for (const [typed, stored] of require('../tests/fixtures/my-notes-text.json')) {
     assert.strictEqual(myNotesText(typed), stored);
+  }
+});
+
+test('a save keeps what was added below the My notes the editor knew', () => {
+  for (const [next, base, stored, expected] of [
+    ['A!', 'A', 'A', 'A!'],
+    ['A!', 'A', '\nA\n\nadded\n', 'A!\n\nadded'],
+    ['Call Dana today', 'Call Dana', 'Call Dana\n\nDana', 'Call Dana today\n\nDana'],
+    ['', 'A', 'A\n\nadded', 'added'],
+    ['  ## Transcript\nA', 'A', 'A\n\nadded', '  ## Transcript\nA\n\nadded'],
+    ['new', '', 'added', 'new\n\nadded'],
+    ['A!', 'A', 'other', 'A!'],
+    ['A!', 'A', 'AB', 'A!'],
+    ['A', 'A\n\nB', 'A\n\nB', 'A'],
+  ]) {
+    assert.strictEqual(withAddedNotes(next, base, stored), expected);
   }
 });
