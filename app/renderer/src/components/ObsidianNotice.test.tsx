@@ -64,7 +64,11 @@ test('still says that the copy is in the trash when the new one could not be wri
 });
 
 test('does not call a file that may be the user’s own an edited copy', async () => {
-  setup({ stem: 'n1', conflict: { ...conflict, replaceable: false } });
+  setup({
+    stem: 'n1',
+    conflict: { ...conflict, replaceable: false },
+    editedCopy: 'Sales/Another.md',
+  });
   expect((await screen.findByRole('status')).textContent).toMatch(/may not be Steno’s copy/);
   expect(screen.getByText('Sales/Kickoff')).toBeTruthy();
   expect(screen.queryByRole('button')).toBeNull();
@@ -93,13 +97,13 @@ test('names both files when Steno wrote beside an edited copy', async () => {
 });
 
 test('offers to replace only the second copy once both were edited', async () => {
-  setup({
-    stem: 'n1',
-    conflict: { ...conflict, vaultRelPath: 'Sales/Kickoff (n1).md' },
-    editedCopy: 'Sales/Kickoff.md',
-  });
+  h.replaceObsidianCopy.mockResolvedValue({ success: true });
+  const second = { vaultRelPath: 'Sales/Kickoff (n1).md', path: '/vault/Sales/Kickoff (n1).md' };
+  setup({ stem: 'n1', conflict: { ...conflict, ...second }, editedCopy: 'Sales/Kickoff.md' });
   expect(await screen.findByText(/^“Sales\/Kickoff” and Steno’s own copy/)).toBeTruthy();
-  expect(
+  fireEvent.click(
     screen.getByRole('button', { name: 'Use Steno’s version of Sales/Kickoff (n1)' })
-  ).toBeTruthy();
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+  await waitFor(() => expect(h.replaceObsidianCopy.mock.calls).toEqual([['n1', second.path]]));
 });

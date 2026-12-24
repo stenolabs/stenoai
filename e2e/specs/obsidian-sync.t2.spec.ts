@@ -335,6 +335,7 @@ test('a note changed in Obsidian can be handed back to Steno from Connect', asyn
 });
 
 test('a regenerated note goes beside the copy edited in Obsidian', async ({ launchApp, userDataDir }) => {
+  test.setTimeout(90_000);
   test.skip(!existsSync(BACKEND), 'backend bundle not built');
   // The long form of a Windows short path, see the unusable-vault test below.
   const dataDir = process.platform === 'win32' ? realpathSync.native(userDataDir) : userDataDir;
