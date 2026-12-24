@@ -87,7 +87,7 @@ async function quitWhileRecording(confirmed) {
   const sandbox = {
     app, quitConfirmation, coversWork,
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
-    isQuitting: false, quitHold: createQuitHold({ quit() {} }),
+    isQuitting: false, installingUpdate: false, quitHold: createQuitHold({ quit() {} }),
     systemAudioRecordingActive: true, pendingCaptureStop: null,
     isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
     activeReprocessJobs: new Map(), backendJobs: new Map(),
@@ -176,7 +176,7 @@ async function stopDuringQuestion({ secondQuestion }) {
   const sandbox = {
     app, quitConfirmation, coversWork,
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
-    isQuitting: false, quitHold: createQuitHold({ quit() {} }),
+    isQuitting: false, installingUpdate: false, quitHold: createQuitHold({ quit() {} }),
     systemAudioRecordingActive: true, pendingCaptureStop: null,
     isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
     activeReprocessJobs: new Map(), backendJobs: new Map(),

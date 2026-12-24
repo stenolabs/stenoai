@@ -29,6 +29,17 @@ function createQuitHold({
     tasks.push({ name, hasWork, finish });
   }
 
+  // A task that cannot say is not waited for, but does not take the others,
+  // or the teardown after them, down with it.
+  function isBusy(task) {
+    try {
+      return Boolean(task.hasWork());
+    } catch (err) {
+      log(`quit: ${task.name} could not tell whether it has work: ${err?.message || err}`);
+      return false;
+    }
+  }
+
   function release() {
     state = 'done';
     // Never in the turn that cancelled the exit: with work that is already
@@ -67,7 +78,7 @@ function createQuitHold({
   function holdExit(event) {
     if (state === 'done') return false;
     if (state === 'free') {
-      const busy = tasks.filter((task) => task.hasWork());
+      const busy = tasks.filter(isBusy);
       if (busy.length === 0) {
         state = 'done';
         return false;

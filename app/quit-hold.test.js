@@ -114,3 +114,15 @@ test('a task that throws or rejects does not keep the app open', async () => {
   assert.equal(seen.turns.length, 1);
   assert.deepEqual(seen.log, ['quit: throws failed: sync', 'quit: rejects failed: async']);
 });
+
+test('a task that cannot say whether it has work does not cost the others their time', async () => {
+  const { hold, seen, event } = setup();
+  const work = deferred();
+  hold.register('writes', { hasWork: () => true, finish: () => work.promise });
+  hold.register('broken', { hasWork: () => { throw new Error('no idea'); }, finish: () => assert.fail('not asked') });
+  assert.equal(hold.holdExit(event), true);
+  assert.deepEqual(seen.log, ['quit: broken could not tell whether it has work: no idea']);
+  work.resolve();
+  await settle();
+  assert.equal(seen.turns.length, 1);
+});

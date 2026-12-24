@@ -378,6 +378,15 @@ test('a quit while the exit waits for the last writes is held, and asks nothing'
   assert.deepEqual(t.quits, []);
 });
 
+test('the quit of an update that starts meanwhile is not held', async () => {
+  const t = load();
+  assert.equal(t.quit(), false);
+  t.sandbox.quitHold.register('writes', { hasWork: () => true, finish: () => new Promise(() => {}) });
+  t.sandbox.quitHold.holdExit({ preventDefault() {} });
+  t.sandbox.installingUpdate = true;
+  assert.equal(t.quit(), false);
+});
+
 test('the extracted quit flow declares all the state it uses', async () => {
   const t = load({ jobs: 1 });
   t.quit();

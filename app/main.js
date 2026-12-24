@@ -2741,7 +2741,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', async (event) => {
-    if (quitHold.holdRepeatedQuit(event)) return;
+    // An update's own quit goes through, as in will-quit.
+    if (!installingUpdate && quitHold.holdRepeatedQuit(event)) return;
     if (isQuitting) return;
     if (!quitFlowRunning && !workQuitWouldStop()) {
       isQuitting = true;
