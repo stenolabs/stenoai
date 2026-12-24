@@ -33,7 +33,7 @@ export async function startLinuxLoopbackStream(
   if (!result.success) {
     throw new Error(result.error || 'Linux loopback capture failed to start');
   }
-  const { sampleRate, channels } = result;
+  const { id, sampleRate, channels } = result;
   const bytesPerFrame = 2 * channels; // s16 = 2 bytes/sample
 
   // main now has a live pw-record; anything throwing before we return a stop
@@ -45,7 +45,7 @@ export async function startLinuxLoopbackStream(
     writer = generator.writable.getWriter();
   } catch (err) {
     try {
-      await bridge.recording.stopLinuxLoopback();
+      await bridge.recording.stopLinuxLoopback(id);
     } catch {
       /* best-effort — the throw below is the real failure */
     }
@@ -112,7 +112,7 @@ export async function startLinuxLoopbackStream(
       /* already closed/errored */
     }
     try {
-      await bridge.recording.stopLinuxLoopback();
+      await bridge.recording.stopLinuxLoopback(id);
     } catch {
       /* best-effort — main-side process cleanup, not user-visible */
     }
