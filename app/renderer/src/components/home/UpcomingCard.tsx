@@ -5,6 +5,7 @@ import { ipc } from '@/lib/ipc';
 import { cn } from '@/lib/utils';
 import { useRecording } from '@/hooks/useRecording';
 import { UI_LOCALE } from '@/lib/locale';
+import { t } from '@/i18n';
 
 interface UpcomingCardProps {
   event: CalendarEvent;
@@ -22,6 +23,8 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
   const recording = useRecording();
   const isLive = relative.state === 'now';
   const urgent = relative.urgent || isLive;
+  const title = event.title || t('home.upcoming.untitled');
+  const timeId = React.useId();
 
   const onStart = () => {
     if (recording.status === 'recording' || recording.status === 'paused') return;
@@ -53,7 +56,7 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
       // A click on the padding, colour bar or CTA gap still starts the
       // recording; clicks on a button keep that button's own action.
       onClick={(e) => {
-        if (!(e.target as HTMLElement).closest('button')) onStart();
+        if (!(e.target as HTMLElement).closest('button, a, [role="button"]')) onStart();
       }}
     >
       {/* Left indicator bar */}
@@ -67,6 +70,10 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
       <button
         type="button"
         onClick={onStart}
+        // The visible text is only the title and time; say what activating
+        // does, and keep the time as the description.
+        aria-label={t('home.upcoming.startAria', { title })}
+        aria-describedby={timeId}
         className="flex min-w-0 flex-1 cursor-pointer flex-col rounded border-0 bg-transparent p-0 pl-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring)]"
       >
         <span className="flex max-w-full items-center gap-2">
@@ -74,7 +81,7 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
             className="truncate text-[13.5px] font-medium tracking-[-0.005em]"
             style={{ color: 'var(--fg-1)' }}
           >
-            {event.title || 'Untitled meeting'}
+            {title}
           </span>
           {(isLive && !!meetingUrl) && (
             <span
@@ -85,6 +92,7 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
           )}
         </span>
         <span
+          id={timeId}
           className="flex items-center gap-1.5 text-[11.5px] font-medium"
           style={{ color: 'var(--fg-muted)' }}
         >

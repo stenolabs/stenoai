@@ -309,6 +309,8 @@
   "chat.presets.blindSpots.label": "Blind spots",
   "chat.presets.blindSpots.prompt": "What blind spots have come up across my recent meetings?",
   "chat.presets.blindSpots.description": "Surfaces themes you may have missed",
+  "home.upcoming.startAria": "Start recording: {{title}}",
+  "home.upcoming.untitled": "Untitled meeting",
   "home.hero.recording": "Recording",
   "home.hero.recordingPaused": "Recording paused",
   "home.hero.processingNote": "Processing your note",

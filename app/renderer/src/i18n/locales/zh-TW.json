@@ -195,6 +195,8 @@
   "chat.presets.blindSpots.label": "找出潛在盲點",
   "chat.presets.blindSpots.prompt": "在我最近的會議中，出現了哪些可能被忽略的盲點或問題？",
   "chat.presets.blindSpots.description": "發現您可能遺漏的關鍵主題",
+  "home.upcoming.startAria": "開始錄音：{{title}}",
+  "home.upcoming.untitled": "未命名會議",
   "home.hero.recording": "錄音中",
   "home.hero.recordingPaused": "錄音已暫停",
   "home.hero.processingNote": "正在處理您的筆記",
