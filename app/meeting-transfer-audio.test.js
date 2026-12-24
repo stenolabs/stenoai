@@ -96,7 +96,7 @@ test('a source replaced by a directory between discovery and stat reports source
 
 const { PassThrough } = require('node:stream');
 const { runNativeAudioConverter, encodeNativeAudio, convertTransferAudio } = require('./meeting-transfer-audio');
-const { inspectCAF } = require('./meeting-transfer-codec');
+const { inspectCAF, readPackage } = require('./meeting-transfer-codec');
 const { makeWav } = require('../e2e/fixtures/make-wav');
 const { makeWebMOpus } = require('../e2e/fixtures/make-webm-opus');
 const helper = path.resolve(__dirname, '../bin/steno-audio-encode');
@@ -298,4 +298,185 @@ test('Opus CAF accepts long recordings and still rejects inconsistent packet cou
     await fs.writeFile(target, bytes());
     await assert.rejects(inspectCAF(target), { code: 'unsupported_audio' });
   }
+});
+
+// Windows and Linux have no native helper: ffmpeg writes the shipped track as
+// 16-bit PCM CAF. Use the bundled ffmpeg when built, else one on PATH.
+function portableFFmpeg() {
+  const name = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  for (const dir of ['../dist/stenoai', '../dist/stenoai/_internal']) {
+    const bundled = path.resolve(__dirname, dir, name);
+    if (require('node:fs').existsSync(bundled)) return bundled;
+  }
+  const found = require('node:child_process').spawnSync(name, ['-version'], { stdio: 'ignore' });
+  return found.status === 0 ? name : null;
+}
+const ffmpegPath = portableFFmpeg();
+// The platform argument only decides native vs portable, so one run covers
+// Windows and Linux; the Windows T2 lane exercises the real ffmpeg.exe.
+for (const platform of [process.platform === 'win32' ? 'win32' : 'linux']) {
+  test(`${platform} exports WAV and WebM recordings as 16-bit PCM CAF without the native helper`, { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-transfer-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const wav = path.join(root, 'stereo.wav');
+    makeWav(wav, { seconds: 0.5, sampleRate: 48000, channels: 2 });
+    const webm = path.join(root, 'silence.webm');
+    await fs.writeFile(webm, makeWebMOpus());
+    for (const input of [wav, webm]) {
+      const target = path.join(root, `${path.basename(input)}.caf`);
+      const original = await fs.readFile(input);
+      const result = await convertTransferAudio(input, target, { nativeHelper: 'must-not-run', ffmpeg: ffmpegPath, platform, arch: 'x64' });
+      const caf = await fs.readFile(target);
+      const desc = caf.indexOf('desc', 8, 'latin1') + 12;
+      assert.equal(caf.toString('latin1', desc + 8, desc + 12), 'lpcm');
+      assert.equal(caf.readUInt32BE(desc + 28), 16);
+      assert.equal(result.sampleRate, 48000);
+      assert.equal(result.sha256, (await inspectCAF(target)).sha256);
+      assert.deepEqual(await fs.readFile(input), original);
+    }
+  });
+}
+
+test('strict converter output on stderr fails the conversion even with exit code 0', async () => {
+  const { PassThrough } = require('node:stream');
+  for (const message of ['', 'File ended prematurely\n']) {
+    const child = new EventEmitter();
+    child.stderr = new PassThrough();
+    child.kill = () => assert.fail('unexpected timeout');
+    const conversion = runAudioConverter('synthetic', [], { spawnProcess: () => child, strict: true });
+    if (message) child.stderr.write(message);
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close', 0);
+    if (message) await assert.rejects(conversion, { code: 'unsupported_audio' });
+    else await conversion;
+  }
+});
+
+test('a truncated WAV or WebM recording is refused rather than exported shorter', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-truncated-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const wav = path.join(root, 'full.wav');
+  makeWav(wav, { seconds: 2, sampleRate: 48000, channels: 2 });
+  const webm = path.join(root, 'full.webm');
+  await fs.writeFile(webm, makeWebMOpus());
+  const sources = [wav, webm];
+  for (const source of sources) {
+    const bytes = await fs.readFile(source);
+    const cut = path.join(root, 'cut' + path.extname(source));
+    await fs.writeFile(cut, bytes.subarray(0, Math.floor(bytes.length * 0.55)));
+    await assert.rejects(convertTransferAudio(cut, path.join(root, `cut-${path.extname(source).slice(1)}.caf`), {
+      ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64',
+    }), { code: 'unsupported_audio' }, source);
+    await fs.rm(cut);
+    // The complete recording still converts, to its full length.
+    const full = await convertTransferAudio(source, path.join(root, `full-${path.extname(source).slice(1)}.caf`), {
+      ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64',
+    });
+    assert.ok(Math.abs(full.duration - 2) < 0.05, `${source}: ${full.duration}`);
+  }
+});
+
+test('a gap in a recording becomes silence instead of shortening the export', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-gap-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const input = path.join(root, 'gap.webm');
+  await fs.writeFile(input, makeWebMOpus({ gap: 1000 }));
+  const result = await convertTransferAudio(input, path.join(root, 'gap.caf'), {
+    ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64',
+  });
+  assert.ok(Math.abs(result.duration - 3) < 0.05, `${result.duration}`);
+  // Overlapping timestamps lose nothing: all two seconds stay.
+  const overlap = path.join(root, 'overlap.webm');
+  await fs.writeFile(overlap, makeWebMOpus({ gap: -500 }));
+  const kept = await convertTransferAudio(overlap, path.join(root, 'overlap.caf'), {
+    ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64',
+  });
+  assert.ok(Math.abs(kept.duration - 2) < 0.05, `${kept.duration}`);
+});
+
+test('tags of the recording stay out of the exported track', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-tags-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const input = path.join(root, 'tagged.wav');
+  makeWav(input, { seconds: 0.5, sampleRate: 48000, channels: 1 });
+  const wav = await fs.readFile(input);
+  const note = Buffer.from('PrivateNote\0');
+  const list = Buffer.alloc(20);
+  list.write('LIST'); list.writeUInt32LE(12 + note.length, 4); list.write('INFOICMT', 8); list.writeUInt32LE(note.length, 16);
+  const tagged = Buffer.concat([wav, list, note]);
+  tagged.writeUInt32LE(tagged.length - 8, 4);
+  await fs.writeFile(input, tagged);
+  const target = path.join(root, 'tagged.caf');
+  await convertTransferAudio(input, target, { ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64' });
+  assert.equal((await fs.readFile(target)).includes('PrivateNote'), false);
+});
+
+test('a conversion that would eat the free-space reserve is refused, not cut short', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-space-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const input = path.join(root, 'long.wav');
+  makeWav(input, { seconds: 20, sampleRate: 48000, channels: 2 });
+  const options = { ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64' };
+  await assert.rejects(convertTransferAudio(input, path.join(root, 'cut.caf'), { ...options, maxBytes: 2 * 1024 * 1024 }), { code: 'insufficient_space' });
+  const full = await convertTransferAudio(input, path.join(root, 'full.caf'), { ...options, maxBytes: 100 * 1024 * 1024 });
+  assert.ok(Math.abs(full.duration - 20) < 0.05, `${full.duration}`);
+});
+
+test('a CAF recording is copied only into the space the caller can spare', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-caf-space-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));
+  t.after(pkg.cleanup);
+  const input = pkg.audio[0].sourcePath;
+  const options = { platform: 'linux', arch: 'x64' };
+  await assert.rejects(convertTransferAudio(input, path.join(root, 'no.caf'), { ...options, maxBytes: 100 }), { code: 'insufficient_space' });
+  const { size } = await fs.stat(input);
+  assert.equal((await convertTransferAudio(input, path.join(root, 'yes.caf'), { ...options, maxBytes: size })).byteCount, size);
+});
+
+test('an extensible WAV is judged by its real format, and refused when cut short', { skip: !ffmpegPath && 'ffmpeg unavailable' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'portable-extensible-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  // One second of silent G.711 mu-law (tag 7) behind an extensible header.
+  const header = Buffer.alloc(68);
+  header.write('RIFF'); header.write('WAVEfmt ', 8); header.writeUInt32LE(40, 16);
+  header.writeUInt16LE(0xfffe, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(8000, 24);
+  header.writeUInt32LE(8000, 28); header.writeUInt16LE(1, 32); header.writeUInt16LE(8, 34);
+  header.writeUInt16LE(22, 36); header.writeUInt16LE(8, 38); header.writeUInt32LE(4, 40);
+  Buffer.from('0700000000001000800000aa00389b71', 'hex').copy(header, 44);
+  header.write('data', 60); header.writeUInt32LE(8000, 64);
+  const bytes = Buffer.concat([header, Buffer.alloc(8000, 0xff)]);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  const input = path.join(root, 'mulaw.wav');
+  const options = { ffmpeg: ffmpegPath, platform: 'linux', arch: 'x64' };
+  await fs.writeFile(input, bytes);
+  const full = await convertTransferAudio(input, path.join(root, 'full.caf'), options);
+  assert.ok(Math.abs(full.duration - 1) < 0.05, `${full.duration}`);
+  await fs.writeFile(input, bytes.subarray(0, 4000));
+  await assert.rejects(convertTransferAudio(input, path.join(root, 'cut.caf'), options), { code: 'unsupported_audio' });
+});
+
+test('the macOS path keeps tolerating recoverable ffmpeg messages', async () => {
+  const { PassThrough } = require('node:stream');
+  const child = new EventEmitter();
+  child.stderr = new PassThrough();
+  child.kill = () => assert.fail('unexpected timeout');
+  const conversion = runAudioConverter('synthetic', [], { spawnProcess: () => child });
+  child.stderr.write('[mp3] Header missing\n');
+  await new Promise(resolve => setImmediate(resolve));
+  child.emit('close', 0);
+  await conversion;
+});
+
+test('the native encoder is started through the given spawn, so quitting can stop it', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'stenoai-native-spawn-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const input = path.join(root, 'tone.wav');
+  makeWav(input);
+  const started = [];
+  await assert.rejects(convertTransferAudio(input, path.join(root, 'tone.caf'), {
+    nativeHelper: 'encoder', platform: 'darwin', arch: 'arm64',
+    spawnProcess: binary => { started.push(binary); throw new Error('not started in this test'); },
+  }), { code: 'unsupported_audio' });
+  assert.deepEqual(started, ['encoder']);
 });

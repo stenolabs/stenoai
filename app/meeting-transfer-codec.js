@@ -615,7 +615,7 @@ async function inspectCAF(sourcePath, { includeFormat = false } = {}) {
   } finally { if (handle) await handle.close(); }
 }
 
-async function readPackageOnce(filePath) {
+async function readPackageOnce(filePath, scratchRoot) {
   let handle;
   let temporary;
   try {
@@ -645,7 +645,8 @@ async function readPackageOnce(filePath) {
       let entry;
       if (header.path.endsWith('.caf')) {
         if (!temporary) {
-          temporary = await fsp.mkdtemp(path.join(os.tmpdir(), 'stenomeeting-'));
+          temporary = await fsp.mkdtemp(scratchRoot
+            ? path.join(scratchRoot, 'import-audio-') : path.join(os.tmpdir(), 'stenomeeting-'));
           await fsp.chmod(temporary, 0o700);
           await ensureSpace(temporary, manifest.entries.reduce((sum, item) => sum + item.byteCount, 0));
         }
@@ -699,15 +700,17 @@ async function readPackageOnce(filePath) {
   }
 }
 
-async function readPackage(filePath) {
+// The app passes its own scratchRoot, so audio extracted before a quit or crash
+// is swept at the next launch (sweepTransferScratch).
+async function readPackage(filePath, { scratchRoot } = {}) {
   // LaunchServices can update a package's last-used xattr while it is being
   // read, changing ctime without changing its bytes. Keep the strict snapshot
   // check: retry one complete, independently validated read before showing
   // the import confirmation. readPackageOnce removes its staging on failure.
-  try { return await readPackageOnce(filePath); }
+  try { return await readPackageOnce(filePath, scratchRoot); }
   catch (error) {
     if (!(error instanceof TransferError) || error.code !== 'source_changed') throw error;
-    return readPackageOnce(filePath);
+    return readPackageOnce(filePath, scratchRoot);
   }
 }
 

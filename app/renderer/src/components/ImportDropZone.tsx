@@ -9,7 +9,6 @@ import {
 } from '@/hooks/useImportAudio';
 import { useRecording } from '@/hooks/useRecording';
 import { importMeetingPackage, MEETING_TRANSFER_COPY } from '@/hooks/useMeetingTransfer';
-import { isMac } from '@/lib/utils';
 
 /**
  * Full-window drag-and-drop target for importing audio files. Mounted once at
@@ -77,7 +76,7 @@ export function ImportDropZone() {
       for (const file of files) {
         const path = ipc().recording.getPathForFile(file);
         if (!path) continue;
-        if (isMac && file.name.toLowerCase().endsWith('.stenomeeting')) {
+        if (file.name.toLowerCase().endsWith('.stenomeeting')) {
           void importMeetingPackage(path).catch(() => {
             // importMeetingPackage already surfaced the failure.
           });
@@ -138,11 +137,7 @@ export function ImportDropZone() {
           <FileAudio className="size-8 text-muted-foreground" />
         )}
         <p className="text-sm font-medium">
-          {isRecording
-            ? 'Stop recording to import'
-            : isMac
-              ? MEETING_TRANSFER_COPY.drop
-              : 'Drop audio to import'}
+          {isRecording ? 'Stop recording to import' : MEETING_TRANSFER_COPY.drop}
         </p>
       </div>
     </div>

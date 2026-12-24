@@ -80,7 +80,7 @@ const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
 const { registerSettingsIpc } = require('./settings-ipc');
 const { registerMeetingTransferIpc, copyRegularFile } = require('./meeting-transfer-ipc');
-const { STORE_DOCUMENT_LIMIT } = require('./meeting-transfer-store');
+const { STORE_DOCUMENT_LIMIT, sweepTransferScratch } = require('./meeting-transfer-store');
 const { registerPersonSampleIpc } = require('./person-sample-ipc');
 const { registerSpeakerIpc } = require('./speaker-ipc');
 const { registerObsidianSync } = require('./obsidian-sync');
@@ -719,6 +719,12 @@ teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 // the backend jobs there as well. A no-op after a normal quit (already
 // stopped and closed).
 process.on('exit', () => backendJobs.stopAll(killProcessTreeNow));
+
+// The audio converter of a package export. Kept apart from backendJobs, whose
+// count the quit dialog reports as notes still being updated.
+const transferJobs = createChildTracker();
+teardown.register(() => transferJobs.stopAll(killProcessTreeNow));
+process.on('exit', () => transferJobs.stopAll(killProcessTreeNow));
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -2384,24 +2390,44 @@ function rewarmParakeet(reason) {
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  const loadCustomStoragePath = async () => {
+    try {
+      const spResult = await runPythonScript('simple_recorder.py', ['get-storage-path'], true);
+      const spData = JSON.parse(spResult.trim());
+      if (spData.storage_path) {
+        _cachedCustomStoragePath = spData.storage_path;
+        console.log('Custom storage path loaded:', _cachedCustomStoragePath);
+      }
+      return true;
+    } catch {
+      // Non-fatal - custom path just won't be cached
+      return false;
+    }
+  };
+  let markStorageReady;
+  const storageReady = new Promise(resolve => { markStorageReady = resolve; });
   const meetingTransfer = registerMeetingTransferIpc({
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
     getOutputDir, getUserDataDir,
+    // Without an answer the default library could be the wrong one: ask again,
+    // and refuse the import rather than file it there.
+    whenStorageReady: async () => {
+      if (!(await storageReady) && !(await loadCustomStoragePath())) throw { code: 'unsafe_storage' };
+    },
+    isDeletePending: summaryFile => pendingDeleteBySummary.has(canonicalPathForCompare(summaryFile)),
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
     findAudioSource: findMeetingTransferAudio,
     prepareAudio: prepareMeetingTransferAudio,
     makeShareMenu: items => new (require('electron').ShareMenu)(items),
   });
-  if (process.platform === 'darwin') {
-    for (const arg of process.argv.slice(1)) meetingTransfer.openFile(arg);
-  }
+  // A package opened from Finder, Explorer or a Linux file manager arrives as
+  // a command-line argument on a cold start (macOS uses open-file once running).
+  for (const arg of process.argv.slice(1)) meetingTransfer.openFile(arg, process.cwd());
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
-  app.on('second-instance', (event, argv) => {
-    if (process.platform === 'darwin') {
-      for (const arg of argv.slice(1)) meetingTransfer.openFile(arg);
-    }
+  app.on('second-instance', (event, argv, workingDirectory) => {
+    for (const arg of argv.slice(1)) meetingTransfer.openFile(arg, workingDirectory);
     const shortcutUrl = extractShortcutUrlFromArgv(argv);
     if (shortcutUrl) {
       if (app.isReady()) {
@@ -2707,6 +2733,8 @@ if (!gotSingleInstanceLock) {
       console.log('Global record hotkey disabled by preference — not registering');
     }
 
+    // Before the window exists, so no export can be running yet.
+    sweepTransferScratch(path.join(getUserDataDir(), 'meeting-transfer'));
     createWindow();
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
@@ -2850,18 +2878,7 @@ if (!gotSingleInstanceLock) {
 
     // Load custom storage path for file validation. Skipped under E2E (spawns
     // the backend; the test tiers keep startup backend-free).
-    if (!IS_E2E) {
-      try {
-        const spResult = await runPythonScript('simple_recorder.py', ['get-storage-path'], true);
-        const spData = JSON.parse(spResult.trim());
-        if (spData.storage_path) {
-          _cachedCustomStoragePath = spData.storage_path;
-          console.log('Custom storage path loaded:', _cachedCustomStoragePath);
-        }
-      } catch {
-        // Non-fatal - custom path just won't be cached
-      }
-    }
+    markStorageReady(IS_E2E || await loadCustomStoragePath());
 
     // Recover any soft-deleted notes whose undo window was cut short by a crash
     // (#234): a hidden summary still under output/.pending-delete/ is renamed back
@@ -3464,20 +3481,35 @@ async function findMeetingTransferAudio(summaryFile) {
 async function prepareMeetingTransferAudio(source) {
   const { sourcePath, identity } = source;
   const { privateDirectory } = require('./meeting-transfer-store');
+  const { LIMITS } = require('./meeting-transfer-codec');
   const root = await privateDirectory(getUserDataDir(), 'meeting-transfer');
-  const scratch = await fs.promises.mkdtemp(path.join(root, 'audio-'));
+  const scratch = await fs.promises.mkdtemp(path.join(root, 'export-audio-'));
   const cleanup = () => fs.promises.rm(scratch, { recursive: true, force: true });
   try {
     const input = path.join(scratch, 'source' + path.extname(sourcePath));
+    // Copy and conversion both land on the user data volume, whatever the
+    // destination of the package: keep the free-space reserve there too.
+    const spare = async () => {
+      const stat = await fs.promises.statfs(scratch, { bigint: true });
+      return Number(stat.bavail * stat.bsize) - LIMITS.reserve;
+    };
+    if (await spare() < Number(identity.size)) throw { code: 'insufficient_space' };
     await copyRegularFile(sourcePath, input, identity);
+    const maxBytes = await spare();
+    if (maxBytes <= 0) throw { code: 'insufficient_space' };
     const target = path.join(scratch, 'track.caf');
     const backendDir = path.dirname(getBackendPath());
     const candidates = name => [path.join(backendDir, '_internal', name), path.join(backendDir, name)];
     const helperCandidates = candidates('steno-audio-encode');
     if (!app.isPackaged) helperCandidates.push(path.join(__dirname, '..', 'bin', 'steno-audio-encode'));
+    const ffmpegName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+    const ffmpegCandidates = candidates(ffmpegName);
+    if (!app.isPackaged) ffmpegCandidates.push(path.join(__dirname, '..', 'bin', ffmpegName));
     const values = await require('./meeting-transfer-audio').convertTransferAudio(input, target, {
       nativeHelper: helperCandidates.find(candidate => fs.existsSync(candidate)),
-      ffmpeg: candidates('ffmpeg').find(candidate => fs.existsSync(candidate)),
+      ffmpeg: ffmpegCandidates.find(candidate => fs.existsSync(candidate)),
+      maxBytes,
+      spawnProcess: (...args) => transferJobs.track(spawn(...args)),
     });
     await fs.promises.chmod(target, 0o600);
     const metadata = { ...values, logicalTrackID: 'track-1', kind: 'imported' };

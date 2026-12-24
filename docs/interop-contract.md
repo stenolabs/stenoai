@@ -226,7 +226,7 @@ which holds the transcript both as text and as structure, must fit in 100 MiB.
 |---|---|---|
 | Reader and writer | `app/meeting-transfer-codec.js` | `StenoKit/Sources/StenoExchange/MeetingTransferArchiveReader.swift`, `MeetingTransferArchiveWriter.swift` |
 | Manifest and limits | `app/meeting-transfer-codec.js` (`LIMITS`) | `MeetingTransferManifest.swift`, `MeetingTransferLimits.swift`, `MeetingTransferDigest.swift` |
-| Platforms | macOS (import and export are not offered on Windows and Linux) | macOS, iOS, iPadOS |
+| Platforms | macOS, Windows, Linux (only macOS offers the share menu and the native AAC/Opus helper) | macOS, iOS, iPadOS |
 
 User-facing behavior is described in [meeting-transfer.md](meeting-transfer.md).
 
