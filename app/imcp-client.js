@@ -100,12 +100,15 @@ function transportEnv(env = process.env) {
   return env.STENOAI_IMCP_SERVER ? withoutBackendCredentials(env) : undefined;
 }
 
-function defaultCreateTransport(command, env = process.env) {
-  const { StdioClientTransport } = require('@modelcontextprotocol/client/stdio');
+function defaultCreateTransport(
+  command,
+  env = process.env,
+  Transport = require('@modelcontextprotocol/client/stdio').StdioClientTransport,
+) {
   const options = { command, args: [], stderr: 'ignore' };
   const bridgeEnv = transportEnv(env);
   if (bridgeEnv) options.env = bridgeEnv;
-  return new StdioClientTransport(options);
+  return new Transport(options);
 }
 
 class ImcpClient extends EventEmitter {
@@ -310,4 +313,5 @@ module.exports = {
   personName,
   toolJson,
   transportEnv,
+  defaultCreateTransport,
 };
