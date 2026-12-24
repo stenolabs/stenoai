@@ -152,6 +152,9 @@ export function testStartedAt(info: TestInfo): number | undefined {
   return testStarts.get(info);
 }
 
+// Signals a process dies of when it crashes, as opposed to being killed.
+const CRASH_SIGNALS = new Set(['SIGSEGV', 'SIGBUS', 'SIGABRT', 'SIGILL', 'SIGTRAP', 'SIGFPE']);
+
 type Fixtures = {
   testClock: void;
   userDataDir: string;
@@ -257,6 +260,7 @@ export const test = base.extend<Fixtures>({
     await use(launch);
 
     const queries: string[] = [];
+    const crashes: string[] = [];
     for (const { app, proc } of launched) {
       // app.close() can hang on Windows: the app spawns children (the backend
       // pipeline subprocess, a stray `ollama serve`) that keep the Electron main
@@ -274,7 +278,8 @@ export const test = base.extend<Fixtures>({
       // crash ends through process.exit(1), skipping its own teardown); say
       // so, since leftovers are then expected and the crash is the finding.
       // A death by signal is reported too, unless it is this fixture's own
-      // kill below (already reported as such).
+      // kill below (already reported as such). A crash fails the test, once
+      // everything is cleaned up.
       let killedHere = false;
       const reportExit = () => {
         if (killedHere) return;
@@ -282,6 +287,7 @@ export const test = base.extend<Fixtures>({
           console.warn(`[e2e teardown] the app exited with code ${proc.exitCode} instead of quitting`);
         } else if (proc.signalCode !== null) {
           console.warn(`[e2e teardown] the app was killed by ${proc.signalCode} instead of quitting`);
+          if (CRASH_SIGNALS.has(proc.signalCode)) crashes.push(proc.signalCode);
         }
       };
       if (proc.exitCode !== null || proc.signalCode !== null) {
@@ -356,6 +362,7 @@ export const test = base.extend<Fixtures>({
       const names = [...new Set(queries)].sort().join(', ');
       console.warn(`[e2e teardown] ended ${queries.length} short backend queries still running at close: ${names}`);
     }
+    if (crashes.length) throw new Error(`the app crashed (${crashes.join(', ')}) instead of quitting`);
   },
 });
 

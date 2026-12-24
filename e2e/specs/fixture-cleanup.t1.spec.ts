@@ -47,3 +47,18 @@ test('the fixture teardown killed that orphan', async () => {
 
   await expect.poll(() => isAlive(orphanPid), { timeout: 5_000 }).toBe(false);
 });
+
+test('an app that crashes on its way out fails the test', async ({ launchApp }) => {
+  test.skip(process.platform === 'win32', 'Windows has no crash signals');
+  // A desktop Linux writes a core dump first, which can take half a minute.
+  test.setTimeout(120_000);
+
+  const { app } = await launchApp({ mockIpc: true, releaseHighlightsSeen: true });
+  const proc = app.process();
+  const gone = new Promise((resolve) => proc.once('exit', resolve));
+  proc.kill('SIGSEGV');
+  await gone;
+  expect(proc.signalCode).toBe('SIGSEGV');
+  // Only from here on: a failed launch is still a failure.
+  test.fail(true, 'the fixture teardown must report the crash');
+});
