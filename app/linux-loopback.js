@@ -11,7 +11,11 @@
 // MediaStreamTrackGenerator, landing in the same createMediaStreamSource call
 // mac/Windows already use.
 
-const { spawn, spawnSync } = require('child_process');
+const childProcess = require('child_process');
+const { withoutBackendCredentials } = require('./backend-cli');
+
+// PipeWire's tools need the session env (XDG_RUNTIME_DIR), not Steno's credentials.
+const helperEnv = () => withoutBackendCredentials(process.env);
 
 // Both tools ship in `pipewire-bin`, which Ubuntu's desktop image installs by
 // default — nothing to bundle. A runtime capability check, not a platform one:
@@ -19,7 +23,7 @@ const { spawn, spawnSync } = require('child_process');
 // binary reports unsupported instead of failing mid-recording. pw-dump is
 // checked too because getDefaultSinkName needs it.
 function isRunnable(bin) {
-  const probe = spawnSync(bin, ['--version']);
+  const probe = childProcess.spawnSync(bin, ['--version'], { env: helperEnv() });
   return !probe.error && probe.status === 0;
 }
 
@@ -60,7 +64,7 @@ function createFrameAligner(frameBytes) {
 // hot-swaps and is what PipeWire's own "default" metadata object tracks).
 // pw-record accepts a node name directly via --target, confirmed by hand.
 function getDefaultSinkName() {
-  const result = spawnSync('pw-dump', [], { maxBuffer: 32 * 1024 * 1024 });
+  const result = childProcess.spawnSync('pw-dump', [], { maxBuffer: 32 * 1024 * 1024, env: helperEnv() });
   // A spawn failure (pw-dump missing/unexecutable) leaves status null, so
   // report result.error first — otherwise this read as "pw-dump failed: null".
   if (result.error) throw new Error(`pw-dump could not run: ${result.error.message}`);
@@ -84,13 +88,13 @@ function getDefaultSinkName() {
 // recording with a dead system channel. stop() SIGTERMs and awaits exit.
 function startLoopbackCapture({ sinkName, sampleRate = 48000, channels = 2, onError } = {}) {
   const target = sinkName || getDefaultSinkName();
-  const proc = spawn('pw-record', [
+  const proc = childProcess.spawn('pw-record', [
     `--target=${target}`,
     '--format=s16',
     `--rate=${sampleRate}`,
     `--channels=${channels}`,
     '-', // stdout, raw PCM
-  ]);
+  ], { env: helperEnv() });
   proc.stderr.on('data', () => {}); // pw-record logs progress to stderr; not an error signal
   const stop = () =>
     new Promise((resolve) => {
