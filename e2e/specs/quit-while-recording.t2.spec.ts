@@ -268,6 +268,43 @@ test('a recording that never reached Stop gets the notes still in its draft', as
   expect(existsSync(markerOf(audio))).toBe(false);
 });
 
+for (const startedName of ['Crash test', 'Another meeting']) {
+  test(`a recording started as "${startedName}" right after launch does not cost a crashed one its notes`, async ({
+    launchApp,
+    userDataDir,
+  }) => {
+    enableDeterministicRecording(userDataDir);
+    writeUserConfig(userDataDir, { privacy_notice_seen: true });
+    const recordingsDir = path.join(userDataDir, 'recordings');
+    const outputDir = path.join(userDataDir, 'output');
+    mkdirSync(recordingsDir, { recursive: true });
+    mkdirSync(outputDir, { recursive: true });
+    const stem = 'sysaudio-1700000000003-Crash_test';
+    const audio = path.join(recordingsDir, `${stem}.webm`);
+    writeFileSync(audio, Buffer.alloc(4096, 1));
+    writeMarker(audio, { sessionName: 'Crash test' });
+    writeFileSync(path.join(outputDir, 'Crash_test_notes.txt'), 'Call the venue');
+
+    const { page } = await launchApp({ fakeAudio: true });
+    const note = path.join(outputDir, `${stem}_summary.md`);
+    const [started, saved] = await page.evaluate(
+      async (name) => {
+        const { recording, meetings } = (window as StenoWindow).stenoai;
+        return [await recording.start(name), await meetings.saveNotes(name, 'New topic')] as const;
+      },
+      startedName,
+    );
+    expect(started.success, started.error).toBe(true);
+    expect(saved.success).toBe(true);
+
+    const text = readFileSync(note, 'utf-8');
+    expect(text).toContain('Call the venue');
+    expect(text).not.toContain('New topic');
+    const draft = path.join(outputDir, `${startedName.replace(' ', '_')}_notes.txt`);
+    expect(readFileSync(draft, 'utf-8'), 'the new recording keeps its own notes').toBe('New topic');
+  });
+}
+
 test('Try again on a failed recording moves its marker to the new run', async ({ launchApp, userDataDir }) => {
   enableDeterministicRecording(userDataDir);
   const recordingsDir = path.join(userDataDir, 'recordings');
