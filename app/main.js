@@ -12289,8 +12289,8 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
 
     // Stop wrote the instant note before the renderer flushed the notes typed
     // last: they go into it now, before anything below can wait and before the
-    // job (which prefers its notes) starts. An empty flush goes in too: it
-    // means the notes were cleared.
+    // job (which prefers its notes) starts. An empty flush goes in too (see
+    // the snapshot above).
     const instantNote = currentRecordingAppendTarget ? undefined : summaryFileForAudio(audioFilePath);
     const stopNotes = instantNoteNotes.get(instantNote);
     instantNoteNotes.delete(instantNote);
