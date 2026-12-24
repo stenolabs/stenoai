@@ -3,8 +3,11 @@ import path from 'node:path';
 import { expect, test } from '../fixtures/electron';
 import { openShareMenu } from '../fixtures/share-menu';
 import { writeMeetingMarkdown, writeUserConfig } from '../fixtures/user-config';
+import { settleSetupGate } from '../fixtures/setup-gate';
 
 test('Standard note exports use the saved summary language', async ({ launchApp, userDataDir }) => {
+  // The settle below alone may take 30 s on a loaded runner.
+  test.setTimeout(60_000);
   const note = writeMeetingMarkdown(userDataDir, 'planning', {
     name: 'Projektplanung',
     frontmatter: { language: 'de-DE' },
@@ -29,6 +32,8 @@ test('Standard note exports use the saved summary language', async ({ launchApp,
     releaseHighlightsSeen: true,
     env: { STENOAI_E2E_EXPORT_PATH: exported },
   });
+  // Settle the setup redirect before leaving '#/', or it can replace the note.
+  await settleSetupGate(page);
   await page.evaluate((file) => {
     // Capture the text without depending on the OS clipboard in CI.
     Object.defineProperty(navigator, 'clipboard', {

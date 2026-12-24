@@ -183,7 +183,7 @@ Alice: hi. Bob: bye.
 Draft notes from before
 """
 
-    def _run_with_mid_stream_edit(self, tmp, edit, *extra_args):
+    def _run_with_mid_stream_edit(self, tmp, edit, *extra_args, extra_summary=""):
         note = Path(tmp) / "meeting_summary.md"
         note.write_text(self._NOTE, encoding="utf-8")
         fake = mock.MagicMock()
@@ -194,7 +194,7 @@ Draft notes from before
             yield "## Summary\n"
             # The user edits the note while the model is still streaming.
             note.write_text(edit(note.read_text(encoding="utf-8")), encoding="utf-8")
-            yield "Regenerated summary body\n"
+            yield "Regenerated summary body\n" + extra_summary
 
         fake.summarize_transcript_streaming.side_effect = _stream
         cfg = Config(config_path=Path(tmp) / "config.json")
@@ -234,6 +234,42 @@ Draft notes from before
             self.assertEqual(parsed["session_info"]["name"], "Generated title")
             self.assertEqual(parsed["folders"], ["f-old"])
             self.assertEqual(parsed["user_notes"], "Draft notes from before")
+
+    def test_sections_the_model_made_up_do_not_replace_the_real_ones(self):
+        made_up = "\n## Transcript\n\nmade up\n\n## User Notes\n\nmade up\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            parsed, raw = self._run_with_mid_stream_edit(tmp, lambda md: md, extra_summary=made_up)
+            self.assertEqual(parsed["transcript"], "Alice: hi. Bob: bye.")
+            self.assertEqual(parsed["user_notes"], "Draft notes from before")
+            self.assertEqual(raw.count("\n## Transcript\n"), 1)
+            self.assertEqual(raw.count("\n## User Notes\n"), 1)
+            self.assertNotIn("made up", raw)
+            self.assertEqual(
+                simple_recorder._read_existing_user_notes(Path(tmp) / "meeting_summary.md"),
+                "Draft notes from before",
+            )
+
+    def test_a_reply_with_only_made_up_sections_keeps_the_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            markdown = Path(tmp) / "a_summary.md"
+            markdown.write_text(self._NOTE, encoding="utf-8")
+            as_json = Path(tmp) / "b_summary.json"
+            as_json.write_text(json.dumps({
+                "session_info": {"name": "Weekly sync"}, "summary": "Old summary", "transcript": "hi",
+            }), encoding="utf-8")
+            cfg = Config(config_path=Path(tmp) / "config.json")
+            for note in (markdown, as_json):
+                fake = mock.MagicMock()
+                fake.model_name = "llama3.2:3b"
+                fake.summarize_transcript_streaming.return_value = iter(["## Transcript\n\nmade up\n"])
+                before = note.read_bytes()
+                with self.subTest(note=note.name), \
+                     mock.patch("src.config.get_config", return_value=cfg), \
+                     mock.patch("src.summarizer.OllamaSummarizer", return_value=fake):
+                    res = CliRunner().invoke(simple_recorder.reprocess, [str(note)])
+                    self.assertEqual(res.exit_code, 1, res.output)
+                    self.assertIn("STREAM_ERROR:Model returned an empty summary", res.output)
+                    self.assertEqual(note.read_bytes(), before)
 
     def test_my_notes_cleared_mid_run_stay_cleared(self):
         def _edit(md):

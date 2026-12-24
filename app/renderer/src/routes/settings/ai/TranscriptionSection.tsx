@@ -191,7 +191,7 @@ function HebrewModelSetting({ language }: { language: string }) {
       >
         {control}
         {pull.isError && (
-          <p role="alert" className="mt-2 max-w-[240px] text-xs text-muted-foreground">
+          <p role="alert" className="mt-2 max-w-[240px] text-xs" style={{ color: 'var(--danger)' }}>
             {t('settings.ai.hebrewModel.failed')}
           </p>
         )}
