@@ -480,3 +480,63 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
   await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
   expect(readFileSync(note, 'utf-8')).toContain('Call the venue');
 });
+
+test('a page that hangs right after Stop is asked about before the app quits', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.setTimeout(120_000);
+  enableDeterministicRecording(userDataDir);
+  writeUserConfig(userDataDir, { privacy_notice_seen: true });
+  const recordingsDir = path.join(userDataDir, 'recordings');
+
+  const { app, page } = await launchApp({ fakeAudio: true, releaseHighlightsSeen: true });
+  const support = await page.evaluate(() => (window as StenoWindow).stenoai.recording.getSystemAudioSupport());
+  if (!support?.supported) {
+    // eslint-disable-next-line no-console
+    console.warn('[t2] SKIPPED page hangs after Stop: renderer-driven capture unsupported on this host.');
+  }
+  test.skip(!support?.supported, 'system-audio path unsupported on this runner');
+
+  type Boxes = { quitBoxes?: string[]; quitBoxAnswer?: number };
+  await app.evaluate(({ dialog }) => {
+    const boxes: string[] = ((globalThis as Boxes).quitBoxes = []);
+    dialog.showMessageBox = (async (...args: unknown[]) => {
+      boxes.push((args.at(-1) as { message: string }).message);
+      return { response: (globalThis as Boxes).quitBoxAnswer ?? 0, checkboxChecked: false };
+    }) as typeof dialog.showMessageBox;
+  });
+  const boxes = () => app.evaluate(() => (globalThis as Boxes).quitBoxes);
+
+  await settleSetupGate(page);
+  const started = await page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Hang test'));
+  expect(started.success, started.error).toBe(true);
+  await expect
+    .poll(() => recordingsOf(recordingsDir).map((f) => statSync(path.join(recordingsDir, f)).size)[0] ?? 0, {
+      timeout: 20_000,
+    })
+    .toBeGreaterThan(0);
+
+  // The page gets the Stop and hangs before it can hand the recording over.
+  const pageLog: string[] = [];
+  page.on('console', (msg) => pageLog.push(msg.text()));
+  await page.evaluate(() => {
+    (window as StenoWindow).stenoai.on.recordingStopRequested(() => {
+      console.log('e2e: page hangs');
+      for (;;);
+    });
+    void (window as StenoWindow).stenoai.recording.stop();
+  });
+  await expect.poll(() => pageLog).toContain('e2e: page hangs');
+
+  // 8 s for the handover, then 5 s for the page to draw the question.
+  await app.evaluate(({ app: electronApp }) => electronApp.quit());
+  await expect.poll(boxes, { timeout: 25_000 }).toHaveLength(1);
+  expect(app.process().exitCode, 'Cancel keeps the app running').toBeNull();
+
+  await app.evaluate(() => { (globalThis as Boxes).quitBoxAnswer = 1; });
+  const exited = exitOf(app);
+  await app.evaluate(({ app: electronApp }) => electronApp.quit());
+  expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
+  expect(recordingsOf(recordingsDir), 'the audio is kept').toHaveLength(1);
+});

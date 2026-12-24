@@ -272,6 +272,7 @@ test('a recording that ends while its dialog is open is handed over and not aske
   assert.deepEqual(t.quits, [], 'the quit waits for the handover');
 
   t.sandbox.processingQueue.push({});
+  t.sandbox.pendingCaptureStop = null;
   handedOver();
   await settle();
   assert.deepEqual(t.channels(), ['show-quit-dialog']);
@@ -292,6 +293,7 @@ test('a recording started and stopped while the processing dialog is open is han
   assert.deepEqual(t.quits, [], 'the quit waits for the handover');
 
   t.sandbox.processingQueue.push({});
+  t.sandbox.pendingCaptureStop = null;
   handedOver();
   await settle();
   assert.deepEqual(t.quits, [], 'then it asks about the recording as well');
@@ -312,22 +314,33 @@ test('a renderer that never finishes the Stop does not keep the app from quittin
   assert.deepEqual(t.quits, [true]);
 });
 
-test('a handover that never finishes does not keep the app from quitting', async () => {
-  const t = load({ jobs: 1 });
-  // Stop pressed just before the quit: still handing the recording over.
-  t.sandbox.pendingCaptureStop = { promise: new Promise(() => {}) };
-  t.quit();
-  await settle();
-  assert.deepEqual(t.channels(), [], 'no question while it hands over');
-  t.expire();
-  await settle();
-  assert.deepEqual(t.channels(), ['show-quit-dialog'], 'then it asks about the queued work');
-  t.answer(true);
-  await settle();
-  assert.deepEqual(t.quits, [true], 'without waiting for the same handover again');
+test('a handover that never finishes is asked about, and does not keep the app from quitting', async () => {
+  for (const jobs of [0, 1]) {
+    const t = load({ jobs });
+    // Stop pressed just before the quit: still handing the recording over.
+    t.sandbox.pendingCaptureStop = { promise: new Promise(() => {}) };
+    assert.equal(t.quit(), true);
+    await settle();
+    assert.deepEqual(t.channels(), [], 'no question while it hands over');
+    t.expire();
+    await settle();
+    assert.deepEqual(t.sent.map(([, question]) => question.type), ['recording']);
+    assert.equal(t.sent[0][1].jobCount, jobs || undefined, 'queued work is named as well');
+    t.answer(false);
+    await settle();
+    assert.deepEqual(t.quits, [], 'Cancel keeps the app');
+
+    t.quit();
+    t.expire();
+    await settle();
+    t.answer(true);
+    await settle();
+    assert.equal(t.stops.length, 0, 'it is stopped already');
+    assert.deepEqual(t.quits, [true], 'without waiting for the same handover again');
+  }
 });
 
-test('a handover started while the processing dialog is open and never finishing does not keep the app', async () => {
+test('a handover started while the processing dialog is open and never finishing is asked about too', async () => {
   const t = load({ jobs: 1 });
   t.quit();
   t.sandbox.pendingCaptureStop = { promise: new Promise(() => {}) };
@@ -335,6 +348,10 @@ test('a handover started while the processing dialog is open and never finishing
   await settle();
   assert.deepEqual(t.quits, [], 'it waits for the handover');
   t.expire();
+  await settle();
+  assert.deepEqual(t.sent.map(([, question]) => question.type), ['processing', 'recording']);
+  assert.deepEqual(t.quits, []);
+  t.answer(true);
   await settle();
   assert.deepEqual(t.quits, [true]);
 });

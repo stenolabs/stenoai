@@ -2569,7 +2569,8 @@ function rewarmParakeet(reason) {
 // updated via IPC on each state change; capture is renderer-driven everywhere.
 function workQuitWouldStop() {
   return quitConfirmation({
-    recording: systemAudioRecordingActive,
+    // A Stop that has not handed its recording over yet is not done either.
+    recording: systemAudioRecordingActive || Boolean(pendingCaptureStop),
     isProcessing,
     queueLength: processingQueue.length,
     noteJobs: activeReprocessJobs.size,
@@ -2604,7 +2605,8 @@ async function confirmQuit({ restart = false } = {}) {
     for (;;) {
       // Stop, then quit straight away: the recording is not running any more
       // but not handed over yet either. Wait for that the way Stop & quit
-      // does, then ask about the work it queued.
+      // does, then ask about the work it queued. A page that hangs never hands
+      // over: after the wait that Stop is asked about like a recording.
       while (pendingCaptureStop && pendingCaptureStop !== waitedFor) {
         waitedFor = pendingCaptureStop;
         await Promise.race([
@@ -2665,7 +2667,7 @@ async function confirmQuit({ restart = false } = {}) {
 // into a quit with the window still open; the quit closes it once it may go.
 function askBeforeClosing(event) {
   if (isQuitting) return;
-  if (!quitFlowRunning && !pendingCaptureStop && !workQuitWouldStop()) return;
+  if (!quitFlowRunning && !workQuitWouldStop()) return;
   event.preventDefault();
   app.quit();
 }
@@ -2708,7 +2710,7 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', async (event) => {
     if (isQuitting) return;
-    if (!quitFlowRunning && !pendingCaptureStop && !workQuitWouldStop()) {
+    if (!quitFlowRunning && !workQuitWouldStop()) {
       isQuitting = true;
       return;
     }
