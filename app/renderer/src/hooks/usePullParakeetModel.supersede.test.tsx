@@ -222,6 +222,7 @@ describe('usePullParakeetModel and a later engine choice', () => {
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(h.pull).toHaveBeenCalledTimes(2);
+    expect(h.setEngine).not.toHaveBeenCalledWith('parakeet');
     await act(async () => {
       pulls[1].resolve({ success: true });
       await new Promise((r) => setTimeout(r, 0));

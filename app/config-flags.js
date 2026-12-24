@@ -54,7 +54,10 @@ function readConfigFile(configPath) {
 function readConfigFileAtLaunch(configPath, waitMs = 200) {
   const cfg = readConfigFile(configPath);
   if (cfg || !fs.existsSync(configPath)) return cfg;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+  // A busy wait, as in obsidian-sync.js: Atomics.wait can throw in the main
+  // process, and a throw here would keep the window from opening.
+  const until = performance.now() + waitMs;
+  while (performance.now() < until) { /* spin */ }
   return readConfigFile(configPath);
 }
 

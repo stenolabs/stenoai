@@ -285,7 +285,7 @@ for (const startedName of ['Crash test', 'Another meeting']) {
     writeMarker(audio, { sessionName: 'Crash test' });
     writeFileSync(path.join(outputDir, 'Crash_test_notes.txt'), 'Call the venue');
 
-    const { page } = await launchApp();
+    const { page } = await launchApp({ fakeAudio: true });
     const note = path.join(outputDir, `${stem}_summary.md`);
     const [started, saved] = await page.evaluate(
       async (name) => {
