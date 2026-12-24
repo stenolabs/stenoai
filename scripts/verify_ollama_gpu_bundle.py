@@ -1,8 +1,9 @@
-"""Verify that Linux bundles preserve Ollama's GPU backends."""
+"""Verify that Linux bundles ship the Ollama GPU backends Steno keeps, once each."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 from pathlib import Path, PurePosixPath
@@ -16,9 +17,20 @@ _GPU_LIBRARY_PREFIXES = {
     "vulkan": "libggml-vulkan.so",
 }
 
+# Ollama runner directories that Steno leaves out of the Linux packages. CUDA 12
+# is 1.2 GB and serves only NVIDIA cards or drivers too old for CUDA 13; Ollama
+# runs those through its Vulkan backend instead.
+_LINUX_OMITTED_RUNNERS = ("cuda_v12",)
 
-def ollama_gpu_family(relative_path: os.PathLike[str] | str) -> Optional[str]:
-    """Return the Ollama GPU family represented by a relative payload path."""
+# The backends a Linux package must ship: Vulkan covers what CUDA 13 does not.
+_LINUX_REQUIRED_FAMILIES = ("cuda", "vulkan")
+
+# Bundled files of at least this size must not exist twice.
+_DUPLICATE_MIN_BYTES = 1_000_000
+
+
+def _gpu_runner(relative_path: os.PathLike[str] | str) -> Optional[tuple[str, str]]:
+    """Return (family, runner directory) for a path in an Ollama GPU runner."""
     parts = PurePosixPath(str(relative_path).replace("\\", "/").lower()).parts
     for index in range(len(parts) - 2):
         if parts[index : index + 2] != ("lib", "ollama"):
@@ -26,8 +38,20 @@ def ollama_gpu_family(relative_path: os.PathLike[str] | str) -> Optional[str]:
         runner_dir = parts[index + 2]
         for family in _GPU_FAMILIES:
             if runner_dir == family or runner_dir.startswith(f"{family}_"):
-                return family
+                return family, runner_dir
     return None
+
+
+def ollama_gpu_family(relative_path: os.PathLike[str] | str) -> Optional[str]:
+    """Return the Ollama GPU family represented by a relative payload path."""
+    runner = _gpu_runner(relative_path)
+    return runner[0] if runner else None
+
+
+def is_omitted_on_linux(relative_path: os.PathLike[str] | str) -> bool:
+    """True for a GPU runner that Steno does not ship in its Linux packages."""
+    runner = _gpu_runner(relative_path)
+    return runner is not None and runner[1] in _LINUX_OMITTED_RUNNERS
 
 
 def should_prune_ollama_gpu_path(
@@ -36,15 +60,17 @@ def should_prune_ollama_gpu_path(
     platform: str = sys.platform,
     prune_all: bool = False,
 ) -> bool:
-    """Keep GPU backends on Linux/macOS and prune them on Windows only.
+    """Prune all GPU backends on Windows and only CUDA 12 on Linux.
 
     ``prune_all`` is the CI-only override (``STENOAI_PRUNE_OLLAMA_GPU=1`` in
     stenoai.spec): GitHub-hosted runners have no GPU, and the Linux Ollama
-    archive's cuda_v12/cuda_v13/vulkan runners are ~3 GB of dead weight that
-    every e2e job would otherwise download. Release builds never set it.
+    package's cuda_v13/vulkan runners are ~0.9 GB of dead weight that every
+    e2e job would otherwise download. Release builds never set it.
     """
     if ollama_gpu_family(relative_path) is None:
         return False
+    if platform == "linux" and is_omitted_on_linux(relative_path):
+        return True
     return prune_all or platform == "win32"
 
 
@@ -64,6 +90,47 @@ def _tree_bytes(paths: Iterable[Path]) -> int:
 
 def _all_files(root: Path) -> list[Path]:
     return [path for path in root.rglob("*") if path.is_file()]
+
+
+def _duplicate_files(root: Path) -> list[tuple[Path, ...]]:
+    """Return groups of large regular files with the same content.
+
+    PyInstaller's dependency search once copied Ollama's CUDA libraries to the
+    top of the bundle, which added 1.5 GB unnoticed. Symlinks are fine.
+    """
+    by_size: dict[int, list[Path]] = {}
+    for path in _all_files(root):
+        if path.is_symlink():
+            continue
+        size = path.stat().st_size
+        if size >= _DUPLICATE_MIN_BYTES:
+            by_size.setdefault(size, []).append(path)
+
+    groups: list[tuple[Path, ...]] = []
+    for paths in by_size.values():
+        if len(paths) < 2:
+            continue
+        by_digest: dict[str, list[Path]] = {}
+        for path in paths:
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    digest.update(chunk)
+            by_digest.setdefault(digest.hexdigest(), []).append(path)
+        groups.extend(tuple(sorted(same)) for same in by_digest.values() if len(same) > 1)
+    return sorted(groups)
+
+
+def _reject_duplicate_files(bundle_root: Path) -> None:
+    groups = _duplicate_files(bundle_root)
+    if groups:
+        raise ValueError(
+            "Bundle contains the same file more than once: "
+            + "; ".join(
+                " = ".join(path.relative_to(bundle_root).as_posix() for path in group)
+                for group in groups
+            )
+        )
 
 
 def _payload_problem(path: Path, root: Path) -> Optional[str]:
@@ -127,11 +194,89 @@ def _verify_source_gpu_payloads(
     return source_payloads, source_families
 
 
+def _shipped_gpu_payloads(
+    source_root: Path,
+    *,
+    required_families: tuple[str, ...],
+) -> tuple[list[Path], set[str]]:
+    """Validate the download and return the GPU payloads a Linux package ships.
+
+    What is left after _LINUX_OMITTED_RUNNERS must still cover every required
+    family, so a new archive layout cannot silently remove GPU support.
+    """
+    downloaded_payloads, _families = _verify_source_gpu_payloads(
+        source_root, required_families=required_families
+    )
+    payloads = [
+        path
+        for path in downloaded_payloads
+        if not is_omitted_on_linux(path.relative_to(source_root))
+    ]
+    families = {
+        family
+        for path in payloads
+        if (family := ollama_gpu_family(path.relative_to(source_root))) is not None
+        and path.name.startswith(_GPU_LIBRARY_PREFIXES[family])
+    }
+    if missing := sorted(set(required_families) - families):
+        raise FileNotFoundError(
+            "No GPU runner is left for required families after leaving out "
+            + ", ".join(_LINUX_OMITTED_RUNNERS)
+            + ": "
+            + ", ".join(missing)
+        )
+    return payloads, families
+
+
+def _reject_stray_gpu_libraries(source_root: Path, bundle_root: Path) -> None:
+    """Reject Ollama GPU libraries anywhere outside the bundled Ollama tree.
+
+    A single stray copy is no duplicate when its runner was left out, so the
+    duplicate check alone would miss it.
+    """
+    gpu_names = {path.name for path in _payload_files(source_root)}
+    ollama_root = bundle_root / "_internal" / "ollama"
+    stray = sorted(
+        path.relative_to(bundle_root).as_posix()
+        for path in bundle_root.rglob("*")
+        if path.name in gpu_names and ollama_root not in path.parents
+    )
+    if stray:
+        raise ValueError(
+            "Bundle carries Ollama GPU libraries outside the Ollama tree: " + ", ".join(stray)
+        )
+
+
+def _reject_changed_ollama_layout(
+    source_root: Path, target_root: Path, *, gpu_pruned: bool = False
+) -> None:
+    """Require the Ollama libraries' symlinks, and the binary's exec bit, as downloaded."""
+    changed = [
+        path.relative_to(source_root).as_posix()
+        for path in sorted((source_root / "lib" / "ollama").rglob("*"))
+        if path.is_symlink()
+        and not should_prune_ollama_gpu_path(
+            path.relative_to(source_root), platform="linux", prune_all=gpu_pruned
+        )
+        and not _is_same_link(path, target_root / path.relative_to(source_root))
+    ]
+    if changed:
+        raise ValueError(
+            "Bundled Ollama symlinks differ from the download: " + ", ".join(changed)
+        )
+    if not os.access(target_root / "ollama", os.X_OK):
+        raise ValueError(f"Bundled Ollama binary is missing or not executable: {target_root / 'ollama'}")
+
+
+def _is_same_link(source: Path, target: Path) -> bool:
+    return target.is_symlink() and os.readlink(source) == os.readlink(target)
+
+
 def verify_ollama_gpu_pruned(
     source_root: Path,
     bundle_root: Path,
     *,
-    required_families: tuple[str, ...] = ("cuda",),
+    required_families: tuple[str, ...] = _LINUX_REQUIRED_FAMILIES,
 ) -> dict[str, object]:
     """CI counterpart of verify_ollama_gpu_bundle for STENOAI_PRUNE_OLLAMA_GPU=1.
 
@@ -144,7 +289,7 @@ def verify_ollama_gpu_pruned(
     if not target_root.is_dir():
         raise FileNotFoundError(f"Bundled Ollama tree not found: {target_root}")
 
-    _source_payloads, source_families = _verify_source_gpu_payloads(
+    _source_payloads, shipped_families = _shipped_gpu_payloads(
         source_root, required_families=required_families
     )
 
@@ -158,6 +303,10 @@ def verify_ollama_gpu_pruned(
             + (f" (+{len(leaked) - 10} more)" if len(leaked) > 10 else "")
         )
 
+    _reject_stray_gpu_libraries(source_root, bundle_root)
+    _reject_changed_ollama_layout(source_root, target_root, gpu_pruned=True)
+    _reject_duplicate_files(bundle_root)
+
     cpu_runners = [
         path
         for path in _all_files(target_root)
@@ -169,8 +318,8 @@ def verify_ollama_gpu_pruned(
         )
 
     return {
-        "families": tuple(sorted(source_families)),
-        "pruned_families": tuple(sorted(source_families)),
+        "families": tuple(sorted(shipped_families)),
+        "pruned_families": tuple(sorted(shipped_families)),
         "cpu_runner_count": len(cpu_runners),
         "ollama_logical_bytes": _tree_bytes(_all_files(target_root)),
         "bundle_logical_bytes": _tree_bytes(_all_files(bundle_root)),
@@ -181,18 +330,33 @@ def verify_ollama_gpu_bundle(
     source_root: Path,
     bundle_root: Path,
     *,
-    required_families: tuple[str, ...] = ("cuda",),
+    required_families: tuple[str, ...] = _LINUX_REQUIRED_FAMILIES,
 ) -> dict[str, object]:
-    """Require every source GPU payload in a PyInstaller bundle."""
+    """Require every GPU payload Steno ships on Linux in a PyInstaller bundle.
+
+    The runners in _LINUX_OMITTED_RUNNERS must be absent, and the remaining ones
+    must still cover every required family.
+    """
     target_root = bundle_root / "_internal" / "ollama"
     if not source_root.is_dir():
         raise FileNotFoundError(f"Ollama source tree not found: {source_root}")
     if not target_root.is_dir():
         raise FileNotFoundError(f"Bundled Ollama tree not found: {target_root}")
 
-    source_payloads, source_families = _verify_source_gpu_payloads(
+    source_payloads, shipped_families = _shipped_gpu_payloads(
         source_root, required_families=required_families
     )
+
+    unexpected = sorted(
+        path.relative_to(target_root).as_posix()
+        for path in _payload_files(target_root)
+        if is_omitted_on_linux(path.relative_to(target_root))
+    )
+    if unexpected:
+        raise ValueError(
+            "Bundled Ollama tree carries GPU runners that Steno does not ship: "
+            + ", ".join(unexpected)
+        )
 
     invalid_target_payloads: list[str] = []
     target_payloads: list[Path] = []
@@ -210,8 +374,12 @@ def verify_ollama_gpu_bundle(
             + ", ".join(invalid_target_payloads)
         )
 
+    _reject_stray_gpu_libraries(source_root, bundle_root)
+    _reject_changed_ollama_layout(source_root, target_root)
+    _reject_duplicate_files(bundle_root)
+
     return {
-        "families": tuple(sorted(source_families)),
+        "families": tuple(sorted(shipped_families)),
         "payload_count": len(target_payloads),
         "gpu_logical_bytes": _tree_bytes(target_payloads),
         "ollama_logical_bytes": _tree_bytes(_all_files(target_root)),
@@ -238,7 +406,7 @@ def main() -> int:
             result = verify_ollama_gpu_pruned(args.source_root, args.bundle_root)
         else:
             result = verify_ollama_gpu_bundle(args.source_root, args.bundle_root)
-    except (FileNotFoundError, OSError) as error:
+    except (OSError, ValueError) as error:
         print(f"verify_ollama_gpu_bundle: FAIL - {error}", file=sys.stderr)
         return 1
 
