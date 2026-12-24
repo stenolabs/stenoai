@@ -196,9 +196,44 @@ def bedrock_converse_stream_events(
         yield from iter_events(resp)
 
 
-def bedrock_stream_text(events):
-    """Reduce ``converse-stream`` events to the assistant's text deltas."""
+# Output ceiling for Anthropic summaries and reports. They are streamed, so a
+# high ceiling costs nothing by itself. Newer Claude models always think, and
+# thinking counts toward the limit, so 8192 could cut off a long note. Every
+# model the Anthropic API still serves accepts this.
+ANTHROPIC_SUMMARY_MAX_TOKENS = 32000
+
+# What each provider reports when it stopped at a length limit instead of
+# finishing: Anthropic and Bedrock stop reasons, the finish_reason of OpenAI
+# and Mistral ("model_length" is Mistral's context limit), and Ollama's
+# done_reason.
+_LENGTH_STOP_REASONS = frozenset(
+    {"max_tokens", "model_context_window_exceeded", "length", "model_length"}
+)
+
+
+class SummaryTruncatedError(RuntimeError):
+    """The model stopped at a length limit, so the text ends mid-way."""
+
+    def __init__(self):
+        super().__init__(
+            "The model reached its output length limit before the text was finished"
+        )
+
+
+def _raise_if_truncated(stop_reason) -> None:
+    if stop_reason in _LENGTH_STOP_REASONS:
+        raise SummaryTruncatedError()
+
+
+def bedrock_stream_text(events, fail_on_truncation: bool = False):
+    """Reduce ``converse-stream`` events to the assistant's text deltas.
+
+    ``fail_on_truncation`` raises ``SummaryTruncatedError`` when the stream
+    ends at a length limit.
+    """
     for kind, payload in events:
+        if fail_on_truncation and kind == "messageStop" and isinstance(payload, dict):
+            _raise_if_truncated(payload.get("stopReason"))
         if kind != "contentBlockDelta" or not isinstance(payload, dict):
             continue
         delta = payload.get("delta")
@@ -765,6 +800,7 @@ class OllamaSummarizer:
             if content:
                 streamed_chunks.append(content)
                 yield content
+            _raise_if_truncated(chunk.get("done_reason"))
         # The model can complete without raising yet return nothing. Guard
         # against silently saving an empty summary by routing through
         # STREAM_ERROR instead.
@@ -1144,7 +1180,8 @@ class OllamaSummarizer:
                     raise
         raise RuntimeError("Anthropic chat failed after all retries")
 
-    def _bedrock_chat(self, prompt: str, timeout_seconds: int = 300) -> str:
+    def _bedrock_chat(self, prompt: str, timeout_seconds: int = 300,
+                      fail_on_truncation: bool = False) -> str:
         """Send a chat request via the AWS Bedrock Converse API.
 
         Uses the Bedrock long-term API key (bearer token) directly — no
@@ -1189,6 +1226,8 @@ class OllamaSummarizer:
                 req = urllib.request.Request(url, data=body, headers=headers, method="POST")
                 with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
                     payload = _json.loads(resp.read().decode("utf-8"))
+                if fail_on_truncation:
+                    _raise_if_truncated(payload.get("stopReason"))
                 # Converse response shape:
                 #   { "output": { "message": { "content": [ { "text": "..." } ] } }, ... }
                 # The content array can hold multiple blocks (e.g. tool_use,
@@ -1206,6 +1245,9 @@ class OllamaSummarizer:
                 if not joined:
                     raise RuntimeError("Bedrock returned empty response")
                 return joined
+            except SummaryTruncatedError:
+                # The same request would stop at the same limit again.
+                raise
             except urllib.error.HTTPError as e:
                 # 401/403 = bad credentials, 404 = wrong region or model id.
                 # None of these recover with retries — abort early so the
@@ -1238,12 +1280,13 @@ class OllamaSummarizer:
     def _bedrock_request_body(self, prompt: str, max_tokens: int = 8192) -> dict:
         return {
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            # Same ceiling as the Anthropic direct path. Bedrock caps per-
-            # model; if the model has a lower max it'll truncate, not error.
+            # Lower than ANTHROPIC_SUMMARY_MAX_TOKENS: Bedrock still offers
+            # older models with a smaller output limit.
             "inferenceConfig": {"maxTokens": max_tokens},
         }
 
-    def _bedrock_stream(self, prompt: str, timeout_seconds: int = 300):
+    def _bedrock_stream(self, prompt: str, timeout_seconds: int = 300,
+                        fail_on_truncation: bool = False):
         """Stream a chat response via Bedrock ``converse-stream``, yielding
         text pieces as they arrive.
 
@@ -1265,7 +1308,7 @@ class OllamaSummarizer:
             events = bedrock_converse_stream_events(
                 self.bedrock_region, target_id, self.bedrock_api_key, body, timeout_seconds
             )
-            for text in bedrock_stream_text(events):
+            for text in bedrock_stream_text(events, fail_on_truncation):
                 got_text = True
                 yield text
         except BedrockStreamingUnsupported as e:
@@ -1273,7 +1316,8 @@ class OllamaSummarizer:
                 "Bedrock converse-stream unavailable (HTTP %s %s); using converse",
                 e.status, e.error_type or "-",
             )
-            text = self._bedrock_chat(prompt, timeout_seconds=timeout_seconds)
+            text = self._bedrock_chat(prompt, timeout_seconds=timeout_seconds,
+                                      fail_on_truncation=fail_on_truncation)
             if text:
                 yield text
             return
@@ -1710,12 +1754,17 @@ TRANSCRIPT:
             content = chunk.get('message', {}).get('content', '')
             if content:
                 yield content
+            _raise_if_truncated(chunk.get('done_reason'))
 
     def _stream_completion(self, prompt: str):
         """Stream a single completion for ``prompt`` through whichever provider is
         active: adapter, cloud (anthropic / bedrock / openai-compatible), or local/
         remote Ollama. Shared by the free-form template path and the markdown
         summary path so a provider only has to be wired up in one place.
+
+        Raises ``SummaryTruncatedError`` when the provider reports that it
+        stopped at a length limit: half a note must not be saved as a finished
+        one. The org adapter does not report why it stopped.
         """
         logger.info(f"Starting streaming summary with {self.ai_provider} model: {self.model_name}")
 
@@ -1731,17 +1780,20 @@ TRANSCRIPT:
                 try:
                     with self.anthropic_client.messages.stream(
                         model=self.model_name,
-                        max_tokens=8192,
+                        max_tokens=ANTHROPIC_SUMMARY_MAX_TOKENS,
                         messages=[{"role": "user", "content": prompt}],
                     ) as stream:
                         for text in stream.text_stream:
                             yield text
+                        _raise_if_truncated(stream.get_final_message().stop_reason)
                 except Exception as e:
                     logger.error(f"Anthropic streaming failed: {e}")
                     raise
             elif self.cloud_provider == "bedrock":
                 try:
-                    yield from self._bedrock_stream(prompt, timeout_seconds=7200)
+                    yield from self._bedrock_stream(
+                        prompt, timeout_seconds=7200, fail_on_truncation=True
+                    )
                 except Exception as e:
                     logger.error(f"Bedrock streaming failed: {e}")
                     raise
@@ -1758,6 +1810,7 @@ TRANSCRIPT:
                         content = _openai_content_text(chunk.choices[0].delta.content)
                         if content:
                             yield content
+                        _raise_if_truncated(getattr(chunk.choices[0], "finish_reason", None))
                 except Exception as e:
                     logger.error(f"OpenAI streaming failed: {e}")
                     raise

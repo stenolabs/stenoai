@@ -15,14 +15,16 @@
 const fs = require('fs');
 const { normalizeNewlines, splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const { writeFileAtomicSync } = require('./atomic-write');
+const { userNotesLine, myNotesText } = require('./note-sections');
 
-const HEADING = '\n## User Notes';
-
-// The notes as process-streaming reads them back (_read_existing_user_notes):
-// from the heading to the end of the note, trimmed; '' without the section.
-function userNotesOf(body) {
-  const at = body.indexOf(HEADING);
-  return at === -1 ? '' : body.slice(at + HEADING.length).trim();
+// The body above the '## User Notes' heading, and the notes below it as
+// process-streaming reads them back (_read_existing_user_notes): to the end of
+// the note, trimmed; '' without the section.
+function splitUserNotes(body) {
+  const lines = body.split('\n');
+  const at = userNotesLine(lines);
+  if (at === -1) return { head: body, notes: '' };
+  return { head: lines.slice(0, at).join('\n'), notes: lines.slice(at + 1).join('\n').trim() };
 }
 
 /**
@@ -32,9 +34,10 @@ function userNotesOf(body) {
  * Throws when the note cannot be written.
  */
 function syncInstantNoteNotes(summaryFile, writtenNotes, draft) {
-  // The note is read with its line ends normalised, so both sides are too.
-  const written = normalizeNewlines(String(writtenNotes ?? ''));
-  const notes = normalizeNewlines(String(draft ?? '')).trim();
+  // The note is read with its line ends normalised, so both sides are too, and
+  // both are taken as a note stores them (myNotesText).
+  const written = myNotesText(normalizeNewlines(String(writtenNotes ?? '')));
+  const notes = myNotesText(normalizeNewlines(String(draft ?? '')).trim());
   if (notes === written) return 'same';
   let raw;
   try {
@@ -44,9 +47,9 @@ function syncInstantNoteNotes(summaryFile, writtenNotes, draft) {
   }
   const { frontmatter, body } = splitFrontmatter(raw);
   if (frontmatter === null || !/^processing: true$/m.test(frontmatter)) return 'done';
-  if (userNotesOf(body) !== written) return 'edited';
-  const at = body.indexOf(HEADING);
-  const head = (at === -1 ? body : body.slice(0, at)).replace(/\s+$/, '');
+  const current = splitUserNotes(body);
+  if (current.notes !== written) return 'edited';
+  const head = current.head.replace(/\s+$/, '');
   const next = notes ? `${head}\n\n## User Notes\n\n${notes}\n` : `${head}\n`;
   writeFileAtomicSync(summaryFile, joinFrontmatter(frontmatter, next));
   return 'updated';
