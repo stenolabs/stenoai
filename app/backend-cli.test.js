@@ -25,6 +25,7 @@ afterEach(() => {
   spawnCalls = [];
   stubChild = { fake: true };
   mock.restoreAll();
+  mock.timers.reset();
 });
 
 // A controllable child-process double: runPythonScript registers stdout/stderr/
@@ -378,4 +379,30 @@ test('the live transcribe-stream sidecar gets no cloud key or adapter token', ()
 
 test('teardown: restore child_process.spawn', () => {
   cp.spawn = realSpawn;
+});
+
+test('runPythonScript ends a command that does not answer within its limit', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const signals = [];
+  stubChild = Object.assign(fakeChild(), { kill: (signal) => signals.push(signal) });
+  const { run } = recordingDeps();
+  const result = run('x', ['get-system-audio'], true, {}, null, 15_000);
+  mock.timers.tick(14_999);
+  assert.deepStrictEqual(signals, []);
+  mock.timers.tick(1);
+  await assert.rejects(result, /did not answer within 15000 ms/);
+  assert.deepStrictEqual(signals, ['SIGKILL']);
+});
+
+test('runPythonScript leaves a command alone that answered in time', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const signals = [];
+  stubChild = Object.assign(fakeChild(), { kill: (signal) => signals.push(signal) });
+  const { run } = recordingDeps();
+  const result = run('x', [], true, {}, null, 15_000);
+  stubChild.emit('stdout', 'data', '{}');
+  stubChild.emit('proc', 'close', 0);
+  assert.strictEqual(await result, '{}');
+  mock.timers.tick(20_000);
+  assert.deepStrictEqual(signals, []);
 });

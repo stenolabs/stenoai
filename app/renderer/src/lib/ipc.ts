@@ -1480,13 +1480,17 @@ export interface StenoaiBridge {
     /** Linux-only: starts a pw-record subprocess in main capturing the default
      *  sink's monitor (see app/linux-loopback.js). PCM arrives via
      *  on.linuxLoopbackChunk, not through getDisplayMedia. */
-    startLinuxLoopback: RequestFn<[], Result<{ sampleRate: number; channels: number }>>;
-    stopLinuxLoopback: RequestFn<[], Result<Record<string, never>>>;
+    startLinuxLoopback: RequestFn<[], Result<{ id: number; sampleRate: number; channels: number }>>;
+    /** With an id, stops only that capture and leaves a newer one running. */
+    stopLinuxLoopback: RequestFn<[id?: number], Result<Record<string, never>>>;
     /** Report a renderer-side capture failure so main can surface a native
      *  notification (a failed start would otherwise be silent). Fire-and-forget.
      *  'request': start-recording-ui refused or failed the start, so main's
      *  state is already right; 'start': capture failed after main accepted it. */
     reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop']>;
+    /** What happened to system audio around a recording's start (failed
+     *  attempts, late join). main writes it to processing.log. */
+    reportLoopbackStatus: SendFn<[message: string]>;
     processSystemAudio: RequestFn<[filePath: string, name: string], Result<{ message: string }>>;
     // Fire-and-forget: the handler copies the file into recordings/ and queues
     // it (addToProcessingQueue), then resolves immediately with no payload —
@@ -1734,7 +1738,7 @@ export interface StenoaiBridge {
     >;
     /** Fired when an enabled loopback acquisition genuinely fails; not fired
      *  for the toggle-off or OS-unsupported cases. */
-    showSystemAudioMicOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
+    showSystemAudioMicOnlyNotification: RequestFn<[payload?: { permissionDenied?: boolean }], Result<Record<string, never>>>;
     /** Fired when a recording starts with no audio input device and continues
      *  on system audio alone (#517). */
     showSystemAudioOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
