@@ -493,7 +493,7 @@ function install({ ipcMain }) {
     everSignedIn: false,
     model: 'gemma4:e2b-it-qat', // local/remote Ollama model (config.model)
     cloudProvider: 'openai',
-    cloudModel: 'gpt-4o',
+    cloudModel: 'gpt-6-luna',
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
     callerIdEnabled: false, // caller recognition (opt-in, macOS)

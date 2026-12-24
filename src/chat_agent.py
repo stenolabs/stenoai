@@ -114,10 +114,13 @@ def _json_args(raw):
         return {}
     return args if isinstance(args, dict) else {}
 
+# On Chat Completions, GPT-6 Luna and Terra reject function tools at their
+# default reasoning effort (HTTP 400) and accept them with effort "none".
+# Sol and Astra don't accept "none" at all, so they are left alone.
+_NO_REASONING_FOR_TOOLS = {'gpt-6-luna', 'gpt-6.1-terra'}
+
 def _needs_no_reasoning_for_tools(s):
-    # On Chat Completions, OpenAI's GPT-6 models reject function tools at the
-    # default reasoning effort (HTTP 400) and accept them with effort "none".
-    return getattr(s, 'cloud_provider', None) == 'openai' and str(s.model_name).startswith('gpt-6')
+    return getattr(s, 'cloud_provider', None) == 'openai' and str(s.model_name).strip() in _NO_REASONING_FOR_TOOLS
 
 def _openai_step(s, system, question, turns, tools, on_text):
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': question}]

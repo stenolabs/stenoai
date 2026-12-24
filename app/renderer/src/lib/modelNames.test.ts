@@ -32,7 +32,8 @@ describe('describeModel', () => {
   });
 
   it('suggests current OpenAI models, not the ones OpenAI has shut down', () => {
-    expect(RECOMMENDED_CLOUD_MODELS.openai).toContain(DEFAULT_CLOUD_MODEL.openai);
+    expect(RECOMMENDED_CLOUD_MODELS.openai).toEqual(['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol']);
+    expect(DEFAULT_CLOUD_MODEL.openai).toBe('gpt-6-luna');
     for (const id of ['gpt-5', 'gpt-5-mini', 'gpt-4o-mini', 'gpt-4.1', 'gpt-4.1-mini']) {
       expect(RECOMMENDED_CLOUD_MODELS.openai).not.toContain(id);
     }
