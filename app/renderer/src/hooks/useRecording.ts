@@ -233,7 +233,8 @@ export function useRecordingActions() {
         // Roll back optimistic state. Restore the prior draft too — the
         // recording never started so the previous session (probably still
         // mid-processing) shouldn't lose its in-memory title / notes.
-        if (priorDraft) {
+        // Not over a later start's draft, as for a cancelled start above.
+        if (priorDraft && requestStartVersion === recordingStartVersion) {
           restoreDraft(optimisticName, priorDraft);
         }
         qc.setQueryData(queueKey, priorQueue);

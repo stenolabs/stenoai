@@ -6,7 +6,9 @@ import {
   renameByHand,
   renameMarkDepthForTest,
   takeManualRename,
+  noteRecordingFinished,
   parkLiveTitle,
+  restoreDraft,
   resetLiveTitleState,
   takePendingTitle,
   useLiveDraftStore,
@@ -200,5 +202,41 @@ describe('parked titles', () => {
       });
     }
     expect(takePendingTitle('rec-0')).toEqual({ title: 'Title 0', startedAtMs: 0 });
+  });
+});
+
+describe('restoreDraft', () => {
+  const entry = (title: string, recordingId: string | null): DraftEntry => ({
+    title, notes: '', startedAtMs: 5, recordingId,
+  });
+
+  beforeEach(() => {
+    resetLiveTitleState();
+    useLiveDraftStore.setState({ drafts: {} });
+  });
+
+  test('puts back a draft whose recording is still processing and drops its parked title', () => {
+    parkLiveTitle('Note', entry('Budget review', 'rec-a'));
+    useLiveDraftStore.getState().restore('Note', entry('', null));
+    restoreDraft('Note', entry('Budget review', 'rec-a'));
+    expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-a');
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+  });
+
+  test('leaves a draft another recording took meanwhile, and the parked title with it', () => {
+    parkLiveTitle('Note', entry('Budget review', 'rec-a'));
+    useLiveDraftStore.getState().restore('Note', entry('Design sync', 'rec-c'));
+    restoreDraft('Note', entry('Budget review', 'rec-a'));
+    expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-c');
+    expect(takePendingTitle('rec-a')).toEqual({ title: 'Budget review', startedAtMs: 5 });
+  });
+
+  test('does not put back a finished recording, and parks nothing for it', () => {
+    noteRecordingFinished('rec-a');
+    parkLiveTitle('Note', entry('Budget review', 'rec-a'));
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+    useLiveDraftStore.getState().restore('Note', entry('', null));
+    restoreDraft('Note', entry('Budget review', 'rec-a'));
+    expect(useLiveDraftStore.getState().drafts.Note).toBeUndefined();
   });
 });

@@ -59,7 +59,8 @@ const FINISHED_LIMIT = 20;
  *  bound draft whose title was changed has anything to keep; a title changed
  *  back drops what was kept earlier. */
 export function parkLiveTitle(sessionName: string, draft: DraftEntry | undefined): void {
-  if (!draft?.recordingId) return;
+  // A finished recording's completion has come and gone: nothing would take it.
+  if (!draft?.recordingId || finishedRecordings.has(draft.recordingId)) return;
   pendingTitles.delete(draft.recordingId);
   if (!draft.title || draft.title === sessionName) return;
   pendingTitles.set(draft.recordingId, { title: draft.title, startedAtMs: draft.startedAtMs });
@@ -88,10 +89,14 @@ export function noteRecordingFinished(recordingId: string | null | undefined): v
  *  A draft whose recording completed meanwhile stays gone, and so does the
  *  unbound draft the failed start's editor may have opened in its place. */
 export function restoreDraft(sessionName: string, draft: DraftEntry): void {
+  // Another recording took the name meanwhile (a calendar toast starts
+  // without startRecording): its draft stays, and so does the title parked
+  // for this one.
+  const current = useLiveDraftStore.getState().drafts[sessionName];
+  if (current?.recordingId && current.recordingId !== draft.recordingId) return;
   if (draft.recordingId) {
     pendingTitles.delete(draft.recordingId);
     if (finishedRecordings.has(draft.recordingId)) {
-      const current = useLiveDraftStore.getState().drafts[sessionName];
       if (current && !current.recordingId) useLiveDraftStore.getState().clear(sessionName);
       return;
     }
