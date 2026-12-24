@@ -5,7 +5,8 @@ const os = require('os');
 const path = require('path');
 
 const { createSecretStore } = require('./mcp-secret-store');
-const { readCloudTarget, bindingFor, createCloudKeyStore } = require('./cloud-key-store');
+const { writeFileAtomicSync } = require('./atomic-write');
+const { readCloudTarget, bindingFor, createEarlierKeyRecord, createCloudKeyStore } = require('./cloud-key-store');
 
 // Reversible stand-in for Electron's safeStorage.
 const safeStorage = {
@@ -25,21 +26,41 @@ function setup(t, config) {
   const legacyPath = path.join(dir, '.cloud-api-key');
   const setConfig = (value) => fs.writeFileSync(configPath, typeof value === 'string' ? value : JSON.stringify(value));
   if (config !== undefined) setConfig(config);
+  // The copy an early Windows or Linux version left in ~/Library: brought in
+  // whenever the current file is missing, never removed (main.js).
+  const oldCopyPath = path.join(dir, 'old-library-copy');
   const legacy = {
-    exists: () => fs.existsSync(legacyPath),
+    exists: () => {
+      if (!fs.existsSync(legacyPath) && fs.existsSync(oldCopyPath)) fs.copyFileSync(oldCopyPath, legacyPath);
+      return fs.existsSync(legacyPath);
+    },
     read: () => {
       try { return safeStorage.decryptString(fs.readFileSync(legacyPath)); } catch (_) { return null; }
     },
     remove: () => fs.rmSync(legacyPath, { force: true }),
   };
-  const store = createCloudKeyStore({
-    secretStore: createSecretStore({ dir: path.join(dir, 'cloud-api-keys'), safeStorage }),
-    readTarget: () => readCloudTarget({ fs, configPath }),
+  const recordPath = path.join(dir, 'cloud-api-keys', 'earlier-key.json');
+  const secretStore = createSecretStore({ dir: path.join(dir, 'cloud-api-keys'), safeStorage });
+  const readTarget = () => readCloudTarget({ fs, configPath });
+  // A new store on the same files, like the next start of the app.
+  const start = (overrides = {}) => createCloudKeyStore({
+    secretStore,
+    readTarget,
     legacy,
+    record: createEarlierKeyRecord({ fs, path, writeFileAtomicSync, file: recordPath }),
+    brokenConfig: () => {
+      const copy = `${configPath}.corrupt`;
+      return fs.existsSync(copy) ? fs.readFileSync(copy, 'utf8') : null;
+    },
     log: () => {},
+    ...overrides,
   });
+  const store = start();
+  // What a window up to date with the settings sends along with a key.
+  const save = (key) => store.save(key, readTarget());
   const writeLegacy = (key) => fs.writeFileSync(legacyPath, safeStorage.encryptString(key));
-  return { dir, store, setConfig, writeLegacy, legacyPath };
+  const writeOldCopy = (key) => fs.writeFileSync(oldCopyPath, safeStorage.encryptString(key));
+  return { dir, store, save, start, setConfig, legacy, secretStore, writeLegacy, writeOldCopy, legacyPath, configPath };
 }
 
 test('reads the selected service like the backend does', (t) => {
@@ -76,16 +97,16 @@ test('a custom address is bound by its origin, and needs one', () => {
 });
 
 test('a key stays with the service it was entered for', (t) => {
-  const { store, setConfig } = setup(t, { cloud_provider: 'openai' });
+  const { store, save, setConfig } = setup(t, { cloud_provider: 'openai' });
   assert.equal(store.has(), false);
-  assert.deepEqual(store.save('sk-openai'), { success: true });
+  assert.deepEqual(save('sk-openai'), { success: true });
   assert.deepEqual(store.load(), { key: 'sk-openai', provider: 'openai', url: '' });
 
   // Another service does not get it ...
   setConfig({ cloud_provider: 'openrouter' });
   assert.equal(store.load(), null);
   assert.equal(store.has(), false);
-  assert.deepEqual(store.save('sk-or'), { success: true });
+  assert.deepEqual(save('sk-or'), { success: true });
   assert.equal(store.load().key, 'sk-or');
 
   // ... and going back finds the first one again.
@@ -94,8 +115,8 @@ test('a key stays with the service it was entered for', (t) => {
 });
 
 test('a custom endpoint keeps its key per address', (t) => {
-  const { store, setConfig } = setup(t, { cloud_provider: 'custom', cloud_api_url: 'https://one.example/v1' });
-  assert.deepEqual(store.save('key-one'), { success: true });
+  const { store, save, setConfig } = setup(t, { cloud_provider: 'custom', cloud_api_url: 'https://one.example/v1' });
+  assert.deepEqual(save('key-one'), { success: true });
   assert.deepEqual(store.load(), { key: 'key-one', provider: 'custom', url: 'https://one.example/v1' });
 
   setConfig({ cloud_provider: 'custom', cloud_api_url: 'https://two.example/v1' });
@@ -107,22 +128,22 @@ test('a custom endpoint keeps its key per address', (t) => {
 
   setConfig({ cloud_provider: 'custom', cloud_api_url: '' });
   assert.equal(store.load(), null);
-  assert.equal(store.save('key-none').success, false);
+  assert.equal(save('key-none').success, false);
 });
 
 test('an empty key removes only the selected service key', (t) => {
-  const { store, setConfig } = setup(t, { cloud_provider: 'openai' });
-  store.save('sk-openai');
+  const { store, save, setConfig } = setup(t, { cloud_provider: 'openai' });
+  save('sk-openai');
   setConfig({ cloud_provider: 'anthropic' });
-  store.save('sk-ant');
-  assert.deepEqual(store.save(''), { success: true });
+  save('sk-ant');
+  assert.deepEqual(save(''), { success: true });
   assert.equal(store.has(), false);
   setConfig({ cloud_provider: 'openai' });
   assert.equal(store.load().key, 'sk-openai');
 });
 
 test('the single key of earlier versions moves to the selected service once', (t) => {
-  const { store, setConfig, writeLegacy, legacyPath } = setup(t, { cloud_provider: 'anthropic' });
+  const { store, save, setConfig, writeLegacy, legacyPath } = setup(t, { cloud_provider: 'anthropic' });
   writeLegacy('sk-legacy');
   assert.deepEqual(store.load(), { key: 'sk-legacy', provider: 'anthropic', url: '' });
   assert.equal(fs.existsSync(legacyPath), false);
@@ -133,25 +154,130 @@ test('the single key of earlier versions moves to the selected service once', (t
   assert.equal(store.load().key, 'sk-legacy');
 });
 
-test('the single key is not released while the service is unknown', (t) => {
-  const { store, setConfig, writeLegacy, legacyPath } = setup(t, '{"cloud_provider": ');
+test('an earlier key whose file cannot be deleted goes to no second service', (t) => {
+  const { start, setConfig, legacy, writeLegacy, legacyPath } = setup(t, { cloud_provider: 'openai' });
+  writeLegacy('sk-legacy');
+  const stuck = { ...legacy, remove: () => {} };
+  assert.equal(start({ legacy: stuck }).load().key, 'sk-legacy');
+  assert.equal(fs.existsSync(legacyPath), true);
+
+  setConfig({ cloud_provider: 'anthropic' });
+  assert.equal(start({ legacy: stuck }).load(), null);
+  // Removing it from its own service is final as well.
+  setConfig({ cloud_provider: 'openai' });
+  assert.equal(start({ legacy: stuck }).save('', { provider: 'openai', url: '' }).success, true);
+  assert.equal(start({ legacy: stuck }).load(), null);
+});
+
+test('an interrupted move is finished for the same service only', (t) => {
+  const { start, setConfig, secretStore, writeLegacy } = setup(t, { cloud_provider: 'openai' });
+  writeLegacy('sk-legacy');
+  const failing = { ...secretStore, save: () => { throw new Error('disk full'); } };
+  start({ secretStore: failing }).load();
+
+  setConfig({ cloud_provider: 'custom', cloud_api_url: 'https://llm.example/v1' });
+  assert.equal(start().load(), null);
+  setConfig({ cloud_provider: 'openai' });
+  assert.equal(start().load().key, 'sk-legacy');
+});
+
+test('the copy of an early Windows or Linux version is brought in once', (t) => {
+  const { store, save, start, setConfig, writeOldCopy } = setup(t, { cloud_provider: 'openai' });
+  writeOldCopy('sk-old');
+  assert.equal(store.load().key, 'sk-old');
+
+  setConfig({ cloud_provider: 'openrouter' });
+  assert.equal(start().load(), null);
+
+  // A removed key stays removed.
+  setConfig({ cloud_provider: 'openai' });
+  assert.deepEqual(save(''), { success: true });
+  assert.equal(store.load(), null);
+  assert.equal(start().load(), null);
+});
+
+test('an earlier key waits while the settings cannot be read', (t) => {
+  const { store, start, setConfig, writeLegacy, legacyPath } = setup(t, '{"cloud_provider": ');
   writeLegacy('sk-legacy');
   assert.equal(store.load(), null);
-  setConfig({ cloud_provider: 'custom', cloud_api_url: '' });
-  assert.equal(store.load(), null);
   assert.equal(fs.existsSync(legacyPath), true);
+  setConfig({ cloud_provider: 'anthropic' });
+  assert.equal(start().load().key, 'sk-legacy');
+});
+
+test('settings replaced by defaults do not hand the earlier key to another service', (t) => {
+  const broken = '{"cloud_provider": "anthropic", "language": ';
+  for (const [now, expected] of [['openai', null], ['anthropic', 'sk-legacy']]) {
+    const { store, start, setConfig, writeLegacy, configPath } = setup(t, broken);
+    writeLegacy('sk-legacy');
+    assert.equal(store.load(), null);
+    fs.copyFileSync(configPath, `${configPath}.corrupt`); // src/config.py
+    setConfig({ cloud_provider: now });
+    assert.equal(start().load()?.key ?? null, expected);
+    setConfig({ cloud_provider: 'anthropic' });
+    assert.equal(start().load()?.key ?? null, expected);
+  }
+});
+
+test('an earlier key for a custom service without an address goes to nobody', (t) => {
+  const { store, start, setConfig, writeLegacy, legacyPath } = setup(t, { cloud_provider: 'custom', cloud_api_url: '' });
+  writeLegacy('sk-legacy');
+  assert.equal(store.load(), null);
+  assert.equal(fs.existsSync(legacyPath), false);
   setConfig({ cloud_provider: 'openai' });
-  assert.equal(store.load().key, 'sk-legacy');
+  assert.equal(start().load(), null);
+});
+
+test('the owner of the earlier key is decided before the service is changed', (t) => {
+  const { store, save, start, setConfig, writeLegacy } = setup(t, { cloud_provider: 'anthropic' });
+  writeLegacy('sk-legacy');
+  store.decideEarlierKeyOwner(); // set-cloud-provider and set-cloud-api-url do this first
+  setConfig({ cloud_provider: 'openrouter' });
+  assert.equal(start().load(), null);
+  assert.deepEqual(save('sk-or'), { success: true });
+  setConfig({ cloud_provider: 'anthropic' });
+  assert.equal(start().load().key, 'sk-legacy');
+});
+
+test('no earlier key is released while its record cannot be read', (t) => {
+  const { start, writeLegacy, legacyPath } = setup(t, { cloud_provider: 'openai' });
+  writeLegacy('sk-legacy');
+  const record = { read: () => { throw new Error('EIO'); }, write: () => assert.fail('must not be overwritten') };
+  assert.equal(start({ record }).load(), null);
+  assert.equal(fs.existsSync(legacyPath), true);
+});
+
+test('a key is saved only for the service it was typed for', (t) => {
+  const { store, setConfig } = setup(t, { cloud_provider: 'custom', cloud_api_url: 'https://one.example/v1' });
+  const one = { provider: 'custom', url: 'https://one.example/v1' };
+  const two = { provider: 'custom', url: 'https://two.example/v1' };
+  assert.equal(store.save('key-one', one).success, true);
+
+  // Typed for the new address while the old one is still configured, or for
+  // another service, or without saying for which.
+  for (const service of [two, { provider: 'openai', url: '' }, undefined, null]) {
+    const result = store.save('key-two', service);
+    assert.equal(result.success, false);
+    assert.equal(result.error_code, 'service_changed');
+  }
+  assert.equal(store.load().key, 'key-one');
+  assert.equal(store.save('', two).success, false);
+  assert.equal(store.load().key, 'key-one');
+
+  setConfig({ cloud_provider: 'custom', cloud_api_url: 'https://two.example/v1' });
+  assert.equal(store.save('key-two', two).success, true);
+  // The address does not matter for the other services.
+  setConfig({ cloud_provider: 'openai', cloud_api_url: 'https://two.example/v1' });
+  assert.equal(store.save('sk', { provider: 'openai', url: '' }).success, true);
 });
 
 test('a new key replaces the single key of earlier versions', (t) => {
-  const { store, writeLegacy, legacyPath } = setup(t, { cloud_provider: 'openai' });
+  const { store, save, writeLegacy, legacyPath } = setup(t, { cloud_provider: 'openai' });
   writeLegacy('sk-legacy');
-  assert.deepEqual(store.save('sk-new'), { success: true });
+  assert.deepEqual(save('sk-new'), { success: true });
   assert.equal(fs.existsSync(legacyPath), false);
   assert.equal(store.load().key, 'sk-new');
 
-  writeLegacy('sk-legacy-2');
-  assert.deepEqual(store.save(''), { success: true });
+  assert.deepEqual(save(''), { success: true });
   assert.equal(store.has(), false);
 });

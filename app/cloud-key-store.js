@@ -70,30 +70,136 @@ function bindingFor(target) {
   return { id: `custom:${parsed.origin}`, origin: parsed.origin };
 }
 
-function createCloudKeyStore({ secretStore, readTarget, legacy, log = console.error }) {
-  // The single key of earlier versions belongs to the service that was
-  // selected while it was the only key: move it there once, then drop it.
-  function migrateLegacy(binding) {
-    if (!legacy || !legacy.exists()) return null;
+/** Whether a key entered for `expected` belongs to `target`, the service configured now. */
+function sameService(target, expected) {
+  if (!target || !expected || typeof expected !== 'object') return false;
+  if (expected.provider !== target.provider) return false;
+  if (target.provider !== 'custom') return true;
+  return typeof expected.url === 'string' && expected.url.trim() === target.url.trim();
+}
+
+/**
+ * What became of the single key of earlier versions, kept in a small file of
+ * its own: { service } once its owner is known, { waiting: true } while the
+ * settings could not be read, { done: true } when it is settled for good. No
+ * secret is in it.
+ */
+function createEarlierKeyRecord({ path, fs, writeFileAtomicSync, file }) {
+  return {
+    /** Null when nothing was decided yet; throws when that cannot be told. */
+    read() {
+      let raw;
+      try {
+        raw = fs.readFileSync(file, 'utf8');
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return null;
+        throw err;
+      }
+      const record = JSON.parse(raw);
+      if (!record || typeof record !== 'object') throw new Error('unexpected content');
+      return record;
+    },
+    write(record) {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      writeFileAtomicSync(file, JSON.stringify(record));
+    },
+  };
+}
+
+/**
+ * Whether a config.json that would not parse already named this service. The
+ * backend replaces such a file with its defaults at the next change, so the
+ * settings that can be read afterwards may name another one.
+ */
+function brokenConfigNames(text, target) {
+  const last = (name) => {
+    const found = [...text.matchAll(new RegExp(`"${name}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`, 'g'))].pop();
+    try {
+      return found ? JSON.parse(found[1]) : null;
+    } catch (_) {
+      return null;
+    }
+  };
+  return sameService(target, { provider: last('cloud_provider'), url: last('cloud_api_url') });
+}
+
+/**
+ * `legacy` is the single key of earlier versions, `record` what was decided
+ * about it, and `brokenConfig` returns the text of the config.json the backend
+ * could not read and set aside, or null.
+ */
+function createCloudKeyStore({
+  secretStore,
+  readTarget,
+  legacy,
+  record,
+  brokenConfig = () => null,
+  log = console.error,
+}) {
+  function settleForGood() {
+    record.write({ done: true });
+    legacy.remove();
+  }
+
+  /**
+   * The service the single key of earlier versions belongs to: the one that
+   * was selected at the first look after the update. That is decided once and
+   * written down before anything is moved, so an interrupted move, a file that
+   * cannot be deleted or a second copy of it never gives the key to a service
+   * selected later. Null when there is no such key (any more) or its service
+   * cannot be told.
+   */
+  function earlierKeyOwner() {
+    try {
+      const known = record.read();
+      if (known && known.done) return null;
+      if (known && known.service) return known.service;
+      if (!legacy.exists()) {
+        settleForGood();
+        return null;
+      }
+      const target = readTarget();
+      if (!target) {
+        // Unreadable settings: keep the key, release it to nobody.
+        if (!known) record.write({ waiting: true });
+        return null;
+      }
+      const binding = bindingFor(target);
+      const broken = known && known.waiting ? brokenConfig() : null;
+      // A custom service without an address could not have used the key, and
+      // settings replaced by defaults no longer say whose it was.
+      if (!binding || (broken !== null && !brokenConfigNames(broken, target))) {
+        settleForGood();
+        return null;
+      }
+      record.write({ service: binding.id });
+      return binding.id;
+    } catch (err) {
+      log(`The earlier cloud API key is not used: ${err.message}`);
+      return null;
+    }
+  }
+
+  function takeOverEarlierKey(binding) {
     const key = legacy.read();
     if (typeof key !== 'string' || !key) return null;
     try {
       secretStore.save(binding.id, binding.origin, key);
+      settleForGood();
     } catch (err) {
       log(`Cloud API key could not be moved to its service: ${err.message}`);
-      return null;
     }
-    legacy.remove();
     return key;
   }
 
   /** The key for the selected service with what it is bound to, or null. */
   function load() {
+    const owner = earlierKeyOwner();
     const target = readTarget();
     const binding = bindingFor(target);
     if (!binding) return null;
     let key = secretStore.load(binding.id, binding.origin);
-    if (typeof key !== 'string' || !key) key = migrateLegacy(binding);
+    if ((typeof key !== 'string' || !key) && owner === binding.id) key = takeOverEarlierKey(binding);
     if (!key) return null;
     return { key, provider: target.provider, url: target.provider === 'custom' ? target.url : '' };
   }
@@ -102,30 +208,56 @@ function createCloudKeyStore({ secretStore, readTarget, legacy, log = console.er
     return load() !== null;
   }
 
-  /** Save the key for the selected service; an empty key removes it. */
-  function save(key) {
+  /**
+   * Save the key for the service it was typed for; an empty key removes it.
+   * `expected` is that service as the window showed it ({ provider, url }).
+   * When another one is configured by now, nothing is saved.
+   */
+  function save(key, expected) {
     if (typeof key !== 'string') return { success: false, error: 'API key must be a string' };
-    const binding = bindingFor(readTarget());
-    if (!binding) {
-      return { success: false, error: 'Set the address of the service before its API key' };
+    const target = readTarget();
+    if (!sameService(target, expected)) {
+      return {
+        success: false,
+        error: 'The API key was entered for another service than the configured one',
+        error_code: 'service_changed',
+      };
     }
+    const binding = bindingFor(target);
+    if (!binding) {
+      return {
+        success: false,
+        error: 'Set the address of the service before its API key',
+        error_code: 'address_missing',
+      };
+    }
+    const ownsEarlierKey = earlierKeyOwner() === binding.id;
     if (!key) {
-      const removed = secretStore.remove(binding.id);
-      // An unmigrated single key would otherwise come back for this service.
-      if (legacy && legacy.exists()) legacy.remove();
-      return removed ? { success: true } : { success: false, error: 'API key could not be removed' };
+      try {
+        // First, or a removed key could come back from the earlier file.
+        if (ownsEarlierKey) settleForGood();
+      } catch (err) {
+        log(`The earlier cloud API key could not be settled: ${err.message}`);
+        return { success: false, error: 'API key could not be removed' };
+      }
+      return secretStore.remove(binding.id)
+        ? { success: true }
+        : { success: false, error: 'API key could not be removed' };
     }
     try {
       secretStore.save(binding.id, binding.origin, key);
     } catch (err) {
       return { success: false, error: err.message };
     }
-    // A new key for this service replaces whatever the single key was.
-    if (legacy && legacy.exists()) legacy.remove();
+    try {
+      if (ownsEarlierKey) settleForGood();
+    } catch (err) {
+      log(`The earlier cloud API key could not be settled: ${err.message}`);
+    }
     return { success: true };
   }
 
-  return { load, has, save };
+  return { load, has, save, decideEarlierKeyOwner: earlierKeyOwner };
 }
 
 module.exports = {
@@ -133,5 +265,6 @@ module.exports = {
   FIXED_PROVIDER_ORIGINS,
   readCloudTarget,
   bindingFor,
+  createEarlierKeyRecord,
   createCloudKeyStore,
 };

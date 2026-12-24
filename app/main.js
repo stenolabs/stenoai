@@ -139,7 +139,7 @@ const {
   withAddedNotes,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
-const { createCloudKeyStore, readCloudTarget } = require('./cloud-key-store');
+const { createCloudKeyStore, createEarlierKeyRecord, readCloudTarget } = require('./cloud-key-store');
 const { createSecretStore } = require('./mcp-secret-store');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
 const { readSnapshot, captureSnapshot, markEdited, editedFieldNames } = require('./note-snapshot');
@@ -11627,7 +11627,9 @@ function getCloudKeyPath() {
 }
 
 // The key of earlier versions: one for every service. cloud-key-store.js moves
-// it to the service selected at the time and removes this file.
+// it once to the service selected at the time and removes this file. The copy
+// migrateLegacyCredentialFile takes it from stays where it is; the record in
+// getCloudKeyStore keeps it from being brought in again.
 const legacyCloudKey = {
   exists: () => {
     try {
@@ -11666,6 +11668,17 @@ function getCloudKeyStore() {
       }),
       readTarget: () => readCloudTarget({ fs, configPath: configJsonPath() }),
       legacy: legacyCloudKey,
+      record: createEarlierKeyRecord({
+        fs,
+        path,
+        writeFileAtomicSync,
+        file: path.join(getUserDataDir(), 'cloud-api-keys', 'earlier-key.json'),
+      }),
+      // src/config.py leaves this copy when it could not read config.json.
+      brokenConfig: () => {
+        const copy = `${configJsonPath()}.corrupt`;
+        return fs.existsSync(copy) ? fs.readFileSync(copy, 'utf8') : null;
+      },
     });
   }
   return cloudKeyStore;
@@ -12233,6 +12246,8 @@ ipcMain.handle('set-remote-ollama-url', async (event, url) => {
 
 ipcMain.handle('set-cloud-api-url', async (event, url) => {
   try {
+    // While config.json still names the service the earlier single key is for.
+    getCloudKeyStore().decideEarlierKeyOwner();
     const result = await runPythonScript('simple_recorder.py', ['set-cloud-api-url', url]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
@@ -12242,10 +12257,12 @@ ipcMain.handle('set-cloud-api-url', async (event, url) => {
   }
 });
 
-ipcMain.handle('set-cloud-api-key', async (event, key) => {
+// `service` is the provider and custom address the window showed while the key
+// was typed; the store refuses the key when another one is configured by now.
+ipcMain.handle('set-cloud-api-key', async (event, key, service) => {
   try {
-    const result = getCloudKeyStore().save(key);
-    if (!result.success) return { success: false, error: result.error, cloud_api_key_set: hasCloudApiKey() };
+    const result = getCloudKeyStore().save(key, service);
+    if (!result.success) return { ...result, cloud_api_key_set: hasCloudApiKey() };
     trackEvent(key ? 'ai_key_added' : 'ai_key_removed');
     return { success: true, cloud_api_key_set: Boolean(key) };
   } catch (error) {
@@ -12255,6 +12272,7 @@ ipcMain.handle('set-cloud-api-key', async (event, key) => {
 
 ipcMain.handle('set-cloud-provider', async (event, provider) => {
   try {
+    getCloudKeyStore().decideEarlierKeyOwner();
     const result = await runPythonScript('simple_recorder.py', ['set-cloud-provider', provider]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);

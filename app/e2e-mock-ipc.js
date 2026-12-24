@@ -468,9 +468,14 @@ function callerIdSettings(state) {
   };
 }
 
-// The cloud key of the selected service.
+// One cloud key per service, and per address of the custom one, like
+// app/cloud-key-store.js.
+function cloudKeyId(state) {
+  return state.cloudProvider === 'custom' ? `custom:${state.cloudApiUrl}` : state.cloudProvider;
+}
+
 function cloudKeyOf(state) {
-  return (state.cloudKeys && state.cloudKeys[state.cloudProvider]) || '';
+  return (state.cloudKeys && state.cloudKeys[cloudKeyId(state)]) || '';
 }
 
 function install({ ipcMain }) {
@@ -498,6 +503,7 @@ function install({ ipcMain }) {
     everSignedIn: false,
     model: 'gemma4:e2b-it-qat', // local/remote Ollama model (config.model)
     cloudProvider: 'openai',
+    cloudApiUrl: '',
     cloudModel: 'gpt-4o',
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
@@ -1550,6 +1556,7 @@ function install({ ipcMain }) {
       success: true,
       ai_provider: state.provider,
       cloud_provider: state.cloudProvider,
+      cloud_api_url: state.cloudApiUrl,
       cloud_model: state.cloudModel,
       model: state.model,
       remote_ollama_url: state.remoteUrl,
@@ -1591,9 +1598,19 @@ function install({ ipcMain }) {
       state.cloudModel = model;
       return { success: true, cloud_model: model };
     },
-    'set-cloud-api-key': async (_event, key) => {
-      // One key per cloud service, like app/cloud-key-store.js.
-      state.cloudKeys = { ...(state.cloudKeys || {}), [state.cloudProvider]: key || '' };
+    'set-cloud-api-url': async (_event, url) => {
+      state.cloudApiUrl = String(url || '').trim();
+      return { success: true, cloud_api_url: state.cloudApiUrl };
+    },
+    'set-cloud-api-key': async (_event, key, service) => {
+      const custom = state.cloudProvider === 'custom';
+      if (service?.provider !== state.cloudProvider || (custom && service.url !== state.cloudApiUrl)) {
+        return { success: false, error: 'service changed', error_code: 'service_changed' };
+      }
+      if (custom && !state.cloudApiUrl) {
+        return { success: false, error: 'address missing', error_code: 'address_missing' };
+      }
+      state.cloudKeys = { ...(state.cloudKeys || {}), [cloudKeyId(state)]: key || '' };
       return { success: true, cloud_api_key_set: Boolean(key) };
     },
     'test-cloud-api': async () => {

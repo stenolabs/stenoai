@@ -35,7 +35,7 @@ type StenoWindow = Window & {
       setProvider: (p: string) => Promise<Result>;
       setRemoteOllamaUrl: (url: string) => Promise<Result>;
       setCloudApiUrl: (url: string) => Promise<Result>;
-      setCloudApiKey: (key: string) => Promise<Result>;
+      setCloudApiKey: (key: string, service: { provider: string; url: string }) => Promise<Result>;
       setCloudProvider: (p: string) => Promise<Result>;
       setCloudModel: (m: string) => Promise<Result>;
       setBedrockRegion: (r: string) => Promise<Result>;
@@ -151,7 +151,7 @@ test('cloud API key is stored encrypted (safeStorage) in the temp dir, not confi
   test.skip(!encryptionAvailable, 'safeStorage unavailable on this runner');
 
   await page.evaluate(() =>
-    (window as StenoWindow).stenoai.ai.setCloudApiKey('sk-e2e-secret-123'),
+    (window as StenoWindow).stenoai.ai.setCloudApiKey('sk-e2e-secret-123', { provider: 'openai', url: '' }),
   );
 
   // Encrypted blob lands in the temp dir, one file per cloud service...
@@ -171,33 +171,43 @@ test('a cloud key stays with the service it was entered for', async ({ launchApp
   test.skip(!encryptionAvailable, 'safeStorage unavailable on this runner');
   const setCloud = (provider: string) =>
     page.evaluate((p) => (window as StenoWindow).stenoai.ai.setCloudProvider(p), provider);
-  const setKey = (key: string) =>
-    page.evaluate((k) => (window as StenoWindow).stenoai.ai.setCloudApiKey(k), key);
+  const setKey = (key: string, provider: string, url = '') =>
+    page.evaluate(
+      ([k, p, u]) => (window as StenoWindow).stenoai.ai.setCloudApiKey(k!, { provider: p!, url: u! }),
+      [key, provider, url],
+    );
   const keySet = async () => (await getProvider(page)).cloud_api_key_set;
 
   await setCloud('openai');
-  expect((await setKey('sk-e2e-openai')).success).toBe(true);
+  expect((await setKey('sk-e2e-openai', 'openai')).success).toBe(true);
   expect(await keySet()).toBe(true);
 
   // Another service has no key of its own yet, and does not get this one.
   await setCloud('openrouter');
   expect(await keySet()).toBe(false);
-  expect((await setKey('sk-or-v1-e2e')).success).toBe(true);
+  expect((await setKey('sk-or-v1-e2e', 'openrouter')).success).toBe(true);
   expect(cloudKeyFiles(userDataDir)).toHaveLength(2);
 
   // Back on the first service its key is still there; removing it leaves the other.
   await setCloud('openai');
   expect(await keySet()).toBe(true);
-  expect((await setKey('')).success).toBe(true);
+  expect((await setKey('', 'openai')).success).toBe(true);
   expect(await keySet()).toBe(false);
   await setCloud('openrouter');
   expect(await keySet()).toBe(true);
 
   // A custom endpoint needs its address first, and keeps its key per address.
   await setCloud('custom');
-  expect((await setKey('sk-custom')).success).toBe(false);
+  expect((await setKey('sk-custom', 'custom')).success).toBe(false);
   await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudApiUrl('https://one.example/v1'));
-  expect((await setKey('sk-custom')).success).toBe(true);
+  // A key typed for an address that is not (or not yet) the configured one, or
+  // for another service, is refused and saved nowhere.
+  const before = cloudKeyFiles(userDataDir).length;
+  expect((await setKey('sk-custom', 'custom', 'https://two.example/v1')).success).toBe(false);
+  expect((await setKey('sk-custom', 'openai')).success).toBe(false);
+  expect(cloudKeyFiles(userDataDir)).toHaveLength(before);
+  expect(await keySet()).toBe(false);
+  expect((await setKey('sk-custom', 'custom', 'https://one.example/v1')).success).toBe(true);
   expect(await keySet()).toBe(true);
   await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudApiUrl('https://two.example/v1'));
   expect(await keySet()).toBe(false);
@@ -242,7 +252,7 @@ test('OpenRouter is a first-class cloud provider: config keys, its own default m
   // The key goes through the same encrypted store as every other provider.
   const encryptionAvailable = await app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable());
   if (encryptionAvailable) {
-    await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudApiKey('sk-or-v1-e2e-secret-456'));
+    await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudApiKey('sk-or-v1-e2e-secret-456', { provider: 'openrouter', url: '' }));
     await expect.poll(() => cloudKeyFiles(userDataDir), { timeout: 10_000 }).toHaveLength(1);
     await expect.poll(async () => (await getProvider(page)).cloud_api_key_set).toBe(true);
     expect(JSON.stringify(readUserConfig(userDataDir))).not.toContain('sk-or-v1-e2e-secret-456');

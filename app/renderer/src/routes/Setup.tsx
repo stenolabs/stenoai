@@ -144,9 +144,9 @@ function cloudErrorMessage(kind: CloudErrorKind, provider: string, message: stri
  *  only valid for the exact key + provider it was made with. */
 type Connection =
   | { state: 'idle' }
-  | { state: 'testing'; key: string; provider: CloudProvider }
-  | { state: 'ok'; key: string; provider: CloudProvider; model: string; warning?: 'no_credit' }
-  | { state: 'error'; key: string; provider: CloudProvider; message: string };
+  | { state: 'testing'; key: string; provider: CloudProvider; url: string }
+  | { state: 'ok'; key: string; provider: CloudProvider; url: string; model: string; warning?: 'no_credit' }
+  | { state: 'error'; key: string; provider: CloudProvider; url: string; message: string };
 
 /** Real byte-progress bar for the local summarization-model download. Ollama
  *  streams per-blob progress, so `pct` can step back toward 0 as each new layer
@@ -645,7 +645,10 @@ export function Setup() {
 
   const trimmedKey = cloudApiKey.trim();
   const connectionCurrent =
-    connection.state !== 'idle' && connection.key === trimmedKey && connection.provider === cloudProvider;
+    connection.state !== 'idle' &&
+    connection.key === trimmedKey &&
+    connection.provider === cloudProvider &&
+    (cloudProvider !== 'custom' || connection.url === apiUrl.trim());
   const connected = connection.state === 'ok' && connectionCurrent;
   const cloudFieldsReady = (() => {
     if (!trimmedKey) return false;
@@ -782,6 +785,14 @@ export function Setup() {
   };
 
   // ---- cloud key ---------------------------------------------------------
+  // Choosing another provider by hand drops a key already typed: it was meant
+  // for the one before. (A key that names its provider moves the choice along,
+  // see onKeyChange.)
+  const chooseProvider = (next: CloudProvider) => {
+    if (next !== cloudProvider) setCloudApiKey('');
+    setCloudProviderChoice(next);
+  };
+
   const onKeyChange = (value: string) => {
     setCloudApiKey(value);
     // The key format names its provider; follow it, but only between the
@@ -800,16 +811,17 @@ export function Setup() {
     if (isGuidedProvider(provider)) provider = detectCloudProvider(key) ?? provider;
     if (provider === 'bedrock' && !bedrockRegion.trim()) return;
     if (provider === 'custom' && !apiUrl.trim()) return;
-    setConnection({ state: 'testing', key, provider });
+    const url = provider === 'custom' ? apiUrl.trim() : '';
+    setConnection({ state: 'testing', key, provider, url });
     try {
       await setCloudProviderMut.mutateAsync(provider);
       if (provider === 'bedrock') {
         await setBedrockRegion.mutateAsync(bedrockRegion.trim());
         await setBedrockProfile.mutateAsync(bedrockProfile.trim());
       } else if (provider === 'custom') {
-        await setCloudUrl.mutateAsync(apiUrl.trim());
+        await setCloudUrl.mutateAsync(url);
       }
-      await setCloudKeyMut.mutateAsync(key);
+      await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
       // unwrap throws on { success: false }, so reaching the next line means
       // the provider accepted the key.
       const result = await testCloudApi.mutateAsync();
@@ -823,13 +835,14 @@ export function Setup() {
         await setCloudModelMut.mutateAsync(model);
       }
       void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
-      setConnection({ state: 'ok', key, provider, model, warning: result.warning });
+      setConnection({ state: 'ok', key, provider, url, model, warning: result.warning });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setConnection({
         state: 'error',
         key,
         provider,
+        url,
         message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
       });
     }
@@ -1236,7 +1249,7 @@ export function Setup() {
                               // The whole card selects the provider (the header
                               // button stays the keyboard/screen-reader control).
                               onClick={() => {
-                                setCloudProviderChoice(p);
+                                chooseProvider(p);
                                 setOtherProvidersOpen(false);
                               }}
                               className={cn(
@@ -1254,7 +1267,7 @@ export function Setup() {
                                 type="button"
                                 aria-pressed={selected}
                                 onClick={() => {
-                                  setCloudProviderChoice(p);
+                                  chooseProvider(p);
                                   setOtherProvidersOpen(false);
                                 }}
                                 className="-m-1 mb-2 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1282,7 +1295,7 @@ export function Setup() {
                                 size="sm"
                                 className="mt-auto"
                                 onClick={() => {
-                                  setCloudProviderChoice(p);
+                                  chooseProvider(p);
                                   void ipc().shell.openExternal(KEY_PAGE_URL[p]);
                                 }}
                                 aria-label={t('setup.cloud.getKeyAria', { provider: PROVIDER_NAME[p] })}
@@ -1300,8 +1313,8 @@ export function Setup() {
                         onClick={() => {
                           const opening = !otherProvidersOpen;
                           setOtherProvidersOpen(opening);
-                          if (opening && isGuidedProvider(cloudProvider)) setCloudProviderChoice('bedrock');
-                          if (!opening && !isGuidedProvider(cloudProvider)) setCloudProviderChoice('openrouter');
+                          if (opening && isGuidedProvider(cloudProvider)) chooseProvider('bedrock');
+                          if (!opening && !isGuidedProvider(cloudProvider)) chooseProvider('openrouter');
                         }}
                         aria-expanded={otherProvidersOpen}
                         className="mt-3 inline-flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground"
@@ -1324,7 +1337,7 @@ export function Setup() {
                             </label>
                             <Select
                               value={isGuidedProvider(cloudProvider) ? undefined : cloudProvider}
-                              onValueChange={(v) => setCloudProviderChoice(v as CloudProvider)}
+                              onValueChange={(v) => chooseProvider(v as CloudProvider)}
                             >
                               <SelectTrigger id="setup-cloud-provider" className="h-8 text-[13px]">
                                 <SelectValue />
