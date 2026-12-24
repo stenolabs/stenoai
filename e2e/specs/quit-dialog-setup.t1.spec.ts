@@ -16,7 +16,7 @@ test('the quit confirmation shows on the Setup screen, which has no dialog host'
   await expect(page).toHaveURL(/#\/setup$/);
   await expect(page.locator('#dialog-host')).toHaveCount(0);
 
-  await sendToWindows(app, 'show-quit-dialog', { type: 'processing', jobCount: 1 });
+  await sendToWindows(app, 'show-quit-dialog', { id: 1, type: 'processing', jobCount: 1 });
 
   await expect(page.getByText('Processing in progress')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Quit anyway' })).toBeVisible();
@@ -32,7 +32,7 @@ test('a quit confirmation that main stopped waiting for does not come back on an
   });
   await expect(page).toHaveURL(/#\/setup$/);
 
-  await sendToWindows(app, 'show-quit-dialog', { type: 'recording' });
+  await sendToWindows(app, 'show-quit-dialog', { id: 1, type: 'recording' });
   await expect(page.getByText('Recording in progress')).toBeVisible();
 
   await sendToWindows(app, 'hide-quit-dialog');
