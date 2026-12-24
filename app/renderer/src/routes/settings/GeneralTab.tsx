@@ -705,7 +705,12 @@ export function GeneralTab() {
               silenceAutoStop.data === undefined || silenceAutoStop.data.enabled === false
             }
           >
-            <SelectTrigger className="h-8 w-28 text-sm">
+            {/* Neither control is the row's direct child, so SettingRow
+                cannot name them. */}
+            <SelectTrigger
+              aria-label={t('settings.general.autoStopSilence')}
+              className="h-8 w-28 text-sm"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -716,7 +721,6 @@ export function GeneralTab() {
               ))}
             </SelectContent>
           </Select>
-          {/* Not the row's direct child, so SettingRow cannot name it. */}
           <Switch
             aria-label={t('settings.general.autoStopSilence')}
             checked={silenceAutoStop.data?.enabled ?? true}
