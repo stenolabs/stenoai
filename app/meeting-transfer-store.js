@@ -145,7 +145,11 @@ async function existingImport(summaryFile, sourceID, digest, { recover = false }
 async function removeUnpublishedMedia(directory, identity, summaryFile) {
   const unused = async candidate => {
     const staged = await fs.lstat(path.join(candidate, STAGED_DOCUMENT), { bigint: true }).catch(() => null);
-    if (!sameIdentity(staged, identity)) return false;
+    // A second link means it was published, even if the meeting has since been
+    // moved aside for Undo. Inode numbers can be reused, or missing on some
+    // network shares, so size and time have to match too.
+    if (!sameIdentity(staged, identity) || staged.ino === 0n || staged.nlink > 1n
+      || staged.size !== identity.size || staged.mtimeNs !== identity.mtimeNs) return false;
     try { await fs.lstat(summaryFile); return false; } catch (error) {
       // Any other failure leaves the question open, so nothing is deleted.
       return error.code === 'ENOENT';
@@ -156,10 +160,14 @@ async function removeUnpublishedMedia(directory, identity, summaryFile) {
   const aside = path.join(holder, 'media');
   let removed = false;
   try {
-    await fs.rename(directory, aside);
+    try { await fs.rename(directory, aside); } catch (error) {
+      if (error.code === 'ENOENT') return false; // another computer was faster
+      throw error;
+    }
     removed = await unused(aside);
     if (removed) await fs.rm(aside, { recursive: true, force: true });
-    else await fs.rename(aside, directory);
+    // Another import may have taken the place; then the media stays aside.
+    else await fs.rename(aside, directory).catch(() => {});
   } finally {
     // Only ever empty here, unless putting the media back failed: then it stays.
     await fs.rmdir(holder).catch(() => {});
@@ -169,7 +177,7 @@ async function removeUnpublishedMedia(directory, identity, summaryFile) {
 
 // own: the document this import has just staged on the same volume, so both
 // times come from one clock even on a network share.
-async function removeInterruptedMedia(directory, own, summaryFile) {
+async function removeInterruptedMedia(directory, own, summaryFile, interruptedAfter) {
   let stat;
   try { stat = await fs.lstat(directory); } catch (error) {
     if (error.code === 'ENOENT') return;
@@ -179,7 +187,7 @@ async function removeInterruptedMedia(directory, own, summaryFile) {
     ? await fs.lstat(path.join(directory, STAGED_DOCUMENT), { bigint: true }).catch(() => null) : null;
   if (!staged?.isFile()) throw new StoreError('transfer_conflict');
   // Another computer sharing this library may be publishing right now.
-  if (Number(own.mtimeMs - staged.mtimeMs) < INTERRUPTED_AFTER_MS) throw new StoreError('import_unfinished');
+  if (Number(own.mtimeMs - staged.mtimeMs) < interruptedAfter) throw new StoreError('import_unfinished');
   if (!await removeUnpublishedMedia(directory, staged, summaryFile)) throw new StoreError('import_unfinished');
 }
 
@@ -191,7 +199,8 @@ function transferSummaryPath(outputDir, sourceID) {
   return path.join(outputDir, `transfer_${sourceID.toLowerCase()}_summary.json`);
 }
 
-async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT, link = fs.link, rename = fs.rename, beforePublish = () => {} } = {}) {
+async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMENT_LIMIT, link = fs.link, rename = fs.rename, beforePublish = () => {},
+  interruptedAfter = INTERRUPTED_AFTER_MS } = {}) {
   // A caller may impose a smaller bound (including in tests), never relax the
   // document limit shared with the application's summary reader.
   if (!Number.isSafeInteger(documentLimit) || documentLimit < 1 || documentLimit > STORE_DOCUMENT_LIMIT) {
@@ -269,8 +278,21 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       // Media without that document may belong to a pending deletion and is
       // never replaced implicitly.
       stagedIdentity = await fs.lstat(path.join(owned, STAGED_DOCUMENT), { bigint: true });
-      await removeInterruptedMedia(mediaDestination, stagedIdentity, summaryFile);
-      await fs.rename(owned, mediaDestination);
+      beforePublish();
+      try {
+        await removeInterruptedMedia(mediaDestination, stagedIdentity, summaryFile, interruptedAfter);
+        await fs.rename(owned, mediaDestination);
+      } catch (error) {
+        // Another computer may have imported the same meeting in the meantime.
+        const imported = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest).catch(failure => {
+          // An empty file: the other computer is publishing right now.
+          throw failure instanceof SyntaxError ? new StoreError('import_unfinished') : failure;
+        });
+        if (imported) return imported;
+        if (['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code)
+          && await fs.lstat(mediaDestination).catch(() => null)) throw new StoreError('import_unfinished');
+        throw error;
+      }
       owned = mediaDestination;
     }
     const staged = path.join(owned, STAGED_DOCUMENT);

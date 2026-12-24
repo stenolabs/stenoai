@@ -265,9 +265,7 @@ test('a stalled import leaves the audio of the import that replaced it alone', a
   // While this import stalls before publishing, another computer takes it for
   // an interrupted one, replaces its media and publishes the meeting.
   const stalled = async (staged, target) => {
-    const earlier = new Date(Date.now() - 120000);
-    await fs.utimes(staged, earlier, earlier);
-    other = await importIntoLibrary(pkg, output);
+    other = await importIntoLibrary(pkg, output, { interruptedAfter: 0 });
     return fs.link(staged, target);
   };
   await importIntoLibrary(pkg, output, { link: stalled }).catch(() => {});
@@ -306,9 +304,8 @@ test('audio another import puts in place or publishes during a cleanup survives 
   await t.test('a failed import checks its own media, then another import replaces it', async () => {
     const output = path.join(root, 'replaced');
     await fs.mkdir(output); media = path.join(await fs.realpath(output), '.meeting-transfer', name);
-    const failing = async staged => {
-      await age(staged);
-      meanwhile = () => importIntoLibrary(pkg, output);
+    const failing = async () => {
+      meanwhile = () => importIntoLibrary(pkg, output, { interruptedAfter: 0 });
       throw Object.assign(new Error('disk'), { code: 'EIO' });
     };
     await assert.rejects(importIntoLibrary(pkg, output, { link: failing }), { code: 'EIO' });
@@ -345,6 +342,70 @@ test('audio another import puts in place or publishes during a cleanup survives 
     await importIntoLibrary(pkg, output, { link: stalled });
     assert.equal(await audioIn(output), 1);
   });
+});
+
+test('an import that meets another one of the same meeting reports what happened', async t => {
+  const root = await setup(t);
+  const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));
+  t.after(pkg.cleanup);
+  const name = `transfer_${pkg.manifest.sourceMeetingID.toLowerCase()}`;
+  const paths = output => ({ media: path.join(output, '.meeting-transfer', name), summary: path.join(output, `${name}_summary.json`) });
+  const age = async file => { const earlier = new Date(Date.now() - 120000); await fs.utimes(file, earlier, earlier); };
+
+  // Runs `before` ahead of the first matching call, then the real function.
+  const once = (method, matches, before) => {
+    const real = fs[method]; let done = false;
+    const mocked = t.mock.method(fs, method, async (...args) => {
+      if (!done && matches(...args)) { done = true; await before(...args); }
+      return real.apply(fs, args);
+    });
+    return () => { assert.ok(done, `${method} was not reached`); mocked.mock.restore(); };
+  };
+
+  // The other one finishes while this one copies its audio.
+  const finished = path.join(root, 'finished');
+  let restore = once('copyFile', () => true, () => importIntoLibrary(pkg, finished));
+  assert.equal((await importIntoLibrary(pkg, finished)).duplicate, true);
+  restore();
+  assert.ok((await fs.readdir(paths(finished).media)).includes('track-1.caf'));
+
+  // The other one moves its audio into place first.
+  const taken = path.join(root, 'taken');
+  restore = once('rename', (from, to) => to.endsWith(name), async (from, to) => {
+    await fs.mkdir(to); await fs.writeFile(path.join(to, 'track-1.caf'), 'theirs');
+  });
+  await assert.rejects(importIntoLibrary(pkg, taken), { code: 'import_unfinished' });
+  restore();
+  assert.equal(await fs.readFile(path.join(paths(taken).media, 'track-1.caf'), 'utf8'), 'theirs');
+
+  // Both clear the same interrupted import and the other one is faster.
+  const cleared = path.join(root, 'cleared');
+  await fs.mkdir(paths(cleared).media, { recursive: true });
+  await fs.chmod(path.dirname(paths(cleared).media), 0o700);
+  await fs.writeFile(path.join(paths(cleared).media, 'meeting.json'), '{}');
+  await age(path.join(paths(cleared).media, 'meeting.json'));
+  restore = once('rename', from => from.endsWith(name), from => fs.rm(from, { recursive: true }));
+  await assert.rejects(importIntoLibrary(pkg, cleared), { code: 'import_unfinished' });
+  restore();
+  assert.equal((await importIntoLibrary(pkg, cleared)).duplicate, false);
+
+  // Published, but its staged document could not be removed; then the meeting
+  // is deleted and can still be restored.
+  const undo = path.join(root, 'undo');
+  await importIntoLibrary(pkg, undo);
+  const { media, summary } = paths(undo);
+  await fs.link(summary, path.join(media, 'meeting.json'));
+  const hidden = path.join(undo, 'hidden.json');
+  await fs.rename(summary, hidden);
+  await age(hidden);
+  await assert.rejects(importIntoLibrary(pkg, undo), { code: 'import_unfinished' });
+  assert.ok((await fs.readdir(media)).includes('track-1.caf'));
+
+  // Deleted while the audio is being copied: said so, not called a conflict.
+  await fs.unlink(path.join(media, 'meeting.json'));
+  const deleted = () => { throw Object.assign(new Error('deleted'), { code: 'delete_pending' }); };
+  await assert.rejects(importIntoLibrary(pkg, undo, { beforePublish: deleted }), { code: 'delete_pending' });
+  assert.ok((await fs.readdir(media)).includes('track-1.caf'));
 });
 
 test('other hard-link failures are not mistaken for a missing feature', async t => {
