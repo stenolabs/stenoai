@@ -137,6 +137,22 @@ async function existingImport(summaryFile, sourceID, digest, { recover = false }
   return { summaryFile, duplicate: true };
 }
 
+// During the undo window a deleted meeting is hidden in .pending-delete/<id>/
+// next to the library's meetings (see main.js), by whichever computer deleted
+// it. Its audio stays in place and has to survive.
+async function deletionPending(summaryFile) {
+  const root = path.join(path.dirname(summaryFile), '.pending-delete');
+  const missing = error => { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null; throw error; };
+  for (const id of await fs.readdir(root).catch(missing) ?? []) {
+    if (await fs.lstat(path.join(root, id, path.basename(summaryFile))).catch(missing)) return true;
+  }
+  return false;
+}
+
+async function refusePendingDeletion(summaryFile) {
+  if (await deletionPending(summaryFile)) throw Object.assign(new Error('delete_pending'), { code: 'delete_pending' });
+}
+
 // Delete a media directory that another computer sharing this library may
 // replace or publish at any moment. A check followed by a delete could hit the
 // other one's audio, so move the directory out of reach first (one atomic
@@ -150,10 +166,10 @@ async function removeUnpublishedMedia(directory, identity, summaryFile) {
     // network shares, so size and time have to match too.
     if (!sameIdentity(staged, identity) || staged.ino === 0n || staged.nlink > 1n
       || staged.size !== identity.size || staged.mtimeNs !== identity.mtimeNs) return false;
-    try { await fs.lstat(summaryFile); return false; } catch (error) {
-      // Any other failure leaves the question open, so nothing is deleted.
-      return error.code === 'ENOENT';
-    }
+    // Any failure but ENOENT leaves the question open, so nothing is deleted.
+    const absent = () => fs.lstat(summaryFile).then(() => false, error => error.code === 'ENOENT');
+    // Asked twice: an Undo may restore the meeting between the two places.
+    return await absent() && !await deletionPending(summaryFile).catch(() => true) && await absent();
   };
   if (!await unused(directory)) return false;
   const holder = await fs.mkdtemp(path.join(path.dirname(directory), 'import-'));
@@ -185,7 +201,11 @@ async function removeInterruptedMedia(directory, own, summaryFile, interruptedAf
   }
   const staged = stat.isDirectory()
     ? await fs.lstat(path.join(directory, STAGED_DOCUMENT), { bigint: true }).catch(() => null) : null;
-  if (!staged?.isFile()) throw new StoreError('transfer_conflict');
+  if (!staged?.isFile()) {
+    // Another computer may have cleared it away since the first look.
+    if (stat.isDirectory() && !await fs.lstat(directory).catch(() => null)) return;
+    throw new StoreError('transfer_conflict');
+  }
   // Another computer sharing this library may be publishing right now.
   if (Number(own.mtimeMs - staged.mtimeMs) < interruptedAfter) throw new StoreError('import_unfinished');
   if (!await removeUnpublishedMedia(directory, staged, summaryFile)) throw new StoreError('import_unfinished');
@@ -279,6 +299,7 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       // never replaced implicitly.
       stagedIdentity = await fs.lstat(path.join(owned, STAGED_DOCUMENT), { bigint: true });
       beforePublish();
+      await refusePendingDeletion(summaryFile);
       try {
         await removeInterruptedMedia(mediaDestination, stagedIdentity, summaryFile, interruptedAfter);
         await fs.rename(owned, mediaDestination);
@@ -289,6 +310,7 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
           throw failure instanceof SyntaxError ? new StoreError('import_unfinished') : failure;
         });
         if (imported) return imported;
+        await refusePendingDeletion(summaryFile);
         if (['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code)
           && await fs.lstat(mediaDestination).catch(() => null)) throw new StoreError('import_unfinished');
         throw error;
@@ -296,11 +318,18 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       owned = mediaDestination;
     }
     const staged = path.join(owned, STAGED_DOCUMENT);
+    await refusePendingDeletion(summaryFile);
     beforePublish();
     try {
       await link(staged, summaryFile);
     } catch (error) {
       if (error.code === 'EEXIST') return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+      // Another computer took this stalled import for an interrupted one.
+      if (error.code === 'ENOENT' && !await fs.lstat(staged).catch(() => null)) {
+        const imported = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+        if (imported) return imported;
+        throw new StoreError('import_unfinished');
+      }
       if (!NO_HARD_LINKS.has(error.code)) throw error;
       if (!await publishWithoutLink(staged, summaryFile, rename)) {
         return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);

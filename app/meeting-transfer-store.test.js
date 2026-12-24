@@ -268,7 +268,7 @@ test('a stalled import leaves the audio of the import that replaced it alone', a
     other = await importIntoLibrary(pkg, output, { interruptedAfter: 0 });
     return fs.link(staged, target);
   };
-  await importIntoLibrary(pkg, output, { link: stalled }).catch(() => {});
+  assert.equal((await importIntoLibrary(pkg, output, { link: stalled })).duplicate, true);
   assert.equal(other.duplicate, false);
   assert.deepEqual(await fs.readdir(media), ['track-1.caf']);
   const meeting = JSON.parse(await fs.readFile(other.summaryFile, 'utf8'));
@@ -400,6 +400,35 @@ test('an import that meets another one of the same meeting reports what happened
   await age(hidden);
   await assert.rejects(importIntoLibrary(pkg, undo), { code: 'import_unfinished' });
   assert.ok((await fs.readdir(media)).includes('track-1.caf'));
+
+  // Another computer deleted it. An edit has replaced the published file since,
+  // so the staged document has no second link any more.
+  const staged = path.join(media, 'meeting.json');
+  await fs.unlink(staged); await fs.writeFile(staged, '{}'); await age(staged);
+  const pending = path.join(undo, '.pending-delete', 'someone');
+  await fs.mkdir(pending, { recursive: true });
+  await fs.rename(hidden, path.join(pending, path.basename(summary)));
+  await assert.rejects(importIntoLibrary(pkg, undo), { code: 'delete_pending' });
+  assert.ok((await fs.readdir(media)).includes('track-1.caf'));
+  // The same when the deletion comes after the import has looked.
+  await fs.rename(path.join(pending, path.basename(summary)), hidden);
+  restore = once('rename', from => from === media, () => fs.rename(hidden, path.join(pending, path.basename(summary))));
+  await assert.rejects(importIntoLibrary(pkg, undo), { code: 'delete_pending' });
+  restore();
+  assert.ok((await fs.readdir(media)).includes('track-1.caf'));
+  await fs.rm(pending, { recursive: true });
+  await fs.writeFile(path.join(path.dirname(pending), '.DS_Store'), ''); // not a deletion
+
+  // Cleared away between the two looks at an interrupted import, and cleared
+  // away from under an import that stalled before publishing.
+  restore = once('lstat', file => file === staged, () => fs.rm(media, { recursive: true }));
+  assert.equal((await importIntoLibrary(pkg, undo)).duplicate, false);
+  restore();
+  const gone = path.join(root, 'gone');
+  await assert.rejects(importIntoLibrary(pkg, gone, { link: async (from, to) => {
+    await fs.rm(path.dirname(from), { recursive: true }); return fs.link(from, to);
+  } }), { code: 'import_unfinished' });
+  await fs.unlink(summary); await fs.writeFile(staged, '{}');
 
   // Deleted while the audio is being copied: said so, not called a conflict.
   await fs.unlink(path.join(media, 'meeting.json'));
