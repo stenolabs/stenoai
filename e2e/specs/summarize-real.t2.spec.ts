@@ -97,7 +97,7 @@ test('@summarize-real a real summary model produces a non-empty, parsed summary 
 
   // Without the bundle there is no backend to ask about the model. The nightly
   // job requires both, so there this is a failure and not a skip.
-  if (process.env.STENOAI_E2E_REQUIRE_SUMMARY_MODEL) {
+  if (process.env.STENOAI_E2E_REQUIRE_SUMMARY_MODEL === '1') {
     expect(existsSync(BACKEND), `backend bundle missing at ${BACKEND}`).toBe(true);
   }
   test.skip(!existsSync(BACKEND), `backend bundle not built (${BACKEND})`);
@@ -127,7 +127,7 @@ test('@summarize-real a real summary model produces a non-empty, parsed summary 
   // environment gap — REQUIRE it (env set by the workflow) so the run fails
   // loudly instead of skipping green with zero real-summary coverage. Locally
   // the env is unset and it degrades to a loud skip below.
-  if (process.env.STENOAI_E2E_REQUIRE_SUMMARY_MODEL) {
+  if (process.env.STENOAI_E2E_REQUIRE_SUMMARY_MODEL === '1') {
     expect(
       modelReady,
       `${E2E_SUMMARY_MODEL} must be installed/loadable when STENOAI_E2E_REQUIRE_SUMMARY_MODEL is set (nightly)`,
