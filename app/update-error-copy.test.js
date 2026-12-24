@@ -262,11 +262,17 @@ test('a non-string error does not throw', () => {
 
 // ── a failed update must not end the app ───────────────────────────────────
 
+const mainSource = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+const [updaterCheck] = mainSource.match(/^async function runUpdaterCheck\(\) \{[\s\S]*?^\}/m);
+const runUpdaterCheck = (checkForUpdates) =>
+  vm.runInNewContext(`${updaterCheck}; runUpdaterCheck()`, {
+    autoUpdater: { checkForUpdates }, process,
+    updaterCheckRunning: false, updateAtSquirrel: null, updateDownloadedReady: false,
+  });
+
 test('neither a failed check nor a dropped download is left unhandled', async () => {
-  const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
-  const [source] = main.match(/^async function runUpdaterCheck\(\) \{[\s\S]*?^\}/m);
   // An unhandled rejection exits the app, so every check has to go through it.
-  assert.strictEqual(main.split('autoUpdater.checkForUpdates(').length - 1, 1);
+  assert.strictEqual(mainSource.split('autoUpdater.checkForUpdates(').length - 1, 1);
 
   const unhandled = [];
   const listener = (reason) => unhandled.push(reason);
@@ -278,7 +284,7 @@ test('neither a failed check nor a dropped download is left unhandled', async ()
       async () => ({ downloadPromise: null }), // up to date
       async () => null, // the updater is switched off
     ]) {
-      await vm.runInNewContext(`${source}; runUpdaterCheck()`, { autoUpdater: { checkForUpdates } });
+      await runUpdaterCheck(checkForUpdates);
     }
     await new Promise((resolve) => setImmediate(resolve));
   } finally {

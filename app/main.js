@@ -192,6 +192,9 @@ const { mayExposeMainWindow } = require('./e2e-window-visibility');
 const { PostHog } = require('posthog-node');
 const { initMain } = require('electron-audio-loopback');
 const { autoUpdater } = require('electron-updater');
+// Electron's own updater underneath: Squirrel on macOS. Elsewhere electron-updater
+// only announces the quit on it.
+const nativeUpdater = require('electron').autoUpdater;
 
 // E2E test-harness hooks. Set via env vars; production sees none of these.
 //   STENOAI_USER_DATA_DIR — per-test temp userData dir (must be set before app.whenReady)
@@ -8175,11 +8178,19 @@ let pendingUpdateErrorSticky = false;
 // error that fires in that window is reported as a failed install rather than
 // as a failed check.
 let installingUpdate = false;
+// The app closes now to install an update: its windows may close, and before-quit
+// has nothing left to ask. Not marked any earlier, because an install can fail
+// before it gets this far, and then the app stays open.
+nativeUpdater.on('before-quit-for-update', () => { isQuitting = true; });
 
 // ── Idle auto-install ──
 // True once an update has finished downloading and is staged for install.
 // The safety gate (update-idle-gate.js) requires this before it will relaunch.
 let updateDownloadedReady = false;
+// macOS only: the update that is downloaded while Squirrel, which installs it,
+// still unpacks and checks it.
+let updateAtSquirrel = null;
+let updaterCheckRunning = false;
 // The periodic idle checker's timer, and a one-shot latch so we call
 // quitAndInstall at most once even if a tick races the relaunch.
 let idleAutoInstallInterval = null;
@@ -8203,7 +8214,9 @@ function gatherIdleInstallState() {
   return {
     enabled: loadAutoInstallWhenIdleEnabled(),
     updateReady: updateDownloadedReady,
-    isRecording: currentRecordingProcess !== null || systemAudioRecordingActive,
+    // Between Stop and its hand-over to the queue, a recording is still in flight.
+    isRecording: currentRecordingProcess !== null || Boolean(pendingCaptureStop || sysAudioHandoff)
+      || systemAudioRecordingActive,
     isProcessing,
     queueLength: processingQueue.length,
     liveActive: liveTranscribeProcess != null,
@@ -8258,9 +8271,6 @@ async function maybeAutoInstallWhenIdle() {
     idle_seconds: Math.round(powerMonitor.getSystemIdleTime()),
   });
 
-  // Bypass the mainWindow 'close' handler's preventDefault+hide (same reason as
-  // the manual install-update path) so quitAndInstall actually quits + applies.
-  isQuitting = true;
   // From here on, an updater error is an INSTALL failure, not a failed check.
   installingUpdate = true;
   // isSilent=true, isForceRunAfter=true — install without the wizard and
@@ -8314,10 +8324,15 @@ function isFlatpakInstall() {
 // ends the app, also in the middle of a recording. The 'error' event below says
 // what went wrong.
 async function runUpdaterCheck() {
+  // One at a time, so that an error or an update belongs to the check that is
+  // running. And none while an update is ready: the updater drops the one it has
+  // before it has the next, and a restart in between would install nothing.
+  if (updaterCheckRunning || updateAtSquirrel || updateDownloadedReady) return;
+  updaterCheckRunning = true;
   try {
     const check = await autoUpdater.checkForUpdates();
     await check?.downloadPromise;
-  } catch (_) { /* reported by the 'error' event */ }
+  } catch (_) { /* reported by the 'error' event */ } finally { updaterCheckRunning = false; }
 }
 
 function setupAutoUpdater() {
@@ -8421,7 +8436,7 @@ function setupAutoUpdater() {
     }
   });
 
-  autoUpdater.on('update-downloaded', (info) => {
+  const offerUpdate = (info) => {
     sendDebugLog(`Auto-updater: v${info.version} ready to install`);
     pendingDownloadPercent = null;
     pendingUpdateError = null;
@@ -8437,9 +8452,29 @@ function setupAutoUpdater() {
     updateDownloadedReady = true;
     startIdleAutoInstallChecker();
     maybeAutoInstallWhenIdle().catch(() => {});
-  });
+  };
+  if (process.platform === 'darwin') {
+    // electron-updater has the file, but Squirrel still has to unpack and check it.
+    // Restarting before that does nothing at first, and then ends the app whenever
+    // Squirrel is done, or never if it fails. Until then, the download still runs.
+    autoUpdater.on('update-downloaded', (info) => { updateAtSquirrel = info; });
+    nativeUpdater.on('update-downloaded', () => {
+      const info = updateAtSquirrel;
+      if (!info) return; // reported as failed, so the next check fetches it again
+      updateAtSquirrel = null;
+      offerUpdate(info);
+    });
+  } else {
+    autoUpdater.on('update-downloaded', offerUpdate);
+  }
 
+  let lastError = null;
   autoUpdater.on('error', (err) => {
+    // A failure of Squirrel arrives twice, the second time through the download
+    // it ended. That one would be taken for a failed check.
+    if (err && err === lastError) return;
+    lastError = err;
+    updateAtSquirrel = null;
     const msg = (err && err.message) || String(err);
     // Which phase failed, captured BEFORE the state is cleared below. Note it
     // does NOT consider a staged update: a periodic check can fail long after a
@@ -8479,13 +8514,22 @@ function setupAutoUpdater() {
     sendDebugLog(`Auto-updater error: ${msg}`);
     const { message: userMessage, sticky } = describeUpdateError(msg, { phase });
     // The install attempt (if any) is over — a later error is a fresh cycle.
+    // The app stays open then, so quitting has to ask about running work again
+    // and closing the window on macOS has to hide it again. The restart is no
+    // longer offered, until the next check has found the update once more.
+    const installFailed = installingUpdate;
+    if (installFailed) {
+      isQuitting = false;
+      updateDownloadedReady = false;
+      pendingUpdateVersion = null;
+    }
     installingUpdate = false;
     // Persist so a later About-tab mount can rehydrate it (the event below is
     // one-shot and only reaches an already-mounted listener).
     pendingUpdateError = userMessage;
     pendingUpdateErrorSticky = sticky;
     if (mainWindow) {
-      mainWindow.webContents.send('update-error', { message: userMessage });
+      mainWindow.webContents.send('update-error', { message: userMessage, installFailed });
     }
   });
 
@@ -8512,16 +8556,13 @@ ipcMain.on('install-update', async () => {
   }
   // A second click while the first one is installing. A failed install ends that.
   if (installingUpdate) return;
-  // isQuitting below skips the question before-quit asks, so ask it here:
+  // An install skips the question that before-quit asks, so ask it here:
   // "Restart" must not drop a recording or running work without a word.
   if (!(await confirmQuit({ restart: true }))) return;
-  // Bypass the mainWindow 'close' handler's preventDefault+hide so that
-  // quitAndInstall's window-close step actually quits the app. Without this
-  // the app just minimises and Squirrel never gets to apply the update.
-  isQuitting = true;
   // The window was closed instead of answering: that leaves the app, so do not
   // bring it back. The update is installed on the way out, as with any quit.
   if (!mainWindow || mainWindow.isDestroyed()) {
+    isQuitting = true;
     app.quit();
     return;
   }

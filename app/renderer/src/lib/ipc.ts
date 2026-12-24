@@ -1130,6 +1130,10 @@ export type ObsidianConflict = {
   reason: string;
 };
 export type GetObsidianConflictsResponse = Result<{ conflicts: Record<string, ObsidianConflict> }>;
+export type ObsidianNoteState =
+  | { conflict: ObsidianConflict; stem: string; failureCode?: string }
+  | { conflict?: undefined; failureCode: string };
+export type GetObsidianNoteStateResponse = Result<{ state: ObsidianNoteState | null }>;
 export type ObsidianFailure = { code: string; at: string };
 export type GetObsidianFailuresResponse = Result<{ failures: ObsidianFailure[] }>;
 export type GetAiPromptsResponse = Result<{ summarization: string }>;
@@ -1383,6 +1387,8 @@ export interface UpdateDownloadedEvent {
 }
 export interface UpdateErrorEvent {
   message: string;
+  // The restart failed, so it is not on offer until the update is found again.
+  installFailed: boolean;
 }
 export interface ShortcutStartRecordingEvent {
   sessionName: string | null;
@@ -1818,6 +1824,8 @@ export interface StenoaiBridge {
     setObsidianVaultPath: RequestFn<[p: string], Result<Record<string, never>>>;
     pickObsidianVaultFolder: RequestFn<[], PickStorageFolderResponse>;
     getObsidianConflicts: RequestFn<[], GetObsidianConflictsResponse>;
+    /** Why the vault copy of a note is behind; null when nothing holds it back. */
+    getObsidianNoteState: RequestFn<[summaryFile: string], GetObsidianNoteStateResponse>;
     /** `stem` is a key of the conflicts, `confirmedPath` the file the user agreed to
      *  move to the system trash. Fails with 'trashed' if only that part worked. */
     replaceObsidianCopy: RequestFn<

@@ -58,7 +58,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     isQuitting: false,
     installingUpdate: false,
     autoUpdateOSEligible: () => true,
-    autoUpdater: { quitAndInstall: (...args) => installs.push([sandbox.isQuitting, ...args]) },
+    autoUpdater: { quitAndInstall: (...args) => installs.push(args) },
     systemAudioRecordingActive: recording,
     isProcessing: jobs > 0,
     processingQueue: [],
@@ -359,8 +359,9 @@ test('restarting into an update saves the recording before it installs', async (
   assert.deepEqual(t.installs, [], 'the install waits for the recording');
   finalised();
   await settle();
-  assert.deepEqual(t.installs, [[true, false, true]]);
+  assert.deepEqual(t.installs, [[false, true]]);
   assert.equal(t.sandbox.installingUpdate, true);
+  assert.equal(t.sandbox.isQuitting, false, 'only once the updater closes the app');
   assert.deepEqual(t.quits, [], 'the updater quits the app itself');
 });
 
@@ -369,7 +370,7 @@ test('restarting into an update with nothing running goes ahead at once', async 
   t.restart();
   await settle();
   assert.deepEqual(t.sent, []);
-  assert.deepEqual(t.installs, [[true, false, true]]);
+  assert.deepEqual(t.installs, [[false, true]]);
 });
 
 test('closing the window under the restart question leaves the app instead of restarting it', async () => {
