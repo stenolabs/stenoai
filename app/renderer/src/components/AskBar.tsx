@@ -122,7 +122,7 @@ export function TranscriptBar() {
           <ChevronUp size={13} style={{ color: 'var(--fg-2)', flexShrink: 0 }} />
         </button>
       </div>
-      <div style={{ height: 260, display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--border-subtle)' }}>
+      <div className="mv-panel-body" style={{ display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--border-subtle)' }}>
         {activeOrgMeeting ? (
           <OrgTranscriptPanelContent transcript={orgTranscript} />
         ) : (
@@ -463,8 +463,7 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
           />
           <div
             ref={scrollRef}
-            className="scrollbar-clean overflow-y-auto px-4 py-3"
-            style={{ maxHeight: 300 }}
+            className="mv-chat-body scrollbar-clean overflow-y-auto px-4 py-3"
           >
             <MessageList
               messages={session?.messages ?? []}
@@ -668,7 +667,7 @@ function SessionDropdown({ sessions, activeId, onPick, onDelete }: SessionDropdo
     <div
       role="menu"
       data-ask-bar-sessions
-      className="absolute left-0 top-[calc(100%+4px)] z-30 min-w-[240px] overflow-hidden rounded-xl border p-1.5 shadow-lg"
+      className="mv-chat-sessions absolute left-0 top-[calc(100%+4px)] z-30 min-w-[240px] overflow-hidden rounded-xl border p-1.5 shadow-lg"
       style={{ background: 'var(--surface-raised)', borderColor: 'var(--border-subtle)' }}
     >
       {sessions.length === 0 ? (

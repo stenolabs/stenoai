@@ -101,6 +101,7 @@ export function QuitDialog() {
 
   return createPortal(
     <div
+      data-modal-backdrop
       onClick={(e) => { if (e.target === e.currentTarget) handleCancel(); }}
       style={{
         position: 'fixed',
