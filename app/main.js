@@ -118,7 +118,7 @@ const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
-const { userNotesFilePath } = require('./notes-file');
+const { safeSessionStem, userNotesFilePath } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const {
   setSummary,
@@ -2402,6 +2402,9 @@ if (!gotSingleInstanceLock) {
         const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
         if (!confirmed) return;
       }
+      // The quit goes ahead: its Stop still hands the recording over (which
+      // marks it for the next launch), but no run of it may start.
+      backendJobs.quitting = true;
       // Also a recording started (hotkey, tray) while another question was open.
       const recording = (ask && ask.type === 'recording') || systemAudioRecordingActive;
       if (!recording && pendingCaptureStop && pendingCaptureStop !== stopping) {
@@ -2884,10 +2887,11 @@ if (!gotSingleInstanceLock) {
           || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
         log: sendDebugLog,
         // A recording that never reached Stop left its typed notes here. Not
-        // once a recording of this launch started: the draft may be its own.
+        // once a recording of this launch started under that draft's name: the
+        // draft may be its own.
         draft: {
           read: (name) => {
-            if (recordingStartCount > 0) return null;
+            if (isStartedDraft(name)) return null;
             const file = userNotesFilePath(getOutputDir(), name);
             return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
           },
@@ -3232,7 +3236,7 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     if (typeof notesText === 'string') {
       try {
         notesFile = path.join(os.tmpdir(), `stenoai-notes-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`);
-        fs.writeFileSync(notesFile, notesText, 'utf-8');
+        if (!writePrivateTemp(notesFile, notesText)) throw new Error('could not write the copy');
       } catch (e) {
         notesFile = null;
         sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
@@ -6490,6 +6494,38 @@ let currentRecordingSessionName = null;  // Surfaced in get-queue-status so rend
 // Counts recordings started, so a deferred auto-stop can tell that the
 // recording it was meant for has been replaced (#262).
 let recordingStartCount = 0;
+/** Write `text` to a new file only the user can read. False when it could not
+ *  be written whole; a part this call wrote is removed again. */
+function writePrivateTemp(filePath, text) {
+  try {
+    fs.writeFileSync(filePath, text, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+    return true;
+  } catch (e) {
+    if (e.code !== 'EEXIST') { try { fs.rmSync(filePath, { force: true }); } catch (_) { /* best effort */ } }
+    sendDebugLog(`[notes] could not write ${path.basename(filePath)}: ${e.message}`);
+    return false;
+  }
+}
+
+// Draft stems recorded under in this launch.
+const startedDraftStems = new Set();
+/** Whether `name`'s draft file is one a recording of this launch used. Names
+ *  that differ only in case are the same file only on a disk that ignores
+ *  case, so the disk decides, not the platform. */
+function isStartedDraft(name) {
+  const stem = safeSessionStem(name);
+  const file = userNotesFilePath(getOutputDir(), name);
+  for (const started of startedDraftStems) {
+    if (started === stem) return true;
+    if (started.toLowerCase() !== stem.toLowerCase()) continue;
+    try {
+      const a = fs.statSync(file);
+      const b = fs.statSync(userNotesFilePath(getOutputDir(), started));
+      if (a.dev === b.dev && a.ino === b.ino) return true;
+    } catch (_) { /* one of them is missing: two names, two files */ }
+  }
+  return false;
+}
 let processingQueue = [];
 
 // ── End orphan-recording cleanup ────────────────────────────────────────
@@ -6783,7 +6819,7 @@ async function processNextInQueue() {
   // The recording stays in recordings/, untouched; nothing requeues it on
   // the next launch, so it is not processed automatically. A job started now
   // would only be stopped.
-  if (backendJobs.closed) {
+  if (backendJobs.closed || backendJobs.quitting) {
     return;
   }
 
@@ -7143,12 +7179,13 @@ async function processNextInQueue() {
         }
       } catch (_) { /* best-effort cleanup */ }
     }
-    // Remove the per-job notes snapshot temp (only temps under tmpdir reach the
-    // job now; the shared draft was already deleted at queue time).
+    // Remove the per-job notes snapshot: a temp under tmpdir, or a draft moved
+    // aside when no temp could be written. The shared draft itself is gone.
     if (
       currentProcessingJob &&
       currentProcessingJob.notesFile &&
-      currentProcessingJob.notesFile.startsWith(os.tmpdir())
+      (currentProcessingJob.notesFile.startsWith(os.tmpdir())
+        || currentProcessingJob.notesFile.endsWith('.queued'))
     ) {
       try {
         if (fs.existsSync(currentProcessingJob.notesFile)) {
@@ -7248,7 +7285,7 @@ async function snapshotLiveTranscriptForFallback(sessionName) {
     // name is kept so the orphan sweep (live-snapshot-sweep.js) still matches.
     const fileName = `stenoai-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`;
     const filePath = path.join(os.tmpdir(), fileName);
-    fs.writeFileSync(filePath, buildLiveSnapshot(finals), 'utf-8');
+    fs.writeFileSync(filePath, buildLiveSnapshot(finals), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
     sendDebugLog(`Captured live transcript fallback (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
     return filePath;
   } catch (e) {
@@ -7600,6 +7637,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     sendDebugLog(`Starting renderer-driven recording (name ${String(actualSessionName || '').length} chars)`);
     currentRecordingSessionName = actualSessionName;
     recordingStartCount += 1;
+    startedDraftStems.add(safeSessionStem(actualSessionName));
     autoStarts.recordingStarted(trigger);
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
@@ -12274,14 +12312,32 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
             sessionName: actualSessionName, appendTo: currentRecordingAppendTarget || null, notesText: draft,
           });
         }
-        fs.unlinkSync(notesFile);
         if (draft.trim()) {
-          notesPath = path.join(
+          const snapshot = path.join(
             os.tmpdir(),
             `stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
           );
-          fs.writeFileSync(notesPath, draft, 'utf-8');
+          if (writePrivateTemp(snapshot, draft)) {
+            notesPath = snapshot;
+          } else {
+            // No whole copy (a half-written one would replace the complete
+            // notes in the marker). Move the draft aside under a name of the
+            // job's own, so the next recording of this name can't take it.
+            const aside = path.join(
+              path.dirname(notesFile),
+              `.stenoai-notes-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.queued`,
+            );
+            try {
+              fs.renameSync(notesFile, aside);
+              notesPath = aside;
+            } catch (e) {
+              // Neither worked: the job keeps the draft itself, as before.
+              sendDebugLog(`[notes] could not move the draft aside: ${e.message}`);
+              notesPath = notesFile;
+            }
+          }
         }
+        if (notesPath !== notesFile) fs.rmSync(notesFile, { force: true });
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);
       }

@@ -8,7 +8,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
 const ts = require('typescript');
+const { quitConfirmation } = require('./quit-confirmation');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -48,6 +50,58 @@ test('control: while the app runs, the queue takes the job', async () => {
   await sandbox.result.catch(() => {});
   assert.equal(sandbox.processingQueue.length, 0, 'the job was taken off the queue');
   assert.equal(sandbox.currentProcessingJob?.sessionName, 'Synthetic');
+});
+
+// Stop & quit: before-quit stops the recording, whose hand-over queues it.
+// will-quit (backendJobs.closed) comes only later.
+async function quitWhileRecording(confirmed) {
+  const find = (node, match) => (match(node) ? node : ts.forEachChild(node, (c) => find(c, match)));
+  const declaration = (name) => find(file, (node) => ts.isVariableStatement(node) &&
+    node.declarationList.declarations.some((d) => d.name.getText(file) === name));
+  const parts = [
+    declaration('quitFlowRunning'),
+    declaration('answerQuitDialog'),
+    find(file, (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'showCustomQuitDialog'),
+    processNext,
+    find(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
+      node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation(')),
+  ];
+  const app = new EventEmitter();
+  app.quit = () => {};
+  const ipcMain = new EventEmitter();
+  const sandbox = {
+    app, ipcMain, quitConfirmation,
+    isQuitting: false, systemAudioRecordingActive: true, pendingCaptureStop: null,
+    isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
+    activeReprocessJobs: new Map(), backendJobs: new Map(),
+    QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000, setTimeout: () => 0, clearTimeout() {},
+    mainWindow: { isDestroyed: () => false, webContents: { send() {} } },
+    exposeMainWindow() {}, updateTrayIcon() {}, sendDebugLog() {},
+    console: { log() {}, error() {}, warn() {} },
+    spawn: () => { throw new Error('stop here'); },
+    stopRecordingUi: async () => {
+      sandbox.processingQueue.push({ audioFile: '/synthetic/rec.webm', sessionName: 'Synthetic' });
+      await sandbox.processNextInQueue().catch(() => {});
+    },
+  };
+  vm.runInNewContext(parts.map((node) => node.getText(file)).join(';\n'), sandbox);
+  app.emit('before-quit', { preventDefault() {} });
+  ipcMain.emit('quit-dialog-response', {}, { confirmed });
+  await new Promise((resolve) => setImmediate(resolve));
+  // After Cancel the recording goes on and is stopped as usual.
+  if (!confirmed) await sandbox.stopRecordingUi();
+  return sandbox;
+}
+
+test('after Stop & quit, the stopped recording is queued but no run of it starts', async () => {
+  const sandbox = await quitWhileRecording(true);
+  assert.equal(sandbox.processingQueue.length, 1);
+  assert.equal(sandbox.currentProcessingJob, null);
+});
+
+test('control: after Cancel, a later Stop still processes the recording', async () => {
+  const sandbox = await quitWhileRecording(false);
+  assert.equal(sandbox.processingQueue.length, 0);
 });
 
 test('a crash exit (process.exit, no will-quit) still stops the backend jobs', () => {
