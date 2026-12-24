@@ -163,8 +163,10 @@ interface SectionHeadingProps {
 
 export function SectionHeading({ children, first = false }: SectionHeadingProps) {
   return (
-    <div
-      className="text-[15px] font-semibold"
+    <h2
+      // Opt out of the base h1/h2 display serif: settings section headings
+      // are UI labels in the sans face.
+      className="font-sans text-[15px] font-semibold leading-[inherit] tracking-normal"
       style={{
         // Bold + normal case + dark ink, so the section name is the loudest
         // thing on the page — settings underneath it read quieter by
@@ -178,6 +180,6 @@ export function SectionHeading({ children, first = false }: SectionHeadingProps)
       }}
     >
       {children}
-    </div>
+    </h2>
   );
 }
