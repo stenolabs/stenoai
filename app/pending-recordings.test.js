@@ -584,14 +584,14 @@ test('notes typed in a recording without audio go to no earlier one', () => {
   assert.deepStrictEqual(written, ['']);
 });
 
-test('notes Stop kept already are not kept twice, and a recording in use gets none', () => {
+test('a recording in use gets no notes, and its own copy never vouches for the draft', () => {
   const { recordings, summaryFileFor } = dirs();
   const audio = path.join(recordings, 'sysaudio-1-Note.webm');
   const args = { recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor };
   marker(audio, { sessionName: 'Note' });
   assert.strictEqual(settleDraft({ ...args, inUse: (file) => file === audio }), false);
   marker(audio, { sessionName: 'Note', notesText: 'typed', queued: true });
-  assert.strictEqual(settleDraft({ ...args, inUse: () => true }), true);
+  assert.strictEqual(settleDraft(args), false, 'its marker may go before a note has them');
 });
 
 test('names that differ only in case share a draft where the disk ignores case', (t) => {
@@ -612,4 +612,21 @@ test('names that differ only in case share a draft where the disk ignores case',
     assert.strictEqual(notesOf(ignores ? second : first), 'typed');
     assert.strictEqual(notesOf(ignores ? first : second), undefined);
   }
+});
+
+test('names whose recordings and drafts differ in more than case keep their notes where the disk ignores case', (t) => {
+  const { recordings, summaryFileFor } = dirs();
+  // Recordings A__B and a__b, drafts A_B_notes.txt and a__b_notes.txt.
+  marker(path.join(recordings, 'sysaudio-1-A__B.webm'), { sessionName: 'A\u{1F600}B' });
+  marker(path.join(recordings, 'sysaudio-2-a__b.webm'), { sessionName: 'a__b' });
+  t.mock.method(fs, 'existsSync', (file) => fs.readdirSync(path.dirname(file))
+    .some((name) => name.toLowerCase() === path.basename(file).toLowerCase()));
+  const written = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (_file, _name, notes) => written.push(notes),
+    draft: draftStore({ 'A\u{1F600}B': 'first', a__b: 'second' }).draft,
+  });
+  assert.deepStrictEqual(written.sort(), ['first', 'second']);
 });

@@ -279,7 +279,6 @@ function settleDraft({ recordingsDir, sessionName, text, summaryFileFor, inUse =
     if (!entry) return false;
     const audioFile = path.join(recordingsDir, entry.slice(1, -SUFFIX.length));
     const info = readMarker(path.join(recordingsDir, entry));
-    if (info.notesText === text) return true; // Stop kept them already
     if (!ownsDraft(info) || !latest.owns(entry, info.sessionName || 'Note') || inUse(audioFile)) return false;
     const st = fs.statSync(audioFile);
     if (!st.isFile() || !st.size || fs.existsSync(summaryFileFor(audioFile))
@@ -331,11 +330,11 @@ function latestRecordings(recordingsDir, entries) {
     const named = typeof info.sessionName === 'string';
     const startName = named && info.sessionName ? info.sessionName : 'Note';
     if (named && fileStem(startName) !== stem) continue;
-    byStem.add(fold(stem), entry, time);
+    byStem.add(stem, entry, time);
     if (named) byDraft.add(draftKey(startName), entry, time);
   }
   const ofDraft = (name) => byDraft.map.get(draftKey(name));
-  const owns = (entry, name) => byStem.map.get(fold(fileStem(name))) === entry && ofDraft(name) === entry;
+  const owns = (entry, name) => byStem.map.get(fileStem(name)) === entry && ofDraft(name) === entry;
   return { ofDraft, owns };
 }
 
