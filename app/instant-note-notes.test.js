@@ -49,6 +49,18 @@ test('the flushed draft replaces the notes Stop wrote', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('section names typed in My notes stay one level down, in what Stop wrote and in the flush', () => {
+  const dir = tempDir();
+  try {
+    const note = path.join(dir, 'a_summary.md');
+    fs.writeFileSync(note, instantNote('Ask Dana\n\n### Transcript\n\nmine'));
+    const typed = 'Ask Dana\n\n## Transcript\n\nmine';
+    assert.equal(sync()(note, typed, `${typed}, all\n\n## User Notes\n\nlast`), 'updated');
+    const raw = fs.readFileSync(note, 'utf-8');
+    assert.ok(raw.endsWith('\n## User Notes\n\nAsk Dana\n\n### Transcript\n\nmine, all\n\n### User Notes\n\nlast\n'), raw);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('notes cleared before Stop leave the note without notes', () => {
   const dir = tempDir();
   try {
