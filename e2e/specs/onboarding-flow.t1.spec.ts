@@ -283,26 +283,31 @@ const setupOverflow = (page: Page) =>
     return root.scrollHeight - root.clientHeight;
   });
 
-test('setup fits the default window on every step, with no scrolling', async ({ launchApp }) => {
-  // The default window is 1188x844 (main.js). Linux shows a classic scrollbar for
-  // any overflow and a scrollable first screen reads as unfinished, so each step
-  // must fit outright. 800 leaves room for a desktop's title bar.
-  const { app, page } = await launchApp({
-    mockIpc: true,
-    env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+// The default window is 1188x844 (main.js). Linux shows a classic scrollbar for
+// any overflow and a scrollable first screen reads as unfinished, so each step
+// must fit outright. On Linux 800 leaves room for a desktop's title bar. macOS
+// (hiddenInset) has none: the page is the whole window, with the traffic-light
+// band and the speaker opt-in inside it, so there the window's own 844 count.
+for (const [platform, height] of [['darwin', 844], ['linux', 800]] as const) {
+  test(`setup fits the default window on every step, with no scrolling (${platform})`, async ({ launchApp }) => {
+    const { app, page } = await launchApp({
+      mockIpc: true,
+      env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1', STENOAI_E2E_RENDERER_PLATFORM: platform },
+    });
+    await resizeWindow(app, page, 1188, height);
+    await openSetup(page);
+    if (platform === 'darwin') await expect(page.locator('[data-setup-speakers-opt-in]')).toBeVisible();
+    expect(await setupOverflow(page), 'step 1 (You)').toBeLessThanOrEqual(0);
+
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'How should Steno think?' })).toBeVisible();
+    expect(await setupOverflow(page), 'step 2 (How Steno thinks)').toBeLessThanOrEqual(0);
+
+    await page.getByRole('button', { name: 'Begin setup' }).click();
+    await expect(page.getByRole('heading', { name: "You're ready" })).toBeVisible();
+    expect(await setupOverflow(page), 'step 3 (ready)').toBeLessThanOrEqual(0);
   });
-  await resizeWindow(app, page, 1188, 800);
-  await openSetup(page);
-  expect(await setupOverflow(page), 'step 1 (You)').toBeLessThanOrEqual(0);
-
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'How should Steno think?' })).toBeVisible();
-  expect(await setupOverflow(page), 'step 2 (How Steno thinks)').toBeLessThanOrEqual(0);
-
-  await page.getByRole('button', { name: 'Begin setup' }).click();
-  await expect(page.getByRole('heading', { name: "You're ready" })).toBeVisible();
-  expect(await setupOverflow(page), 'step 3 (ready)').toBeLessThanOrEqual(0);
-});
+}
 
 test('the setup footer rests on the bottom edge without the dock fade over it', async ({ launchApp }) => {
   // The empty bottom dock paints a fade band over the window's lowest ~96px.
