@@ -18,6 +18,8 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/ipc', () => ({
   ipc: () => ({
     parakeetModels: { pull: h.pull, list: vi.fn() },
+    transcriptionEngine: { set: vi.fn().mockResolvedValue({ success: true }) },
+    settings: { getLanguage: vi.fn().mockResolvedValue({ success: true, language: 'auto' }) },
     on: {
       parakeetPullProgress: () => () => {},
       parakeetPullComplete: () => () => {},
