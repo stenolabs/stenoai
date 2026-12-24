@@ -63,6 +63,13 @@ test('still says that the copy is in the trash when the new one could not be wri
   expect(screen.getByRole('button', { name: /^Use Steno’s version of/ })).toBeTruthy();
 });
 
+test('does not call a file that may be the user’s own an edited copy', async () => {
+  setup({ stem: 'n1', conflict: { ...conflict, replaceable: false } });
+  expect((await screen.findByRole('status')).textContent).toMatch(/may not be Steno’s copy/);
+  expect(screen.getByText('Sales/Kickoff')).toBeTruthy();
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
 test('says why a change did not reach the vault', async () => {
   setup({ failureCode: 'EACCES' });
   expect((await screen.findByRole('status')).textContent).toContain('(EACCES)');

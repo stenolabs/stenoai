@@ -15,9 +15,11 @@ export function ObsidianNotice({ summaryFile }: { summaryFile: string }) {
         canReplace
         description={
           failed ||
-          (state.editedCopy
-            ? t('meeting.obsidian.bothEdited', { name: obsidianName(state.editedCopy) })
-            : t('meeting.obsidian.edited'))
+          (!state.conflict.replaceable
+            ? t('meeting.obsidian.otherFile')
+            : state.editedCopy
+              ? t('meeting.obsidian.bothEdited', { name: obsidianName(state.editedCopy) })
+              : t('meeting.obsidian.edited'))
         }
       />
     );
