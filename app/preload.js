@@ -383,6 +383,7 @@ const stenoai = {
     setObsidianVaultPath: (p) => invoke('set-obsidian-vault-path', p),
     pickObsidianVaultFolder: () => invoke('select-obsidian-vault-folder'),
     getObsidianConflicts: () => invoke('get-obsidian-conflicts'),
+    getObsidianNoteState: (summaryFile) => invoke('get-obsidian-note-state', summaryFile),
     replaceObsidianCopy: (stem, confirmedPath) =>
       invoke('replace-obsidian-copy', stem, confirmedPath),
     getObsidianFailures: () => invoke('get-obsidian-failures'),

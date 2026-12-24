@@ -1771,3 +1771,51 @@ test('a deleted note edited in one vault leaves the files of another vault alone
     assert.deepEqual(s.eng.loadIndex().conflicts, conflicts);
   }
 });
+
+test('a note knows what keeps its vault copy behind', async (t) => {
+  const s = editedCopy(t);
+  const file = path.join(s.output, 'n1_summary.md');
+  const { stem, conflict } = s.eng.noteState(file);
+  assert.equal(stem, 'n1');
+  assert.equal(conflict.reason, 'external-edit');
+  const locked = s.eng.loadIndex();
+  locked.failures.n1 = { code: 'EBUSY', at: new Date().toISOString() };
+  s.eng.saveIndex(locked);
+  assert.deepEqual(s.eng.noteState(file), { stem, conflict }, 'the edit is still the reason');
+  fs.writeFileSync(s.copy, s.written);
+  assert.equal(s.eng.noteState(file).failureCode, 'EBUSY', 'the edit was undone');
+  fs.unlinkSync(s.copy);
+  fs.mkdirSync(s.copy);
+  assert.equal(s.eng.noteState(file).failureCode, 'EBUSY', 'it cannot be read');
+  fs.rmdirSync(s.copy);
+  fs.writeFileSync(s.copy, 'my edit');
+  assert.equal(s.eng.noteState(path.join(s.output, 'n2_summary.md')), null);
+  assert.equal(s.eng.noteState(undefined), null);
+
+  s.eng.setCachedConfig({ enabled: false, vaultPath: s.vault });
+  assert.equal(s.eng.noteState(file), null, 'nothing to report while sync is off');
+  s.eng.setCachedConfig({ enabled: true, vaultPath: s.vault });
+
+  await s.replace();
+  assert.equal(s.eng.noteState(file), null, 'the copy is up to date again');
+
+  const idx = s.eng.loadIndex();
+  idx.failures.n1 = { code: 'EACCES', at: new Date().toISOString() };
+  s.eng.saveIndex(idx);
+  assert.deepEqual(s.eng.noteState(file), { failureCode: 'EACCES' });
+  assert.equal(s.eng.noteState(path.join(s.output, 'toString_summary.md')), null);
+});
+
+test('a note reports a failed write along with the conflict before it', async (t) => {
+  const s = editedCopy(t);
+  const file = path.join(s.output, 'n1_summary.md');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, dest) => {
+    if (dest.startsWith(s.vault)) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    rename(from, dest);
+  });
+  assert.deepEqual(await s.replace(), { status: 'trashed' });
+  const { stem, conflict, failureCode } = s.eng.noteState(file);
+  assert.deepEqual({ stem, path: conflict.path, failureCode },
+    { stem: 'n1', path: s.copy, failureCode: 'ENOSPC' });
+});
