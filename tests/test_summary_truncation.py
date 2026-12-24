@@ -173,7 +173,9 @@ class NewRecordingTests(unittest.TestCase):
     def test_truncation_keeps_transcript_and_typed_notes_without_a_summary(self):
         result, note = self._run(SummaryTruncatedError())
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertRegex(result.output, r"(?m)^SUMMARY_SKIPPED$")
+        # The app takes the half summary off the screen on this line, so it has
+        # to come before the note and any template report.
+        self.assertRegex(result.output, r"(?ms)^SUMMARY_DISCARDED$.*^SUMMARY_SKIPPED$")
         self.assertNotRegex(result.output, r"(?m)^STREAM_COMPLETE$")
         text = note.read_text(encoding="utf-8")
         self.assertIn("notes_generated: false", text)
@@ -236,6 +238,7 @@ class NewRecordingTests(unittest.TestCase):
     def test_other_failures_still_exit_non_zero(self):
         result, note = self._run(RuntimeError("boom"))
         self.assertEqual(result.exit_code, 1, result.output)
+        self.assertNotIn("SUMMARY_DISCARDED", result.output)
         self.assertFalse(note.exists())
 
 

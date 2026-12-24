@@ -576,6 +576,16 @@ export function useRecordingProcessingEffects() {
       }),
     [qc]
   );
+  // A cut-off summary is dropped while its job goes on. Clear the cached text
+  // here too, so opening the note later does not bring it back.
+  React.useEffect(
+    () =>
+      ipc().on.summaryDiscarded((data) => {
+        const cached = data.summaryFile ? streamCache.get(data.summaryFile) : undefined;
+        if (data.summaryFile && cached) streamCache.set(data.summaryFile, { ...cached, text: '' });
+      }),
+    []
+  );
   React.useEffect(() => {
     const off = ipc().on.processingComplete((data) => {
       if (data.success && data.meetingData?.session_info.summary_file) {

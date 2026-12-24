@@ -2149,6 +2149,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 # not pass for a finished note, but the transcript is good:
                 # keep it and My notes, and offer "Generate notes".
                 logger.warning(f"{_stream_error}; saving the transcript without a summary")
+                # The half summary is on screen: tell the app to take it down
+                # now, not when the job (and a template report) is done.
+                print("SUMMARY_DISCARDED", flush=True)
                 summary_path = _save_transcript_only_note()
                 # The template report is a request of its own and may well fit.
                 # "Generate notes" does not make it later, so try it here.

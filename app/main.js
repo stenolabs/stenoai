@@ -1749,6 +1749,18 @@ function isSummaryBusy(summaryAbs) {
   return candidates.some((c) => summaryStemKey(c) === target);
 }
 
+// Is a queued or running job about to write (or still working on) this note?
+// isSummaryBusy only knows jobs whose note exists from Stop on; Whisper
+// recordings and imports have no `summaryFile`, but their note is on disk while
+// the job still writes a template report beside it. For deletes only: an edit
+// of such a note is safe, since the job no longer rewrites the note itself.
+function isJobNote(summaryAbs) {
+  const target = summaryStemKey(summaryAbs);
+  return [currentProcessingJob, ...processingQueue]
+    .filter(Boolean)
+    .some((job) => summaryStemKey(job.noteFile || summaryFileForAudio(job.audioFile)) === target);
+}
+
 // A trashable meeting file must live directly in an allowed base's output/,
 // recordings/, or transcripts/ folder — NOT just anywhere under the broad
 // allowed roots. This rejects a crafted meeting whose audio_file points at,
@@ -5818,7 +5830,7 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
     // Refuse a delete for a note that's currently active (recording into /
     // queued / processing / reprocessing): a finishing job would rewrite
     // (resurrect) or re-upload the summary we're about to hide.
-    if (isSummaryBusy(summaryPath)) {
+    if (isSummaryBusy(summaryPath) || isJobNote(summaryPath)) {
       return { success: false, error: 'note is busy (recording/processing)' };
     }
 
@@ -7041,6 +7053,9 @@ async function processNextInQueue() {
 
   isProcessing = true;
   currentProcessingJob = processingQueue.shift();
+  // The backend resolves the output folder when it starts, so a storage folder
+  // changed during the run must not move the note the delete guard looks for.
+  currentProcessingJob.noteFile = summaryFileForAudio(currentProcessingJob.audioFile);
   currentProcessingStartedAtMs = Date.now();
 
   console.log(`🔄 Processing queued job: ${currentProcessingJob.sessionName}`);
@@ -7192,6 +7207,17 @@ async function processNextInQueue() {
                 sessionName: currentProcessingJob.sessionName,
                 summaryFile: currentProcessingJob.summaryFile,
                 refining: early,
+              });
+            }
+          } else if (line === 'SUMMARY_DISCARDED') {
+            // The model stopped at its length limit, so the streamed text is
+            // not kept. Not 'note-updated': the job still owns the note (it
+            // may write a template report), so the view has to stay busy.
+            sendDebugLog('Summary cut off at the length limit; discarding the streamed text');
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('summary-discarded', {
+                sessionName: currentProcessingJob.sessionName,
+                summaryFile: currentProcessingJob.summaryFile,
               });
             }
           } else if (line === 'CONTINUATION_SILENT') {

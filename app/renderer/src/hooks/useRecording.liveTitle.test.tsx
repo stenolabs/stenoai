@@ -45,6 +45,7 @@ vi.mock('@/lib/ipc', () => ({
         };
       },
       noteUpdated: () => () => {},
+      summaryDiscarded: () => () => {},
       navigateToMeeting: () => () => {},
     },
   }),
