@@ -95,17 +95,69 @@ test('a double click on one question does not answer the next', async ({ launchA
   ]);
 });
 
-test('closing the window with the quit confirmation open quits the app', async ({ launchApp }) => {
+test('closing the window asks first instead of quitting', async ({ launchApp }) => {
   // macOS keeps the app and hides the window; elsewhere closing it is a quit.
   test.skip(process.platform === 'darwin', 'closing the window does not quit on macOS');
   const { app, page } = await launchApp({ mockIpc: true });
-  await reportRecording(page);
-  await quit(app);
-  await expect(page.getByText('Recording in progress')).toBeVisible();
-
-  const code = exitCode(app);
-  await app.evaluate(({ BrowserWindow }) => {
+  const title = page.getByText('Recording in progress');
+  const closeWindow = () => app.evaluate(({ BrowserWindow }) => {
     for (const window of BrowserWindow.getAllWindows()) window.close();
   });
+  await reportRecording(page);
+
+  // A double-click on the X: the second close comes before the dialog is drawn.
+  await app.evaluate(({ BrowserWindow }) => {
+    const [window] = BrowserWindow.getAllWindows();
+    window.close();
+    window.close();
+  });
+  await expect(title).toBeVisible();
+  // Closing again with the question on screen is not an answer either.
+  await closeWindow();
+  await expect(title).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(title).toHaveCount(0);
+  expect(app.process().exitCode, 'Cancel keeps the app running').toBeNull();
+
+  await closeWindow();
+  await expect(title).toBeVisible();
+  const code = exitCode(app);
+  await page.getByRole('button', { name: 'Stop & quit' }).click();
+  expect(await code).toBe(0);
+});
+
+test('closing the window with nothing running quits without asking', async ({ launchApp }) => {
+  test.skip(process.platform === 'darwin', 'closing the window does not quit on macOS');
+  const { app } = await launchApp({ mockIpc: true });
+  const code = exitCode(app);
+  await app.evaluate(({ BrowserWindow }) => {
+    // After evaluate has answered: this close ends the app.
+    setTimeout(() => BrowserWindow.getAllWindows().forEach((window) => window.close()), 50);
+  });
+  expect(await code).toBe(0);
+});
+
+test('a page that hangs is asked about natively, and can still be quit', async ({ launchApp }) => {
+  test.setTimeout(60_000);
+  const { app, page } = await launchApp({ mockIpc: true });
+  type Boxes = { quitBoxes?: string[][]; quitBoxAnswer?: number };
+  await app.evaluate(({ dialog }) => {
+    const boxes: string[][] = ((globalThis as Boxes).quitBoxes = []);
+    dialog.showMessageBox = (async (...args: unknown[]) => {
+      boxes.push((args.at(-1) as { buttons: string[] }).buttons);
+      return { response: (globalThis as Boxes).quitBoxAnswer ?? 0, checkboxChecked: false };
+    }) as typeof dialog.showMessageBox;
+  });
+  await reportRecording(page);
+  await page.evaluate(() => { setTimeout(() => { for (;;); }, 0); });
+
+  const boxes = () => app.evaluate(() => (globalThis as Boxes).quitBoxes);
+  await quit(app);
+  await expect.poll(boxes, { timeout: 15_000 }).toEqual([['Cancel', 'Quit anyway']]);
+  expect(app.process().exitCode, 'Cancel keeps the app running').toBeNull();
+
+  await app.evaluate(() => { (globalThis as Boxes).quitBoxAnswer = 1; });
+  const code = exitCode(app);
+  await quit(app);
   expect(await code).toBe(0);
 });
