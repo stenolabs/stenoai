@@ -25,10 +25,14 @@ function createDebugLog({ getMainWindow }) {
   return function sendDebugLog(message) {
     // Send to main window (both setup console and debug panel). Credential
     // shapes (Bearer tokens, OAuth parameters) are masked first.
-    const mainWindow = getMainWindow();
-    if (mainWindow) {
-      mainWindow.webContents.send('debug-log', redactCredentials(message));
-    }
+    // Never throws: callers log from their own error handlers, and a window
+    // destroyed before its 'closed' event is handled throws on any access.
+    try {
+      const mainWindow = getMainWindow();
+      if (mainWindow && !mainWindow.isDestroyed?.()) {
+        mainWindow.webContents.send('debug-log', redactCredentials(message));
+      }
+    } catch (_) { /* a lost log line must not become a failure of its own */ }
   };
 }
 

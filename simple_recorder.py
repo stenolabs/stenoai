@@ -1000,7 +1000,11 @@ Summary output language: {config.get_language_name(output_language)}
             # skipping the SUMMARY, not about discarding diarization that
             # already ran.
             _persist_speaker_sidecar(self.output_dir, audio_path.stem, transcript_data)
-            if not gate_config.get_keep_recordings():
+            if _batch_has_gaps(transcript_data):
+                logger.warning(
+                    "Keeping %s: the transcript is missing part of the audio", audio_path.name
+                )
+            elif not gate_config.get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -1105,7 +1109,11 @@ Summary output language: {config.get_language_name(output_language)}
 
         # Clean up
         from src.config import get_config
-        if not get_config().get_keep_recordings():
+        if _batch_has_gaps(transcript_data):
+            logger.warning(
+                "Keeping %s: the transcript is missing part of the audio", audio_path.name
+            )
+        elif not get_config().get_keep_recordings():
             try:
                 audio_path.unlink()
                 print(f"🗑️ Cleaned up audio file: {audio_path}")
@@ -1315,6 +1323,32 @@ def _unusable_batch_reason(
     if window_coverage is not None and window_coverage < _MIN_BATCH_WINDOW_COVERAGE:
         return f"read only {window_coverage:.0%} of the audio"
     return None
+
+
+def _batch_has_gaps(transcript_data: Optional[dict]) -> bool:
+    """True when the batch transcript is known to be missing part of the audio.
+
+    A transcript that covers at least _MIN_BATCH_WINDOW_COVERAGE of the
+    recording stands as the note's transcript (see _unusable_batch_reason),
+    but the windows the backend skipped are words that exist nowhere except in
+    the recording. Deleting the audio then makes the gap permanent, so every
+    clean-up site keeps the recording while this is true, whatever
+    keep_recordings says -- the same rule as the live-transcript fallback and
+    the transcription-failure path. With the audio on disk the note keeps its
+    re-transcribe action.
+
+    None (a backend that does no windowing of its own) is "unknown", never a
+    gap.
+    """
+    if not isinstance(transcript_data, dict):
+        return False
+    coverage = transcript_data.get("window_coverage")
+    if coverage is None:
+        return False
+    try:
+        return float(coverage) < 1.0
+    except (TypeError, ValueError):
+        return False
 
 
 # The separator _append_segment_to_note writes between a note's recordings.
@@ -1860,6 +1894,14 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             batch_text, batch_failed, transcript_data.get("window_coverage"),
             audio_too_small=bool(transcript_data.get("audio_too_small")),
         )
+        # Words the batch run skipped exist only in the recording: keep it
+        # (see _batch_has_gaps). Read here, before the fallback below swaps
+        # transcript_data for the live text.
+        batch_has_gaps = _batch_has_gaps(transcript_data)
+        if batch_has_gaps:
+            logger.warning(
+                "Batch transcript is missing part of the audio; keeping the recording"
+            )
         is_live_transcript = False
         if reason and live_transcript_text and live_transcript_text.strip():
             logger.warning(
@@ -1981,7 +2023,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 notes_text=notes_text,
             )
             audio_path = Path(audio_file)
-            if not is_live_transcript and not _get_config().get_keep_recordings():
+            if not (is_live_transcript or batch_has_gaps) and not _get_config().get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -2050,7 +2092,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # already ran.
             _persist_speaker_sidecar(recorder.output_dir, audio_path.stem, transcript_data)
 
-            if not is_live_transcript and not gate_config.get_keep_recordings():
+            if not (is_live_transcript or batch_has_gaps) and not gate_config.get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -2220,7 +2262,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # keep_recordings setting — it's the user's only retry material if they
         # want a proper batch transcript later (mirrors the failure path).
         from src.config import get_config
-        if not is_live_transcript and not get_config().get_keep_recordings():
+        if not (is_live_transcript or batch_has_gaps) and not get_config().get_keep_recordings():
             try:
                 audio_path.unlink()
             except OSError:
