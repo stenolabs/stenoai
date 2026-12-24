@@ -32,6 +32,7 @@ const parts = {
   confirmQuit: functionNamed('confirmQuit'),
   'before-quit': handlerOf('app.on', 'before-quit'),
   'install-update': handlerOf('ipcMain.on', 'install-update'),
+  installUpdateNow: functionNamed('installUpdateNow'),
 };
 for (const [name, node] of Object.entries(parts)) assert.ok(node, `${name} must exist in main.js`);
 
@@ -57,6 +58,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     ipcMain,
     isQuitting: false,
     installingUpdate: false,
+    updateHoldsQueue: false,
     autoUpdateOSEligible: () => true,
     autoUpdater: { quitAndInstall: (...args) => installs.push(args) },
     systemAudioRecordingActive: recording,
@@ -71,6 +73,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {} } = 
     }),
     updateTrayIcon() {},
     sendDebugLog() {},
+    processNextInQueue() {},
     pendingCaptureStop: null,
     QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000,
     stopRecordingUi: (sender) => { stops.push(sender); return stopRecording(sandbox); },

@@ -120,7 +120,7 @@ const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
 const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
-const { userNotesFilePath, setDraftAside, takeDraft } = require('./notes-file');
+const { safeSessionStem, userNotesFilePath, setDraftAside, takeDraft } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
 const {
   setSummary,
@@ -1925,10 +1925,11 @@ function recoverLastRun() {
       // The debug panel needs the window, which does not exist yet.
       log: (message) => console.warn(message),
       // A recording that never reached Stop left its typed notes here. Not
-      // once a recording of this launch started: the draft may be its own.
+      // once a recording of this launch started under that draft's name: the
+      // draft may be its own.
       draft: {
         read: (name) => {
-          if (recordingStartCount > 0) return null;
+          if (isStartedDraft(name)) return null;
           const file = userNotesFilePath(getOutputDir(), name);
           return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
         },
@@ -2514,6 +2515,11 @@ async function confirmQuit({ restart = false } = {}) {
     return false;
   }
   quitFlowRunning = true;
+  // Whether this flow stopped new runs from starting, and whether it ends with
+  // the app going: a flow that ends any other way (Cancel, an error) gives the
+  // queue back.
+  let held = false;
+  let going = false;
   try {
     let agreed = null;
     let waitedFor = null;
@@ -2532,9 +2538,18 @@ async function confirmQuit({ restart = false } = {}) {
       // detected meeting, the hotkey, a shortcut) was not part of it.
       const work = workQuitWouldStop();
       if (!work || coversWork(agreed, work)) break;
+      // Not quitting after all: what a Stop handed over while the question
+      // was open runs now (finally below).
       if (!(await quitDialog.ask({ ...work, restart }))) return false;
       agreed = work;
+      // Agreed to quit: a Stop that hands a recording over from here on (the
+      // wait above included) marks it for the next launch, but no run of it
+      // may start.
+      if (!backendJobs.quitting) held = true;
+      backendJobs.quitting = true;
     }
+    if (!backendJobs.quitting) held = true;
+    backendJobs.quitting = true;
     if (systemAudioRecordingActive) {
       // Stop the way the Stop button does, so the renderer finalises its WebM,
       // flushes the typed notes and hands the recording over (and a Parakeet
@@ -2555,9 +2570,14 @@ async function confirmQuit({ restart = false } = {}) {
       systemAudioRecordingActive = false;
       updateTrayIcon(false);
     }
+    going = true;
     return true;
   } finally {
     quitFlowRunning = false;
+    if (held && !going) {
+      backendJobs.quitting = false;
+      processNextInQueue();
+    }
   }
 }
 
@@ -3320,7 +3340,7 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     if (typeof notesText === 'string') {
       try {
         notesFile = path.join(os.tmpdir(), `stenoai-notes-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`);
-        fs.writeFileSync(notesFile, notesText, 'utf-8');
+        if (!writePrivateTemp(notesFile, notesText)) throw new Error('could not write the copy');
       } catch (e) {
         notesFile = null;
         sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
@@ -6592,6 +6612,38 @@ let currentRecordingSessionName = null;  // Surfaced in get-queue-status so rend
 // Counts recordings started, so a deferred auto-stop can tell that the
 // recording it was meant for has been replaced (#262).
 let recordingStartCount = 0;
+/** Write `text` to a new file only the user can read. False when it could not
+ *  be written whole; a part this call wrote is removed again. */
+function writePrivateTemp(filePath, text) {
+  try {
+    fs.writeFileSync(filePath, text, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+    return true;
+  } catch (e) {
+    if (e.code !== 'EEXIST') { try { fs.rmSync(filePath, { force: true }); } catch (_) { /* best effort */ } }
+    sendDebugLog(`could not write temp file ${path.basename(filePath)}: ${e.message}`);
+    return false;
+  }
+}
+
+// Draft stems recorded under in this launch.
+const startedDraftStems = new Set();
+/** Whether `name`'s draft file is one a recording of this launch used. Names
+ *  that differ only in case are the same file only on a disk that ignores
+ *  case, so the disk decides, not the platform. */
+function isStartedDraft(name) {
+  const stem = safeSessionStem(name);
+  const file = userNotesFilePath(getOutputDir(), name);
+  for (const started of startedDraftStems) {
+    if (started === stem) return true;
+    if (started.toLowerCase() !== stem.toLowerCase()) continue;
+    try {
+      const a = fs.statSync(file);
+      const b = fs.statSync(userNotesFilePath(getOutputDir(), started));
+      if (a.dev === b.dev && a.ino === b.ino) return true;
+    } catch (_) { /* one of them is missing: two names, two files */ }
+  }
+  return false;
+}
 let processingQueue = [];
 
 // ── End orphan-recording cleanup ────────────────────────────────────────
@@ -6885,7 +6937,7 @@ async function processNextInQueue() {
   // The recording stays in recordings/, untouched; nothing requeues it on
   // the next launch, so it is not processed automatically. A job started now
   // would only be stopped.
-  if (backendJobs.closed) {
+  if (backendJobs.closed || backendJobs.quitting) {
     return;
   }
 
@@ -7354,7 +7406,8 @@ async function snapshotLiveTranscriptForFallback(sessionName) {
     // name is kept so the orphan sweep (live-snapshot-sweep.js) still matches.
     const fileName = `stenoai-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`;
     const filePath = path.join(os.tmpdir(), fileName);
-    fs.writeFileSync(filePath, buildLiveSnapshot(finals), 'utf-8');
+    // A write cut off half way leaves no partial snapshot behind.
+    if (!writePrivateTemp(filePath, buildLiveSnapshot(finals))) return null;
     sendDebugLog(`Captured live transcript fallback (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
     return filePath;
   } catch (e) {
@@ -7708,6 +7761,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     sendDebugLog(`Starting renderer-driven recording (name ${String(actualSessionName || '').length} chars)`);
     currentRecordingSessionName = actualSessionName;
     recordingStartCount += 1;
+    startedDraftStems.add(safeSessionStem(actualSessionName));
     autoStarts.recordingStarted(trigger);
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
@@ -8195,6 +8249,19 @@ let installingUpdate = false;
 // has nothing left to ask. Not marked any earlier, because an install can fail
 // before it gets this far, and then the app stays open.
 nativeUpdater.on('before-quit-for-update', () => { isQuitting = true; });
+// The restart into an update stopped new runs from starting (backendJobs.quitting).
+let updateHoldsQueue = false;
+
+// quitAndInstall can also throw (Squirrel on macOS: no update to install). That
+// is a failed install too, and goes the way of the updater's 'error' event, which
+// keeps the app open and gives the queue back.
+function installUpdateNow(isSilent, isForceRunAfter) {
+  try {
+    autoUpdater.quitAndInstall(isSilent, isForceRunAfter);
+  } catch (err) {
+    autoUpdater.emit('error', err);
+  }
+}
 
 // ── Idle auto-install ──
 // True once an update has finished downloading and is staged for install.
@@ -8288,7 +8355,7 @@ async function maybeAutoInstallWhenIdle() {
   installingUpdate = true;
   // isSilent=true, isForceRunAfter=true — install without the wizard and
   // relaunch the app afterwards.
-  autoUpdater.quitAndInstall(true, true);
+  installUpdateNow(true, true);
 }
 
 // Start the periodic idle checker once an update is staged. Idempotent, and
@@ -8537,6 +8604,12 @@ function setupAutoUpdater() {
       pendingUpdateVersion = null;
     }
     installingUpdate = false;
+    if (updateHoldsQueue) {
+      // The app stays: work queued while it was on its way out runs now.
+      updateHoldsQueue = false;
+      backendJobs.quitting = false;
+      processNextInQueue();
+    }
     // Persist so a later About-tab mount can rehydrate it (the event below is
     // one-shot and only reaches an already-mounted listener).
     pendingUpdateError = userMessage;
@@ -8581,7 +8654,9 @@ ipcMain.on('install-update', async () => {
   }
   // From here on, an updater error is an INSTALL failure, not a failed check.
   installingUpdate = true;
-  autoUpdater.quitAndInstall(false, true);
+  // confirmQuit held the queue for the way out; a failed install gives it back.
+  updateHoldsQueue = true;
+  installUpdateNow(false, true);
 });
 
 // ── Auto-detect meetings (mic-monitor) ──

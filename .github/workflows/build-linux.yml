@@ -207,6 +207,16 @@ jobs:
           set -euo pipefail
           DEB=$(ls app/dist/*.deb | head -1)
 
+          # GitHub rejects release assets of 2 GiB or more, so fail here, where
+          # a PR sees it. v0.9.1 had no .deb because the package was too large.
+          SIZE=$(stat --format=%s "$DEB")
+          LIMIT=2147483648
+          echo ".deb size: $SIZE bytes (limit $LIMIT)"
+          if [ "$SIZE" -ge "$LIMIT" ]; then
+            echo "::error::The .deb is $SIZE bytes, over GitHub's 2 GiB release asset limit"
+            exit 1
+          fi
+
           # 1. The declared dependency list itself. fpm's customDepends REPLACES
           # electron-builder's defaults rather than extending them, so the
           # failure mode is a package that declares libportaudio2 and none of
@@ -215,7 +225,7 @@ jobs:
           DEPENDS=$(dpkg-deb -f "$DEB" Depends)
           echo "Depends: $DEPENDS"
           for dep in libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
-                     libatspi2.0-0 libuuid1 libsecret-1-0 libportaudio2; do
+                     libatspi2.0-0 libuuid1 libsecret-1-0 libportaudio2 libvulkan1; do
             # ,name, for a plain dep and ,name( for a versioned one. A bare
             # prefix match would let libnss3-tools satisfy a check for libnss3.
             case ",${DEPENDS// /}," in
@@ -333,9 +343,8 @@ jobs:
             echo "::error::Could not read the AppImage runtime (grep exit $status)"
             exit 1
           fi
-          # GitHub rejects release assets of 2 GiB or more, and the release
-          # step below then skips the file with only a warning. v0.9.1's
-          # AppImage was 1.96 GB, so fail here, where a PR sees it.
+          # GitHub rejects release assets of 2 GiB or more, so fail here,
+          # where a PR sees it, as for the .deb above.
           SIZE=$(stat --format=%s "$APPIMAGE")
           LIMIT=2147483648
           echo "AppImage size: $SIZE bytes (limit $LIMIT)"
@@ -363,7 +372,7 @@ jobs:
             echo "$line" >> "$GITHUB_STEP_SUMMARY"
           done
 
-      # One artifact per package: each is around 2 GB, and testers need only one.
+      # One artifact per package: each is close to 1 GB, and testers need only one.
       - name: Upload Linux AppImage
         if: always()
         uses: actions/upload-artifact@v4
@@ -438,9 +447,8 @@ jobs:
               echo "Published release $TAG exists — uploading Linux installers."
               # One file at a time: GitHub rejects release assets over 2 GiB
               # (HTTP 422), and a batched upload then aborts its siblings,
-              # leaving them half-uploaded ("starter"). The .deb is ~2.5 GB
-              # today, so it is skipped with a warning while the AppImage
-              # (under the limit) still ships.
+              # leaving them half-uploaded ("starter"). The build already
+              # fails for a package over the limit; this is the safety net.
               LIMIT=2147483648
               for f in app/dist/*.AppImage app/dist/*.deb; do
                 size=$(stat -c %s "$f")

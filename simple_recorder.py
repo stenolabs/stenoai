@@ -18,6 +18,7 @@ transcribes/summarizes the resulting file. Usage (called by Electron):
 import click
 import asyncio
 import filelock
+import glob
 import hashlib
 import logging
 import json
@@ -8648,7 +8649,12 @@ def _find_recording_file(recordings_dir, stem, extension=None):
     wav_path = recordings_dir / f"{stem}.wav"
     if wav_path.exists():
         return wav_path
-    matches = sorted(recordings_dir.glob(f"{stem}.*"))
+    # Imported names can contain [ ] * ?, which must not act as a pattern.
+    # `<stem>.*` also matches `<stem>.en.webm`, another meeting's recording.
+    matches = sorted(
+        p for p in recordings_dir.glob(f"{glob.escape(stem)}.*")
+        if os.path.normcase(p.stem) == os.path.normcase(stem)
+    )
     return matches[0] if matches else None
 
 
@@ -11258,6 +11264,22 @@ def resolve_setup_model():
     print(json.dumps(result))
 
 
+def _http_only_opener():
+    """A urllib opener that refuses redirects to anything but http(s)."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    class HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if urllib.parse.urlparse(newurl).scheme not in ("http", "https"):
+                raise urllib.error.HTTPError(
+                    req.full_url, code, "redirect to a non-HTTP URL refused", headers, fp)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return urllib.request.build_opener(HttpOnlyRedirectHandler)
+
+
 @cli.command(name='check-adapter')
 @click.argument('url')
 def check_adapter_cmd(url: str):
@@ -11270,7 +11292,6 @@ def check_adapter_cmd(url: str):
     """
     import urllib.error
     import urllib.parse
-    import urllib.request
 
     try:
         parsed = urllib.parse.urlparse(url)
@@ -11283,7 +11304,7 @@ def check_adapter_cmd(url: str):
 
     url = url.rstrip('/') + '/health'
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        with _http_only_opener().open(url, timeout=10) as resp:
             body = resp.read().decode('utf-8', errors='replace')
         print(f"OK {resp.status} {url}")
         print(body)
