@@ -9,7 +9,9 @@ import { AdvancedTab } from './AdvancedTab';
 // override, so "Reset" would visually hide itself while leaving the override
 // in place (#304).
 
-const setStoragePath = vi.fn(async () => ({ success: true }));
+type SetResult = { success: true } | { success: false; error: string; in_use?: boolean };
+const setStoragePath = vi.fn(async (_path: string): Promise<SetResult> => ({ success: true }));
+const pickStorageFolder = vi.fn(async () => ({ success: true, folderPath: '/new/path' }));
 
 vi.mock('@/lib/ipc', () => ({
   ipc: () => ({
@@ -21,7 +23,7 @@ vi.mock('@/lib/ipc', () => ({
         custom_path: '/custom/path',
       }),
       setStoragePath,
-      pickStorageFolder: async () => ({ success: true, folderPath: null }),
+      pickStorageFolder,
       getTelemetry: async () => ({
         success: true,
         telemetry_enabled: false,
@@ -58,8 +60,49 @@ describe('AdvancedTab storage reset', () => {
     // Reset only appears once the storage query resolves with a custom path.
     const reset = await screen.findByRole('button', { name: 'Reset' });
     fireEvent.click(reset);
+    expect((await screen.findByRole('dialog')).textContent).toContain('saved in /default/path');
+    expect(setStoragePath).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Change location' }));
 
     await waitFor(() => expect(setStoragePath).toHaveBeenCalledTimes(1));
     expect(setStoragePath).toHaveBeenCalledWith('');
+  });
+
+  test('a chosen folder is set only after the notice is confirmed', async () => {
+    renderTab();
+    await screen.findByRole('button', { name: 'Reset' });
+    fireEvent.click(screen.getByRole('button', { name: 'Choose…' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Change the storage location?' });
+    expect(dialog.textContent).toContain('saved in /new/path');
+    expect(dialog.textContent).toContain('stay in /custom/path');
+    expect(setStoragePath).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change location' }));
+    await waitFor(() => expect(setStoragePath).toHaveBeenCalledWith('/new/path'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('Cancel changes nothing', async () => {
+    renderTab();
+    await screen.findByRole('button', { name: 'Reset' });
+    fireEvent.click(screen.getByRole('button', { name: 'Choose…' }));
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(setStoragePath).not.toHaveBeenCalled();
+  });
+
+  test('a refusal is shown under the path', async () => {
+    setStoragePath.mockResolvedValueOnce({ success: false, error: 'Steno is recording.', in_use: true });
+    renderTab();
+    await screen.findByRole('button', { name: 'Reset' });
+    fireEvent.click(screen.getByRole('button', { name: 'Choose…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Change location' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Steno is recording.');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

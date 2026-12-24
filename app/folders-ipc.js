@@ -18,7 +18,12 @@
  *   - validateMeetingFilePath  symlink-safe containment check for meeting paths
  *   - setCachedCustomStoragePath  updates main.js's storage-path cache that the
  *                              file-validation readers consult
+ *   - storageInUse             whether a recording, a note job or a pending
+ *                              delete still works in the current location
  */
+
+const STORAGE_IN_USE_ERROR =
+  'The storage location cannot be changed while Steno is recording or working on a note. Try again when it has finished.';
 
 function registerFoldersIpc({
   ipcMain,
@@ -28,6 +33,7 @@ function registerFoldersIpc({
   getUserDataDir,
   validateMeetingFilePath,
   setCachedCustomStoragePath,
+  storageInUse = () => false,
   // Optional (#413): notified with the canonical summary path after a note's
   // folder membership changes, so a downstream mirror (Obsidian sync) can react.
   onNoteFoldersChanged = () => {},
@@ -61,6 +67,11 @@ function registerFoldersIpc({
 
   ipcMain.handle('set-storage-path', async (event, storagePath) => {
     try {
+      // Work in progress resolves its folders per step: moved now, it would
+      // write one part of a note to the old location and the rest to the new.
+      if (storageInUse()) {
+        return { success: false, error: STORAGE_IN_USE_ERROR, in_use: true };
+      }
       const args = ['set-storage-path'];
       if (storagePath) {
         args.push(storagePath);
@@ -195,4 +206,4 @@ function registerFoldersIpc({
   });
 }
 
-module.exports = { registerFoldersIpc };
+module.exports = { registerFoldersIpc, STORAGE_IN_USE_ERROR };
