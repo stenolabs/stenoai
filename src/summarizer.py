@@ -251,6 +251,9 @@ _REPORT_MAX_CONDENSE_ROUNDS = 5
 # No language measured so far packs more characters into a token than this, so a
 # prompt over the limit even at this density need not be measured.
 _MAX_CHARS_PER_TOKEN = 5
+# The densest transcript seen so far; a prompt that fits even at this density
+# need not be measured either.
+_MIN_CHARS_PER_TOKEN = 1.6
 # Smallest map chunk we will still halve after a context overflow. Below this the
 # overflow is not about transcript length, so re-raise instead of recursing.
 _MIN_SPLIT_CHUNK_CHARS = 2000
@@ -703,6 +706,10 @@ class OllamaSummarizer:
         instructions in front, a small model writes a finished report about its
         part, in English, and drops most of the facts.
         """
+        language_instruction = self._report_language_instruction(language, "bullet points")
+        if language == "auto":
+            # The final call sees only the extracts, so they must keep the language.
+            language_instruction = "\n\nWrite the bullet points in the language of the material."
         return (
             f"This is part {chunk_num} of {total_chunks} of the material from one meeting: its "
             "transcript, notes the user typed during it, or extracts already made from them. "
@@ -719,7 +726,7 @@ class OllamaSummarizer:
             "its reason, every risk and every open question. Only what is explicitly stated. "
             # Asked for as well as enforced with num_predict, which would cut mid-list.
             f"Use at most {max_tokens // 2} words."
-            f"{self._report_language_instruction(language, 'bullet points')}"
+            f"{language_instruction}"
         )
 
     def _create_report_merge_prompt(self, extracts: list[str], template_prompt: str,
@@ -734,6 +741,7 @@ class OllamaSummarizer:
             f"FACTS FROM THE MEETING, in order:\n{combined}\n\n"
             "END OF FACTS\n"
             "Now write the one report over the whole meeting, following the instructions at the top. "
+            "Neighbouring parts of the meeting overlap: state a fact that is listed twice only once. "
             "Use each heading only once and put everything that belongs under it there. Keep names, "
             "figures and dates exactly as stated. Do not mention these facts, lists or parts."
             f"{self._report_language_instruction(language)}"
@@ -755,15 +763,15 @@ class OllamaSummarizer:
 
         The summary's estimate is deliberately cautious (2 characters per token)
         and would split a German or English meeting at half of what fits. A
-        report loses detail and time when it is split, so between the cautious
-        and the optimistic estimate Ollama counts the prompt itself. The report
+        report loses detail and time when it is split, so unless even the densest
+        text would fit or the loosest would not, Ollama counts the prompt itself. The report
         call that follows starts with the same prompt, which Ollama may have cached.
         """
         if self.ai_provider not in ("local", "remote"):
             return True
         num_ctx = resolve_num_ctx(self.model_name)
         limit = num_ctx * 0.8  # the rest is for the report itself
-        if len(prompt) / _CHUNK_SAFETY_CHARS_PER_TOKEN <= limit:
+        if len(prompt) / _MIN_CHARS_PER_TOKEN <= limit:
             return True
         if len(prompt) / _MAX_CHARS_PER_TOKEN > limit:
             return False

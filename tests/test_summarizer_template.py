@@ -190,7 +190,9 @@ class LongTemplateReportTests(unittest.TestCase):
         line = "Speaker: some words.\n"
         for cuts in (False, True):
             for chars, density, parts in (
-                (50_000, 4.3, False),   # clearly fits, nothing to measure
+                (40_000, 4.3, False),   # clearly fits, nothing to measure
+                (50_000, 4.3, False),
+                (50_000, 1.5, True),    # denser than any text seen so far
                 (105_000, 4.3, False),  # fits, though the cautious estimate says no
                 (120_000, 4.3, True),   # fits, but leaves too little for the report
                 (105_000, 2.5, True),   # same length in a denser language
@@ -200,7 +202,7 @@ class LongTemplateReportTests(unittest.TestCase):
                     _, calls, _ = self._run(_s("gemma4:e2b-it-qat"), line * (chars // len(line)),
                                             density=density, cuts=cuts)
                     self.assertEqual(len(calls) > 1, parts)
-                    self.assertEqual(self.probes > 0, 60_000 < chars < 130_000)
+                    self.assertEqual(self.probes > 0, 45_000 < chars < 130_000)
 
     def test_an_implausible_token_count_is_not_trusted(self):
         s = _s("gemma4:e2b-it-qat")
@@ -286,6 +288,13 @@ class LongTemplateReportTests(unittest.TestCase):
                 self.assertEqual(out, "- read\n\n- read")
                 self.assertEqual("".join(read).split(), numbers)
                 self.assertTrue(all(set(part.split()) <= set(numbers) for part in read))
+
+    def test_extracts_keep_the_language_of_the_material_on_auto(self):
+        extract = self._extract_prompt(_s())
+        self.assertIn("in the language of the material", extract("Hallo.", 1, 2, 500, language="auto"))
+        pinned = extract("Hallo.", 1, 2, 500, language="de")
+        self.assertIn("in German", pinned)
+        self.assertNotIn("in the language of the material", pinned)
 
     def test_a_blank_half_is_skipped(self):
         s = _s()
