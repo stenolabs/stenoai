@@ -9,7 +9,11 @@ import {
   bindDraft,
   draftBelongsTo,
   getLiveDraft,
+  noteRecordingFinished,
+  parkLiveTitle,
+  restoreDraft,
   takeManualRename,
+  takePendingTitle,
   useLiveDraftStore,
 } from './liveDraftStore';
 import { navigate, routeFromHash } from '@/lib/router';
@@ -155,17 +159,15 @@ export function useRecordingActions() {
       // tighter: the new recording starts with a guaranteed-clean draft
       // before useLiveMeeting's `ensure` looks for one.
       //
-      // Edge case: if the previous recording's draft.title was edited
-      // (custom user rename), that rename is also cleared — the global
-      // processing-complete handler applies the rename by reading the draft,
-      // so it'll be lost. Acceptable trade-off: the leak case is common,
-      // the rename case is rare and recoverable via manual rename
-      // post-processing.
+      // A title typed live in the previous recording, which may still be
+      // processing, is parked under its recording id first so the global
+      // processing-complete handler can still apply it.
       //
       // Snapshot before clearing so we can put it back if start-recording
       // fails — without restore, a transient IPC error would silently drop
       // the previous session's in-memory state.
       const priorDraft = useLiveDraftStore.getState().drafts[optimisticName];
+      parkLiveTitle(optimisticName, priorDraft);
       useLiveDraftStore.getState().clear(optimisticName);
       // Cancel any in-flight queue poll before the optimistic write — a fetch
       // already in the air resolves with hasRecording:false and would clobber
@@ -175,7 +177,7 @@ export function useRecordingActions() {
       // "recording" pill until an invalidate round-trips.
       await qc.cancelQueries({ queryKey: queueKey });
       if (requestStopVersion !== recordingStopVersion) {
-        if (priorDraft) useLiveDraftStore.getState().restore(optimisticName, priorDraft);
+        if (priorDraft) restoreDraft(optimisticName, priorDraft);
         return;
       }
       const priorQueue = qc.getQueryData<QueueStatus>(queueKey);
@@ -207,7 +209,7 @@ export function useRecordingActions() {
           // above still belongs to the previous session. Restore it even when
           // that Stop already owns the queue cache.
           if (priorDraft && requestStartVersion === recordingStartVersion) {
-            useLiveDraftStore.getState().restore(optimisticName, priorDraft);
+            restoreDraft(optimisticName, priorDraft);
           }
           if (requestStopVersion !== recordingStopVersion) return;
           qc.setQueryData(queueKey, priorQueue);
@@ -231,8 +233,9 @@ export function useRecordingActions() {
         // Roll back optimistic state. Restore the prior draft too — the
         // recording never started so the previous session (probably still
         // mid-processing) shouldn't lose its in-memory title / notes.
-        if (priorDraft) {
-          useLiveDraftStore.getState().restore(optimisticName, priorDraft);
+        // Not over a later start's draft, as for a cancelled start above.
+        if (priorDraft && requestStartVersion === recordingStartVersion) {
+          restoreDraft(optimisticName, priorDraft);
         }
         qc.setQueryData(queueKey, priorQueue);
         qc.invalidateQueries({ queryKey: queueKey });
@@ -810,29 +813,40 @@ export function useRecordingProcessingEffects() {
       // not on the Processing screen, so it holds whichever route is open.
       // Only this job's own draft: a later recording with the same name (the
       // default 'Note') may already own the key, and its title must survive.
+      // If that later recording displaced this job's draft, its title was
+      // parked under this job's recording id.
+      // The own draft wins over a parked title: it is the newer one when a
+      // refused start put the draft back.
+      const parked = takePendingTitle(data.recordingId);
+      noteRecordingFinished(data.recordingId);
       const draft = data.sessionName ? getLiveDraft(data.sessionName) : undefined;
-      if (data.sessionName && draftBelongsTo(draft, data.recordingId)) {
+      const ownDraft =
+        data.sessionName && draftBelongsTo(draft, data.recordingId) ? draft : undefined;
+      const live = ownDraft ?? parked;
+      if (live) {
         // The job's own saved file. meetingData can come from main's fallback
         // lookup by name, which may find another note called 'Note'.
         const renameFile = data.summaryFile;
         const renamedByHand = renameFile
-          ? takeManualRename(renameFile, draft.startedAtMs)
+          ? takeManualRename(renameFile, live.startedAtMs)
           : false;
         if (
           data.success &&
           renameFile &&
           !renamedByHand &&
-          draft.title &&
-          draft.title !== data.sessionName
+          live.title &&
+          live.title !== data.sessionName
         ) {
           void ipc()
-            .meetings.update(renameFile, { name: draft.title })
+            .meetings.update(renameFile, { name: live.title })
             .then(unwrap)
             .then(() => qc.invalidateQueries({ queryKey: meetingsKeys.all }))
             .catch(() => {
               // Same outcome as before: the note keeps its generated title.
             });
         }
+      }
+      if (ownDraft && data.sessionName) {
         useLiveDraftStore.getState().clear(data.sessionName);
       }
     });
