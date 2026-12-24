@@ -5750,7 +5750,10 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       }
 
       data.session_info.updated_at = new Date().toISOString();
-      fs.writeFileSync(realPath, JSON.stringify(data, null, 2), 'utf8');
+      // Atomic like the markdown branch above: a crash or a full disk in the
+      // middle of a plain write leaves a truncated file, and list-meetings
+      // then skips the note as unreadable.
+      writeFileAtomicSync(realPath, JSON.stringify(data, null, 2));
     }
 
     console.log(`Updated meeting: ${realPath}`);
