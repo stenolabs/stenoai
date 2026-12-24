@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
+const { makeLineReader } = require('./backend-stream');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -50,12 +51,44 @@ test('the note of a running or queued import is protected, others are not', () =
   assert.equal(context().isJobNote(note('interview')), false);
 });
 
-test('changing the storage folder during the run keeps the note protected', () => {
-  const { isJobNote } = context({
-    current: { ...job, noteFile: note('interview') },
-    outputDir: path.resolve('/elsewhere/output'),
+test('changing the storage folder during the run keeps the note protected', async () => {
+  const sandbox = context({ queue: [{ ...job }] });
+  // Only the start of the job matters here: stop right after it.
+  Object.assign(sandbox, {
+    isProcessing: false,
+    backendJobs: {},
+    console: { log() {} },
+    loadTranscriptionContext: () => { throw new Error('stop here'); },
   });
-  assert.equal(isJobNote(note('interview')), true);
+  vm.runInContext(declaration('processNextInQueue'), sandbox);
+  await assert.rejects(sandbox.processNextInQueue(), /stop here/);
+  sandbox.getOutputDir = () => path.resolve('/elsewhere/output');
+  assert.equal(sandbox.isJobNote(note('interview')), true);
+});
+
+test('the note the backend says it saved is the protected one', () => {
+  // The folder changed just as the job started: the backend saw the new one
+  // before main did.
+  const elsewhere = path.resolve('/elsewhere/output');
+  const sandbox = context({ current: { ...job, noteFile: note('interview') } });
+  Object.assign(sandbox, {
+    watchdog: { reset() {} },
+    stdoutReader: makeLineReader(),
+    logPipelineStdoutLine() {},
+    sendDebugLog() {},
+    savedSummaryFile: null,
+  });
+  let handler;
+  (function visit(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(file) === 'proc.stdout.on'
+      && node.arguments[1].getText(file).includes("logPipelineStdoutLine(line, 'process-streaming')")) {
+      handler = node.arguments[1].getText(file);
+    }
+    ts.forEachChild(node, visit);
+  })(file);
+  assert.ok(handler, 'the process-streaming stdout handler must exist');
+  vm.runInContext(`(${handler})`, sandbox)(Buffer.from(`SAVED:${note('interview', elsewhere)}\r\n`));
+  assert.equal(sandbox.isJobNote(note('interview', elsewhere)), true);
 });
 
 test('edits of a finished import note stay possible while its report is written', () => {

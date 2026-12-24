@@ -8,7 +8,7 @@ import type { ElectronApplication } from '@playwright/test';
  * tests/test_summary_truncation.py, main's in app/summary-discarded.test.js.
  */
 
-const NOTE = 'refining_summary.md';
+const NOTE = 'processing_summary.md';
 
 function emit(app: ElectronApplication, channel: string, payload: unknown) {
   return app.evaluate(
@@ -50,23 +50,24 @@ test('a note drops the cut-off text, stays busy, and does not show it again when
 }) => {
   const { app, page } = await launchApp({
     mockIpc: true,
-    env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1', STENOAI_E2E_SEED_REFINING_NOTE: '1' },
+    env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1', STENOAI_E2E_SEED_PROCESSING_NOTE: '1' },
   });
   const open = (hash: string) => page.evaluate((h) => { window.location.hash = h; }, hash);
-  const early = page.getByText('Early summary written from the live transcript.');
+  // What the instant note shows while nothing streams.
+  const waiting = page.getByTestId('note-processing');
   const half = page.getByText('Half a sent');
   const busy = page.getByText('Generating notes');
 
   await open(`#/meetings/${NOTE}`);
-  await expect(early).toBeVisible();
+  await expect(waiting).toBeVisible();
   const chunk = { chunk: '## Summary\n\nHalf a sent', sessionName: 'x', summaryFile: NOTE };
   await emit(app, 'summary-chunk', chunk);
   await expect(half).toBeVisible();
   await emit(app, 'summary-discarded', { sessionName: 'x', summaryFile: NOTE });
   await expect(half).toHaveCount(0);
   await expect(busy).toBeVisible();
-  // Not released: the saved note only comes back when the job completes.
-  await expect(early).toHaveCount(0);
+  // Not released: the note itself only comes back when the job completes.
+  await expect(waiting).toHaveCount(0);
 
   // The event arrives while the note is closed.
   await emit(app, 'summary-chunk', chunk);
@@ -79,5 +80,5 @@ test('a note drops the cut-off text, stays busy, and does not show it again when
   await expect(half).toHaveCount(0);
 
   await emit(app, 'processing-complete', { success: true, sessionName: 'x', summaryFile: NOTE });
-  await expect(early).toBeVisible();
+  await expect(waiting).toBeVisible();
 });

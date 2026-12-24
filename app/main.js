@@ -7055,6 +7055,7 @@ async function processNextInQueue() {
   currentProcessingJob = processingQueue.shift();
   // The backend resolves the output folder when it starts, so a storage folder
   // changed during the run must not move the note the delete guard looks for.
+  // Its SAVED: line then names the note it really wrote.
   currentProcessingJob.noteFile = summaryFileForAudio(currentProcessingJob.audioFile);
   currentProcessingStartedAtMs = Date.now();
 
@@ -7231,6 +7232,7 @@ async function processNextInQueue() {
             }
           } else if (line.startsWith('SAVED:')) {
             savedSummaryFile = line.slice(6).trim();
+            currentProcessingJob.noteFile = savedSummaryFile;
             sendDebugLog(`Summary saved: ${savedSummaryFile}`);
           } else if (line.startsWith('TRANSCRIPTION_FAILED:')) {
             transcriptionFailedMsg = line.slice('TRANSCRIPTION_FAILED:'.length).trim();
