@@ -493,4 +493,95 @@ describe('live title applied at processing-complete', () => {
     // A later same-named start (the calendar toast) must not inherit B's draft.
     expect(useLiveDraftStore.getState().drafts.Note).toBeUndefined();
   });
+
+  test('a cancelled start puts the previous draft back and parks nothing', async () => {
+    h.start.mockResolvedValue({ success: false, cancelled: true });
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-c' });
+      s.setTitle('Note', 'Budget review');
+    });
+    await act(async () => {
+      await result.current.startRecording();
+    });
+
+    expect(h.start).toHaveBeenCalledTimes(1);
+    expect(useLiveDraftStore.getState().drafts.Note).toMatchObject({
+      recordingId: 'rec-c',
+      title: 'Budget review',
+    });
+    expect(takePendingTitle('rec-c')).toBeUndefined();
+
+    complete('rec-c', 'c_summary.md');
+
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('c_summary.md', { name: 'Budget review' }),
+    );
+    expect(h.update).toHaveBeenCalledTimes(1);
+  });
+
+  test('an older start failing after a newer one succeeded leaves the newer draft alone', async () => {
+    let failOlder: (e: Error) => void = () => {};
+    let answerNewer: (v: unknown) => void = () => {};
+    h.start
+      .mockImplementationOnce(() => new Promise((_, reject) => { failOlder = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { answerNewer = resolve; }));
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-x' });
+      s.setTitle('Note', 'Q3');
+    });
+    let older: Promise<unknown> = Promise.resolve();
+    act(() => {
+      older = result.current.startRecording();
+    });
+    await waitFor(() => expect(h.start).toHaveBeenCalledTimes(1));
+    let newer: Promise<unknown> = Promise.resolve();
+    act(() => {
+      newer = result.current.startRecording();
+    });
+    await waitFor(() => expect(h.start).toHaveBeenCalledTimes(2));
+    // The newer recording's editor opens and the user types its title.
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: null });
+      s.setTitle('Note', 'Design sync');
+    });
+    await act(async () => {
+      answerNewer({ success: true, recordingId: 'rec-new' });
+      await newer;
+    });
+    await act(async () => {
+      failOlder(new Error('Recording already in progress'));
+      await expect(older).rejects.toThrow();
+    });
+
+    expect(useLiveDraftStore.getState().drafts.Note).toMatchObject({
+      recordingId: 'rec-new',
+      title: 'Design sync',
+    });
+
+    // The first recording's title stayed parked and is still applied.
+    complete('rec-x', 'x_summary.md');
+
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('x_summary.md', { name: 'Q3' }),
+    );
+    expect(h.update).toHaveBeenCalledTimes(1);
+    expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-new');
+  });
 });
