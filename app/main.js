@@ -1517,7 +1517,17 @@ async function copyImportIntoRecordings(srcPath) {
   const outputDir = path.join(path.dirname(dir), 'output');
   const ext = path.extname(srcPath);
   const stem = path.basename(srcPath, ext);
+  // A note inside its Undo window is hidden, not gone: Undo puts it back under
+  // its name, and so does the commit on the way to the trash. An import taking
+  // that name meanwhile would lose its own note to the delete. Compared without
+  // case, as the file systems of macOS and Windows do.
+  const beingDeleted = (name) => {
+    const taken = [`${name}_summary.md`, `${name}_summary.json`].map((f) => f.toLowerCase());
+    return [...pendingDeletes.values()].some((entry) =>
+      taken.includes(path.basename(entry.originalSummaryPath).toLowerCase()));
+  };
   const noteExists = (name) =>
+    beingDeleted(name) ||
     fs.existsSync(path.join(outputDir, `${name}_summary.md`)) ||
     fs.existsSync(path.join(outputDir, `${name}_summary.json`));
   // Is the STEM already taken in recordings/, regardless of extension? The note

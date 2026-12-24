@@ -118,6 +118,56 @@ test('a re-import of a same-basename file does not overwrite the first import\'s
   }
 });
 
+test('an import does not take the name of a note that is being deleted', async ({ launchApp, userDataDir }) => {
+  // During the Undo window the note file is hidden, so its name looks free. The
+  // commit then moves it back on its way to the trash and would remove whatever
+  // the import had written under that name.
+  killOllama();
+  const ollama = await startMockOllama();
+  const outputDir = path.join(userDataDir, 'output');
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  mkdirSync(outputDir, { recursive: true });
+  const note = path.join(outputDir, 'interview_summary.json');
+  writeFileSync(
+    note,
+    JSON.stringify({
+      session_info: { name: 'Interview', summary_file: note, processed_at: '2024-01-01T00:00:00Z' },
+      summary: 'First interview',
+    }),
+  );
+  const srcDir = path.join(userDataDir, 'import-src');
+  mkdirSync(srcDir, { recursive: true });
+  const srcPath = path.join(srcDir, 'interview.wav');
+  makeWav(srcPath, { seconds: 2 });
+
+  try {
+    const { page } = await launchApp();
+    const result = await page.evaluate(
+      async ({ src, summaryFile }) => {
+        const { recording, meetings } = (window as unknown as {
+          stenoai: StenoWindow['stenoai'] & {
+            meetings: { delete: (m: unknown) => Promise<{ success: boolean }> };
+          };
+        }).stenoai;
+        const deleted = await meetings.delete({
+          session_info: { name: 'Interview', summary_file: summaryFile },
+        });
+        return { deleted, queued: await recording.processFile(src, 'Second interview') };
+      },
+      { src: srcPath, summaryFile: note },
+    );
+    expect(result.deleted.success).toBe(true);
+    expect(result.queued.success).toBe(true);
+    // Copied before processFile answered; the job itself may remove it later.
+    await expect
+      .poll(() => readdirSync(recordingsDir).filter((f) => f.startsWith('interview')))
+      .toEqual(['interview-1.wav']);
+  } finally {
+    await ollama.close();
+    killOllama();
+  }
+});
+
 test('two parallel imports of the same stem with different extensions get distinct stems', async ({
   launchApp,
   userDataDir,
