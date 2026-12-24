@@ -65,6 +65,39 @@ test('transformNote strips transcript, lifts participants, adds Obsidian props',
   assert.ok(!/we ship Friday/.test(vaultBody), 'transcript content removed');
 });
 
+test('transformNote keeps the headings inside My notes', () => {
+  const mine = 'Follow up Monday.\n\n## Participants\n\nMe\n\n## Plan\n\nmine too';
+  const { vaultBody } = transformNote(NOTE.replace('Follow up Monday.', mine), { stem: 's' });
+  assert.ok(vaultBody.trimEnd().endsWith(mine), vaultBody);
+  assert.match(vaultBody, /participants:\n {2}- "Alice"\n {2}- "Bob"\nsource/);
+  assert.ok(!/we ship Friday/.test(vaultBody));
+});
+
+test('transformNote takes the participants from their own section only', () => {
+  const note = NOTE.replace(/## Participants[\s\S]*?(?=## )/, '')
+    .replace('Follow up Monday.', 'Follow up Monday.\n\n## Participants\n\nMe');
+  assert.ok(!/- "Me"/.test(transformNote(note, { stem: 's' }).vaultBody));
+});
+
+test('transformNote strips the transcript however its heading is written', () => {
+  for (const heading of ['## transcript', '##\tTranscript']) {
+    for (const madeUp of ['', '## User Notes\n\nmade up\n\n']) {
+      const { vaultBody } = transformNote(NOTE.replace('## Transcript', madeUp + heading), { stem: 's' });
+      assert.ok(!/we ship Friday/.test(vaultBody), madeUp + heading);
+      assert.match(vaultBody, /Follow up Monday/);
+    }
+  }
+});
+
+test('transformNote strips the real transcript below one the model wrote', () => {
+  for (const heading of ['## Transcript', '##\tTranscript']) {
+    const madeUp = `${heading}\n\nmodel excerpt\n\n## User Notes\n\nmade up\n\n## Transcript`;
+    const { vaultBody } = transformNote(NOTE.replace('## Transcript', madeUp), { stem: 's' });
+    assert.ok(!/model excerpt|we ship Friday/.test(vaultBody), heading);
+    assert.match(vaultBody, /Follow up Monday/);
+  }
+});
+
 test('sanitizeFilename strips fs-hostile chars and falls back to stem', () => {
   assert.equal(sanitizeFilename('A/B: C?', 'stemx'), 'A B C');
   assert.equal(sanitizeFilename('///', 'stemx'), 'stemx');

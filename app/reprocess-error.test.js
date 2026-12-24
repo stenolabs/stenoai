@@ -19,6 +19,7 @@ const cases = [
   ['API rejected the request (401)', 'generation_auth_failed'],
   ['ReadTimeout: timed out', 'generation_timeout'],
   ['model requires more system memory than is available', 'generation_out_of_memory'],
+  ['The model reached its output length limit before the text was finished', 'generation_truncated'],
   ['Remote Ollama URL is not configured.', 'generation_not_configured'],
   ['RETRANSCRIBE_NO_AUDIO', 'retranscribe_no_audio'],
   ['RETRANSCRIBE_UNLINKED_SEGMENTS', 'retranscribe_unlinked_segments'],

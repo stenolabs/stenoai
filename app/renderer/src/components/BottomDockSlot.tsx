@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useSidebarCollapsed, useSidebarWidth } from '@/components/Sidebar';
+import { sidebarCssWidth, useSidebarCollapsed, useSidebarWidth } from '@/components/Sidebar';
 
 interface BottomDockSlotProps {
   children: React.ReactNode;
@@ -23,7 +23,7 @@ export function BottomDockSlot({ children, bottomOffset = 0, fade = true }: Bott
   // Match AppShell's main-pane left edge: 0 when sidebar is collapsed (main
   // has marginLeft:0), sidebarWidth when expanded. Anything else shifts the
   // dock's centerline off the notes column's centerline.
-  const left = sidebarCollapsed ? 0 : sidebarWidth;
+  const left = sidebarCollapsed ? 0 : sidebarCssWidth(sidebarWidth);
 
   // Only the primary dock (bottomOffset === 0, sitting at the screen bottom)
   // gets the fade backdrop — the floater above it would double-stack.

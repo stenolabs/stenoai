@@ -156,6 +156,9 @@ export interface UpdateMeetingPatch {
    *  section of the .md (or the `user_notes` field of a legacy .json); an
    *  empty string removes the section. */
   user_notes?: string;
+  /** The My notes the editor last saw. Anything added below them on disk since
+   *  then (a continued recording's typed notes) is kept. */
+  base_user_notes?: string;
 }
 
 export interface ChatRequest {
@@ -479,6 +482,8 @@ export type UpdateMeetingResponse = Result<{
   /** Which generated sections the save rewrote. Markdown notes only: empty for
    *  a title/notes-only save and for the legacy .json format. */
   edited_fields?: string[];
+  /** My notes as stored, when the save said what it was based on. */
+  user_notes?: string;
 }>;
 // Soft-delete (#234): main hides only the summary and returns an `id` + a
 // MAIN-owned `deadline` (epoch ms) so the renderer can offer Undo. `message` is
@@ -1403,7 +1408,12 @@ export interface StenoaiBridge {
     getVersion: RequestFn<[], AppVersionResponse>;
   };
 
-  window: { focus: SendFn<[]>; readyToShow: SendFn<[]> };
+  window: {
+    focus: SendFn<[]>;
+    readyToShow: SendFn<[]>;
+    /** Windows: recolour the caption-button overlay to match the theme. */
+    setTitleBarTheme: SendFn<[theme: 'light' | 'dark']>;
+  };
 
   shell: {
     openExternal: RequestFn<[url: string, eventId?: string], Result<Record<string, never>>>;
@@ -1478,13 +1488,17 @@ export interface StenoaiBridge {
     /** Linux-only: starts a pw-record subprocess in main capturing the default
      *  sink's monitor (see app/linux-loopback.js). PCM arrives via
      *  on.linuxLoopbackChunk, not through getDisplayMedia. */
-    startLinuxLoopback: RequestFn<[], Result<{ sampleRate: number; channels: number }>>;
-    stopLinuxLoopback: RequestFn<[], Result<Record<string, never>>>;
+    startLinuxLoopback: RequestFn<[], Result<{ id: number; sampleRate: number; channels: number }>>;
+    /** With an id, stops only that capture and leaves a newer one running. */
+    stopLinuxLoopback: RequestFn<[id?: number], Result<Record<string, never>>>;
     /** Report a renderer-side capture failure so main can surface a native
      *  notification (a failed start would otherwise be silent). Fire-and-forget.
      *  'request': start-recording-ui refused or failed the start, so main's
      *  state is already right; 'start': capture failed after main accepted it. */
     reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop']>;
+    /** What happened to system audio around a recording's start (failed
+     *  attempts, late join). main writes it to processing.log. */
+    reportLoopbackStatus: SendFn<[message: string]>;
     processSystemAudio: RequestFn<[filePath: string, name: string], Result<{ message: string }>>;
     // Fire-and-forget: the handler copies the file into recordings/ and queues
     // it (addToProcessingQueue), then resolves immediately with no payload —
@@ -1732,7 +1746,7 @@ export interface StenoaiBridge {
     >;
     /** Fired when an enabled loopback acquisition genuinely fails; not fired
      *  for the toggle-off or OS-unsupported cases. */
-    showSystemAudioMicOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
+    showSystemAudioMicOnlyNotification: RequestFn<[payload?: { permissionDenied?: boolean }], Result<Record<string, never>>>;
     /** Fired when a recording starts with no audio input device and continues
      *  on system audio alone (#517). */
     showSystemAudioOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
@@ -1954,7 +1968,7 @@ export interface StenoaiBridge {
     navigateToMeeting: Subscribe<{ summaryFile: string }>;
     trayOpenSettings: Subscribe<void>;
     meetingTransferImported: Subscribe<MeetingTransferImportedEvent>;
-    showQuitDialog: Subscribe<{ type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number }>;
+    showQuitDialog: Subscribe<{ id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number; restart?: boolean }>;
     hideQuitDialog: Subscribe<void>;
     showNotification: Subscribe<{
       id?: string;
@@ -2014,7 +2028,9 @@ export interface StenoaiBridge {
   };
 
   dialog: {
-    respondQuit: SendFn<[confirmed: boolean]>;
+    /** The quit dialog is in the page: main then waits for the answer without a limit. */
+    quitShown: SendFn<[id: number]>;
+    respondQuit: SendFn<[id: number, confirmed: boolean]>;
   };
 
   notification: {

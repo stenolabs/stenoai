@@ -327,6 +327,41 @@
           "name": "T"
         }
       }
+    },
+    {
+      "name": "My notes keep their own level-two headings",
+      "content": "## Summary\n\nBody\n\n## Transcript\n\nA\n\n## User Notes\n\nAgenda\n\n## Todo\n\nCall Dana\n\n## Summary\n\nMine\n\n## Participants\n\nMe\n",
+      "expected": {
+        "summary": "Body",
+        "transcript": "A",
+        "user_notes": "Agenda\n\n## Todo\n\nCall Dana\n\n## Summary\n\nMine\n\n## Participants\n\nMe"
+      }
+    },
+    {
+      "name": "My notes keep their headings in a note without a transcript",
+      "content": "## Summary\n\nFailed\n\n## User Notes\n\nOne\n\n## Todo\n\nTwo\n",
+      "expected": {
+        "summary": "Failed",
+        "user_notes": "One\n\n## Todo\n\nTwo"
+      }
+    },
+    {
+      "name": "a User Notes heading above the transcript does not swallow it",
+      "content": "## Summary\n\nBody\n\n## User Notes\n\nFrom the model\n\n## Transcript\n\nA\n\n## User Notes\n\nMine\n\n## Todo\n\nTwo\n",
+      "expected": {
+        "summary": "Body",
+        "transcript": "A",
+        "user_notes": "Mine\n\n## Todo\n\nTwo"
+      }
+    },
+    {
+      "name": "a Transcript and User Notes heading above the real ones do not replace them",
+      "content": "## Summary\n\nBody\n\n## Transcript\n\nFrom the model\n\n## User Notes\n\nFrom the model\n\n## Transcript\n\nA\n\n## User Notes\n\nMine\n\n## Transcript\n\nTwo\n",
+      "expected": {
+        "summary": "Body",
+        "transcript": "A",
+        "user_notes": "Mine\n\n## Transcript\n\nTwo"
+      }
     }
   ]
 }

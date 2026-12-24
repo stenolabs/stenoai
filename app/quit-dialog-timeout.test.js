@@ -1,12 +1,13 @@
 'use strict';
-const { test } = require('node:test');
+const { test, mock, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const ts = require('typescript');
-const { quitConfirmation } = require('./quit-confirmation');
+const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { registerQuitDialog } = require('./quit-dialog-ipc');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -16,69 +17,85 @@ function find(node, match) {
   return ts.forEachChild(node, (child) => find(child, match));
 }
 
-const showCustomQuitDialog = find(file, (node) =>
-  ts.isFunctionDeclaration(node) && node.name?.text === 'showCustomQuitDialog');
-// The quit flow's own state: quitFlowRunning and the dialog's answerQuitDialog.
-const declares = (name) => find(file, (node) =>
+// The quit flow's own state.
+const flag = find(file, (node) =>
   ts.isVariableStatement(node) &&
-  node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name));
-const flag = declares('quitFlowRunning');
-const answerSlot = declares('answerQuitDialog');
-const beforeQuit = find(file, (node) =>
-  ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
-  node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation('));
-assert.ok(showCustomQuitDialog, 'showCustomQuitDialog must exist');
-assert.ok(flag, 'quitFlowRunning must exist');
-assert.ok(answerSlot, 'answerQuitDialog must exist');
-assert.ok(beforeQuit, 'the confirming before-quit handler must exist');
+  node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === 'quitFlowRunning'));
+const functionNamed = (name) => find(file, (node) =>
+  ts.isFunctionDeclaration(node) && node.name?.text === name);
+const handlerOf = (emitter, event) => find(file, (node) =>
+  ts.isCallExpression(node) && node.expression.getText(file) === emitter &&
+  node.arguments[0].text === event && node.arguments[1].getText(file).includes('confirmQuit('));
+const parts = {
+  quitFlowRunning: flag,
+  workQuitWouldStop: functionNamed('workQuitWouldStop'),
+  confirmQuit: functionNamed('confirmQuit'),
+  'before-quit': handlerOf('app.on', 'before-quit'),
+  'install-update': handlerOf('ipcMain.on', 'install-update'),
+};
+for (const [name, node] of Object.entries(parts)) assert.ok(node, `${name} must exist in main.js`);
+
+beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
+afterEach(() => mock.timers.reset());
 
 function load({ recording = false, jobs = 0, stopRecording = async () => {} } = {}) {
   const sent = [];
-  const timers = [];
   const quits = [];
   const stops = [];
+  const installs = [];
   const app = new EventEmitter();
   app.quit = () => quits.push(sandbox.isQuitting);
+  const ipcMain = new EventEmitter();
+  const window = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents: Object.assign(new EventEmitter(), {
+      send: (channel, payload) => sent.push([channel, payload]),
+    }),
+  });
   const sandbox = {
     app,
+    ipcMain,
     isQuitting: false,
+    installingUpdate: false,
+    autoUpdateOSEligible: () => true,
+    autoUpdater: { quitAndInstall: (...args) => installs.push([sandbox.isQuitting, ...args]) },
     systemAudioRecordingActive: recording,
     isProcessing: jobs > 0,
     processingQueue: [],
     activeReprocessJobs: new Map(),
     backendJobs: new Map(),
     quitConfirmation,
+    coversWork,
+    quitDialog: registerQuitDialog({
+      ipcMain, getMainWindow: () => sandbox.mainWindow, exposeMainWindow() {},
+    }),
     updateTrayIcon() {},
     sendDebugLog() {},
     pendingCaptureStop: null,
     QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000,
     stopRecordingUi: (sender) => { stops.push(sender); return stopRecording(sandbox); },
-    mainWindow: {
-      isDestroyed: () => false,
-      webContents: {
-        send: (channel, payload) => sent.push([channel, payload]),
-      },
-    },
-    exposeMainWindow() {},
-    ipcMain: new EventEmitter(),
-    setTimeout: (fn) => { timers.push(fn); return timers.length; },
-    clearTimeout: (id) => { timers[id - 1] = null; },
+    mainWindow: window,
+    setTimeout,
   };
   const globals = Object.keys(sandbox);
-  vm.runInNewContext(`${flag.getText(file)}\n${answerSlot.getText(file)}\n${showCustomQuitDialog.getText(file)}\n${beforeQuit.getText(file)};`, sandbox);
+  vm.runInNewContext(Object.values(parts).map((node) => `${node.getText(file)};`).join('\n'), sandbox);
   const quit = () => {
     const event = { prevented: false, preventDefault() { this.prevented = true; } };
     app.emit('before-quit', event);
     return event.prevented;
   };
-  const answer = (confirmed) => sandbox.ipcMain.emit('quit-dialog-response', {}, { confirmed });
-  const expire = () => timers.splice(0).forEach((fn) => fn && fn());
+  const restart = () => ipcMain.emit('install-update', {});
+  // The dialog reports and answers the question it was last sent.
+  const id = () => sent.findLast(([channel]) => channel === 'show-quit-dialog')[1].id;
+  const shown = () => ipcMain.emit('quit-dialog-shown', {}, { id: id() });
+  const answer = (confirmed) => ipcMain.emit('quit-dialog-response', {}, { id: id(), confirmed });
+  const expire = () => mock.timers.tick(60_000); // longer than any limit
   const channels = () => sent.map(([channel]) => channel);
   // State the extracted code assigns must be declared in what it extracts,
   // not land on the sandbox as an accidental global.
   const leaked = () => Object.keys(sandbox)
-    .filter((key) => !globals.includes(key) && key !== 'showCustomQuitDialog');
-  return { sandbox, quit, answer, expire, channels, quits, stops, leaked };
+    .filter((key) => !globals.includes(key) && !(key in parts));
+  return { sandbox, window, quit, restart, shown, answer, expire, sent, channels, quits, stops, installs, leaked };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -96,21 +113,25 @@ test('when main stops waiting it hides the dialog and does not quit', async () =
     'the quit flow ended: a later quit asks again');
 });
 
-test('a second quit while the confirmation is open asks nothing more', async () => {
+test('a second quit while the confirmation is open brings back the same question', async () => {
   const t = load({ jobs: 1 });
   assert.equal(t.quit(), true);
+  t.shown();
+  t.expire();
   assert.equal(t.quit(), true);
-  assert.deepEqual(t.channels(), ['show-quit-dialog']);
+  assert.deepEqual(t.channels(), ['show-quit-dialog', 'show-quit-dialog']);
+  assert.deepEqual(t.sent[1], t.sent[0]);
   await settle();
   assert.deepEqual(t.quits, [], 'and quits nothing');
 
   t.answer(false);
   await settle();
   t.expire();
-  assert.deepEqual(t.channels(), ['show-quit-dialog'], 'the answered dialog is not hidden later');
+  assert.equal(t.sent.length, 2, 'the answered dialog is not hidden later');
+  assert.deepEqual(t.quits, [], 'one Cancel answers both quits');
 
   assert.equal(t.quit(), true);
-  assert.deepEqual(t.channels(), ['show-quit-dialog', 'show-quit-dialog'], 'a quit after the answer asks again');
+  assert.equal(t.sent.length, 3, 'a quit after the answer asks again');
   t.answer(true);
   await settle();
   assert.deepEqual(t.quits, [true]);
@@ -149,14 +170,14 @@ for (const [name, options] of [['processing', { jobs: 1 }], ['recording', { reco
       const t = load(options);
       t.quit();
       if (gone === 'null') t.sandbox.mainWindow = null;
-      else t.sandbox.mainWindow.isDestroyed = () => true;
+      else t.window.isDestroyed = () => true;
+      t.window.emit('closed');
       assert.equal(t.quit(), true, 'the waiting quit carries on, not this one');
       await settle();
       assert.deepEqual(t.quits, [true]);
       assert.equal(t.stops.length, name === 'recording' ? 1 : 0, 'a recording is stopped first');
       assert.equal(t.quit(), false, 'the final quit goes through');
       assert.deepEqual(t.channels(), ['show-quit-dialog']);
-      assert.equal(t.sandbox.ipcMain.listenerCount('quit-dialog-response'), 0);
     });
   }
 }
@@ -180,14 +201,55 @@ test('closing the window while the recording is being finalised still waits for 
   assert.deepEqual(t.quits, [true]);
 });
 
-test('a recording started while the processing dialog is open is stopped before the quit', async () => {
+test('a recording started while the processing dialog is open is asked about, then stopped before the quit', async () => {
   const t = load({ jobs: 1 });
   t.quit();
-  // Started from the hotkey or the tray while the question was on screen.
+  // Started by a detected meeting, the hotkey or the tray while the question
+  // was on screen, which can be long.
   t.sandbox.systemAudioRecordingActive = true;
   t.answer(true);
   await settle();
+  assert.deepEqual(t.sent.map(([, question]) => question.type), ['processing', 'recording']);
+  assert.deepEqual([t.stops.length, t.quits.length], [0, 0]);
+
+  t.answer(true);
+  await settle();
   assert.equal(t.stops.length, 1, 'stopped the way Stop & quit stops it');
+  assert.deepEqual(t.quits, [true]);
+});
+
+test('work that arrives while the question is open is asked about as well', async () => {
+  const t = load({ jobs: 1 });
+  t.quit();
+  t.sandbox.processingQueue.push({});
+  t.answer(true);
+  await settle();
+  assert.deepEqual(t.sent.map(([, question]) => question.jobCount), [1, 2]);
+  assert.deepEqual(t.quits, []);
+
+  // Less than was agreed to needs no new question.
+  t.sandbox.processingQueue.pop();
+  t.answer(true);
+  await settle();
+  assert.equal(t.sent.length, 2);
+  assert.deepEqual(t.quits, [true]);
+});
+
+test('a recording that ends while its dialog is open is handed over and not asked about again', async () => {
+  const t = load({ recording: true });
+  t.quit();
+  let handedOver;
+  t.sandbox.systemAudioRecordingActive = false;
+  t.sandbox.pendingCaptureStop = { promise: new Promise((resolve) => { handedOver = resolve; }) };
+  t.answer(true);
+  await settle();
+  assert.deepEqual(t.quits, [], 'the quit waits for the handover');
+
+  t.sandbox.processingQueue.push({});
+  handedOver();
+  await settle();
+  assert.deepEqual(t.channels(), ['show-quit-dialog']);
+  assert.equal(t.stops.length, 0, 'nothing left to stop');
   assert.deepEqual(t.quits, [true]);
 });
 
@@ -203,7 +265,12 @@ test('a recording started and stopped while the processing dialog is open is han
   assert.equal(t.stops.length, 0, 'nothing left to stop');
   assert.deepEqual(t.quits, [], 'the quit waits for the handover');
 
+  t.sandbox.processingQueue.push({});
   handedOver();
+  await settle();
+  assert.deepEqual(t.quits, [], 'then it asks about the recording as well');
+  assert.equal(t.sent[1][1].jobCount, 2);
+  t.answer(true);
   await settle();
   assert.deepEqual(t.quits, [true]);
 });
@@ -259,4 +326,77 @@ test('the extracted quit flow declares all the state it uses', async () => {
   t.answer(true);
   await settle();
   assert.deepEqual(t.leaked(), []);
+});
+
+test('restarting into an update asks first and leaves everything running on Cancel', async () => {
+  for (const [work, type] of [[{ recording: true }, 'recording'], [{ jobs: 1 }, 'processing']]) {
+    const t = load(work);
+    t.restart();
+    await settle();
+    assert.equal(t.sent[0][1].type, type);
+    assert.equal(t.sent[0][1].restart, true, 'the dialog speaks of restarting');
+    t.answer(false);
+    await settle();
+    assert.deepEqual(t.installs, []);
+    assert.deepEqual(t.stops, []);
+    assert.equal(t.sandbox.installingUpdate, false);
+    assert.equal(t.sandbox.isQuitting, false, 'a later quit still asks');
+    assert.equal(t.quit(), true);
+    assert.equal(t.sent[1][1].restart, false);
+  }
+});
+
+test('restarting into an update saves the recording before it installs', async () => {
+  let finalised;
+  const t = load({
+    recording: true,
+    stopRecording: () => new Promise((resolve) => { finalised = resolve; }),
+  });
+  t.restart();
+  t.answer(true);
+  await settle();
+  assert.equal(t.stops.length, 1);
+  assert.deepEqual(t.installs, [], 'the install waits for the recording');
+  finalised();
+  await settle();
+  assert.deepEqual(t.installs, [[true, false, true]]);
+  assert.equal(t.sandbox.installingUpdate, true);
+  assert.deepEqual(t.quits, [], 'the updater quits the app itself');
+});
+
+test('restarting into an update with nothing running goes ahead at once', async () => {
+  const t = load();
+  t.restart();
+  await settle();
+  assert.deepEqual(t.sent, []);
+  assert.deepEqual(t.installs, [[true, false, true]]);
+});
+
+test('closing the window under the restart question leaves the app instead of restarting it', async () => {
+  const t = load({ recording: true });
+  t.restart();
+  t.sandbox.mainWindow = null;
+  t.window.emit('closed');
+  await settle();
+  assert.equal(t.stops.length, 1, 'the recording is still stopped first');
+  assert.deepEqual(t.installs, []);
+  assert.deepEqual(t.quits, [true]);
+});
+
+test('a second click on Restart while it installs does nothing', async () => {
+  const t = load({ recording: true });
+  t.restart();
+  t.answer(true);
+  await settle();
+  t.sandbox.processingQueue.push({}); // the recording that was just handed over
+  t.restart();
+  await settle();
+  assert.deepEqual(t.channels(), ['show-quit-dialog']);
+  assert.equal(t.installs.length, 1);
+
+  // The install failed (autoUpdater's error handler), so this is a new attempt.
+  t.sandbox.installingUpdate = false;
+  t.restart();
+  await settle();
+  assert.equal(t.sent.length, 2);
 });
