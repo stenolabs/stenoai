@@ -5916,12 +5916,20 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
         path.join(outputDir, `${stem}_speakers.json`),
         path.join(path.dirname(outputDir), 'transcripts', `${stem}_transcript.txt`),
       ];
-      for (const source of backupSources) {
+      const copies = backupSources.map((source) => ({
+        source, tag: '.bak-', stamp: /^\d{14}(?:-[0-9a-f]{32})?$/,
+      }));
+      // A reports sidecar that would not parse is kept by src/report_store.py
+      // as `<file>.corrupt-<stamp>`, with the reports and earlier summaries in it.
+      copies.push({
+        source: path.join(outputDir, `${stem}_reports.json`), tag: '.corrupt-', stamp: /^\d{14}(?:-\d+)?$/,
+      });
+      for (const { source, tag, stamp } of copies) {
         const dir = path.dirname(source);
-        const prefix = `${path.basename(source)}.bak-`;
+        const prefix = `${path.basename(source)}${tag}`;
         try {
           for (const name of fs.readdirSync(dir)) {
-            if (name.startsWith(prefix) && /^\d{14}(?:-[0-9a-f]{32})?$/.test(name.slice(prefix.length))) {
+            if (name.startsWith(prefix) && stamp.test(name.slice(prefix.length))) {
               ancillaryCandidates.push(path.join(dir, name));
             }
           }

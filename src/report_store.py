@@ -7,6 +7,8 @@ and the active-report pointer live in a SIDECAR `<stem>_reports.json`, so the
 report feature works on both formats without touching the canonical note file.
 """
 import json
+import os
+from datetime import datetime
 from pathlib import Path
 
 from src.note_sections import transcript_line, user_notes_line
@@ -37,33 +39,71 @@ def _empty_sidecar() -> dict:
     return {"reports": [], "active_report": None}
 
 
+def _create_corrupt_copy(sp: Path):
+    """Reserve a new file for the copy: `<name>.corrupt-<YYYYmmddHHMMSS>`, with
+    `-1`, `-2`, ... when that one exists. Exclusive, so neither an earlier copy
+    nor whatever a link of that name points at is written to; 0600, because it
+    holds what the sidecar holds. app/main.js finds the copies by this name
+    when the note is deleted."""
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    for n in range(100):
+        copy = sp.with_name(f"{sp.name}.corrupt-{stamp}" + (f"-{n}" if n else ""))
+        try:
+            return copy, os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"no free name for a copy of {sp.name}")
+
+
 def _set_corrupt_aside(sp: Path, raw: bytes, why: str) -> None:
-    """Keep the unparseable sidecar as `<name>.corrupt` before the caller's
-    save replaces it. Same recovery as folders.json: the reports may still be
-    recoverable by hand from the copy. If the copy cannot be written, refuse
-    rather than let the save destroy the only one."""
-    backup = sp.with_name(sp.name + ".corrupt")
+    """Keep a copy of the unparseable sidecar before the caller's save
+    replaces it: the reports may still be recoverable by hand from it. If the
+    copy cannot be written, refuse rather than let the save destroy the only
+    one."""
+    copy = None
     try:
-        backup.write_bytes(raw)
+        copy, fd = _create_corrupt_copy(sp)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
     except OSError as e:
+        if copy is not None:
+            try:
+                copy.unlink()  # this run's own, incomplete copy
+            except OSError:
+                pass
         raise SidecarUnreadable(
             f"{sp.name} is not valid ({why}) and could not be backed up: {e}"
         ) from e
+
+
+def check_sidecar_readable(meeting_path) -> None:
+    """Raise SidecarUnreadable when the sidecar is there but cannot be read
+    right now. Changes nothing and makes no copy, for a caller that has long
+    work to do before it loads the sidecar."""
+    _read_sidecar_bytes(sidecar_path(meeting_path))
+
+
+def _read_sidecar_bytes(sp: Path):
+    try:
+        return sp.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise SidecarUnreadable(f"{sp.name} could not be read: {e}") from e
 
 
 def load_sidecar(meeting_path) -> dict:
     """The meeting's reports sidecar, or an empty one when there is none.
 
     Raises SidecarUnreadable when the file is there but cannot be read. A
-    file that reads but does not parse is copied to `<name>.corrupt` first
-    and then treated as empty."""
+    file that reads but does not parse is copied to `<name>.corrupt-<stamp>`
+    first and then treated as empty."""
     sp = sidecar_path(meeting_path)
-    try:
-        raw = sp.read_bytes()
-    except FileNotFoundError:
+    raw = _read_sidecar_bytes(sp)
+    if raw is None:
         return _empty_sidecar()
-    except OSError as e:
-        raise SidecarUnreadable(f"{sp.name} could not be read: {e}") from e
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError as e:  # JSONDecodeError and UnicodeDecodeError

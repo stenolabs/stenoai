@@ -4204,6 +4204,17 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             with open(summary_path, 'r', encoding='utf-8') as f:
                 existing_data = json.load(f)
 
+        # The current summary is kept in the reports sidecar before the note is
+        # rewritten (#249, below). When that file cannot be read there is no
+        # way to keep it: say so now, not after minutes of model work.
+        from src import report_store
+        if report_store.read_meeting(summary_path)["summary_markdown"].strip():
+            try:
+                report_store.check_sidecar_readable(summary_path)
+            except report_store.SidecarUnreadable as e:
+                print(f"STREAM_ERROR:The current summary could not be backed up: {e}", flush=True)
+                sys.exit(1)
+
         # Re-transcribe (#266): re-run ASR on the ORIGINAL recording with the
         # CURRENT global engine/model/language settings, then fall through into
         # the normal summarise+rewrite path below so the rewritten note carries a
@@ -4488,7 +4499,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # Only snapshot an existing file — a brand-new meeting has nothing to
         # back up.
         if summary_path.exists():
-            from src import report_store, reports as _reports
+            from src import reports as _reports
             _backup_md = report_store.read_meeting(summary_path)["summary_markdown"]
             if _backup_md.strip():
                 _stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
