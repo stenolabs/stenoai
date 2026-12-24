@@ -68,6 +68,13 @@ function fileHash(p) {
   try { return sha256(fs.readFileSync(p)); }
   catch (err) { if (err.code === 'ENOENT') return null; throw err; }
 }
+// Whether a vault copy is there with a change by the user, as far as it can be read.
+function isEdited(p, lastWrittenHash) {
+  try {
+    const hash = fileHash(p);
+    return hash !== null && hash !== lastWrittenHash;
+  } catch (_) { return false; }
+}
 // Delete a vault copy, but only while it still is what Steno wrote. That is
 // checked again before every attempt: waiting out a lock gives the user time to
 // save the file. Returns 'removed', 'absent' (nothing there), 'edited' (the
@@ -500,12 +507,13 @@ function registerObsidianSync({
   // what is listed here to the trash. So is a file that is another note's, and a
   // conflict from an older version, which does not name its vault, until the sync
   // at launch has recorded it anew.
-  function listConflicts() {
+  function listConflicts(idx, stems) {
     const vault = currentVaultPath();
     const listed = Object.create(null); // a stem may be any name, `toString` too
     if (!vault) return listed;
-    const idx = loadIndex();
-    for (const [stem, conflict] of Object.entries(idx.conflicts)) {
+    idx = idx || loadIndex();
+    for (const stem of stems || Object.keys(idx.conflicts)) {
+      const conflict = Object.hasOwn(idx.conflicts, stem) && idx.conflicts[stem];
       if (!conflict || typeof conflict.vaultRelPath !== 'string') continue;
       if (conflict.vaultPath !== vault) continue;
       if (Object.entries(idx.notes).some(([other, entry]) => other !== stem
@@ -545,6 +553,21 @@ function registerObsidianSync({
       return fs.existsSync(path.join(cached.vaultPath, rel));
     };
     return { vaultBody, vaultRelPath: path.join(sub, deriveFilename(dateStr, title, stem, takenBy)) };
+  }
+
+  // Why the vault copy of this note is behind; null when nothing holds it back.
+  function noteState(summaryPath) {
+    const stem = stemFromSummaryPath(String(summaryPath));
+    if (!isActive() || !stem) return null;
+    const idx = loadIndex();
+    const conflict = listConflicts(idx, [stem])[stem];
+    const failure = Object.hasOwn(idx.failures, stem) && idx.failures[stem];
+    const failed = failure && typeof failure.code === 'string' && { failureCode: failure.code };
+    if (!conflict) return failed || null;
+    // As long as the edit is there, it is what holds Steno back. Without it, the
+    // failure says why Steno's version did not get there instead.
+    const isBlocking = failed && !isEdited(conflict.path, idx.notes[stem]?.lastWrittenHash);
+    return { stem, conflict, ...(isBlocking && failed) };
   }
 
   // Core: reconcile the vault copy of one note from disk. Returns a status.
@@ -835,7 +858,7 @@ function registerObsidianSync({
     setCachedConfig, getCachedConfig,
     syncNoteBySummaryPath, removeNoteBySummaryPath, replaceEditedCopy,
     backfillAll, reconcileOnLaunch,
-    loadIndex, saveIndex, listFailures, listConflicts,
+    loadIndex, saveIndex, listFailures, listConflicts, noteState,
     // exported for tests:
     transformNote, deriveFilename, sanitizeFilename, parseFrontmatter,
   };

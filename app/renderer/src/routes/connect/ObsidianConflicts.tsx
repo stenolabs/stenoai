@@ -16,9 +16,12 @@ type Copy = { stem: string; path: string };
 export function ObsidianConflicts({
   conflicts,
   canReplace,
+  description,
 }: {
   conflicts: Record<string, ObsidianConflict>;
   canReplace: boolean;
+  /** Said above the list in place of the count. */
+  description?: string;
 }) {
   const replace = useReplaceObsidianCopy();
   const [asking, setAsking] = useState<Copy | null>(null);
@@ -38,10 +41,11 @@ export function ObsidianConflicts({
 
   return (
     <div className="mt-3 text-[12.5px]" style={{ color: 'var(--fg-2)' }} data-obsidian-conflicts>
-      <p>
-        {stems.length === 1
-          ? t('connect.obsidian.conflicts.skipped.one', { count: stems.length })
-          : t('connect.obsidian.conflicts.skipped.other', { count: stems.length })}
+      <p role={description && 'status'}>
+        {description ??
+          (stems.length === 1
+            ? t('connect.obsidian.conflicts.skipped.one', { count: stems.length })
+            : t('connect.obsidian.conflicts.skipped.other', { count: stems.length }))}
       </p>
       <ul className="mt-1.5 max-h-56 overflow-y-auto">
         {stems.map((stem) => (

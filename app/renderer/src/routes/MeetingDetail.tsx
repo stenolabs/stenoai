@@ -31,6 +31,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { MeetingsShell } from '@/components/MeetingsShell';
 import { SpeakerReviewPanel } from '@/components/SpeakerReviewPanel';
 import { SuggestedActions } from '@/components/actions/SuggestedActions';
+import { ObsidianNotice } from '@/components/ObsidianNotice';
 import {
   Select,
   SelectContent,
@@ -1670,6 +1671,7 @@ function DetailContent({
             {titleError}
           </p>
         )}
+        <ObsidianNotice summaryFile={summaryFile} />
       </header>
 
       <div className="flex flex-col gap-3">
