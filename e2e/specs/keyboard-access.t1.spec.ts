@@ -57,6 +57,13 @@ test('a note title is edited from the keyboard; Escape cancels', async ({ launch
   // Focus returns to the title, so Tab continues from there.
   await expect(title).toBeFocused();
 
+  // An emptied title is not saved, and focus returns to the title as well.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Enter');
+  await expect(title).toBeFocused();
+
   await page.keyboard.press('Enter');
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('Renamed by keyboard');

@@ -1649,6 +1649,7 @@ function DetailContent({
               className="cursor-text rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring)]"
               onClick={() => setIsEditingTitle(true)}
               onKeyDown={(e) => {
+                if (e.metaKey || e.ctrlKey || e.altKey) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   setIsEditingTitle(true);
