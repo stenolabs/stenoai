@@ -125,3 +125,25 @@ test('takeDraft writes a private copy and never over a file already there', (t) 
   assert.match(path.basename(aside), /^Weekly_notes-\d+\.txt$/);
   assert.strictEqual(fs.readFileSync(aside, 'utf-8'), 'typed again');
 });
+
+test('takeDraft hands the job no file of someone else\'s when the draft cannot be set aside', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'draft-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const draft = userNotesFilePath(dir, 'Weekly');
+  const copy = path.join(dir, 'job.txt');
+  fs.writeFileSync(copy, 'someone else');
+  fs.writeFileSync(draft, 'typed');
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('EPERM'); });
+  const taken = takeDraft(draft, copy);
+  rename.mock.restore();
+  assert.notStrictEqual(taken, copy);
+  assert.strictEqual(fs.existsSync(taken), false);
+  assert.strictEqual(fs.readFileSync(copy, 'utf-8'), 'someone else');
+  assert.strictEqual(fs.readFileSync(draft, 'utf-8'), 'typed');
+
+  // A draft that cannot be read leaves a file at the job's name alone too.
+  const read = t.mock.method(fs, 'readFileSync', () => { throw new Error('EACCES'); });
+  takeDraft(draft, copy);
+  read.mock.restore();
+  assert.strictEqual(fs.readFileSync(copy, 'utf-8'), 'someone else');
+});

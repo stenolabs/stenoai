@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 // Stem used for a session's sidecar files. The `u` flag mirrors Python's
 // re.sub(r'[^a-zA-Z0-9_-]', '_', name), which folds an astral char to one '_'.
@@ -39,15 +40,22 @@ function setDraftAside(draftFile, now = Date.now()) {
 // The copy is private to the user and never written over a file already there
 // (a name taken in the temp folder is not this job's to replace or remove).
 function takeDraft(draftFile, jobFile) {
+  let writing = false;
   try {
-    fs.writeFileSync(jobFile, fs.readFileSync(draftFile, 'utf-8'), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+    const text = fs.readFileSync(draftFile, 'utf-8');
+    writing = true;
+    fs.writeFileSync(jobFile, text, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
   } catch (e) {
-    let taken = jobFile;
-    try { taken = setDraftAside(draftFile); } catch (_) { /* stays where it is */ }
-    if (e.code !== 'EEXIST') {
+    const taken = jobFile;
+    let aside = taken;
+    try { aside = setDraftAside(draftFile); } catch (_) { /* stays where it is */ }
+    const theirs = !writing || e.code === 'EEXIST';
+    if (!theirs) {
       try { fs.rmSync(jobFile, { force: true }); } catch (_) { /* best effort */ }
     }
-    return taken;
+    // Never hand the job a file someone else has at that name.
+    if (aside === taken && theirs) return `${jobFile}.${crypto.randomUUID()}.missing`;
+    return aside;
   }
   fs.unlinkSync(draftFile);
   return jobFile;
