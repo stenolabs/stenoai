@@ -9,7 +9,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { createFrameAligner, createSerialQueue } = require('./linux-loopback');
+const { createFrameAligner, createSerialQueue, loopbackArgs } = require('./linux-loopback');
 
 const FRAME = 4; // stereo s16 = 2 channels * 2 bytes
 
@@ -104,4 +104,18 @@ test('queues are independent', async () => {
   assert.strictEqual(await b(async () => 'b ran'), 'b ran');
   released();
   await blocked;
+});
+
+// The real relinking is checked against PipeWire by
+// scripts/linux-loopback-switch-check.js; this guards the arguments it rests on.
+test('the capture follows the default output instead of pinning one device', () => {
+  const args = loopbackArgs({ sampleRate: 48000, channels: 2 });
+  assert.ok(!args.some((a) => a.startsWith('--target')), 'a target would pin the capture');
+  assert.ok(
+    args.includes('--properties={ stream.capture.sink = true, state.restore-props = false, state.restore-target = false, target.object = -1 }'),
+    'captures the output, not the mic, and ignores a remembered device',
+  );
+  assert.ok(args.includes('--media-role=StenoSystemAudio'), 'shares no remembered settings with other recordings');
+  assert.ok(args.includes('--rate=48000') && args.includes('--channels=2'));
+  assert.strictEqual(args.at(-1), '-', 'PCM goes to stdout');
 });
