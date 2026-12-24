@@ -148,7 +148,7 @@
   "sidebar.folders": "空間",
   "sidebar.newFolder": "新增空間",
   "sidebar.createFolder": "建立空間",
-  "sidebar.changeFolderIcon": "變更空間圖示",
+  "sidebar.changeFolderIconFor": "變更「{{name}}」的圖示",
   "sidebar.signInToOrgTitle": "登入以與您的組織共用筆記",
   "sidebar.signInToOrg": "登入組織",
   "sidebar.help": "說明",

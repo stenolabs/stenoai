@@ -261,7 +261,7 @@
   "sidebar.folders": "Spaces",
   "sidebar.newFolder": "New space",
   "sidebar.createFolder": "Create space",
-  "sidebar.changeFolderIcon": "Change space icon",
+  "sidebar.changeFolderIconFor": "Change icon for {{name}}",
   "sidebar.signInToOrgTitle": "Sign in to share notes with your organisation",
   "sidebar.signInToOrg": "Sign in to org",
   "sidebar.help": "Help",

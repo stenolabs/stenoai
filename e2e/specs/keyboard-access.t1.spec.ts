@@ -36,6 +36,11 @@ test('the Spaces group opens and closes from the keyboard', async ({ launchApp }
   await expect(toggle).toHaveAttribute('aria-expanded', before === 'true' ? 'false' : 'true');
   await page.keyboard.press('Space');
   await expect(toggle).toHaveAttribute('aria-expanded', before!);
+  // The header's padding, outside both buttons, still toggles for the mouse.
+  const header = page.locator('.sb-group-head').filter({ has: toggle });
+  const box = (await header.boundingBox())!;
+  await header.click({ position: { x: box.width - 4, y: box.height / 2 } });
+  await expect(toggle).toHaveAttribute('aria-expanded', before === 'true' ? 'false' : 'true');
 });
 
 test('a note title is edited from the keyboard; Escape cancels', async ({ launchApp }) => {
@@ -97,7 +102,7 @@ test('a space row has separate keyboard stops for its icon and its page', async 
   const folder = page.getByTestId('sidebar-folder').first();
   await folder.focus();
   await page.keyboard.press('Shift+Tab');
-  await expect(page.getByRole('button', { name: 'Change space icon' }).first()).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Change icon for Sales' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(folder).toBeFocused();
   await page.keyboard.press('Enter');

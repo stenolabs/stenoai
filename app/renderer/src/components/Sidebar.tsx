@@ -467,11 +467,14 @@ export function Sidebar({
           {/* Folders group */}
           <div className="mt-3.5">
             <div
-              className="sb-group-head flex select-none items-center justify-between pr-2.5 text-[11.5px] font-medium tracking-[0.02em] transition-colors hover:text-[color:var(--fg-1)]"
+              className="sb-group-head flex select-none items-center justify-between pr-2.5 text-[11.5px] font-medium tracking-[0.02em] transition-colors hover:text-[color:var(--fg-1)] cursor-pointer"
               style={{ color: 'var(--fg-2)' }}
+              // The whole header opens or closes the group, the padding around
+              // the buttons too. Keyboard users have the toggle button.
+              onClick={(e) => {
+                if (!(e.target as HTMLElement).closest('button')) setFoldersOpen((o) => !o);
+              }}
             >
-              {/* The header's left and vertical padding belong to the toggle,
-                  so a click on the header still opens or closes the group. */}
               <button
                 type="button"
                 aria-expanded={foldersOpen}
@@ -535,7 +538,7 @@ export function Sidebar({
                   >
                     <button
                       type="button"
-                      aria-label={t('sidebar.changeFolderIcon')}
+                      aria-label={t('sidebar.changeFolderIconFor', { name: folder.name })}
                       className="flex-shrink-0 rounded border-0 bg-transparent p-0.5 hover:bg-[color:var(--surface-active)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring)]"
                       style={{ color: 'var(--fg-2)' }}
                       onClick={(e) => {
