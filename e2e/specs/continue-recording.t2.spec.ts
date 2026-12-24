@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, MODEL_FREE_ASR } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
@@ -47,7 +47,7 @@ test('append folds a second segment into the note, marks it stale, and reprocess
   test.skip(!existsSync(BACKEND), 'backend bundle not built');
 
   const realDirBefore = fileSig(realUserDataDir());
-  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: false });
+  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: false, ...MODEL_FREE_ASR });
 
   const recordingsDir = path.join(userDataDir, 'recordings');
   mkdirSync(recordingsDir, { recursive: true });
