@@ -2412,6 +2412,11 @@ async function confirmQuit({ restart = false } = {}) {
     return false;
   }
   quitFlowRunning = true;
+  // Whether this flow stopped new runs from starting, and whether it ends with
+  // the app going: a flow that ends any other way (Cancel, an error) gives the
+  // queue back.
+  let held = false;
+  let going = false;
   try {
     let agreed = null;
     let waitedFor = null;
@@ -2430,20 +2435,18 @@ async function confirmQuit({ restart = false } = {}) {
       // detected meeting, the hotkey, a shortcut) was not part of it.
       const work = workQuitWouldStop();
       if (!work || coversWork(agreed, work)) break;
-      if (!(await quitDialog.ask({ ...work, restart }))) {
-        // Not quitting after all: what a Stop handed over while the question
-        // was open runs now.
-        backendJobs.quitting = false;
-        processNextInQueue();
-        return false;
-      }
+      // Not quitting after all: what a Stop handed over while the question
+      // was open runs now (finally below).
+      if (!(await quitDialog.ask({ ...work, restart }))) return false;
       agreed = work;
       // Agreed to quit: a Stop that hands a recording over from here on (the
       // wait above included) marks it for the next launch, but no run of it
       // may start.
       backendJobs.quitting = true;
+      held = true;
     }
     backendJobs.quitting = true;
+    held = true;
     if (systemAudioRecordingActive) {
       // Stop the way the Stop button does, so the renderer finalises its WebM,
       // flushes the typed notes and hands the recording over (and a Parakeet
@@ -2464,9 +2467,14 @@ async function confirmQuit({ restart = false } = {}) {
       systemAudioRecordingActive = false;
       updateTrayIcon(false);
     }
+    going = true;
     return true;
   } finally {
     quitFlowRunning = false;
+    if (held && !going) {
+      backendJobs.quitting = false;
+      processNextInQueue();
+    }
   }
 }
 

@@ -50,12 +50,13 @@ function takeDraft(draftFile, jobFile) {
     let aside = taken;
     try { aside = setDraftAside(draftFile); } catch (_) { /* stays where it is */ }
     const theirs = !writing || e.code === 'EEXIST';
+    let removed = false;
     if (!theirs) {
-      try { fs.rmSync(jobFile, { force: true }); } catch (_) { /* best effort */ }
+      try { fs.rmSync(jobFile, { force: true }); removed = true; } catch (_) { /* best effort */ }
     }
     // Never hand the job a file that is there: someone else's, or a part copy
     // that could not be removed.
-    if (aside === taken && fs.existsSync(jobFile)) return `${jobFile}.${crypto.randomUUID()}.missing`;
+    if (aside === taken && !removed) return `${jobFile}.${crypto.randomUUID()}.missing`;
     return aside;
   }
   fs.unlinkSync(draftFile);

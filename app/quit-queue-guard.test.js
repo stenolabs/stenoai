@@ -154,6 +154,10 @@ async function stopDuringQuestion({ secondQuestion }) {
   const app = new EventEmitter();
   const quits = [];
   app.quit = () => quits.push(true);
+  // A listener that fails is caught here, as Electron does not wait for it.
+  app.failures = [];
+  app.on = (name, listener) => EventEmitter.prototype.on.call(app, name, (...args) =>
+    Promise.resolve(listener(...args)).catch((err) => app.failures.push(err)));
   const ipcMain = new EventEmitter();
   const sent = [];
   const mainWindow = Object.assign(new EventEmitter(), {
@@ -194,13 +198,14 @@ async function stopDuringQuestion({ secondQuestion }) {
   sandbox.processingQueue.push({ audioFile: '/synthetic/rec.webm', sessionName: 'Synthetic' });
   await sandbox.processNextInQueue();
   if (secondQuestion) sandbox.activeReprocessJobs.set('/synthetic/note.json', {});
+  if (secondQuestion === 'fails') {
+    sandbox.quitDialog = { ask: async () => { throw new Error('dialog gone'); } };
+  }
   sandbox.pendingCaptureStop = null;
   handedOver();
   await tick();
-  if (secondQuestion) {
-    answer(false);
-    await tick();
-  }
+  if (secondQuestion === true) answer(false);
+  await tick();
   return { sandbox, spawned, quits };
 }
 
@@ -217,5 +222,13 @@ test('cancelling a later question lifts the lock: the queued recording runs', as
   assert.equal(quits.length, 0, 'the app keeps running');
   assert.equal(sandbox.backendJobs.quitting, false);
   assert.equal(sandbox.processingQueue.length, 0, 'the job was taken off the queue');
+  assert.equal(sandbox.currentProcessingJob?.sessionName, 'Synthetic');
+});
+
+test('a quit flow that fails after Stop & quit gives the queue back', async () => {
+  const { sandbox, quits } = await stopDuringQuestion({ secondQuestion: 'fails' });
+  assert.equal(quits.length, 0, 'the app keeps running');
+  assert.equal(sandbox.app.failures.length, 1);
+  assert.equal(sandbox.backendJobs.quitting, false);
   assert.equal(sandbox.currentProcessingJob?.sessionName, 'Synthetic');
 });
