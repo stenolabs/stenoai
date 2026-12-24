@@ -10,15 +10,6 @@ function deferredPromise() {
   return { promise, resolve, reject };
 }
 
-function fakeTimers() {
-  const timers = [];
-  return {
-    timers,
-    setTimer: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
-    clearTimer: (t) => { t.cleared = true; },
-  };
-}
-
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 test('covers the two note editor channels', () => {
@@ -37,62 +28,22 @@ test('a tracked handler passes its arguments, result and rejection through', asy
   assert.equal(drain.pending(), 0);
 });
 
-test('an exit with no note write in flight is not held', () => {
+test('idle waits for every note write in flight, failed and later ones included', async () => {
   const drain = createNoteWriteDrain();
-  let prevented = false;
-  const held = drain.deferQuit({ preventDefault: () => { prevented = true; } }, () => assert.fail('quit'));
-  assert.equal(held, false);
-  assert.equal(prevented, false);
-});
-
-test('an exit waits for every note write in flight, then quits once', async () => {
-  const drain = createNoteWriteDrain();
+  await drain.whenIdle();
   const first = deferredPromise();
   const second = deferredPromise();
   const write = drain.track((p) => p);
   write(first.promise);
+  let idle = false;
+  drain.whenIdle().then(() => { idle = true; });
   write(second.promise).catch(() => {});
-  let prevented = 0;
-  let quits = 0;
-  const event = { preventDefault: () => { prevented += 1; } };
-
-  assert.equal(drain.deferQuit(event, () => { quits += 1; }), true);
-  assert.equal(prevented, 1);
+  assert.equal(drain.pending(), 2);
   first.resolve();
   await tick();
-  assert.equal(quits, 0);
+  assert.equal(idle, false);
   second.reject(new Error('failed write'));
   await tick();
-  assert.equal(quits, 1);
-
-  // The exit that follows goes through, also when a new write has started.
-  write(deferredPromise().promise);
-  assert.equal(drain.deferQuit(event, () => { quits += 1; }), false);
-  assert.equal(prevented, 1);
-  assert.equal(quits, 1);
-});
-
-test('a note write that never settles holds the exit only for the timeout', async () => {
-  const clock = fakeTimers();
-  const drain = createNoteWriteDrain({ timeoutMs: 5000, ...clock });
-  drain.track((p) => p)(deferredPromise().promise);
-  let quits = 0;
-  drain.deferQuit({ preventDefault() {} }, () => { quits += 1; });
-  await tick();
-  assert.equal(quits, 0);
-  assert.equal(clock.timers[0].ms, 5000);
-  clock.timers[0].fn();
-  await tick();
-  assert.equal(quits, 1);
-});
-
-test('the timeout is cleared when the writes settle first', async () => {
-  const clock = fakeTimers();
-  const drain = createNoteWriteDrain(clock);
-  const pending = deferredPromise();
-  drain.track((p) => p)(pending.promise);
-  const idle = drain.whenIdle();
-  pending.resolve();
-  await idle;
-  assert.equal(clock.timers[0].cleared, true);
+  assert.equal(idle, true);
+  assert.equal(drain.pending(), 0);
 });

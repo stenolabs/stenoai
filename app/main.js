@@ -140,6 +140,7 @@ const {
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
 const { createNoteWriteDrain } = require('./note-write-drain');
+const { createQuitHold } = require('./quit-hold');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
 const { readSnapshot, captureSnapshot, markEdited, editedFieldNames } = require('./note-snapshot');
 const { updateReportInSidecar } = require('./report-body');
@@ -243,6 +244,12 @@ const IS_E2E = process.env.STENOAI_E2E === '1';
 // the dock, the scheduler and telemetry, and re-gating those on packaging would
 // be a far wider behavioural change than closing this hole.
 const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app.isPackaged;
+// Makes the real note write handlers as slow as a storage folder that takes its
+// time (note-save-on-quit.t2); no delay outside the suite.
+async function e2eNoteSaveDelay() {
+  const ms = ALLOW_E2E_PATH_SEAMS ? Number(process.env.STENOAI_E2E_NOTE_SAVE_DELAY_MS) || 0 : 0;
+  if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+}
 const IS_E2E_MOCK_IPC = !app.isPackaged && process.env.STENOAI_E2E_MOCK_IPC === '1';
 const IS_E2E_HEADLESS = IS_E2E && process.env.STENOAI_E2E_HEADLESS === '1';
 
@@ -314,9 +321,15 @@ function applyRecordHotkey(enabled, accel = recordHotkeyAccelFromDisk()) {
   }
   return false;
 }
-// Note writes still running when the app is asked to go: will-quit waits for
-// them (see note-write-drain.js).
+// Work that must be on disk before the app goes: will-quit holds the exit for it
+// (see quit-hold.js).
+const quitHold = createQuitHold({
+  quit: () => app.quit(),
+  log: (message) => processingLog.logLine('app', message),
+});
+// Note writes still running when the app is asked to go.
 const noteWrites = createNoteWriteDrain();
+quitHold.register('note writes', { hasWork: () => noteWrites.pending() > 0, finish: () => noteWrites.whenIdle() });
 if (IS_E2E_MOCK_IPC) {
   require('./e2e-mock-ipc').install({ ipcMain, BrowserWindow, noteWrites });
 }
@@ -775,6 +788,8 @@ function ensureMainWindow() {
     sendDebugLog('Shortcut action received before app ready; deferring window creation');
     return false;
   }
+  // The app is on its way out and only waits for its last writes.
+  if (quitHold.isWaiting()) return false;
 
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
@@ -2726,6 +2741,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', async (event) => {
+    if (quitHold.holdRepeatedQuit(event)) return;
     if (isQuitting) return;
     if (!quitFlowRunning && !workQuitWouldStop()) {
       isQuitting = true;
@@ -3159,10 +3175,10 @@ if (!gotSingleInstanceLock) {
   app.on('will-quit', async (event) => {
     // The note editor saves what was typed last as its window closes, and that
     // write may still be running. Hold this exit for it, before any teardown:
-    // the app quits again once the write has settled, and that second pass
-    // runs the rest of this handler. Not on the way into an update, where a
+    // the app quits again once the work has settled, and only that pass runs
+    // the rest of this handler. Not on the way into an update, where a
     // cancelled quit could lose the install.
-    if (!installingUpdate && noteWrites.deferQuit(event, () => app.quit())) return;
+    if (!installingUpdate && quitHold.holdExit(event)) return;
     globalShortcut.unregisterAll();
     destroyTray();
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
@@ -3220,6 +3236,8 @@ if (!gotSingleInstanceLock) {
     // mirrors the same guard already used in the second-instance/open-url
     // handlers above.
     if (!app.isReady()) return;
+    // On the way out, waiting for the last writes: no new window for that.
+    if (quitHold.isWaiting()) return;
     rewarmParakeet('activate');
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -4133,6 +4151,7 @@ ipcMain.handle('update-report', noteWrites.track(async (_e, summaryFile, reportI
     const validated = await validateMeetingFilePath(summaryFile);
     if (validated.error) return { success: false, error: validated.error };
     const { realPath, allowedOutputDirs } = validated;
+    await e2eNoteSaveDelay();
     // Python appends to this same sidecar when a report generation or a
     // regenerate (#249 backup) finishes; a write here meanwhile would race it.
     if (isSummaryBusy(realPath)) {
@@ -5414,6 +5433,7 @@ ipcMain.handle('update-meeting', noteWrites.track(async (event, summaryFilePath,
       return { success: false, error: validated.error };
     }
     const { realPath } = validated;
+    await e2eNoteSaveDelay();
 
     if (!updates || typeof updates !== 'object') {
       return { success: false, error: 'Invalid update payload' };

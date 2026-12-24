@@ -9,12 +9,11 @@ const NOTE_WRITE_CHANNELS = ['update-meeting', 'update-report'];
 // and these handlers await the file system before they write: with a storage
 // folder that answers slowly, the app was gone before the edit was on disk.
 //
-// This counts the note writes in flight and lets `will-quit` hold the exit
-// until they have settled, once and for a bounded time.
-function createNoteWriteDrain({ timeoutMs = 5000, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+// This counts the note writes in flight; quit-hold.js holds the exit until they
+// have settled.
+function createNoteWriteDrain() {
   const inFlight = new Set();
   let waiters = [];
-  let deferred = false;
 
   function settle(entry) {
     inFlight.delete(entry);
@@ -42,38 +41,14 @@ function createNoteWriteDrain({ timeoutMs = 5000, setTimer = setTimeout, clearTi
     };
   }
 
-  // Resolves once no note write is in flight, or after timeoutMs.
+  // Resolves once no note write is in flight, also for writes that start while
+  // it waits. Has no time limit of its own.
   function whenIdle() {
     if (inFlight.size === 0) return Promise.resolve();
-    return new Promise((resolve) => {
-      let timer = null;
-      const finish = () => {
-        if (timer !== null) clearTimer(timer);
-        timer = null;
-        resolve();
-      };
-      timer = setTimer(() => {
-        timer = null;
-        waiters = waiters.filter((w) => w !== finish);
-        resolve();
-      }, timeoutMs);
-      waiters.push(finish);
-    });
+    return new Promise((resolve) => waiters.push(resolve));
   }
 
-  // For `will-quit`: when a note write is in flight, cancel this exit and call
-  // `quit` once the writes have settled. Returns true when it did, and the
-  // caller must then leave its teardown for the exit that follows. Holds the
-  // exit only once, so a write that never settles cannot keep the app open.
-  function deferQuit(event, quit) {
-    if (deferred || inFlight.size === 0) return false;
-    deferred = true;
-    event.preventDefault();
-    whenIdle().then(quit);
-    return true;
-  }
-
-  return { track, whenIdle, deferQuit, pending: () => inFlight.size };
+  return { track, whenIdle, pending: () => inFlight.size };
 }
 
 module.exports = { createNoteWriteDrain, NOTE_WRITE_CHANNELS };

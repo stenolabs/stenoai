@@ -8,6 +8,7 @@ const { EventEmitter } = require('node:events');
 const ts = require('typescript');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
+const { createQuitHold } = require('./quit-hold');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -70,6 +71,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {}, cra
     app,
     ipcMain,
     isQuitting: false,
+    quitHold: createQuitHold({ quit: () => app.quit() }),
     installingUpdate: false,
     updateHoldsQueue: false,
     autoUpdateOSEligible: () => true,
@@ -362,6 +364,18 @@ test('a quit with nothing running goes through without asking', () => {
   assert.equal(t.quit(), false);
   assert.equal(t.sandbox.isQuitting, true);
   assert.deepEqual(t.channels(), []);
+});
+
+test('a quit while the exit waits for the last writes is held, and asks nothing', async () => {
+  const t = load();
+  assert.equal(t.quit(), false);
+  assert.equal(t.sandbox.isQuitting, true);
+  t.sandbox.quitHold.register('writes', { hasWork: () => true, finish: () => new Promise(() => {}) });
+  assert.equal(t.sandbox.quitHold.holdExit({ preventDefault() {} }), true);
+  assert.equal(t.quit(), true);
+  await settle();
+  assert.deepEqual(t.sent, []);
+  assert.deepEqual(t.quits, []);
 });
 
 test('the extracted quit flow declares all the state it uses', async () => {

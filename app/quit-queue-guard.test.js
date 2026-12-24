@@ -10,6 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const ts = require('typescript');
+const { createQuitHold } = require('./quit-hold');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
 
@@ -86,7 +87,8 @@ async function quitWhileRecording(confirmed) {
   const sandbox = {
     app, quitConfirmation, coversWork,
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
-    isQuitting: false, systemAudioRecordingActive: true, pendingCaptureStop: null,
+    isQuitting: false, quitHold: createQuitHold({ quit() {} }),
+    systemAudioRecordingActive: true, pendingCaptureStop: null,
     isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
     activeReprocessJobs: new Map(), backendJobs: new Map(),
     QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000, setTimeout: () => 0, clearTimeout() {},
@@ -174,7 +176,8 @@ async function stopDuringQuestion({ secondQuestion }) {
   const sandbox = {
     app, quitConfirmation, coversWork,
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
-    isQuitting: false, systemAudioRecordingActive: true, pendingCaptureStop: null,
+    isQuitting: false, quitHold: createQuitHold({ quit() {} }),
+    systemAudioRecordingActive: true, pendingCaptureStop: null,
     isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
     activeReprocessJobs: new Map(), backendJobs: new Map(),
     QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000, setTimeout: () => 0, clearTimeout() {},
