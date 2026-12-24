@@ -6,13 +6,18 @@ which component each one covers and where its source comes from.
 
 | Component | Platforms | Licence | Bundled licence text | Source |
 | --- | --- | --- | --- | --- |
-| FFmpeg 7.1.1, audio-only build | macOS, Linux | LGPL-2.1-or-later | `licenses/ffmpeg/COPYING.LGPLv2.1`, `licenses/ffmpeg/LICENSE.md` | Unmodified `ffmpeg-7.1.1.tar.xz` from ffmpeg.org (SHA-256 pinned), configured by `scripts/build-ffmpeg-minimal.sh` with no GPL or nonfree components |
+| FFmpeg 7.1.6, audio-only build | macOS, Linux, Windows | LGPL-2.1-or-later | `licenses/ffmpeg/COPYING.LGPLv2.1`, `licenses/ffmpeg/LICENSE.md` | Unmodified `ffmpeg-7.1.6.tar.xz` from ffmpeg.org (signature checked, SHA-256 pinned in `scripts/ffmpeg-source.sh`), configured by `scripts/build-ffmpeg-minimal.sh` with no GPL or nonfree components. Every GitHub release carries this tarball and the build scripts as `steno-ffmpeg-7.1.6-source.tar` |
 | musl libc (statically linked into the Linux FFmpeg) | Linux | MIT | `licenses/musl/COPYRIGHT` | The `musl-dev` package of the build runner |
-| FFmpeg, BtbN static build | Windows | GPL-3.0-or-later (GPL build) | `licenses/ffmpeg/LICENSE.txt` | https://github.com/BtbN/FFmpeg-Builds, downloaded by `scripts/download-ollama.sh` |
+| mingw-w64 runtime, and winpthreads where linked (statically linked into the Windows FFmpeg) | Windows | ZPL-2.1, MIT, BSD-3-Clause and public domain | `licenses/mingw-w64/COPYING`, `licenses/mingw-w64/COPYING.winpthreads` when MSYS2 ships it separately | The mingw-w64 toolchain of the build (MSYS2 UCRT64 `mingw-w64-ucrt-x86_64-gcc` in CI) |
 | Ollama | all | MIT | `licenses/ollama/LICENSE` | https://github.com/ollama/ollama at the tag pinned in `scripts/download-ollama.sh` |
 
+The Linux and Windows FFmpeg also contain small parts of GCC's own runtime library
+(libgcc), GPL-3.0-or-later with the GCC Runtime Library Exception. That exception
+allows distributing the compiled program under FFmpeg's own licence.
+
 FFmpeg runs as a separate program; Steno does not link against it. To rebuild the
-macOS or Linux binary from the same source, run `scripts/build-ffmpeg-minimal.sh`.
+binary from the same source, run `scripts/build-ffmpeg-minimal.sh` (on Windows in an
+MSYS2 UCRT64 shell, or on Linux with `FFMPEG_TARGET=windows-x86_64`).
 
 Not listed here: the libraries inside the Ollama archive (such as llama.cpp and
 ggml, MLX on macOS and the NVIDIA CUDA runtime on Linux), the FluidAudio package

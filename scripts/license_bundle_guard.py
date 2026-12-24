@@ -10,7 +10,9 @@ _FFMPEG_SOURCE_BUILD = ("ffmpeg/COPYING.LGPLv2.1", "ffmpeg/LICENSE.md")
 REQUIRED_LICENSES = {
     "darwin": {"ffmpeg": _FFMPEG_SOURCE_BUILD, "ollama": _OLLAMA},
     "linux": {"ffmpeg": (*_FFMPEG_SOURCE_BUILD, "musl/COPYRIGHT"), "ollama": _OLLAMA},
-    "win32": {"ffmpeg.exe": ("ffmpeg/LICENSE.txt",), "ollama.exe": _OLLAMA},
+    # COPYING.winpthreads only exists with some toolchains;
+    # build-ffmpeg-minimal.sh checks when it is needed.
+    "win32": {"ffmpeg.exe": (*_FFMPEG_SOURCE_BUILD, "mingw-w64/COPYING"), "ollama.exe": _OLLAMA},
 }
 
 

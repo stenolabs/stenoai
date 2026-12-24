@@ -1,6 +1,6 @@
 """Check the bundled ffmpeg can do everything the app asks of it.
 
-The macOS and Linux bundles ship an audio-only ffmpeg (scripts/build-ffmpeg-minimal.sh)
+All bundles ship an audio-only ffmpeg (scripts/build-ffmpeg-minimal.sh)
 compiled with an explicit list of demuxers, decoders, filters and muxers. A
 component missing from that list only fails at runtime, so this exercises the
 real pipeline invocations against bin/ffmpeg over one sample of every import
@@ -12,6 +12,7 @@ as bin/ffmpeg passes too -- it is a superset.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,7 +29,11 @@ from src.transcriber import (
     _parse_duration_from_ffmpeg_stderr,
 )
 
-FFMPEG = Path(__file__).resolve().parents[1] / "bin" / "ffmpeg"
+REPO = Path(__file__).resolve().parents[1]
+FFMPEG = REPO / "bin" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+FFMPEG_VERSION = re.search(
+    r'^FFMPEG_VERSION="([^"]+)"', (REPO / "scripts" / "ffmpeg-source.sh").read_text(), re.M,
+).group(1)
 
 # (file name, encoder args) for the formats afconvert cannot write.
 REFERENCE_ENCODED = [
@@ -44,6 +49,16 @@ LINUX_REFERENCE_ENCODED = [
     ("tone.m4a", ["-c:a", "aac", "-f", "ipod"]),
     ("tone.aiff", ["-c:a", "pcm_s16be", "-f", "aiff"]),
     ("tone.caf", ["-c:a", "pcm_f32le", "-f", "caf"]),
+    ("tone_ms.wav", ["-c:a", "adpcm_ms"]),
+    ("tone_ima.wav", ["-c:a", "adpcm_ima_wav"]),
+    ("tone_yamaha.wav", ["-c:a", "adpcm_yamaha"]),
+    ("tone_gsm.wav", ["-ar", "8000", "-ac", "1", "-c:a", "libgsm_ms"]),
+    ("tone_mp2.wav", ["-c:a", "mp2", "-b:a", "128k"]),
+    ("tone_s8.aiff", ["-c:a", "pcm_s8", "-f", "aiff"]),
+    ("tone_f64.aiff", ["-c:a", "pcm_f64be", "-f", "aiff"]),
+    ("tone_ac3.mp4", ["-ar", "48000", "-c:a", "ac3"]),
+    ("tone_eac3.mov", ["-ar", "48000", "-c:a", "eac3"]),
+    ("tone_speex.ogg", ["-c:a", "libspeex"]),
 ]
 
 
@@ -77,7 +92,10 @@ class ReferenceFfmpegDiscoveryTests(unittest.TestCase):
 # Components named explicitly by an ffmpeg invocation in src/, simple_recorder.py
 # or app/meeting-transfer-audio.js, or required for an import format.
 REQUIRED = {
-    "-decoders": ["pcm_s16le", "pcm_f32le", "mp3", "aac", "alac", "flac", "opus", "vorbis"],
+    "-decoders": ["pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be", "pcm_f32le",
+                  "pcm_f32be", "pcm_f64le", "pcm_u8", "pcm_alaw", "pcm_mulaw", "mp3", "aac", "alac", "flac", "opus", "vorbis",
+                  "adpcm_ms", "adpcm_ima_wav", "adpcm_ima_qt", "adpcm_yamaha", "gsm_ms", "mp2", "pcm_s8", "pcm_f64be", "ac3", "eac3", "speex",
+                  "amrnb", "amrwb", "qdm2", "qdmc", "mace3", "mace6", "gsm"],
     "-filters": ["pan", "highpass", "loudnorm", "volume", "aresample"],
     "-demuxers": ["wav", "aiff", "caf", "mp3", "aac", "mov", "matroska", "ogg", "flac"],
     "-muxers": ["wav", "caf", "s16le", "null"],
@@ -185,7 +203,7 @@ class LinuxBundledFfmpegTests(unittest.TestCase):
         self.assertNotIn("INTERP", elf.stdout)
         dynamic = subprocess.run(["readelf", "-d", str(FFMPEG)], capture_output=True, text=True, check=True)
         self.assertNotIn("NEEDED", dynamic.stdout)
-        self.assertIn("ffmpeg version 7.1.1", subprocess.run(
+        self.assertIn(f"ffmpeg version {FFMPEG_VERSION}", subprocess.run(
             [str(FFMPEG), "-version"], capture_output=True, text=True, check=True).stdout)
         license_text = subprocess.run([str(FFMPEG), "-L"], capture_output=True,
                                       text=True, check=True).stdout
@@ -224,6 +242,76 @@ class LinuxBundledFfmpegTests(unittest.TestCase):
                                              "-c:a", "pcm_s16le", str(output)], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertGreater(output.stat().st_size, 16000)
+
+
+
+def _write_stereo_wav(path):
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(2)
+        out.setsampwidth(2)
+        out.setframerate(16000)
+        # A quiet square wave rather than silence, so loudnorm has signal.
+        frames = bytearray()
+        for i in range(16000 * 2):
+            sample = 2000 if (i // 40) % 2 else -2000
+            frames += sample.to_bytes(2, "little", signed=True) * 2
+        out.writeframes(bytes(frames))
+
+
+@unittest.skipUnless(sys.platform == "win32" and FFMPEG.is_file(), "needs built Windows bin/ffmpeg.exe")
+class WindowsBundledFfmpegTests(unittest.TestCase):
+    """The ffmpeg.exe build-windows.yml bundles, run on Windows itself.
+
+    No reference encoder is assumed on the runner, so the inputs are WAV
+    (written here) and CAF (written by this ffmpeg.exe's own muxer); the
+    component listing proves the other import formats are compiled in.
+    """
+
+    def run_ffmpeg(self, *args):
+        return subprocess.run([str(FFMPEG), "-nostdin", "-v", "error", *args],
+                              capture_output=True, text=True)
+
+    def test_version_and_licence(self):
+        version = subprocess.run([str(FFMPEG), "-version"], capture_output=True, text=True, check=True).stdout
+        self.assertIn(f"ffmpeg version {FFMPEG_VERSION}", version)
+        for flag in ("--enable-gpl", "--enable-nonfree", "--enable-version3"):
+            self.assertNotIn(flag, version)
+        license_text = subprocess.run([str(FFMPEG), "-L"], capture_output=True, text=True, check=True).stdout
+        self.assertIn("GNU Lesser General Public License", " ".join(license_text.split()))
+
+    def test_required_components_present(self):
+        for flag, names in REQUIRED.items():
+            listing = subprocess.run([str(FFMPEG), "-hide_banner", flag],
+                                     capture_output=True, text=True, check=True).stdout
+            available = {n for line in listing.splitlines() if len(line.split()) > 1
+                         for n in line.split()[1].split(",")}
+            for name in names:
+                self.assertIn(name, available, f"{name} missing from ffmpeg {flag}")
+
+    def test_pipeline_invocations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wav = root / "stereo.wav"
+            _write_stereo_wav(wav)
+            caf = root / "stereo.caf"
+            r = self.run_ffmpeg("-y", "-i", str(wav), "-c:a", "pcm_f32le", "-f", "caf", str(caf))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for source in (wav, caf):
+                with self.subTest(source=source.name):
+                    mono = root / f"{source.name}.mono.wav"
+                    r = self.run_ffmpeg("-y", "-i", str(source), "-af", _audio_filter_chain(),
+                                        "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(mono))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertGreater(mono.stat().st_size, 16000)
+                    split = root / f"{source.name}.ch0.wav"
+                    r = self.run_ffmpeg("-y", "-i", str(source), "-af",
+                                        f"pan=mono|c0=c0,highpass=f={AUDIO_HIGHPASS_HZ}",
+                                        "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(split))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+            probe = subprocess.run([str(FFMPEG), "-hide_banner", "-t", "0", "-i", str(wav), "-f", "null", "-"],
+                                   capture_output=True, text=True)
+            self.assertEqual(_parse_channels_from_ffmpeg_stderr(probe.stderr), 2)
+            self.assertGreater(_parse_duration_from_ffmpeg_stderr(probe.stderr) or 0, 1.0)
 
 
 if __name__ == "__main__":
