@@ -156,10 +156,13 @@ export function AdvancedTab() {
         open={changeOpen}
         onOpenChange={setChangeOpen}
         title={t('settings.advanced.storage.confirmTitle')}
-        description={t('settings.advanced.storage.confirmDescription', {
-          next: change?.next ?? '',
-          current: path ?? '',
-        })}
+        // list-meetings also reads the default location while a custom one is
+        // set, so only notes in a custom folder drop out of the list.
+        description={
+          custom
+            ? t('settings.advanced.storage.confirmDescription', { next: change?.next ?? '', current: path ?? '' })
+            : t('settings.advanced.storage.confirmDescriptionFromDefault', { next: change?.next ?? '', current: path ?? '' })
+        }
         confirmLabel={t('settings.advanced.storage.confirmAction')}
         cancelLabel={t('settings.advanced.storage.confirmCancel')}
         onConfirm={confirmChange}
