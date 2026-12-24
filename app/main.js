@@ -8632,8 +8632,6 @@ ipcMain.on('install-update', async () => {
   // An install skips the question that before-quit asks, so ask it here:
   // "Restart" must not drop a recording or running work without a word.
   if (!(await confirmQuit({ restart: true }))) return;
-  // confirmQuit held the queue for the way out; a failed install gives it back.
-  updateHoldsQueue = true;
   // The window was closed instead of answering: that leaves the app, so do not
   // bring it back. The update is installed on the way out, as with any quit.
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -8643,6 +8641,8 @@ ipcMain.on('install-update', async () => {
   }
   // From here on, an updater error is an INSTALL failure, not a failed check.
   installingUpdate = true;
+  // confirmQuit held the queue for the way out; a failed install gives it back.
+  updateHoldsQueue = true;
   installUpdateNow(false, true);
 });
 
