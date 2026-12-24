@@ -1858,6 +1858,16 @@ function commitAllPendingDeletesSync() {
   }
 }
 
+// Whether this launch works on a recording (records, hands over, queues or
+// processes it), or the delete of its note waits for Undo.
+function isRecordingInUse(audioFile) {
+  return audioFile === activeSysAudioFilePath
+    || Boolean(pendingCaptureStop || sysAudioHandoff)
+    || audioFile === currentProcessingJob?.audioFile
+    || processingQueue.some((job) => job.audioFile === audioFile)
+    || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile)));
+}
+
 // Bring back what the last run left behind: soft-deleted notes and recordings
 // that were never processed. Synchronous and run before the window is created:
 // a recording start clears the notes draft of its name, which can be the only
@@ -1917,11 +1927,7 @@ function recoverLastRun() {
       // recording of this launch (also one between Stop and its hand-over)
       // must never get a note of its own here, nor a note whose delete waits
       // for Undo get one back.
-      inUse: (audioFile) => audioFile === activeSysAudioFilePath
-        || Boolean(pendingCaptureStop || sysAudioHandoff)
-        || audioFile === currentProcessingJob?.audioFile
-        || processingQueue.some((job) => job.audioFile === audioFile)
-        || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
+      inUse: (audioFile) => isRecordingInUse(audioFile),
       // The debug panel needs the window, which does not exist yet.
       log: (message) => console.warn(message),
       // A recording that never reached Stop left its typed notes here. Not
@@ -7740,16 +7746,16 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     // typed in, and is set aside when there is none to give it to.
     try {
       const staleDraft = userNotesFilePath(getOutputDir(), actualSessionName);
-      if (fs.existsSync(staleDraft)) {
-        const kept = pendingRecordings.keepDraft({
-          recordingsDir: resolveRecordingsDir(),
-          sessionName: actualSessionName,
-          text: fs.readFileSync(staleDraft, 'utf-8'),
-          summaryFileFor: summaryFileForAudio,
-        });
-        if (kept) fs.unlinkSync(staleDraft);
-        else setDraftAside(staleDraft);
-      }
+      const hasDraft = fs.existsSync(staleDraft);
+      const kept = pendingRecordings.settleDraft({
+        recordingsDir: resolveRecordingsDir(),
+        sessionName: actualSessionName,
+        text: hasDraft ? fs.readFileSync(staleDraft, 'utf-8') : '',
+        summaryFileFor: summaryFileForAudio,
+        inUse: isRecordingInUse,
+      });
+      if (hasDraft && kept) fs.unlinkSync(staleDraft);
+      else if (hasDraft) setDraftAside(staleDraft);
     } catch (e) {
       sendDebugLog(`[notes] could not clear an earlier draft: ${e.message}`);
     }

@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { markerPath, markPending, clearPending, keepDraft, surfaceUnprocessed } = require('./pending-recordings');
+const { markerPath, markPending, clearPending, settleDraft, surfaceUnprocessed } = require('./pending-recordings');
 
 const roots = [];
 after(() => {
@@ -513,9 +513,9 @@ test('notes left in the draft of a name reach the recording they were typed in, 
   marker(older, { sessionName: 'Note', appendTo: null });
   marker(crashed, { sessionName: 'Note', appendTo: '/gone_summary.md' });
   const args = { recordingsDir: recordings, sessionName: 'Note', summaryFileFor };
-  assert.strictEqual(keepDraft({ ...args, text: 'typed before the crash' }), true);
+  assert.strictEqual(settleDraft({ ...args, text: 'typed before the crash' }), true);
   // It has its notes now, so a second draft of the name is not its own.
-  assert.strictEqual(keepDraft({ ...args, text: 'typed later' }), false);
+  assert.strictEqual(settleDraft({ ...args, text: 'typed later' }), false);
   marker(next, { sessionName: 'Note', appendTo: null });
   const written = {};
   surfaceUnprocessed({
@@ -534,10 +534,10 @@ test('notes left in the draft of a name reach the recording they were typed in, 
 test('a draft is left to the caller when no note of its recording would show it', () => {
   const cases = {
     'no recording': () => {},
-    'no text': (audio) => { marker(audio, { sessionName: 'Note' }); return ' \n'; },
     'another name': (audio) => marker(audio, { sessionName: 'Weekly' }),
     'reached the queue': (audio) => marker(audio, { sessionName: 'Note', queued: true }),
     'audio gone': (audio) => { marker(audio, { sessionName: 'Note' }); fs.rmSync(audio); },
+    'audio is a folder': (audio) => { marker(audio, { sessionName: 'Note' }); fs.rmSync(audio); fs.mkdirSync(audio); fs.writeFileSync(path.join(audio, 'x'), 'x'); },
     'audio empty': (audio) => { marker(audio, { sessionName: 'Note' }); fs.writeFileSync(audio, ''); },
     'has a note': (audio, summary) => { marker(audio, { sessionName: 'Note' }); fs.writeFileSync(summary, 'note'); },
     'already appended': (audio, summary, output) => {
@@ -553,9 +553,9 @@ test('a draft is left to the caller when no note of its recording would show it'
   for (const [name, prepare] of Object.entries(cases)) {
     const { recordings, output, summaryFileFor } = dirs();
     const audio = path.join(recordings, 'sysaudio-1-Note.webm');
-    const text = prepare(audio, summaryFileFor(audio), output) || 'typed';
+    prepare(audio, summaryFileFor(audio), output);
     const before = fs.existsSync(markerPath(audio)) && fs.readFileSync(markerPath(audio), 'utf-8');
-    assert.strictEqual(keepDraft({ recordingsDir: recordings, sessionName: 'Note', text, summaryFileFor }), false, name);
+    assert.strictEqual(settleDraft({ recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor }), false, name);
     if (before) assert.strictEqual(fs.readFileSync(markerPath(audio), 'utf-8'), before, name);
   }
 });
@@ -564,5 +564,52 @@ test('a marker that cannot be rewritten leaves the draft to the caller', (t) => 
   const { recordings, summaryFileFor } = dirs();
   marker(path.join(recordings, 'sysaudio-1-Note.webm'), { sessionName: 'Note' });
   t.mock.method(fs, 'writeFileSync', () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
-  assert.strictEqual(keepDraft({ recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor }), false);
+  assert.strictEqual(settleDraft({ recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor }), false);
+});
+
+test('notes typed in a recording without audio go to no earlier one', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-1-Note.webm');
+  marker(audio, { sessionName: 'Note', appendTo: null });
+  const start = (text) => settleDraft({ recordingsDir: recordings, sessionName: 'Note', text, summaryFileFor });
+  start(''); // the next one starts, and never writes a byte
+  assert.strictEqual(start('typed in the next one'), false);
+  const written = [];
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (_file, _name, notes) => written.push(notes),
+    draft: draftStore({ Note: 'typed in the next one' }).draft,
+  });
+  assert.deepStrictEqual(written, ['']);
+});
+
+test('notes Stop kept already are not kept twice, and a recording in use gets none', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const audio = path.join(recordings, 'sysaudio-1-Note.webm');
+  const args = { recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor };
+  marker(audio, { sessionName: 'Note' });
+  assert.strictEqual(settleDraft({ ...args, inUse: (file) => file === audio }), false);
+  marker(audio, { sessionName: 'Note', notesText: 'typed', queued: true });
+  assert.strictEqual(settleDraft({ ...args, inUse: () => true }), true);
+});
+
+test('names that differ only in case share a draft where the disk ignores case', (t) => {
+  for (const ignores of [false, true]) {
+    const { recordings, summaryFileFor } = dirs();
+    const first = path.join(recordings, 'sysaudio-1-Call.webm');
+    const second = path.join(recordings, 'sysaudio-2-call.webm');
+    marker(first, { sessionName: 'Call' });
+    marker(second, { sessionName: 'call' });
+    // Stand-in for such a disk, or for one that keeps case, whatever this one does.
+    const mock = t.mock.method(fs, 'existsSync', (file) =>
+      fs.readdirSync(path.dirname(file)).some((name) => (ignores
+        ? name.toLowerCase() === path.basename(file).toLowerCase() : name === path.basename(file))));
+    const kept = settleDraft({ recordingsDir: recordings, sessionName: 'Call', text: 'typed', summaryFileFor });
+    mock.mock.restore();
+    assert.strictEqual(kept, true);
+    const notesOf = (audio) => JSON.parse(fs.readFileSync(markerPath(audio), 'utf-8')).notesText;
+    assert.strictEqual(notesOf(ignores ? second : first), 'typed');
+    assert.strictEqual(notesOf(ignores ? first : second), undefined);
+  }
 });
