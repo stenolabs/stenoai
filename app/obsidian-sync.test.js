@@ -91,9 +91,9 @@ test('transformNote strips the transcript however its heading is written', () =>
 
 test('transformNote strips the real transcript below one the model wrote', () => {
   for (const heading of ['## Transcript', '##\tTranscript']) {
-    const madeUp = `${heading}\n\nmade up\n\n## User Notes\n\nmade up\n\n## Transcript`;
+    const madeUp = `${heading}\n\nmodel excerpt\n\n## User Notes\n\nmade up\n\n## Transcript`;
     const { vaultBody } = transformNote(NOTE.replace('## Transcript', madeUp), { stem: 's' });
-    assert.ok(!/we ship Friday/.test(vaultBody), heading);
+    assert.ok(!/model excerpt|we ship Friday/.test(vaultBody), heading);
     assert.match(vaultBody, /Follow up Monday/);
   }
 });

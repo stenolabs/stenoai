@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 
 // Stem used for a session's sidecar files. The `u` flag mirrors Python's
@@ -15,4 +16,37 @@ function userNotesFilePath(outputDir, sessionName) {
   return path.join(outputDir, `${safeSessionStem(sessionName)}_notes.txt`);
 }
 
-module.exports = { safeSessionStem, userNotesFilePath };
+// Move a draft no recording owns any more out of the way, beside where it was:
+// `<name>_notes-<time>.txt`. An empty one is removed. Returns the new path.
+function setDraftAside(draftFile, now = Date.now()) {
+  if (!fs.readFileSync(draftFile, 'utf-8').trim()) {
+    fs.unlinkSync(draftFile);
+    return null;
+  }
+  // Cut to leave room for the time in a file name of at most 255 characters.
+  const stem = path.basename(draftFile, '_notes.txt').slice(0, 200);
+  const aside = path.join(path.dirname(draftFile), `${stem}_notes-${now}.txt`);
+  fs.renameSync(draftFile, aside);
+  return aside;
+}
+
+// Hand the draft to the job of a stopped recording and return the file that has
+// it. When the copy cannot be written (a full disk), that is the draft itself,
+// set aside: the name is free for the next recording and nothing is lost. If it
+// cannot be renamed either, the returned file does not exist: part of the text
+// would replace the whole one kept with the recording, and the draft itself may
+// be the next recording's by the time the job reads it.
+function takeDraft(draftFile, jobFile) {
+  try {
+    fs.writeFileSync(jobFile, fs.readFileSync(draftFile, 'utf-8'), 'utf-8');
+  } catch (_) {
+    let taken = jobFile;
+    try { taken = setDraftAside(draftFile); } catch (_) { /* stays where it is */ }
+    try { fs.rmSync(jobFile, { force: true }); } catch (_) { /* best effort */ }
+    return taken;
+  }
+  fs.unlinkSync(draftFile);
+  return jobFile;
+}
+
+module.exports = { safeSessionStem, userNotesFilePath, setDraftAside, takeDraft };

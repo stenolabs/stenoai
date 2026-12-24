@@ -2342,6 +2342,29 @@ function MyNotesEditor({
   const pendingRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const errorId = React.useId();
+  // My notes as last known on disk: more than was typed here when a continued
+  // recording added notes. Shown once nothing is unsaved and nobody is typing.
+  const storedRef = React.useRef(initialNotes);
+  const loadedRef = React.useRef(initialNotes);
+  const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  const showStored = React.useCallback(() => {
+    if (
+      pendingRef.current ||
+      valueRef.current !== savedRef.current ||
+      document.activeElement === inputRef.current
+    ) {
+      return;
+    }
+    savedRef.current = storedRef.current;
+    valueRef.current = storedRef.current;
+    setValue(storedRef.current);
+  }, []);
+  React.useEffect(() => {
+    loadedRef.current = initialNotes;
+    if (pendingRef.current) return; // the save returns what is stored
+    storedRef.current = initialNotes;
+    showStored();
+  }, [initialNotes, showStored]);
 
   const flush = React.useCallback(function flush() {
     if (timerRef.current !== null) {
@@ -2353,10 +2376,11 @@ function MyNotesEditor({
     pendingRef.current = true;
     void (async () => {
       try {
-        await save({ summaryFile, userNotes: next });
+        storedRef.current = await save({ summaryFile, userNotes: next, baseNotes: savedRef.current });
         savedRef.current = next;
         if (mountedRef.current && valueRef.current === next) setSaveFailed(false);
       } catch {
+        storedRef.current = loadedRef.current; // notes added meanwhile
         if (mountedRef.current && valueRef.current === next) setSaveFailed(true);
       } finally {
         pendingRef.current = false;
@@ -2364,9 +2388,10 @@ function MyNotesEditor({
         // to the previously saved value. Never retry the same failed value
         // automatically; blur or the explicit retry action can try it again.
         if (valueRef.current !== next) flush();
+        if (mountedRef.current) showStored();
       }
     })();
-  }, [save, summaryFile]);
+  }, [save, showStored, summaryFile]);
 
   // Flush any pending edit on unmount (tab switch / navigation).
   React.useEffect(() => {
@@ -2389,9 +2414,14 @@ function MyNotesEditor({
   return (
     <section className="flex flex-col gap-2" data-testid="my-notes">
       <textarea
+        ref={inputRef}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onBlur={flush}
+        onBlur={() => {
+          flush();
+          // Focus has not left the field yet.
+          window.setTimeout(showStored, 0);
+        }}
         aria-describedby={error ? errorId : undefined}
         placeholder={t('meeting.writeNotesPlaceholder')}
         spellCheck

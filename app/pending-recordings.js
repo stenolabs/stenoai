@@ -158,8 +158,7 @@ function continuationAppended(audioFile, appendTo) {
  * start deletes the draft of its name, so a draft belongs to the recording
  * started last under that name: it goes only to that recording, as its file
  * name (`sysaudio-<start>-<name>.webm`) tells, and only when its marker has no
- * notes, it continues no note and it never reached the queue (Stop took the
- * draft then). Imports and Try again copies never get a draft. A draft that
+ * notes and it never reached the queue (Stop took the draft then). Imports and Try again copies never get a draft. A draft that
  * cannot be read just now keeps the marker.
  * Returns what it did, for logging and tests.
  */
@@ -231,7 +230,7 @@ function surfaceUnprocessed({
     const startName = typeof info.sessionName === 'string' && info.sessionName ? info.sessionName : 'Note';
     let notesText = typeof info.notesText === 'string' ? info.notesText : '';
     let fromDraft = false;
-    if (draft && typeof info.notesText !== 'string' && !info.appendTo && !info.queued
+    if (draft && typeof info.notesText !== 'string' && !info.queued
       && latest.byStem.get(fileStem(startName)) === entry
       && latest.byDraft.get(safeSessionStem(startName)) === entry) {
       let text;

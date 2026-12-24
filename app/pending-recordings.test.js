@@ -345,7 +345,7 @@ test('the draft stays when the note could not be written', () => {
   assert.strictEqual(fs.existsSync(markerPath(audio)), true);
 });
 
-test('the draft goes to no marker that has notes, continues a note, or is not the newest of its name', () => {
+test('the draft goes to no marker that has notes or is not the newest of its name', () => {
   const { recordings, summaryFileFor, output } = dirs();
   // Older recording of the name, then a newer one whose Stop kept the notes.
   marker(path.join(recordings, 'sysaudio-1-Weekly.webm'),
@@ -369,9 +369,9 @@ test('the draft goes to no marker that has notes, continues a note, or is not th
     'sysaudio-1-Weekly_summary.md': '',
     'sysaudio-2-Weekly_summary.md': 'kept at Stop',
     'sysaudio-3-Call_summary.md': '',
-    'sysaudio-4-Call_summary.md': '',
+    'sysaudio-4-Call_summary.md': 'typed in the continuation',
   });
-  assert.deepStrictEqual(store.dropped, []);
+  assert.deepStrictEqual(store.dropped, ['Call']);
 });
 
 test('an import or a Try again copy neither gets the draft nor keeps it from its recording', () => {
