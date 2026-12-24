@@ -232,7 +232,7 @@ for pkg in _DYLIB_PKGS:
 # its standard Ollama archive uses them for GPU inference. macOS remains a
 # no-op because Metal is built into its binary + mlx_metal_v3/ runner.
 
-# On darwin, Ollama's runner tree is routed into a COLLECT-stage DATA TOC
+# On darwin and Linux, Ollama's runner tree is routed into a COLLECT-stage TOC
 # (`ollama_datas`) instead of `Analysis.binaries`. This is load-bearing, not a
 # style choice - DO NOT "simplify" it back into binaries/Analysis(datas=...):
 #   Both Ollama and the pip `mlx` package ship their OWN, ABI-INCOMPATIBLE build
@@ -252,6 +252,10 @@ for pkg in _DYLIB_PKGS:
 #   DATA entry whose source has the exec bit, so the ollama binary + dylibs stay
 #   executable. Windows keeps the old `binaries` path (no libmlx collision there
 #   - the GPU runner libs are pruned above and there's no pip-mlx build).
+#   On Linux the same dependency walk followed libggml-cuda.so and put second
+#   copies of the CUDA libraries (1.5 GB) into `_internal/`. The Linux archive
+#   also contains soname symlinks. COLLECT copies a DATA entry's target, so they
+#   are added as SYMLINK entries, or each link would become another full copy.
 ollama_datas: list[tuple[str, str, str]] = []
 ollama_bin_dir = os.path.join(SPECPATH, 'bin')
 # CI-only: GitHub-hosted runners have no GPU, and the Linux Ollama archive's
@@ -309,14 +313,17 @@ if os.path.exists(ollama_bin_dir):
                 # resolver probes. The guard above intentionally fails a
                 # macOS build when this required release artifact is absent.
                 binaries.append((filepath, '.'))
-            elif _IS_DARWIN:
+            elif not _IS_WINDOWS:
                 # COLLECT DATA TOC 3-tuple: (dest_path_including_filename,
                 # abs_src_path, 'DATA'). Everything lives under ollama/,
                 # preserving subdirs like mlx_metal_v*/.
                 dest_name = os.path.join('ollama', rel) if rel_dir else os.path.join('ollama', filename)
-                ollama_datas.append((dest_name, filepath, 'DATA'))
+                if not _IS_DARWIN and os.path.islink(filepath):
+                    ollama_datas.append((dest_name, os.readlink(filepath), 'SYMLINK'))
+                else:
+                    ollama_datas.append((dest_name, filepath, 'DATA'))
             else:
-                # Windows/Linux: unchanged - everything else lives under ollama/
+                # Windows: unchanged - everything else lives under ollama/
                 # (preserving subdirs like lib/ollama/).
                 dest = 'ollama' if not rel_dir else os.path.join('ollama', rel_dir)
                 binaries.append((filepath, dest))
@@ -416,7 +423,7 @@ coll = COLLECT(
     a.binaries,
     a.zipfiles,
     a.datas,
-    # Ollama's runner tree, verbatim (darwin only; empty list off-darwin, so
+    # Ollama's runner tree, verbatim (darwin and Linux; empty list on Windows, so
     # this is an unconditional no-op there). See the ollama_datas rationale
     # above for why these MUST bypass Analysis and land at the COLLECT stage.
     ollama_datas,
