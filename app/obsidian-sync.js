@@ -507,11 +507,12 @@ function registerObsidianSync({
   // what is listed here to the trash. So is a file that is another note's, and a
   // conflict from an older version, which does not name its vault, until the sync
   // at launch has recorded it anew.
-  function listConflicts(idx = loadIndex(), stems = Object.keys(idx.conflicts)) {
+  function listConflicts(idx, stems) {
     const vault = currentVaultPath();
     const listed = Object.create(null); // a stem may be any name, `toString` too
     if (!vault) return listed;
-    for (const stem of stems) {
+    idx = idx || loadIndex();
+    for (const stem of stems || Object.keys(idx.conflicts)) {
       const conflict = Object.hasOwn(idx.conflicts, stem) && idx.conflicts[stem];
       if (!conflict || typeof conflict.vaultRelPath !== 'string') continue;
       if (conflict.vaultPath !== vault) continue;

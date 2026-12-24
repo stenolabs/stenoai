@@ -13,7 +13,12 @@ export function ObsidianNotice({ summaryFile }: { summaryFile: string }) {
       <ObsidianConflicts
         conflicts={{ [state.stem]: state.conflict }}
         canReplace
-        description={failed || t('meeting.obsidian.edited')}
+        description={
+          failed ||
+          (state.conflict.replaceable
+            ? t('meeting.obsidian.edited')
+            : t('meeting.obsidian.otherFile'))
+        }
       />
     );
   }
