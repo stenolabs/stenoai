@@ -46,7 +46,25 @@ describe('NotificationToast status region', () => {
   it('names Steno once: the fallback status icon is decorative', () => {
     render(<NotificationToast />);
     act(() => h.listener?.({ id: 'n_2', title: 'Note ready' }));
+    expect(document.querySelectorAll('[role="img"]:not([aria-hidden="true"] *)')).toHaveLength(1);
+  });
+
+  it('keeps the buttons out of the status region', () => {
+    render(<NotificationToast />);
     const region = screen.getByRole('status');
-    expect(region.querySelectorAll('[role="img"]:not([aria-hidden="true"] *)')).toHaveLength(1);
+    act(() =>
+      h.listener?.({
+        id: 'n_3',
+        title: 'Recording paused',
+        actions: [{ id: 'resume', text: 'Resume' }],
+      })
+    );
+    expect(screen.getByRole('status')).toBe(region);
+    expect(region.textContent).toBe('Recording paused');
+    expect(region.querySelector('button')).toBeNull();
+    expect(region.querySelector('[aria-label="Close"], [title="Close"]')).toBeNull();
+    // Both are still there, beside the region.
+    expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
   });
 });
