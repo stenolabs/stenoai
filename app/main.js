@@ -7264,7 +7264,8 @@ async function snapshotLiveTranscriptForFallback(sessionName) {
     // name is kept so the orphan sweep (live-snapshot-sweep.js) still matches.
     const fileName = `stenoai-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`;
     const filePath = path.join(os.tmpdir(), fileName);
-    fs.writeFileSync(filePath, buildLiveSnapshot(finals), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+    // A write cut off half way leaves no partial snapshot behind.
+    if (!writePrivateTemp(filePath, buildLiveSnapshot(finals))) return null;
     sendDebugLog(`Captured live transcript fallback (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
     return filePath;
   } catch (e) {

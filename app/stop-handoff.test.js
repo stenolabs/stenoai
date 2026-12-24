@@ -114,13 +114,11 @@ test('when the draft can be neither copied nor moved aside, the job keeps the dr
   } finally { t.cleanup(); }
 });
 
-test('the live transcript snapshot is private and never overwrites a file', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-snapshot-'));
-  const writes = [];
-  const sandbox = {
+function snapshotSandbox(tmp, writeFileSync) {
+  return {
     path,
     os: { tmpdir: () => tmp },
-    fs: { writeFileSync: (target, data, options) => { writes.push({ target, options }); fs.writeFileSync(target, data, options); } },
+    fs: { ...fs, writeFileSync },
     liveTranscriptState: { sessionName: 'Weekly', segments: [] },
     waitForLiveTranscribeDrain: async () => {},
     finalLiveSegments: (segments) => segments,
@@ -131,9 +129,34 @@ test('the live transcript snapshot is private and never overwrites a file', asyn
     currentLiveTranscribeProcess: null,
     sendDebugLog() {},
   };
+}
+
+async function snapshot(sandbox) {
+  vm.runInNewContext(`${functionText('writePrivateTemp')}\n${functionText('snapshotLiveTranscriptForFallback')}`, sandbox);
+  return sandbox.snapshotLiveTranscriptForFallback('Weekly');
+}
+
+test('the live transcript snapshot is private and never overwrites a file', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-snapshot-'));
+  const writes = [];
+  const sandbox = snapshotSandbox(tmp, (target, data, options) => {
+    writes.push({ target, options });
+    fs.writeFileSync(target, data, options);
+  });
   try {
-    vm.runInNewContext(functionText('snapshotLiveTranscriptForFallback'), sandbox);
-    assert.equal(await sandbox.snapshotLiveTranscriptForFallback('Weekly'), writes[0]?.target);
+    assert.equal(await snapshot(sandbox), writes[0]?.target);
     assertPrivate(writes[0]);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a live transcript snapshot cut off half way leaves no file and no fallback', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-snapshot-'));
+  const sandbox = snapshotSandbox(tmp, (target, data, options) => {
+    fs.writeFileSync(target, String(data).slice(0, 4), options);
+    throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  });
+  try {
+    assert.equal(await snapshot(sandbox), null);
+    assert.deepEqual(fs.readdirSync(tmp), []);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
