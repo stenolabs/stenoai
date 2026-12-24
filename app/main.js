@@ -7055,7 +7055,7 @@ async function processNextInQueue() {
   currentProcessingJob = processingQueue.shift();
   // The backend resolves the output folder when it starts, so a storage folder
   // changed during the run must not move the note the delete guard looks for.
-  // Its SAVED: line then names the note it really wrote.
+  // Its EARLY_SAVED: and SAVED: lines then name the note it really wrote.
   currentProcessingJob.noteFile = summaryFileForAudio(currentProcessingJob.audioFile);
   currentProcessingStartedAtMs = Date.now();
 
@@ -7202,6 +7202,7 @@ async function processNextInQueue() {
             // note's StreamingView must drop the early stream and re-read the
             // note from disk; the job itself keeps running (refine pass).
             const early = line.startsWith('EARLY_SAVED:');
+            if (early) currentProcessingJob.noteFile = line.slice('EARLY_SAVED:'.length).trim();
             sendDebugLog(early ? 'Early note saved from the live transcript; refining in the background' : 'Early summary failed; continuing with the full pass');
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('note-updated', {

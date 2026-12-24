@@ -56,7 +56,7 @@ test('a note drops the cut-off text, stays busy, and does not show it again when
   // What the instant note shows while nothing streams.
   const waiting = page.getByTestId('note-processing');
   const half = page.getByText('Half a sent');
-  const busy = page.getByText('Generating notes');
+  const busy = page.getByText('Generating notes', { exact: true });
 
   await open(`#/meetings/${NOTE}`);
   await expect(waiting).toBeVisible();
@@ -77,6 +77,7 @@ test('a note drops the cut-off text, stays busy, and does not show it again when
   await emit(app, 'summary-discarded', { sessionName: 'x', summaryFile: NOTE });
   await open(`#/meetings/${NOTE}`);
   await expect(busy).toBeVisible();
+  await expect(waiting).toHaveCount(0);
   await expect(half).toHaveCount(0);
 
   await emit(app, 'processing-complete', { success: true, sessionName: 'x', summaryFile: NOTE });

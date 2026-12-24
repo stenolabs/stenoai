@@ -70,14 +70,6 @@ test('the note the backend says it saved is the protected one', () => {
   // The folder changed just as the job started: the backend saw the new one
   // before main did.
   const elsewhere = path.resolve('/elsewhere/output');
-  const sandbox = context({ current: { ...job, noteFile: note('interview') } });
-  Object.assign(sandbox, {
-    watchdog: { reset() {} },
-    stdoutReader: makeLineReader(),
-    logPipelineStdoutLine() {},
-    sendDebugLog() {},
-    savedSummaryFile: null,
-  });
   let handler;
   (function visit(node) {
     if (ts.isCallExpression(node) && node.expression.getText(file) === 'proc.stdout.on'
@@ -87,8 +79,19 @@ test('the note the backend says it saved is the protected one', () => {
     ts.forEachChild(node, visit);
   })(file);
   assert.ok(handler, 'the process-streaming stdout handler must exist');
-  vm.runInContext(`(${handler})`, sandbox)(Buffer.from(`SAVED:${note('interview', elsewhere)}\r\n`));
-  assert.equal(sandbox.isJobNote(note('interview', elsewhere)), true);
+  for (const marker of ['EARLY_SAVED', 'SAVED']) {
+    const sandbox = context({ current: { ...job, noteFile: note('interview') } });
+    Object.assign(sandbox, {
+      watchdog: { reset() {} },
+      stdoutReader: makeLineReader(),
+      logPipelineStdoutLine() {},
+      sendDebugLog() {},
+      savedSummaryFile: null,
+      mainWindow: null,
+    });
+    vm.runInContext(`(${handler})`, sandbox)(Buffer.from(`${marker}:${note('interview', elsewhere)}\r\n`));
+    assert.equal(sandbox.isJobNote(note('interview', elsewhere)), true, marker);
+  }
 });
 
 test('edits of a finished import note stay possible while its report is written', () => {
