@@ -20,7 +20,7 @@ const exitOf = (app: ElectronApplication) =>
  * The notes typed during it go along: after Stop & quit, after a quit right
  * after Stop, into a Parakeet instant note that Stop already wrote, into the
  * copy Try again queues, and from the draft of a recording that never reached
- * Stop.
+ * Stop, also when another recording of its name started in between.
  *
  * Model-free: the Whisper engine without a model, so the handed-over job can
  * never finish before the app is gone, and the renderer-driven capture on
@@ -304,6 +304,41 @@ for (const startedName of ['Crash test', 'Another meeting']) {
     expect(readFileSync(draft, 'utf-8'), 'the new recording keeps its own notes').toBe('New topic');
   });
 }
+
+test('a recording of the same name does not cost an earlier one the notes still in its draft', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  enableDeterministicRecording(userDataDir);
+  writeUserConfig(userDataDir, { privacy_notice_seen: true });
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const outputDir = path.join(userDataDir, 'output');
+  mkdirSync(recordingsDir, { recursive: true });
+  mkdirSync(outputDir, { recursive: true });
+  const first = await launchApp({ fakeAudio: true });
+  // As the app is left when the window goes away while recording, or when the
+  // launch could not write the note of a crashed one: the marker and the draft
+  // are still there. Put there after the launch, which would clear them.
+  const stem = 'sysaudio-1700000000004-Note';
+  const audio = path.join(recordingsDir, `${stem}.webm`);
+  writeFileSync(audio, Buffer.alloc(4096, 1));
+  writeMarker(audio, { sessionName: 'Note' });
+  const draft = path.join(outputDir, 'Note_notes.txt');
+  writeFileSync(draft, 'Call the venue');
+
+  const started = await first.page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Note'));
+  expect(started.success, started.error).toBe(true);
+  expect(existsSync(draft), 'the new recording starts without them').toBe(false);
+  // Ended without a quit, as a crash does.
+  const exited = exitOf(first.app);
+  first.app.process().kill('SIGKILL');
+  await exited;
+
+  await launchApp();
+  const note = path.join(outputDir, `${stem}_summary.md`);
+  await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
+  expect(readFileSync(note, 'utf-8')).toContain('Call the venue');
+});
 
 test('Try again on a failed recording moves its marker to the new run', async ({ launchApp, userDataDir }) => {
   enableDeterministicRecording(userDataDir);

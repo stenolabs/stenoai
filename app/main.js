@@ -7735,13 +7735,21 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     // Clear any stale name-keyed draft notes before this recording starts, so a
     // PREVIOUS recording that was abandoned (never processed → never
     // consumed-and-cleared) can't leak its notes into this same-named one. The
-    // normal path clears it at processing; this covers the abandoned case. A
-    // continuation, whose draft goes into the note it continues, sets it aside
-    // instead: it can be the only copy of what was typed.
+    // normal path clears it at processing; this covers the abandoned case. It
+    // can be the only copy of what was typed: it goes to the recording it was
+    // typed in, and is set aside when there is none to give it to.
     try {
       const staleDraft = userNotesFilePath(getOutputDir(), actualSessionName);
-      if (appendTo && fs.existsSync(staleDraft)) setDraftAside(staleDraft);
-      else if (fs.existsSync(staleDraft)) fs.unlinkSync(staleDraft);
+      if (fs.existsSync(staleDraft)) {
+        const kept = pendingRecordings.keepDraft({
+          recordingsDir: resolveRecordingsDir(),
+          sessionName: actualSessionName,
+          text: fs.readFileSync(staleDraft, 'utf-8'),
+          summaryFileFor: summaryFileForAudio,
+        });
+        if (kept) fs.unlinkSync(staleDraft);
+        else setDraftAside(staleDraft);
+      }
     } catch (e) {
       sendDebugLog(`[notes] could not clear an earlier draft: ${e.message}`);
     }

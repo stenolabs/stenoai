@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { markerPath, markPending, clearPending, surfaceUnprocessed } = require('./pending-recordings');
+const { markerPath, markPending, clearPending, keepDraft, surfaceUnprocessed } = require('./pending-recordings');
 
 const roots = [];
 after(() => {
@@ -503,4 +503,66 @@ test('a recording that reached the queue does not get a later draft of its name'
   });
   assert.deepStrictEqual(written, ['']);
   assert.deepStrictEqual(store.dropped, []);
+});
+
+test('notes left in the draft of a name reach the recording they were typed in, not the next one', () => {
+  const { recordings, summaryFileFor } = dirs();
+  const older = path.join(recordings, 'sysaudio-1-Note.webm');
+  const crashed = path.join(recordings, 'sysaudio-2-Note.webm');
+  const next = path.join(recordings, 'sysaudio-3-Note.webm');
+  marker(older, { sessionName: 'Note', appendTo: null });
+  marker(crashed, { sessionName: 'Note', appendTo: '/gone_summary.md' });
+  const args = { recordingsDir: recordings, sessionName: 'Note', summaryFileFor };
+  assert.strictEqual(keepDraft({ ...args, text: 'typed before the crash' }), true);
+  // It has its notes now, so a second draft of the name is not its own.
+  assert.strictEqual(keepDraft({ ...args, text: 'typed later' }), false);
+  marker(next, { sessionName: 'Note', appendTo: null });
+  const written = {};
+  surfaceUnprocessed({
+    recordingsDir: recordings,
+    summaryFileFor,
+    writeNote: (file, name, notes) => { written[path.basename(file)] = notes; },
+    draft: draftStore({}).draft,
+  });
+  assert.deepStrictEqual(written, {
+    'sysaudio-1-Note_summary.md': '',
+    'sysaudio-2-Note_summary.md': 'typed before the crash',
+    'sysaudio-3-Note_summary.md': '',
+  });
+});
+
+test('a draft is left to the caller when no note of its recording would show it', () => {
+  const cases = {
+    'no recording': () => {},
+    'no text': (audio) => { marker(audio, { sessionName: 'Note' }); return ' \n'; },
+    'another name': (audio) => marker(audio, { sessionName: 'Weekly' }),
+    'reached the queue': (audio) => marker(audio, { sessionName: 'Note', queued: true }),
+    'audio gone': (audio) => { marker(audio, { sessionName: 'Note' }); fs.rmSync(audio); },
+    'audio empty': (audio) => { marker(audio, { sessionName: 'Note' }); fs.writeFileSync(audio, ''); },
+    'has a note': (audio, summary) => { marker(audio, { sessionName: 'Note' }); fs.writeFileSync(summary, 'note'); },
+    'already appended': (audio, summary, output) => {
+      const appendTo = path.join(output, 'Weekly_summary.json');
+      fs.writeFileSync(appendTo, JSON.stringify({ continued_recordings: ['sysaudio-1-Note'] }));
+      marker(audio, { sessionName: 'Note', appendTo });
+    },
+    'a newer unreadable marker': (audio, _summary, output) => {
+      marker(audio, { sessionName: 'Note' });
+      fs.mkdirSync(path.join(output, '..', 'recordings', '.sysaudio-2-Note.webm.pending'));
+    },
+  };
+  for (const [name, prepare] of Object.entries(cases)) {
+    const { recordings, output, summaryFileFor } = dirs();
+    const audio = path.join(recordings, 'sysaudio-1-Note.webm');
+    const text = prepare(audio, summaryFileFor(audio), output) || 'typed';
+    const before = fs.existsSync(markerPath(audio)) && fs.readFileSync(markerPath(audio), 'utf-8');
+    assert.strictEqual(keepDraft({ recordingsDir: recordings, sessionName: 'Note', text, summaryFileFor }), false, name);
+    if (before) assert.strictEqual(fs.readFileSync(markerPath(audio), 'utf-8'), before, name);
+  }
+});
+
+test('a marker that cannot be rewritten leaves the draft to the caller', (t) => {
+  const { recordings, summaryFileFor } = dirs();
+  marker(path.join(recordings, 'sysaudio-1-Note.webm'), { sessionName: 'Note' });
+  t.mock.method(fs, 'writeFileSync', () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
+  assert.strictEqual(keepDraft({ recordingsDir: recordings, sessionName: 'Note', text: 'typed', summaryFileFor }), false);
 });

@@ -155,9 +155,9 @@ function continuationAppended(audioFile, appendTo) {
  * finish) has no notes in its marker; its typed notes are still in the shared
  * draft of its session name. `draft.read(name)` gives that draft (null without
  * one) and `draft.drop(name)` removes it once a note has it. Every recording
- * start deletes the draft of its name, so a draft belongs to the recording
- * started last under that name: it goes only to that recording, as its file
- * name (`sysaudio-<start>-<name>.webm`) tells, and only when its marker has no
+ * start clears the draft of its name (see keepDraft), so a draft belongs to the
+ * recording started last under that name: it goes only to that recording, as
+ * its file name (`sysaudio-<start>-<name>.webm`) tells, and only when its marker has no
  * notes and it never reached the queue (Stop took the draft then). Imports and Try again copies never get a draft. A draft that
  * cannot be read just now keeps the marker.
  * Returns what it did, for logging and tests.
@@ -230,7 +230,7 @@ function surfaceUnprocessed({
     const startName = typeof info.sessionName === 'string' && info.sessionName ? info.sessionName : 'Note';
     let notesText = typeof info.notesText === 'string' ? info.notesText : '';
     let fromDraft = false;
-    if (draft && typeof info.notesText !== 'string' && !info.queued
+    if (draft && ownsDraft(info)
       && latest.byStem.get(fileStem(startName)) === entry
       && latest.byDraft.get(safeSessionStem(startName)) === entry) {
       let text;
@@ -258,6 +258,41 @@ function surfaceUnprocessed({
     }
   }
   return result;
+}
+
+/**
+ * A recording is about to start under `sessionName` while its draft file still
+ * holds `text`, typed during an earlier recording that never got to Stop (a
+ * crash whose note could not be written at launch, or a window that went away
+ * while recording). Keep the text in the marker of the recording it belongs to,
+ * told as surfaceUnprocessed tells it, so the note the next launch writes for
+ * that recording has it. True once the marker holds the text. False when there
+ * is no such recording, or the next launch would write no note for it (it has
+ * one, or no audio): the text is then still the caller's to keep. Never throws.
+ */
+function keepDraft({ recordingsDir, sessionName, text, summaryFileFor }) {
+  if (!text.trim()) return false;
+  try {
+    const latest = latestRecordings(recordingsDir, fs.readdirSync(recordingsDir));
+    const entry = latest.byDraft.get(safeSessionStem(sessionName));
+    if (!entry) return false;
+    const audioFile = path.join(recordingsDir, entry.slice(1, -SUFFIX.length));
+    const info = readMarker(path.join(recordingsDir, entry));
+    if (!ownsDraft(info) || latest.byStem.get(fileStem(info.sessionName || 'Note')) !== entry) return false;
+    if (!fs.statSync(audioFile).size || fs.existsSync(summaryFileFor(audioFile))
+      || continuationAppended(audioFile, info.appendTo)) return false;
+    return markPending(audioFile, {
+      sessionName: info.sessionName, appendTo: info.appendTo || null, notesText: text,
+    });
+  } catch (_) {
+    return false;
+  }
+}
+
+// Whether a recording's typed notes are still in the draft of its name: Stop
+// moves them into the marker, and the queue only gets what Stop handed over.
+function ownsDraft(info) {
+  return typeof info.notesText !== 'string' && !info.queued;
 }
 
 // The name part of a recording's file name, as main.js builds it.
@@ -312,4 +347,4 @@ function newest() {
   };
 }
 
-module.exports = { markerPath, markPending, clearPending, pendingNotes, surfaceUnprocessed };
+module.exports = { markerPath, markPending, clearPending, pendingNotes, keepDraft, surfaceUnprocessed };
