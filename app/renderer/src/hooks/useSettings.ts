@@ -228,6 +228,8 @@ export function useSystemAudioSetting() {
   return useQuery({
     queryKey: settingsKeys.systemAudio(),
     queryFn: async () => unwrap(await ipc().settings.getSystemAudio()).system_audio_enabled,
+    // A recording start waits for this read and asks again itself.
+    retry: false,
   });
 }
 
@@ -595,6 +597,16 @@ export function useObsidianConflicts() {
     // forget), so poll while the Integrations tab is mounted to surface a
     // freshly-recorded conflict rather than showing a stale count.
     refetchInterval: 4000,
+  });
+}
+
+/** Hand a note whose vault copy was changed outside Steno back to Steno. */
+export function useReplaceObsidianCopy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ stem, path }: { stem: string; path: string }) =>
+      unwrap(await ipc().settings.replaceObsidianCopy(stem, path)),
+    onSettled: () => qc.invalidateQueries({ queryKey: settingsKeys.obsidianConflicts() }),
   });
 }
 

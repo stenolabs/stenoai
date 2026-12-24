@@ -8,7 +8,7 @@ import { QuitDialog } from '@/components/QuitDialog';
  * sentence for note rewrites that a quit would stop as well.
  */
 
-type Payload = { id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number };
+type Payload = { id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number; restart?: boolean };
 let show: ((payload: Payload) => void) | null = null;
 let hide: (() => void) | null = null;
 const respondQuit = vi.fn();
@@ -89,6 +89,21 @@ describe('QuitDialog copy', () => {
         '1 note is still being updated. Quitting will cancel the update.',
     );
   });
+
+  test('restarting into an update speaks of restarting throughout', () => {
+    const recording = open({ id: 1, type: 'recording', jobCount: 2, noteJobCount: 1, restart: true });
+    expect(recording).toContain(
+      'Restarting will stop and save the current recording. ' +
+        '2 recordings are still being processed. Restarting will cancel processing. ' +
+        '1 note is still being updated. Restarting will cancel the update.',
+    );
+    expect(recording).toContain('Stop & restart');
+    expect(recording).not.toMatch(/quit/i);
+    act(() => show!({ id: 1, type: 'processing', jobCount: 1, restart: true }));
+    expect(document.getElementById('dialog-host')!.textContent).toContain('Restart anyway');
+    act(() => show!({ id: 1, type: 'processing', jobCount: 1 }));
+    expect(document.getElementById('dialog-host')!.textContent).toContain('Quit anyway');
+  });
 });
 
 describe('QuitDialog closing', () => {
@@ -165,6 +180,16 @@ describe('QuitDialog closing', () => {
     expect(respondQuit.mock.calls).toEqual([[1, true]]);
     act(() => { vi.advanceTimersByTime(300); });
     expect(document.body.textContent).toContain('Recording in progress');
+  });
+
+  test('the double click that brought the question up does not cancel it', () => {
+    render(<QuitDialog />);
+    act(() => show!({ id: 1, type: 'recording', restart: true }));
+    const backdrop = document.body.lastElementChild!;
+    fireEvent.click(backdrop, { detail: 2 });
+    expect(respondQuit).not.toHaveBeenCalled();
+    fireEvent.click(backdrop, { detail: 1 });
+    expect(respondQuit.mock.calls).toEqual([[1, false]]);
   });
 
   test('an answer given twice does not close the next question', () => {

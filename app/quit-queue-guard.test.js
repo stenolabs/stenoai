@@ -20,6 +20,14 @@ const processNext = file.statements.find((statement) =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'processNextInQueue');
 assert.ok(processNext, 'processNextInQueue must exist');
 
+// before-quit and the confirmQuit it runs, with what confirmQuit asks about.
+const quitFlow = (find) => [
+  file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === 'workQuitWouldStop'),
+  file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === 'confirmQuit'),
+  find(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
+    node.arguments[0].text === 'before-quit' && node.getText(file).includes('confirmQuit(')),
+];
+
 function runQueue({ closed }) {
   const job = { audioFile: '/synthetic/recordings/rec.webm', sessionName: 'Synthetic' };
   const spawned = [];
@@ -62,8 +70,7 @@ async function quitWhileRecording(confirmed) {
   const parts = [
     declaration('quitFlowRunning'),
     processNext,
-    find(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
-      node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation(')),
+    ...quitFlow(find),
   ];
   const app = new EventEmitter();
   app.quit = () => {};
@@ -142,8 +149,7 @@ async function stopDuringQuestion({ secondQuestion }) {
     find(file, (node) => ts.isVariableStatement(node) &&
       node.declarationList.declarations.some((d) => d.name.getText(file) === 'quitFlowRunning')),
     processNext,
-    find(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
-      node.arguments[0].text === 'before-quit' && node.getText(file).includes('quitConfirmation(')),
+    ...quitFlow(find),
   ];
   const app = new EventEmitter();
   const quits = [];

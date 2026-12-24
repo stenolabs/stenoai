@@ -141,6 +141,7 @@ const {
   buildNoteReadyNotificationOptions,
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
+  buildMicOnlyBody,
 } = require('./notification-copy');
 const { makeLineReader, lastJsonResultLine } = require('./backend-stream');
 const { createWhisperPullRegistry } = require('./whisper-pull-registry');
@@ -1385,6 +1386,7 @@ const obsidianSync = registerObsidianSync({
   getAllowedBaseDirs,
   validateSafeFilePath,
   resolveFoldersJsonPath: () => path.join(path.dirname(getOutputDir()), 'folders.json'),
+  trashItem: (file) => shell.trashItem(file),
   sendDebugLog,
 });
 
@@ -2381,6 +2383,93 @@ function rewarmParakeet(reason) {
   spawnParakeetWarmup();
 }
 
+// Quit stops every backend job, so ask before throwing any of them away
+// (quit-confirmation.js). systemAudioRecordingActive is a synchronous flag,
+// updated via IPC on each state change; capture is renderer-driven everywhere.
+function workQuitWouldStop() {
+  return quitConfirmation({
+    recording: systemAudioRecordingActive,
+    isProcessing,
+    queueLength: processingQueue.length,
+    noteJobs: activeReprocessJobs.size,
+    backendJobs: backendJobs.size,
+  });
+}
+
+const quitDialog = registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow });
+let quitFlowRunning = false;
+
+// Every way out of the app a person can take goes through here first: quitting
+// (before-quit) and restarting into an update (install-update, `restart`). Asks
+// about work that would be thrown away, and stops and saves a recording.
+// Resolves true once the app may go.
+async function confirmQuit({ restart = false } = {}) {
+  // One quit flow at a time, from the wait for a Stop's handoff and the
+  // question to the stop after Stop & quit: a second quit in that span must
+  // neither ask again nor skip or cut short that stop.
+  if (quitFlowRunning) {
+    quitDialog.remind();
+    return false;
+  }
+  quitFlowRunning = true;
+  try {
+    let agreed = null;
+    let waitedFor = null;
+    for (;;) {
+      // Stop, then quit straight away: the recording is not running any more
+      // but not handed over yet either. Wait for that the way Stop & quit
+      // does, then ask about the work it queued.
+      while (pendingCaptureStop && pendingCaptureStop !== waitedFor) {
+        waitedFor = pendingCaptureStop;
+        await Promise.race([
+          waitedFor.promise,
+          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+        ]);
+      }
+      // The question may have been open for long. Work that began since then (a
+      // detected meeting, the hotkey, a shortcut) was not part of it.
+      const work = workQuitWouldStop();
+      if (!work || coversWork(agreed, work)) break;
+      if (!(await quitDialog.ask({ ...work, restart }))) {
+        // Not quitting after all: what a Stop handed over while the question
+        // was open runs now.
+        backendJobs.quitting = false;
+        processNextInQueue();
+        return false;
+      }
+      agreed = work;
+      // Agreed to quit: a Stop that hands a recording over from here on (the
+      // wait above included) marks it for the next launch, but no run of it
+      // may start.
+      backendJobs.quitting = true;
+    }
+    backendJobs.quitting = true;
+    if (systemAudioRecordingActive) {
+      // Stop the way the Stop button does, so the renderer finalises its WebM,
+      // flushes the typed notes and hands the recording over (and a Parakeet
+      // recording gets its instant note) before the app goes. Bounded: a
+      // wedged renderer must not keep the app from quitting; the file is on
+      // disk either way (written as it was recorded) and the next launch
+      // shows a recording that was never processed (pending-recordings.js).
+      try {
+        await Promise.race([
+          // A Stop pressed while the dialog was open is still handing over.
+          stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
+            .then(() => pendingCaptureStop?.promise),
+          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+        ]);
+      } catch (err) {
+        sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
+      }
+      systemAudioRecordingActive = false;
+      updateTrayIcon(false);
+    }
+    return true;
+  } finally {
+    quitFlowRunning = false;
+  }
+}
+
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
@@ -2417,92 +2506,16 @@ if (!gotSingleInstanceLock) {
     exposeMainWindow();
   });
 
-  const quitDialog = registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow });
-  // One quit flow at a time, from the wait for a Stop's handoff and the
-  // question to the stop after Stop & quit and app.quit(): a second quit in
-  // that span must neither ask again nor skip or cut short that stop.
-  let quitFlowRunning = false;
   app.on('before-quit', async (event) => {
     if (isQuitting) return;
-    if (quitFlowRunning) {
-      event.preventDefault();
-      quitDialog.remind();
-      return;
-    }
-
-    // Synchronous flag — systemAudioRecordingActive is updated via IPC on each
-    // state change. Capture is renderer-driven on every platform now.
-    // Quit stops every backend job, so ask before throwing any of them away
-    // (quit-confirmation.js).
-    const whatToAsk = () => quitConfirmation({
-      recording: systemAudioRecordingActive,
-      isProcessing,
-      queueLength: processingQueue.length,
-      noteJobs: activeReprocessJobs.size,
-      backendJobs: backendJobs.size,
-    });
-    if (!pendingCaptureStop && !whatToAsk()) {
+    if (!quitFlowRunning && !pendingCaptureStop && !workQuitWouldStop()) {
       isQuitting = true;
       return;
     }
     event.preventDefault();
-    quitFlowRunning = true;
-    try {
-      let agreed = null;
-      let waitedFor = null;
-      for (;;) {
-        // Stop, then quit straight away: the recording is not running any more
-        // but not handed over yet either. Wait for that the way Stop & quit
-        // does, then ask about the work it queued.
-        while (pendingCaptureStop && pendingCaptureStop !== waitedFor) {
-          waitedFor = pendingCaptureStop;
-          await Promise.race([
-            waitedFor.promise,
-            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-          ]);
-        }
-        // The question may have been open for long. Work that began since then (a
-        // detected meeting, the hotkey, a shortcut) was not part of it.
-        const ask = whatToAsk();
-        if (!ask || coversWork(agreed, ask)) break;
-        if (!(await quitDialog.ask(ask))) {
-          // Not quitting after all: what a Stop handed over while the question
-          // was open runs now.
-          backendJobs.quitting = false;
-          processNextInQueue();
-          return;
-        }
-        agreed = ask;
-        // Agreed to quit: a Stop that hands a recording over from here on (the
-        // wait above included) marks it for the next launch, but no run of it
-        // may start.
-        backendJobs.quitting = true;
-      }
-      backendJobs.quitting = true;
-      if (systemAudioRecordingActive) {
-        // Stop the way the Stop button does, so the renderer finalises its WebM,
-        // flushes the typed notes and hands the recording over (and a Parakeet
-        // recording gets its instant note) before the app goes. Bounded: a
-        // wedged renderer must not keep the app from quitting; the file is on
-        // disk either way (written as it was recorded) and the next launch
-        // shows a recording that was never processed (pending-recordings.js).
-        try {
-          await Promise.race([
-            // A Stop pressed while the dialog was open is still handing over.
-            stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
-              .then(() => pendingCaptureStop?.promise),
-            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-          ]);
-        } catch (err) {
-          sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
-        }
-        systemAudioRecordingActive = false;
-        updateTrayIcon(false);
-      }
+    if (await confirmQuit()) {
       isQuitting = true;
       app.quit();
-    } finally {
-      quitFlowRunning = false;
     }
   });
 
@@ -8208,6 +8221,8 @@ let pendingUpdateErrorSticky = false;
 // error that fires in that window is reported as a failed install rather than
 // as a failed check.
 let installingUpdate = false;
+// The restart into an update stopped new runs from starting (backendJobs.quitting).
+let updateHoldsQueue = false;
 
 // ── Idle auto-install ──
 // True once an update has finished downloading and is staged for install.
@@ -8513,6 +8528,12 @@ function setupAutoUpdater() {
     const { message: userMessage, sticky } = describeUpdateError(msg, { phase });
     // The install attempt (if any) is over — a later error is a fresh cycle.
     installingUpdate = false;
+    if (updateHoldsQueue) {
+      // The app stays: work queued while it was on its way out runs now.
+      updateHoldsQueue = false;
+      backendJobs.quitting = false;
+      processNextInQueue();
+    }
     // Persist so a later About-tab mount can rehydrate it (the event below is
     // one-shot and only reaches an already-mounted listener).
     pendingUpdateError = userMessage;
@@ -8533,7 +8554,7 @@ function setupAutoUpdater() {
   }, 30 * 60 * 1000);
 }
 
-ipcMain.on('install-update', () => {
+ipcMain.on('install-update', async () => {
   // Defense in depth for #432: today the renderer only shows "Restart to
   // Update" once a real 'update-downloaded' fired (impossible under the floor,
   // since setupAutoUpdater is skipped), so this is unreachable on an under-floor
@@ -8543,10 +8564,23 @@ ipcMain.on('install-update', () => {
     sendDebugLog('install-update: ignored — OS below the auto-update floor (#432).');
     return;
   }
+  // A second click while the first one is installing. A failed install ends that.
+  if (installingUpdate) return;
+  // isQuitting below skips the question before-quit asks, so ask it here:
+  // "Restart" must not drop a recording or running work without a word.
+  if (!(await confirmQuit({ restart: true }))) return;
+  // confirmQuit held the queue for the way out; a failed install gives it back.
+  updateHoldsQueue = true;
   // Bypass the mainWindow 'close' handler's preventDefault+hide so that
   // quitAndInstall's window-close step actually quits the app. Without this
   // the app just minimises and Squirrel never gets to apply the update.
   isQuitting = true;
+  // The window was closed instead of answering: that leaves the app, so do not
+  // bring it back. The update is installed on the way out, as with any quit.
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    app.quit();
+    return;
+  }
   // From here on, an updater error is an INSTALL failure, not a failed check.
   installingUpdate = true;
   autoUpdater.quitAndInstall(false, true);
@@ -10693,20 +10727,16 @@ ipcMain.handle('show-silence-auto-stop-notification', async (_event, payload) =>
 });
 
 // Fired by useSystemAudioCapture.ts when an enabled loopback acquisition
-// genuinely fails (for example, System Audio Recording permission is denied),
+// fails for good (every retry included, see lib/displayLoopback.ts),
 // or when a live Linux capture dies mid-recording. It is not fired when the
 // user turns system audio off or the OS is unsupported. Clicking it opens
 // Settings via the same tray-open-settings event the tray menu uses.
-ipcMain.handle('show-system-audio-mic-only-notification', async () => {
+ipcMain.handle('show-system-audio-mic-only-notification', async (_event, payload) => {
   try {
     if (!(await notificationsEnabled())) return { success: true, shown: false };
     const notif = new Notification({
       title: 'Recording mic-only',
-      // The permissions hint is macOS-only; elsewhere there is no such setting
-      // to send the user to.
-      body: process.platform === 'darwin'
-        ? 'System audio could not be captured. Check Steno’s Screen & System Audio Recording access in System Settings.'
-        : 'System audio could not be captured. Continuing with the microphone only.',
+      body: buildMicOnlyBody({ permissionDenied: payload?.permissionDenied === true }),
       iconType: 'alert',
     });
     notif.on('click', () => {
@@ -12254,6 +12284,7 @@ ipcMain.handle('close-system-audio-file', async (_event, recordingId) => {
 // renderer instead of going through Chromium's capture path (see
 // ./linux-loopback.js for why). Module-level, like activeSysAudioWriteStream.
 let activeLinuxLoopback = null;
+let lastLinuxLoopbackId = 0;
 
 // Serialises start/stop — see createSerialQueue in ./linux-loopback.js for why.
 const queueLinuxLoopback = createSerialQueue();
@@ -12291,17 +12322,22 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
         mainWindow?.webContents.send('linux-loopback-ended', { code, signal });
       }
     });
+    capture.id = ++lastLinuxLoopbackId;
     activeLinuxLoopback = capture;
     sendDebugLog(`[linux-loopback] capturing from ${capture.target}`);
-    return { success: true, sampleRate: capture.sampleRate, channels: capture.channels };
+    return { success: true, id: capture.id, sampleRate: capture.sampleRate, channels: capture.channels };
   } catch (error) {
     sendDebugLog(`[linux-loopback] start failed: ${error.message}`);
     return { success: false, error: error.message };
   }
 }));
 
-function stopActiveLinuxLoopback() {
+// With an id, stops only that capture: a recording stopped while its own start
+// was still running asks late, when the next recording's capture may be active.
+// The start above has already reclaimed the older one by then.
+function stopActiveLinuxLoopback(id) {
   return queueLinuxLoopback(async () => {
+    if (id != null && activeLinuxLoopback?.id !== id) return { success: true };
     const capture = activeLinuxLoopback;
     activeLinuxLoopback = null;
     if (!capture) return { success: true };
@@ -12312,7 +12348,7 @@ function stopActiveLinuxLoopback() {
   });
 }
 
-ipcMain.handle('stop-linux-loopback', () => stopActiveLinuxLoopback());
+ipcMain.handle('stop-linux-loopback', (_event, id) => stopActiveLinuxLoopback(id));
 
 // A failed renderer-side capture (mic permission denied, no audio device)
 // would otherwise be silent — the optimistic "recording" pill is dropped via
@@ -12354,6 +12390,13 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     if (!currentRecordingProcess) currentRecordingSessionName = null;
   }
   showRecordingFailedNotification(buildCaptureErrorBody({ name, phase }));
+});
+
+// Persisted, unlike sendDebugLog's lines: a recording that lost system audio is
+// usually noticed long after the app was closed (#694).
+ipcMain.on('recording-loopback-status', (_event, message) => {
+  sendDebugLog(`[sysaudio] ${message}`);
+  processingLog.logLine('sysaudio', message);
 });
 
 ipcMain.handle('process-system-audio-recording', (_event, audioFilePath, sessionName) => {

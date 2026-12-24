@@ -167,6 +167,8 @@ test('a title the user gave the placeholder survives the rewrite; no AI title re
     );
     expect(res.code, `stderr:\n${res.stderr}`).toBe(0);
     expect(res.stdout).not.toMatch(/^TITLE:/m);
+    // The title model was never asked: its queued reply is still there.
+    expect(ollama.remainingQueueLength()).toBe(1);
     const md = readFileSync(summaryPath, 'utf8').replace(/\r\n/g, '\n');
     expect(md).toContain('## Summary');
     expect(md).toMatch(/^title: "Q3 budget review"$/m);

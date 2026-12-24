@@ -150,8 +150,9 @@ const stenoai = {
     // pw-record subprocess in main and streams PCM back via
     // on.linuxLoopbackChunk instead of going through getDisplayMedia.
     startLinuxLoopback: () => invoke('start-linux-loopback'),
-    stopLinuxLoopback: () => invoke('stop-linux-loopback'),
+    stopLinuxLoopback: (id) => invoke('stop-linux-loopback', id),
     reportCaptureError: (message, name, phase) => send('recording-capture-error', message, name, phase),
+    reportLoopbackStatus: (message) => send('recording-loopback-status', message),
     processSystemAudio: (filePath, name) => invoke('process-system-audio-recording', filePath, name),
     processFile: (filePath, name) => invoke('process-recording', filePath, name),
     pickAudioFile: () => invoke('select-audio-file'),
@@ -362,7 +363,7 @@ const stenoai = {
     showSilenceAutoStopNotification: (payload) => invoke('show-silence-auto-stop-notification', payload),
     showNoteReadyNotification: (payload) => invoke('show-note-ready-notification', payload),
     showTranscriptReadyNotification: (payload) => invoke('show-transcript-ready-notification', payload),
-    showSystemAudioMicOnlyNotification: () => invoke('show-system-audio-mic-only-notification'),
+    showSystemAudioMicOnlyNotification: (payload) => invoke('show-system-audio-mic-only-notification', payload),
     showSystemAudioOnlyNotification: () => invoke('show-system-audio-only-notification'),
     // Design-for-test seam: the production fire path is the main-side scheduler
     // timer; this lets e2e drive the gate + suppression deterministically.
@@ -382,6 +383,8 @@ const stenoai = {
     setObsidianVaultPath: (p) => invoke('set-obsidian-vault-path', p),
     pickObsidianVaultFolder: () => invoke('select-obsidian-vault-folder'),
     getObsidianConflicts: () => invoke('get-obsidian-conflicts'),
+    replaceObsidianCopy: (stem, confirmedPath) =>
+      invoke('replace-obsidian-copy', stem, confirmedPath),
     getObsidianFailures: () => invoke('get-obsidian-failures'),
     getAiPrompts: () => invoke('get-ai-prompts'),
     saveDiagnostics: (defaultFilename, content) =>

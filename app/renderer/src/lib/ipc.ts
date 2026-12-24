@@ -1120,7 +1120,15 @@ export interface ApproveActionOptions {
 export type ActionsFailure = { success: false; error: string; error_code?: string; validationErrors?: ActionValidationError[] };
 export type GetObsidianSyncResponse = Result<{ obsidian_sync_enabled: boolean }>;
 export type GetObsidianVaultPathResponse = Result<{ obsidian_vault_path: string }>;
-export type ObsidianConflict = { vaultRelPath: string; detectedAt: string; reason: string };
+export type ObsidianConflict = {
+  vaultRelPath: string;
+  /** The same file as an absolute path. */
+  path: string;
+  /** False for a note deleted in Steno, and for a file that Steno did not make. */
+  replaceable: boolean;
+  detectedAt: string;
+  reason: string;
+};
 export type GetObsidianConflictsResponse = Result<{ conflicts: Record<string, ObsidianConflict> }>;
 export type ObsidianFailure = { code: string; at: string };
 export type GetObsidianFailuresResponse = Result<{ failures: ObsidianFailure[] }>;
@@ -1480,13 +1488,17 @@ export interface StenoaiBridge {
     /** Linux-only: starts a pw-record subprocess in main capturing the default
      *  sink's monitor (see app/linux-loopback.js). PCM arrives via
      *  on.linuxLoopbackChunk, not through getDisplayMedia. */
-    startLinuxLoopback: RequestFn<[], Result<{ sampleRate: number; channels: number }>>;
-    stopLinuxLoopback: RequestFn<[], Result<Record<string, never>>>;
+    startLinuxLoopback: RequestFn<[], Result<{ id: number; sampleRate: number; channels: number }>>;
+    /** With an id, stops only that capture and leaves a newer one running. */
+    stopLinuxLoopback: RequestFn<[id?: number], Result<Record<string, never>>>;
     /** Report a renderer-side capture failure so main can surface a native
      *  notification (a failed start would otherwise be silent). Fire-and-forget.
      *  'request': start-recording-ui refused or failed the start, so main's
      *  state is already right; 'start': capture failed after main accepted it. */
     reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop']>;
+    /** What happened to system audio around a recording's start (failed
+     *  attempts, late join). main writes it to processing.log. */
+    reportLoopbackStatus: SendFn<[message: string]>;
     processSystemAudio: RequestFn<[filePath: string, name: string], Result<{ message: string }>>;
     // Fire-and-forget: the handler copies the file into recordings/ and queues
     // it (addToProcessingQueue), then resolves immediately with no payload —
@@ -1734,7 +1746,7 @@ export interface StenoaiBridge {
     >;
     /** Fired when an enabled loopback acquisition genuinely fails; not fired
      *  for the toggle-off or OS-unsupported cases. */
-    showSystemAudioMicOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
+    showSystemAudioMicOnlyNotification: RequestFn<[payload?: { permissionDenied?: boolean }], Result<Record<string, never>>>;
     /** Fired when a recording starts with no audio input device and continues
      *  on system audio alone (#517). */
     showSystemAudioOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
@@ -1806,6 +1818,12 @@ export interface StenoaiBridge {
     setObsidianVaultPath: RequestFn<[p: string], Result<Record<string, never>>>;
     pickObsidianVaultFolder: RequestFn<[], PickStorageFolderResponse>;
     getObsidianConflicts: RequestFn<[], GetObsidianConflictsResponse>;
+    /** `stem` is a key of the conflicts, `confirmedPath` the file the user agreed to
+     *  move to the system trash. Fails with 'trashed' if only that part worked. */
+    replaceObsidianCopy: RequestFn<
+      [stem: string, confirmedPath: string],
+      Result<Record<string, never>>
+    >;
     getObsidianFailures: RequestFn<[], GetObsidianFailuresResponse>;
     getAiPrompts: RequestFn<[], GetAiPromptsResponse>;
     saveDiagnostics: RequestFn<
@@ -1950,7 +1968,7 @@ export interface StenoaiBridge {
     navigateToMeeting: Subscribe<{ summaryFile: string }>;
     trayOpenSettings: Subscribe<void>;
     meetingTransferImported: Subscribe<MeetingTransferImportedEvent>;
-    showQuitDialog: Subscribe<{ id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number }>;
+    showQuitDialog: Subscribe<{ id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number; restart?: boolean }>;
     hideQuitDialog: Subscribe<void>;
     showNotification: Subscribe<{
       id?: string;

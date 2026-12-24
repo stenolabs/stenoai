@@ -76,6 +76,11 @@ MIN_OLLAMA_BYTES=1000000
 # FFMPEG_VERSION: the single FFmpeg release built on every platform.
 # shellcheck source=ffmpeg-source.sh
 . "$SCRIPT_DIR/ffmpeg-source.sh"
+# CI sets STENOAI_FFMPEG_PREBUILT=true after restoring a cached build of this
+# same source and build script into bin/ (with bin/licenses/), so an ffmpeg.org
+# outage does not block it (#604). Only the build is skipped: every check
+# below still runs on the cached binary.
+ffmpeg_prebuilt() { [ "${STENOAI_FFMPEG_PREBUILT:-}" = true ]; }
 echo "=== Downloading ffmpeg ==="
 case "$(uname -s)" in
     Darwin)
@@ -84,7 +89,11 @@ case "$(uname -s)" in
         # The mac build is Apple-Silicon only (arm64) since v0.4.0; the build
         # script refuses any other arch rather than shipping a mismatch (#209).
         mkdir -p "$BIN_DIR"
-        "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
+        if ffmpeg_prebuilt; then
+            echo "Using the cached ffmpeg build in $BIN_DIR"
+        else
+            "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
+        fi
         cd "$BIN_DIR"
         assert_binary ffmpeg "$MIN_BUILT_FFMPEG_BYTES"
         # Validate the binary before bundling it. Two distinct failure modes:
@@ -113,7 +122,11 @@ case "$(uname -s)" in
         # variant links musl statically, so the packaged binary needs no host
         # ffmpeg or distro-specific shared libraries.
         mkdir -p "$BIN_DIR"
-        "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
+        if ffmpeg_prebuilt; then
+            echo "Using the cached ffmpeg build in $BIN_DIR"
+        else
+            "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
+        fi
         cd "$BIN_DIR"
         assert_binary ffmpeg "$MIN_BUILT_FFMPEG_BYTES"
         ffmpeg_version="$(./ffmpeg -version)"
@@ -132,24 +145,28 @@ case "$(uname -s)" in
         # UCRT64 shell: MSYS2_ROOT if set (CI sets it from msys2/setup-msys2,
         # which also installs the toolchain), else the default C:\msys64, which
         # must already have the toolchain (this script never updates MSYS2).
-        MSYS2_ROOT="${MSYS2_ROOT:-C:/msys64}"
-        msys2_bash="$(cygpath -u "$MSYS2_ROOT")/usr/bin/bash.exe"
-        if [ ! -x "$msys2_bash" ]; then
-            echo "MSYS2 not found at $MSYS2_ROOT; install it from https://www.msys2.org or set MSYS2_ROOT" >&2
-            exit 1
-        fi
-        msys2() {
-            MSYSTEM=UCRT64 CHERE_INVOKING=1 MSYS2_PATH_TYPE=minimal "$msys2_bash" -lc "$@"
-        }
-        if ! msys2 'command -v gcc >/dev/null && command -v make >/dev/null && command -v cmp >/dev/null'; then
-            # Installing into a stale MSYS2 is a partial upgrade, and updating
-            # someone's MSYS2 is not this script's call: say what is missing.
-            echo "The MSYS2 UCRT64 toolchain is missing. In an MSYS2 shell run:" >&2
-            echo "  pacman -Syu && pacman -S --needed mingw-w64-ucrt-x86_64-gcc make diffutils" >&2
-            exit 1
-        fi
         mkdir -p "$BIN_DIR"
-        msys2 '"$0" "$1"' "$(cygpath -m "$SCRIPT_DIR/build-ffmpeg-minimal.sh")" "$(cygpath -m "$BIN_DIR/ffmpeg.exe")"
+        if ffmpeg_prebuilt; then
+            echo "Using the cached ffmpeg.exe build in $BIN_DIR"
+        else
+            MSYS2_ROOT="${MSYS2_ROOT:-C:/msys64}"
+            msys2_bash="$(cygpath -u "$MSYS2_ROOT")/usr/bin/bash.exe"
+            if [ ! -x "$msys2_bash" ]; then
+                echo "MSYS2 not found at $MSYS2_ROOT; install it from https://www.msys2.org or set MSYS2_ROOT" >&2
+                exit 1
+            fi
+            msys2() {
+                MSYSTEM=UCRT64 CHERE_INVOKING=1 MSYS2_PATH_TYPE=minimal "$msys2_bash" -lc "$@"
+            }
+            if ! msys2 'command -v gcc >/dev/null && command -v make >/dev/null && command -v cmp >/dev/null'; then
+                # Installing into a stale MSYS2 is a partial upgrade, and updating
+                # someone's MSYS2 is not this script's call: say what is missing.
+                echo "The MSYS2 UCRT64 toolchain is missing. In an MSYS2 shell run:" >&2
+                echo "  pacman -Syu && pacman -S --needed mingw-w64-ucrt-x86_64-gcc make diffutils" >&2
+                exit 1
+            fi
+            msys2 '"$0" "$1"' "$(cygpath -m "$SCRIPT_DIR/build-ffmpeg-minimal.sh")" "$(cygpath -m "$BIN_DIR/ffmpeg.exe")"
+        fi
         cd "$BIN_DIR"
         assert_binary ffmpeg.exe "$MIN_BUILT_FFMPEG_BYTES"
         # Run it here (this is Windows): a broken build fails -version, and the
