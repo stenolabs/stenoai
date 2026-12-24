@@ -722,10 +722,14 @@ class OllamaSummarizer:
             f"headings or format):\n{self._report_template_excerpt(template_prompt)}\n\n"
             f"MATERIAL:\n{chunk}\n\n"
             "END OF MATERIAL\n"
-            "Now list the facts from the material above as plain \"- \" bullet points, one fact per "
-            "bullet, in the order they appear. No headings, no introduction, no summary. Include every "
-            "name with its task, every figure, amount and date exactly as stated, every decision with "
-            "its reason, every risk and every open question. Only what is explicitly stated. "
+            # Hard facts first and few topics: with one bullet per fact for everything,
+            # a small model notes every sentence and the final call loses what matters.
+            "Now write two plain \"- \" bullet lists from the material above, without headings, "
+            "introduction or summary. First every hard fact, one per bullet: every decision with its "
+            "reason, every figure, amount and date exactly as stated, every name with its task, every "
+            "risk and every open question. Then the topics discussed, at most 12 bullets, one or two "
+            "sentences each with the reasoning given. Leave out small talk. Only what is explicitly "
+            "stated. "
             # Asked for as well as enforced with num_predict, which would cut mid-list.
             f"Use at most {max_tokens // 2} words."
             f"{language_instruction}"
