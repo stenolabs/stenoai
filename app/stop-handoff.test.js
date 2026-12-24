@@ -151,12 +151,15 @@ test('the live transcript snapshot is private and never overwrites a file', asyn
 
 test('a live transcript snapshot cut off half way leaves no file and no fallback', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-snapshot-'));
+  let tried = 0;
   const sandbox = snapshotSandbox(tmp, (target, data, options) => {
+    tried += 1;
     fs.writeFileSync(target, String(data).slice(0, 4), options);
     throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
   });
   try {
     assert.equal(await snapshot(sandbox), null);
+    assert.equal(tried, 1, 'the snapshot was attempted');
     assert.deepEqual(fs.readdirSync(tmp), []);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

@@ -105,3 +105,16 @@ test('an answer whose save failed stays on screen once', async () => {
   await screen.findByTestId('chat-save-failed', {}, { timeout: 4000 });
   expect(screen.getAllByText(ANSWER)).toHaveLength(1);
 });
+
+test('an answer whose save was rejected stays on screen once', async () => {
+  h.handlers = null;
+  h.save
+    .mockReset()
+    .mockResolvedValueOnce({ success: true })
+    .mockResolvedValueOnce({ success: false, error: 'disk full' })
+    .mockRejectedValue(new Error('ipc gone'));
+  await askAndFinish('s-rejected');
+
+  await screen.findByTestId('chat-save-failed', {}, { timeout: 4000 });
+  expect(screen.getAllByText(ANSWER)).toHaveLength(1);
+});

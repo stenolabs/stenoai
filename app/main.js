@@ -6481,7 +6481,7 @@ function writePrivateTemp(filePath, text) {
     return true;
   } catch (e) {
     if (e.code !== 'EEXIST') { try { fs.rmSync(filePath, { force: true }); } catch (_) { /* best effort */ } }
-    sendDebugLog(`[notes] could not write ${path.basename(filePath)}: ${e.message}`);
+    sendDebugLog(`could not write temp file ${path.basename(filePath)}: ${e.message}`);
     return false;
   }
 }

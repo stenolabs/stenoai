@@ -47,7 +47,10 @@ export function untrackChatTurn(streamId: string) {
 export function setChatTurnSaveFailed(streamId: string, saveFailed: boolean) {
   const current = turns.find((t) => t.streamId === streamId);
   if (!current || Boolean(current.saveFailed) === saveFailed) return;
-  turns = turns.map((t) => (t.streamId === streamId ? { ...t, saveFailed } : t));
+  // A failed save's message is gone; a retry records the ts of its own.
+  turns = turns.map((t) => (t.streamId === streamId
+    ? { ...t, saveFailed, ...(saveFailed ? { savingTs: undefined } : {}) }
+    : t));
   notify();
 }
 
