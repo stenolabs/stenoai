@@ -241,6 +241,7 @@ export function IconPicker({ anchorRect, onSelect, onClose }: IconPickerProps) {
   return ReactDOM.createPortal(
     <div
       ref={panelRef}
+      data-floating-surface
       style={{
         position: 'fixed',
         top,

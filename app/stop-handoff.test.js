@@ -9,6 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const pendingRecordings = require('./pending-recordings');
+const { takeDraft } = require('./notes-file');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -18,9 +19,10 @@ const functionText = (name) => {
   return node.getText(file);
 };
 
-// Runs the Stop handoff of a recording with typed notes. `writeTemp` stands in
-// for writes into the temp dir.
-async function handOff({ writeTemp, renameSync } = {}) {
+// Runs the Stop handoff of a recording with typed notes, with notes-file.js's
+// own takeDraft (main.js swallows a missing one in a catch, so the checks below
+// would notice only through what the job got).
+async function handOff() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-handoff-'));
   const tmp = path.join(dir, 'tmp');
   fs.mkdirSync(tmp);
@@ -28,20 +30,11 @@ async function handOff({ writeTemp, renameSync } = {}) {
   fs.writeFileSync(audio, 'x');
   const draft = path.join(dir, 'Weekly_notes.txt');
   fs.writeFileSync(draft, 'typed during the meeting');
-  const writes = [];
   const queue = [];
   const sandbox = {
-    path, process: { env: {} }, pendingRecordings,
+    path, fs, process: { env: {} }, pendingRecordings,
     os: { tmpdir: () => tmp },
-    fs: {
-      ...fs,
-      renameSync: renameSync || fs.renameSync,
-      writeFileSync: (target, data, options) => {
-        if (path.dirname(target) !== tmp) return fs.writeFileSync(target, data, options);
-        writes.push({ target, options });
-        return (writeTemp || fs.writeFileSync)(target, data, options);
-      },
-    },
+    takeDraft,
     ALLOW_E2E_PATH_SEAMS: false,
     getAllowedBaseDirs: () => [dir],
     validateSafeFilePath: () => true,
@@ -62,57 +55,31 @@ async function handOff({ writeTemp, renameSync } = {}) {
     console: { log() {}, error() {}, warn() {} },
   };
   vm.runInNewContext(
-    `${functionText('writePrivateTemp')}\n${functionText('addToProcessingQueue')}\n${functionText('queueSystemAudioRecording')}`,
+    `${functionText('addToProcessingQueue')}\n${functionText('queueSystemAudioRecording')}`,
     sandbox,
   );
   const result = await sandbox.queueSystemAudioRecording(audio, 'Weekly');
   assert.equal(result.success, true, result.error);
-  return { audio, draft, tmp, writes, job: queue[0], cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { audio, draft, tmp, job: queue[0], cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
+
+test('a stopped recording hands its typed notes to the job in a private copy', async () => {
+  const t = await handOff();
+  try {
+    assert.equal(path.dirname(t.job.notesFile), t.tmp);
+    assert.equal(fs.readFileSync(t.job.notesFile, 'utf-8'), 'typed during the meeting');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(t.job.notesFile).mode & 0o777, 0o600);
+    // The next recording of this name starts a new draft.
+    assert.equal(fs.existsSync(t.draft), false);
+    assert.equal(pendingRecordings.pendingNotes(t.audio), 'typed during the meeting');
+  } finally { t.cleanup(); }
+});
 
 const assertPrivate = ({ target, options }) => {
   assert.equal(options?.mode, 0o600);
   assert.equal(options?.flag, 'wx');
   if (process.platform !== 'win32') assert.equal(fs.statSync(target).mode & 0o777, 0o600);
 };
-
-test('the notes snapshot of a stopped recording is private and never overwrites a file', async () => {
-  const t = await handOff();
-  try {
-    assert.equal(t.writes.length, 1);
-    assertPrivate(t.writes[0]);
-    assert.equal(t.job.notesFile, t.writes[0].target);
-  } finally { t.cleanup(); }
-});
-
-test('a notes snapshot cut off half way leaves the job and the marker the whole notes', async () => {
-  const t = await handOff({
-    writeTemp: (target, data, options) => {
-      fs.writeFileSync(target, data.slice(0, 5), options);
-      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
-    },
-  });
-  try {
-    assert.equal(pendingRecordings.pendingNotes(t.audio), 'typed during the meeting');
-    assert.equal(fs.readFileSync(t.job.notesFile, 'utf-8'), 'typed during the meeting');
-    // Not the shared draft: the next recording of this name starts a new one.
-    assert.notEqual(t.job.notesFile, t.draft);
-    assert.equal(fs.existsSync(t.draft), false);
-    // The cut-off copy is gone from the temp dir.
-    assert.deepEqual(fs.readdirSync(t.tmp), []);
-  } finally { t.cleanup(); }
-});
-
-test('when the draft can be neither copied nor moved aside, the job keeps the draft itself', async () => {
-  const t = await handOff({
-    writeTemp: () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); },
-    renameSync: () => { throw Object.assign(new Error('read-only'), { code: 'EROFS' }); },
-  });
-  try {
-    assert.equal(t.job.notesFile, t.draft);
-    assert.equal(fs.readFileSync(t.draft, 'utf-8'), 'typed during the meeting');
-  } finally { t.cleanup(); }
-});
 
 function snapshotSandbox(tmp, writeFileSync) {
   return {
