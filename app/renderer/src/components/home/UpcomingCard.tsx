@@ -50,40 +50,41 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
         urgent && 'opacity-100',
         !urgent && 'opacity-90 hover:opacity-100'
       )}
-      role="button"
-      tabIndex={0}
-      onClick={onStart}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onStart();
-        }
+      // A click on the padding, colour bar or CTA gap still starts the
+      // recording; clicks on a button keep that button's own action.
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest('button')) onStart();
       }}
     >
       {/* Left indicator bar */}
-      <div 
-        className="absolute left-0 top-2 bottom-2 w-0.5 rounded-full" 
-        style={{ backgroundColor: color }} 
+      <div
+        aria-hidden="true"
+        className="absolute left-0 top-2 bottom-2 w-0.5 rounded-full"
+        style={{ backgroundColor: color }}
       />
 
-      {/* Main content */}
-      <div className="flex min-w-0 flex-1 flex-col pl-3">
-        <div className="flex items-center gap-2">
-          <div
+      {/* Main content: a sibling of the CTA button, so buttons are not nested */}
+      <button
+        type="button"
+        onClick={onStart}
+        className="flex min-w-0 flex-1 cursor-pointer flex-col rounded border-0 bg-transparent p-0 pl-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring)]"
+      >
+        <span className="flex max-w-full items-center gap-2">
+          <span
             className="truncate text-[13.5px] font-medium tracking-[-0.005em]"
             style={{ color: 'var(--fg-1)' }}
           >
             {event.title || 'Untitled meeting'}
-          </div>
+          </span>
           {(isLive && !!meetingUrl) && (
-            <span 
-              className="inline-block size-1.5 rounded-full" 
-              style={{ background: 'var(--recording)', animation: 'record-pulse 1.6s ease-out infinite' }} 
+            <span
+              aria-hidden="true"
+              className="inline-block size-1.5 rounded-full"
+              style={{ background: 'var(--recording)', animation: 'record-pulse 1.6s ease-out infinite' }}
             />
           )}
-        </div>
-        <div
+        </span>
+        <span
           className="flex items-center gap-1.5 text-[11.5px] font-medium"
           style={{ color: 'var(--fg-muted)' }}
         >
@@ -94,8 +95,8 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
                <span style={{ color: 'var(--recording)' }}>{relative.value}</span>
              </>
           )}
-        </div>
-      </div>
+        </span>
+      </button>
 
       {/* CTA */}
       <div className="flex flex-shrink-0 items-center gap-2 pl-4 opacity-0 transition-opacity pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto">
