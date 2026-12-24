@@ -282,6 +282,53 @@ test('a launch without the drive some notes are on keeps their vault copies', as
     .toEqual(['2026-07-20 Quarterly Planning.md', 'Note on the drive.md']);
 });
 
+test('a note changed in Obsidian can be handed back to Steno from Connect', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.skip(!existsSync(BACKEND), 'backend bundle not built');
+  // The long form of a Windows short path, see the unusable-vault test below.
+  const dataDir = process.platform === 'win32' ? realpathSync.native(userDataDir) : userDataDir;
+  const outputDir = path.join(dataDir, 'output');
+  const vault = path.join(dataDir, 'obs-vault');
+  mkdirSync(outputDir, { recursive: true });
+  mkdirSync(vault, { recursive: true });
+  const summaryPath = path.join(outputDir, `${STEM}_summary.md`);
+  writeFileSync(summaryPath, NOTE_MD, 'utf8');
+  writeUserConfig(dataDir, {
+    obsidian_sync_enabled: true, obsidian_vault_path: vault, privacy_notice_seen: true,
+  });
+
+  const { app, page } = await launchApp({
+    env: { STENOAI_USER_DATA_DIR: dataDir }, releaseHighlightsSeen: true,
+  });
+  const trash = path.join(dataDir, 'trash');
+  mkdirSync(trash);
+  // A CI runner has no trash to speak of; keep what would go there.
+  await app.evaluate(({ shell }, dir) => {
+    shell.trashItem = async (file: string) => {
+      const { renameSync } = process.getBuiltinModule('fs');
+      renameSync(file, `${dir}/trashed.md`);
+    };
+  }, trash);
+  const copy = path.join(vault, '2026-07-20 Quarterly Planning.md');
+  await expect.poll(() => existsSync(copy), { timeout: 20_000, intervals: [250] }).toBe(true);
+  writeFileSync(copy, 'HAND-EDITED IN OBSIDIAN', 'utf8');
+  await page.evaluate((f) => (window as StenoWin).stenoai.meetings.update(f, { name: 'Renamed Planning' }), summaryPath);
+
+  await page.evaluate(() => { window.location.hash = '#/connect'; });
+  const list = page.locator('[data-obsidian-conflicts]');
+  await expect(list.getByText('2026-07-20 Quarterly Planning', { exact: true })).toBeVisible();
+  expect(vaultFiles(vault)).toEqual(['2026-07-20 Quarterly Planning.md']);
+  await list.getByRole('button', { name: /^Use Steno’s version of/ }).click();
+  await page.getByRole('button', { name: 'Replace', exact: true }).click();
+
+  await expect(list).toHaveCount(0);
+  expect(vaultFiles(vault)).toEqual(['2026-07-20 Renamed Planning.md']);
+  expect(readFileSync(path.join(vault, '2026-07-20 Renamed Planning.md'), 'utf8')).toContain('source: Steno');
+  expect(readFileSync(path.join(trash, 'trashed.md'), 'utf8')).toBe('HAND-EDITED IN OBSIDIAN');
+});
+
 test("a call recording's caller reaches the vault copy by name, its number nowhere", async ({
   launchApp,
   userDataDir,

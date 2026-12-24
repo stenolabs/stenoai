@@ -600,6 +600,16 @@ export function useObsidianConflicts() {
   });
 }
 
+/** Hand a note whose vault copy was changed outside Steno back to Steno. */
+export function useReplaceObsidianCopy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ stem, path }: { stem: string; path: string }) =>
+      unwrap(await ipc().settings.replaceObsidianCopy(stem, path)),
+    onSettled: () => qc.invalidateQueries({ queryKey: settingsKeys.obsidianConflicts() }),
+  });
+}
+
 /** Last Obsidian sync failures (vault unwritable/moved), polled like conflicts. */
 export function useObsidianFailures() {
   return useQuery({

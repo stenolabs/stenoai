@@ -1120,7 +1120,15 @@ export interface ApproveActionOptions {
 export type ActionsFailure = { success: false; error: string; error_code?: string; validationErrors?: ActionValidationError[] };
 export type GetObsidianSyncResponse = Result<{ obsidian_sync_enabled: boolean }>;
 export type GetObsidianVaultPathResponse = Result<{ obsidian_vault_path: string }>;
-export type ObsidianConflict = { vaultRelPath: string; detectedAt: string; reason: string };
+export type ObsidianConflict = {
+  vaultRelPath: string;
+  /** The same file as an absolute path. */
+  path: string;
+  /** False for a note deleted in Steno, and for a file that Steno did not make. */
+  replaceable: boolean;
+  detectedAt: string;
+  reason: string;
+};
 export type GetObsidianConflictsResponse = Result<{ conflicts: Record<string, ObsidianConflict> }>;
 export type ObsidianFailure = { code: string; at: string };
 export type GetObsidianFailuresResponse = Result<{ failures: ObsidianFailure[] }>;
@@ -1810,6 +1818,12 @@ export interface StenoaiBridge {
     setObsidianVaultPath: RequestFn<[p: string], Result<Record<string, never>>>;
     pickObsidianVaultFolder: RequestFn<[], PickStorageFolderResponse>;
     getObsidianConflicts: RequestFn<[], GetObsidianConflictsResponse>;
+    /** `stem` is a key of the conflicts, `confirmedPath` the file the user agreed to
+     *  move to the system trash. Fails with 'trashed' if only that part worked. */
+    replaceObsidianCopy: RequestFn<
+      [stem: string, confirmedPath: string],
+      Result<Record<string, never>>
+    >;
     getObsidianFailures: RequestFn<[], GetObsidianFailuresResponse>;
     getAiPrompts: RequestFn<[], GetAiPromptsResponse>;
     saveDiagnostics: RequestFn<
