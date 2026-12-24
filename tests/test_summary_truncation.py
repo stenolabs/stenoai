@@ -73,7 +73,9 @@ class OpenAICompatibleTests(unittest.TestCase):
         return _drain(s.summarize_transcript_streaming(SHORT))
 
     def test_finish_reason(self):
-        self.assertIsNotNone(self._run("length")[1])
+        for reason in ("length", "model_length"):
+            with self.subTest(reason=reason):
+                self.assertIsNotNone(self._run(reason)[1])
         self.assertEqual(self._run("stop"), (["text"], None))
 
 
@@ -101,7 +103,8 @@ class OllamaTests(unittest.TestCase):
 
 
 class NewRecordingTests(unittest.TestCase):
-    def _run(self, error, placeholder=None, keep_recordings=True, keep_existing_note=False, report=None):
+    def _run(self, error, placeholder=None, keep_recordings=True, keep_existing_note=False,
+             report=None, edited=None):
         from click.testing import CliRunner
         import simple_recorder
         from simple_recorder import MeetingPipeline
@@ -124,9 +127,15 @@ class NewRecordingTests(unittest.TestCase):
 
         def stream(*_args, template_prompt=None, **_kwargs):
             if template_prompt:
+                if isinstance(report, Exception):
+                    yield "## Status\n\nHalf a rep"
+                    raise report
                 yield report
                 return
             yield "## Summary\n\nHalf a sent"
+            if edited:
+                # What the user changes on the note while the summary streams.
+                note.write_text(edited, encoding="utf-8")
             raise error
 
         recorder.summarizer = mock.Mock(model_name="synthetic-model")
@@ -182,6 +191,23 @@ class NewRecordingTests(unittest.TestCase):
         text = note.read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^folders:.*space-1")
         self.assertIn("Ship it on Friday.", text)
+
+    def test_truncation_keeps_a_rename_and_my_notes_made_while_summarising(self):
+        placeholder = '---\ntitle: "Weekly"\nprocessing: true\n---\n\n## Transcript\n\nlive text\n'
+        edited = placeholder.replace('"Weekly"', '"Launch plan"') + "\n## User Notes\n\nTyped later\n"
+        result, note = self._run(SummaryTruncatedError(), placeholder=placeholder, edited=edited)
+        self.assertEqual(result.exit_code, 0, result.output)
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("Ship it on Friday.", text)
+        self.assertIn('title: "Launch plan"', text)
+        self.assertIn("## User Notes\n\nTyped later", text)
+        self.assertNotIn("Typed by hand", text)
+
+    def test_a_truncated_template_report_is_not_saved(self):
+        result, note = self._run(SummaryTruncatedError(), report=SummaryTruncatedError())
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Ship it on Friday.", note.read_text(encoding="utf-8"))
+        self.assertEqual(report_store.load_sidecar(note)["reports"], [])
 
     def test_truncation_still_makes_the_default_template_report(self):
         result, note = self._run(SummaryTruncatedError(), report="## Status\n\nOn track.")

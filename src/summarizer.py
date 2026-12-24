@@ -203,10 +203,11 @@ def bedrock_converse_stream_events(
 ANTHROPIC_SUMMARY_MAX_TOKENS = 32000
 
 # What each provider reports when it stopped at a length limit instead of
-# finishing: Anthropic and Bedrock stop reasons, OpenAI's finish_reason and
-# Ollama's done_reason.
+# finishing: Anthropic and Bedrock stop reasons, the finish_reason of OpenAI
+# and Mistral ("model_length" is Mistral's context limit), and Ollama's
+# done_reason.
 _LENGTH_STOP_REASONS = frozenset(
-    {"max_tokens", "model_context_window_exceeded", "length"}
+    {"max_tokens", "model_context_window_exceeded", "length", "model_length"}
 )
 
 
