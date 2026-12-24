@@ -203,7 +203,8 @@ async function removeInterruptedMedia(directory, own, summaryFile, interruptedAf
     ? await fs.lstat(path.join(directory, STAGED_DOCUMENT), { bigint: true }).catch(() => null) : null;
   if (!staged?.isFile()) {
     // Another computer may have cleared it away since the first look.
-    if (stat.isDirectory() && !await fs.lstat(directory).catch(() => null)) return;
+    const gone = await fs.lstat(directory).then(() => false, error => error.code === 'ENOENT');
+    if (stat.isDirectory() && gone) return;
     throw new StoreError('transfer_conflict');
   }
   // Another computer sharing this library may be publishing right now.
@@ -241,6 +242,15 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
   const mediaName = `transfer_${sourceID.toLowerCase()}`;
   let published = false;
   let stagedIdentity = null;
+  // What another computer has done with the same meeting since the first look.
+  const importedMeanwhile = async () => {
+    const imported = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest).catch(failure => {
+      // An empty file: the other computer is publishing right now.
+      throw failure instanceof SyntaxError ? new StoreError('import_unfinished') : failure;
+    });
+    if (!imported) await refusePendingDeletion(summaryFile);
+    return imported;
+  };
   try {
     const audio = pkg.audio.map((track, index) => ({ name: `track-${index + 1}.caf`, metadata: track.metadata }));
     const text = transcriptText(pkg.transcript);
@@ -304,13 +314,8 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
         await removeInterruptedMedia(mediaDestination, stagedIdentity, summaryFile, interruptedAfter);
         await fs.rename(owned, mediaDestination);
       } catch (error) {
-        // Another computer may have imported the same meeting in the meantime.
-        const imported = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest).catch(failure => {
-          // An empty file: the other computer is publishing right now.
-          throw failure instanceof SyntaxError ? new StoreError('import_unfinished') : failure;
-        });
+        const imported = await importedMeanwhile();
         if (imported) return imported;
-        await refusePendingDeletion(summaryFile);
         if (['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code)
           && await fs.lstat(mediaDestination).catch(() => null)) throw new StoreError('import_unfinished');
         throw error;
@@ -324,15 +329,19 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
       await link(staged, summaryFile);
     } catch (error) {
       if (error.code === 'EEXIST') return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
-      // Another computer took this stalled import for an interrupted one.
-      if (error.code === 'ENOENT' && !await fs.lstat(staged).catch(() => null)) {
-        const imported = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+      try {
+        if (!NO_HARD_LINKS.has(error.code)) throw error;
+        if (!await publishWithoutLink(staged, summaryFile, rename)) {
+          return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+        }
+      } catch (failure) {
+        // Another computer took this stalled import for an interrupted one and
+        // may already have put its own in place.
+        if (failure.code !== 'ENOENT' || !audio.length
+          || sameIdentity(await fs.lstat(staged, { bigint: true }).catch(() => null), stagedIdentity)) throw failure;
+        const imported = await importedMeanwhile();
         if (imported) return imported;
         throw new StoreError('import_unfinished');
-      }
-      if (!NO_HARD_LINKS.has(error.code)) throw error;
-      if (!await publishWithoutLink(staged, summaryFile, rename)) {
-        return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
       }
     }
     published = true;

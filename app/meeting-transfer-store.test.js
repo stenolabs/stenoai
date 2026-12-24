@@ -345,7 +345,7 @@ test('audio another import puts in place or publishes during a cleanup survives 
 });
 
 test('an import that meets another one of the same meeting reports what happened', async t => {
-  const root = await setup(t);
+  const root = await fs.realpath(await setup(t)); // the paths the store itself uses
   const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));
   t.after(pkg.cleanup);
   const name = `transfer_${pkg.manifest.sourceMeetingID.toLowerCase()}`;
@@ -428,6 +428,18 @@ test('an import that meets another one of the same meeting reports what happened
   await assert.rejects(importIntoLibrary(pkg, gone, { link: async (from, to) => {
     await fs.rm(path.dirname(from), { recursive: true }); return fs.link(from, to);
   } }), { code: 'import_unfinished' });
+  // The same on a volume without hard links, and with the other import already
+  // in its place.
+  const noLinks = async () => { throw Object.assign(new Error('link'), { code: 'EPERM' }); };
+  await assert.rejects(importIntoLibrary(pkg, gone, { link: noLinks, rename: async (from, to) => {
+    await fs.rm(path.dirname(from), { recursive: true }); return fs.rename(from, to);
+  } }), { code: 'import_unfinished' });
+  await assert.rejects(fs.lstat(paths(gone).summary), { code: 'ENOENT' });
+  await assert.rejects(importIntoLibrary(pkg, gone, { link: async from => {
+    await fs.rename(from, `${from}.old`); await fs.writeFile(from, 'theirs');
+    throw Object.assign(new Error('link'), { code: 'ENOENT' });
+  } }), { code: 'import_unfinished' });
+  assert.equal(await fs.readFile(path.join(paths(gone).media, 'meeting.json'), 'utf8'), 'theirs');
   await fs.unlink(summary); await fs.writeFile(staged, '{}');
 
   // Deleted while the audio is being copied: said so, not called a conflict.
