@@ -1606,7 +1606,10 @@ function DetailContent({
             <RefreshCw className={cn('size-[0.45em]', titleRegening && 'animate-spin')} />
           </button>
           {isEditingTitle ? (
+            // Keyed apart from the title button: reusing the node would keep
+            // whatever was typed, an emptied title included, in the button.
             <span
+              key="title-edit"
               ref={titleEditRef}
               contentEditable
               suppressContentEditableWarning
@@ -1640,6 +1643,7 @@ function DetailContent({
             </span>
           ) : (
             <span
+              key="title-button"
               ref={titleButtonRef}
               role="button"
               tabIndex={0}
