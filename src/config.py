@@ -5,6 +5,7 @@ Handles storing and loading user preferences like model selection.
 """
 
 import copy
+import errno
 import hashlib
 import hmac
 import ipaddress
@@ -321,6 +322,23 @@ def _openai_asr_api_origin(value: object) -> Optional[str]:
 _PRESERVE_FILE_MODE = os.name == 'posix'
 
 
+# listxattr errors that mean the file cannot carry an ACL at all.
+_NO_XATTR_ERRNOS = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
+def _has_access_acl(path: Path) -> bool:
+    """Whether the file carries a POSIX access ACL. Checked on Linux only.
+
+    Any other error counts as an ACL, so the rewritten file stays 0600 rather
+    than taking group bits that may be an ACL mask."""
+    try:
+        return 'system.posix_acl_access' in os.listxattr(path, follow_symlinks=False)
+    except AttributeError:
+        return False
+    except OSError as e:
+        return e.errno not in _NO_XATTR_ERRNOS
+
+
 def _copy_mode_from_destination(path: Path, fd: int) -> None:
     """Give the open 0600 temp file the permission bits of the file it replaces.
 
@@ -329,12 +347,14 @@ def _copy_mode_from_destination(path: Path, fd: int) -> None:
     link target's mode says nothing about it), only the rwx bits (never
     setuid, setgid or sticky), and only when the temp file has the same owner
     and group: the same bits under another owner or group would grant access
-    to other people. In every other case, a new file included, it stays 0600.
+    to other people. With an access ACL the group bits are the ACL mask, so
+    copying them would give the owning group the mask's access. In every other
+    case, a new file included, it stays 0600.
     Works on the open file so the change is covered by the following fsync.
     """
     try:
         old = os.lstat(path)
-        if not stat.S_ISREG(old.st_mode):
+        if not stat.S_ISREG(old.st_mode) or _has_access_acl(path):
             return
         new = os.fstat(fd)
         if (old.st_uid, old.st_gid) == (new.st_uid, new.st_gid):
