@@ -33,4 +33,19 @@ function quitConfirmation({ recording, isProcessing, queueLength, noteJobs, back
   return null;
 }
 
-module.exports = { quitConfirmation };
+// Whether a yes to `agreed` also answers `ask`, asked for later: it does as long
+// as `ask` names nothing that `agreed` did not. A recording that was stopped in
+// between is the one more in the queue. Pure.
+function coversWork(agreed, ask) {
+  if (!agreed) return false;
+  const [before, now] = [agreed, ask].map(({ type, jobCount = 0, noteJobCount = 0 }) => ({
+    recording: type === 'recording',
+    queued: type === 'noteJobs' ? 0 : jobCount,
+    notes: type === 'noteJobs' ? jobCount : noteJobCount,
+  }));
+  if (now.recording && !before.recording) return false;
+  const stopped = before.recording && !now.recording ? 1 : 0;
+  return now.queued <= before.queued + stopped && now.notes <= before.notes;
+}
+
+module.exports = { quitConfirmation, coversWork };

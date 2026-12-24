@@ -502,7 +502,8 @@ const stenoai = {
   },
 
   dialog: {
-    respondQuit: (confirmed) => send('quit-dialog-response', { confirmed }),
+    quitShown: (id) => send('quit-dialog-shown', { id }),
+    respondQuit: (id, confirmed) => send('quit-dialog-response', { id, confirmed }),
   },
 
   notification: {

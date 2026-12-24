@@ -5,7 +5,7 @@
 // about as well, not only the recording queue.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { quitConfirmation } = require('./quit-confirmation');
+const { quitConfirmation, coversWork } = require('./quit-confirmation');
 
 const idle = { recording: false, isProcessing: false, queueLength: 0, noteJobs: 0, backendJobs: 0 };
 
@@ -61,4 +61,34 @@ test('a second rewrite of the same note is counted while the queue runs', () => 
     quitConfirmation({ ...idle, recording: true, isProcessing: true, noteJobs: 1, backendJobs: 3 }),
     { type: 'recording', jobCount: 1, noteJobCount: 2 },
   );
+});
+
+test('a yes covers what was asked about, and nothing that came on top', () => {
+  const recording = { type: 'recording' };
+  const processing = { type: 'processing', jobCount: 1 };
+  const noteJobs = { type: 'noteJobs', jobCount: 1 };
+  const covered = [
+    [recording, recording],
+    [processing, processing],
+    [noteJobs, noteJobs],
+    [recording, processing], // stopped in between, so it is in the queue now
+    [{ ...recording, jobCount: 1 }, { ...processing, jobCount: 2 }],
+    [{ ...processing, jobCount: 2, noteJobCount: 1 }, processing],
+    [{ ...processing, noteJobCount: 1 }, noteJobs],
+    [{ ...recording, noteJobCount: 1 }, noteJobs],
+  ];
+  const notCovered = [
+    [null, processing],
+    [processing, recording],
+    [noteJobs, recording],
+    [processing, { ...processing, jobCount: 2 }],
+    [processing, { ...processing, noteJobCount: 1 }],
+    [processing, noteJobs],
+    [noteJobs, processing],
+    [noteJobs, { ...noteJobs, jobCount: 2 }],
+    [recording, { ...recording, jobCount: 1 }],
+    [recording, { ...processing, jobCount: 2 }],
+  ];
+  for (const [agreed, ask] of covered) assert.equal(coversWork(agreed, ask), true, JSON.stringify([agreed, ask]));
+  for (const [agreed, ask] of notCovered) assert.equal(coversWork(agreed, ask), false, JSON.stringify([agreed, ask]));
 });
