@@ -4,6 +4,7 @@ import {
   draftNotesFor,
   getLiveDraft,
   renameByHand,
+  renameMarkDepthForTest,
   takeManualRename,
   useLiveDraftStore,
   type DraftEntry,
@@ -122,6 +123,15 @@ describe('renameByHand', () => {
       renameByHand('kept_summary.md', async () => { throw new Error('second failed'); }),
     ).rejects.toThrow('second failed');
     expect(takeManualRename('kept_summary.md', 0)).toBe(true);
+  });
+
+  test('renames that went through do not keep a growing chain of marks', async () => {
+    for (let i = 0; i < 5; i += 1) await renameByHand('many_summary.md', async () => {});
+    expect(renameMarkDepthForTest('many_summary.md')).toBe(1);
+    await expect(
+      renameByHand('many_summary.md', async () => { throw new Error('then failed'); }),
+    ).rejects.toThrow('then failed');
+    expect(takeManualRename('many_summary.md', 0)).toBe(true);
   });
 
   test('two renames that both fail leave no mark, whatever order they fail in', async () => {

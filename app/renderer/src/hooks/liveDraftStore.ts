@@ -172,7 +172,11 @@ export async function renameByHand<T>(summaryFile: string, run: () => Promise<T>
   const mark: RenameMark = { at: Date.now(), previous: manualRenames.get(key) };
   manualRenames.set(key, mark);
   try {
-    return await run();
+    const result = await run();
+    // A rename that went through is where a later failure stops walking back,
+    // so the marks before it are never needed again.
+    mark.previous = undefined;
+    return result;
   } catch (err) {
     mark.failed = true;
     if (manualRenames.get(key) === mark) {
@@ -183,6 +187,13 @@ export async function renameByHand<T>(summaryFile: string, run: () => Promise<T>
     }
     throw err;
   }
+}
+
+/** How many marks a note's rename chain holds. Only for tests. */
+export function renameMarkDepthForTest(summaryFile: string): number {
+  let depth = 0;
+  for (let m = manualRenames.get(renameKey(summaryFile)); m; m = m.previous) depth += 1;
+  return depth;
 }
 
 /** Whether `summaryFile` was renamed by hand at or after `sinceMs` (the start
