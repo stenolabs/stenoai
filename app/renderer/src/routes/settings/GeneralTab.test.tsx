@@ -647,3 +647,9 @@ describe('GeneralTab meeting sections', () => {
     expect(post).toBeLessThan(recording);
   });
 });
+
+test('the auto-stop switch and its duration select have names of their own', () => {
+  render(<GeneralTab />);
+  expect(screen.getByRole('switch', { name: 'Auto-stop on silence' })).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'Silence duration' })).toBeTruthy();
+});

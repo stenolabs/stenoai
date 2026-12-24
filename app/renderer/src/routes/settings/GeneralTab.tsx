@@ -708,7 +708,7 @@ export function GeneralTab() {
             {/* Neither control is the row's direct child, so SettingRow
                 cannot name them. */}
             <SelectTrigger
-              aria-label={t('settings.general.autoStopSilence')}
+              aria-label={t('settings.general.autoStopSilence.duration')}
               className="h-8 w-28 text-sm"
             >
               <SelectValue />
