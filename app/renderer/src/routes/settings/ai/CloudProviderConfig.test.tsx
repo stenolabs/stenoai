@@ -18,6 +18,7 @@ const backend = vi.hoisted(() => ({
   saved: [] as Array<{ key: string; provider: string; url: string }>,
   /** While set, an address change waits for it, like the backend process does. */
   urlGate: null as Promise<void> | null,
+  urlError: null as string | null,
   keyError: null as { error: string; error_code?: string } | null,
 }));
 
@@ -34,7 +35,9 @@ vi.mock('@/lib/ipc', async (importOriginal) => ({
         cloud_api_key_set: false,
       }),
       setCloudApiUrl: async (url: string) => {
-        if (backend.urlGate) await backend.urlGate;
+        const { urlGate, urlError } = backend;
+        if (urlGate) await urlGate;
+        if (urlError) return { success: false, error: urlError };
         backend.url = url;
         return { success: true };
       },
@@ -74,6 +77,7 @@ describe('CloudProviderConfig key field', () => {
     backend.url = ONE;
     backend.saved = [];
     backend.urlGate = null;
+    backend.urlError = null;
     backend.keyError = null;
   });
 
@@ -104,6 +108,42 @@ describe('CloudProviderConfig key field', () => {
     await act(async () => release());
     await waitFor(() => expect(backend.saved).toEqual([{ key: 'key-two', provider: 'custom', url: TWO }]));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('of two quick address changes, the first one landing leaves the key for the second alone', async () => {
+    const THREE = 'https://three.example/v1';
+    const gates: Array<() => void> = [];
+    const gate = () => new Promise<void>((resolve) => gates.push(resolve));
+    const { url, key } = await renderConfig();
+    backend.urlGate = gate();
+    enter(url, TWO);
+    await act(async () => {});
+    backend.urlGate = gate();
+    // Set directly: the field takes over the saved address in between.
+    enter(url, THREE);
+    enter(key, 'key-three');
+    await act(async () => gates[0]!());
+    await waitFor(() => expect(backend.url).toBe(TWO));
+    await act(async () => {});
+    expect(key.value).toBe('key-three');
+    expect(backend.saved).toEqual([]);
+
+    await act(async () => gates[1]!());
+    await waitFor(() => expect(backend.saved).toEqual([{ key: 'key-three', provider: 'custom', url: THREE }]));
+  });
+
+  test('a key typed for an address that could not be saved is not saved for the old one', async () => {
+    let release = () => {};
+    backend.urlGate = new Promise((resolve) => (release = resolve));
+    backend.urlError = 'disk full';
+    const { url, key } = await renderConfig();
+    enter(url, TWO);
+    fireEvent.change(key, { target: { value: 'key-t' } });
+    await act(async () => release());
+    enter(key, 'key-two');
+    expect((await screen.findByRole('alert')).textContent).toContain('the service or its address changed');
+    expect(key.value).toBe('');
+    expect(backend.saved).toEqual([]);
   });
 
   test('a refused or failed save is shown at the field until the key is edited', async () => {

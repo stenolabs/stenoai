@@ -804,6 +804,14 @@ export function Setup() {
     }
   };
 
+  const onApiUrlChange = (value: string) => {
+    // A key already sent to one address is not carried over to another.
+    if (connection.state !== 'idle' && connection.url && connection.url !== value.trim() && connectionCurrent) {
+      setCloudApiKey('');
+    }
+    setApiUrl(value);
+  };
+
   const connect = async (keyOverride?: string) => {
     const key = (keyOverride ?? cloudApiKey).trim();
     if (!key) return;
@@ -1396,7 +1404,7 @@ export function Setup() {
                                 id="setup-custom-api"
                                 aria-describedby="setup-custom-api-hint"
                                 value={apiUrl}
-                                onChange={(e) => setApiUrl(e.target.value)}
+                                onChange={(e) => onApiUrlChange(e.target.value)}
                                 placeholder={t('settings.ai.cloud.baseUrlPlaceholder')}
                                 autoComplete="off"
                                 spellCheck={false}

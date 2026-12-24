@@ -2756,6 +2756,15 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    // Before any backend call can change config.json or replace a broken one
+    // with defaults: whose is the single cloud key of earlier versions? Reads
+    // and writes small files only, no keychain.
+    try {
+      getCloudKeyStore().decideEarlierKeyOwner();
+    } catch (e) {
+      console.warn('The earlier cloud API key has no owner yet (non-fatal):', e?.message);
+    }
+
     // Resolve whether this launch was an OS login-item auto-launch BEFORE the
     // app_opened event and the first window show below. macOS reports it via
     // wasOpenedAtLogin (the deprecated openAsHidden no longer works on 13+);

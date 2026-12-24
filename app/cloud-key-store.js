@@ -86,7 +86,10 @@ function sameService(target, expected) {
  */
 function createEarlierKeyRecord({ path, fs, writeFileAtomicSync, file }) {
   return {
-    /** Null when nothing was decided yet; throws when that cannot be told. */
+    /**
+     * Null when nothing was decided yet; throws when the file cannot be read.
+     * One with other content counts as settled: the key goes to nobody.
+     */
     read() {
       let raw;
       try {
@@ -95,9 +98,11 @@ function createEarlierKeyRecord({ path, fs, writeFileAtomicSync, file }) {
         if (err && err.code === 'ENOENT') return null;
         throw err;
       }
-      const record = JSON.parse(raw);
-      if (!record || typeof record !== 'object') throw new Error('unexpected content');
-      return record;
+      try {
+        return JSON.parse(raw) || { done: true };
+      } catch (_) {
+        return { done: true };
+      }
     },
     write(record) {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -147,37 +152,37 @@ function createCloudKeyStore({
    * written down before anything is moved, so an interrupted move, a file that
    * cannot be deleted or a second copy of it never gives the key to a service
    * selected later. Null when there is no such key (any more) or its service
-   * cannot be told.
+   * cannot be told. Throws when the decision cannot be read or written down: a
+   * change of service must then wait, or the next look would name the wrong one.
    */
-  function earlierKeyOwner() {
-    try {
-      const known = record.read();
-      if (known && known.done) return null;
-      if (known && known.service) return known.service;
-      if (!legacy.exists()) {
+  function decideEarlierKeyOwner() {
+    const known = record.read();
+    if (known && known.done) return null;
+    if (known && known.service) return known.service;
+    if (!legacy.exists()) {
+      try {
         settleForGood();
-        return null;
+      } catch (err) {
+        log(`Not noted that there is no earlier cloud API key: ${err.message}`);
       }
-      const target = readTarget();
-      if (!target) {
-        // Unreadable settings: keep the key, release it to nobody.
-        if (!known) record.write({ waiting: true });
-        return null;
-      }
-      const binding = bindingFor(target);
-      const broken = known && known.waiting ? brokenConfig() : null;
-      // A custom service without an address could not have used the key, and
-      // settings replaced by defaults no longer say whose it was.
-      if (!binding || (broken !== null && !brokenConfigNames(broken, target))) {
-        settleForGood();
-        return null;
-      }
-      record.write({ service: binding.id });
-      return binding.id;
-    } catch (err) {
-      log(`The earlier cloud API key is not used: ${err.message}`);
       return null;
     }
+    const target = readTarget();
+    if (!target) {
+      // Unreadable settings: keep the key, release it to nobody.
+      if (!known) record.write({ waiting: true });
+      return null;
+    }
+    const binding = bindingFor(target);
+    const broken = known && known.waiting ? brokenConfig() : null;
+    // A custom service without an address could not have used the key, and
+    // settings replaced by defaults no longer say whose it was.
+    if (!binding || (broken !== null && !brokenConfigNames(broken, target))) {
+      settleForGood();
+      return null;
+    }
+    record.write({ service: binding.id });
+    return binding.id;
   }
 
   function takeOverEarlierKey(binding) {
@@ -194,7 +199,12 @@ function createCloudKeyStore({
 
   /** The key for the selected service with what it is bound to, or null. */
   function load() {
-    const owner = earlierKeyOwner();
+    let owner = null;
+    try {
+      owner = decideEarlierKeyOwner();
+    } catch (err) {
+      log(`The earlier cloud API key is not used: ${err.message}`);
+    }
     const target = readTarget();
     const binding = bindingFor(target);
     if (!binding) return null;
@@ -231,11 +241,10 @@ function createCloudKeyStore({
         error_code: 'address_missing',
       };
     }
-    const ownsEarlierKey = earlierKeyOwner() === binding.id;
     if (!key) {
       try {
         // First, or a removed key could come back from the earlier file.
-        if (ownsEarlierKey) settleForGood();
+        if (decideEarlierKeyOwner() === binding.id) settleForGood();
       } catch (err) {
         log(`The earlier cloud API key could not be settled: ${err.message}`);
         return { success: false, error: 'API key could not be removed' };
@@ -250,14 +259,14 @@ function createCloudKeyStore({
       return { success: false, error: err.message };
     }
     try {
-      if (ownsEarlierKey) settleForGood();
+      if (decideEarlierKeyOwner() === binding.id) settleForGood();
     } catch (err) {
       log(`The earlier cloud API key could not be settled: ${err.message}`);
     }
     return { success: true };
   }
 
-  return { load, has, save, decideEarlierKeyOwner: earlierKeyOwner };
+  return { load, has, save, decideEarlierKeyOwner };
 }
 
 module.exports = {

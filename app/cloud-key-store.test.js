@@ -247,6 +247,18 @@ test('no earlier key is released while its record cannot be read', (t) => {
   assert.equal(fs.existsSync(legacyPath), true);
 });
 
+test('a decision that cannot be written down stops a change of service and a removal', (t) => {
+  const { start, writeLegacy } = setup(t, { cloud_provider: 'anthropic' });
+  writeLegacy('sk-legacy');
+  const record = { read: () => null, write: () => { throw new Error('ENOSPC'); } };
+  const store = start({ record });
+  assert.throws(() => store.decideEarlierKeyOwner(), /ENOSPC/); // set-cloud-provider fails with it
+  assert.equal(store.load(), null);
+  assert.equal(store.save('', { provider: 'anthropic', url: '' }).success, false);
+  // Nothing was decided or lost.
+  assert.equal(start().load().key, 'sk-legacy');
+});
+
 test('a key is saved only for the service it was typed for', (t) => {
   const { store, setConfig } = setup(t, { cloud_provider: 'custom', cloud_api_url: 'https://one.example/v1' });
   const one = { provider: 'custom', url: 'https://one.example/v1' };

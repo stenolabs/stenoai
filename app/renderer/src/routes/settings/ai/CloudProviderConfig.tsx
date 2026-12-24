@@ -88,6 +88,8 @@ export function CloudProviderConfig() {
   // the service the person chose, not with the one before.
   const keyFor = React.useRef<CloudKeyService | null>(null);
   const serviceSave = React.useRef<Promise<unknown>>(Promise.resolve());
+  const serviceSaves = React.useRef(0);
+  const keySave = React.useRef<Promise<unknown>>(Promise.resolve());
   const chosenProvider = React.useRef<CloudProvider | null>(null);
   const [model, setModel] = React.useState('gpt-4o-mini');
   const [bedrockRegion, setBedrockRegionState] = React.useState('us-east-1');
@@ -140,6 +142,9 @@ export function CloudProviderConfig() {
   const savedProvider = provider.data?.cloud_provider;
   const savedUrl = provider.data?.cloud_api_url;
   React.useEffect(() => {
+    // A change made here has emptied the field already, and what is in it by
+    // now may be for a later one still being saved.
+    if (serviceSaves.current > 0) return;
     const typedFor = keyFor.current;
     if (
       typedFor &&
@@ -158,7 +163,10 @@ export function CloudProviderConfig() {
   };
 
   const trackServiceSave = (change: Promise<unknown>) => {
-    const settled = Promise.allSettled([serviceSave.current, change]);
+    serviceSaves.current += 1;
+    const settled = Promise.allSettled([serviceSave.current, change]).finally(() => {
+      serviceSaves.current -= 1;
+    });
     serviceSave.current = settled;
     return settled;
   };
@@ -178,9 +186,10 @@ export function CloudProviderConfig() {
   };
 
   const onKeyChange = (value: string) => {
-    keyFor.current = value
-      ? { provider: chosenProvider.current ?? cloudProvider, url: apiUrl.trim() }
-      : null;
+    // Kept from the first character on: a change of service that failed
+    // meanwhile must not turn a half-typed key into one for the old service.
+    if (!value) keyFor.current = null;
+    else keyFor.current ??= { provider: chosenProvider.current ?? cloudProvider, url: apiUrl.trim() };
     setApiKey(value);
     setKeyError(null);
   };
@@ -195,13 +204,15 @@ export function CloudProviderConfig() {
       await setCloudKey.mutateAsync({ key: apiKey, service });
       setKeyError(null);
     } catch (err) {
+      if (err instanceof ResultError && err.code) clearKey();
       setKeyError(keyErrorText(err));
     }
   };
 
   const onTest = () => {
     setModelListFor(cloudProvider);
-    testConnection.mutate();
+    // With the service, address and key of this window, not the ones before.
+    void Promise.all([serviceSave.current, keySave.current]).then(() => testConnection.mutate());
   };
 
   // Bedrock surfaces a curated list of Claude model ids from the backend, so
@@ -363,7 +374,9 @@ export function CloudProviderConfig() {
                     ? t('settings.ai.cloud.openrouterKeyPlaceholder')
                     : t('settings.ai.cloud.openaiKeyPlaceholder')
           }
-          onBlur={() => void onKeyBlur()}
+          onBlur={() => {
+            keySave.current = onKeyBlur();
+          }}
           className={COMPACT_INPUT}
         />
         {keyError && (
