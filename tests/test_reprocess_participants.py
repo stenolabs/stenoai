@@ -245,6 +245,13 @@ class ReprocessParticipantsTests(unittest.TestCase):
             self.assertEqual(simple_recorder._parse_meeting_markdown(note)["participants"], ["Dana"])
             self.assertEqual(json.loads(other.read_text(encoding="utf-8"))["participants"], ["Old A", "Old B"])
 
+    def test_participants_in_my_notes_are_the_users(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            note = self._markdown_note(tmp)
+            note.write_text(_NOTE + "\n## User Notes\n\nmine\n\n## Participants\n\nmy list\n", encoding="utf-8")
+            self._reprocess(tmp, note, [_profile("Dana", "m1")])
+            self.assertTrue(note.read_text(encoding="utf-8").rstrip().endswith("mine\n\n## Participants\n\nmy list"))
+
     @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
     def test_the_note_keeps_its_file_mode(self):
         with tempfile.TemporaryDirectory() as tmp:

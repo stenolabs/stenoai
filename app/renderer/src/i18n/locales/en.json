@@ -53,7 +53,6 @@
   "noteInline.reportPlaceholder": "Write the report…",
   "noteInline.reportReasoningTag": "The report can't contain reasoning tags like <think>.",
   "noteInline.reportFrontmatter": "The report can't start with a \"---\" block, because it would be read as properties.",
-  "myNotes.headingError": "These notes haven't been saved. Headings starting with \"## \" aren't supported here. Use \"### \" or plain text instead.",
   "myNotes.saveError": "Your notes could not be saved. Your text is still here. Try again before leaving.",
   "myNotes.retry": "Try again",
   "settings.ai.diarization.label": "Speaker detection",

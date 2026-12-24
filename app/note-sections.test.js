@@ -8,6 +8,7 @@ const {
   setActionItems,
   setDiscussionAreas,
   containsStructuralLine,
+  myNotesText,
 } = require('./note-sections');
 
 // A note body in the exact shape simple_recorder.py writes: the model's
@@ -253,4 +254,17 @@ test('the surviving block keeps the LAST occurrence position relative to its nei
     'the surviving Summary must sit after Key Points, where the LAST occurrence was',
   );
   assert.ok(summaryAt < transcriptAt);
+});
+
+test('a heading inside My notes is the user\'s text, not the section an edit writes', () => {
+  const body = BODY.replace('my own note', 'my own note\n\n## Action Items\n\nmine');
+  const out = setActionItems(setSummary(body, 'Edited.'), ['Anna sends the final']);
+  assert.match(out, /## Action Items\n\n- Anna sends the final\n\n## Transcript\n/);
+  assert.ok(out.endsWith('## User Notes\n\nmy own note\n\n## Action Items\n\nmine\n'), out);
+});
+
+test('section names typed into My notes are stored one level down', () => {
+  for (const [typed, stored] of require('../tests/fixtures/my-notes-text.json')) {
+    assert.strictEqual(myNotesText(typed), stored);
+  }
 });
