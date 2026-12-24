@@ -344,6 +344,51 @@ test('audio another import puts in place or publishes during a cleanup survives 
   });
 });
 
+test('an import overtaken while it publishes reports what happened', async t => {
+  const root = await fs.realpath(await setup(t));
+  const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));
+  t.after(pkg.cleanup);
+  const summaryIn = output => path.join(output, `transfer_${pkg.manifest.sourceMeetingID.toLowerCase()}_summary.json`);
+  const failing = code => { throw Object.assign(new Error('link'), { code }); };
+
+  // The other one has only reserved the name so far.
+  for (const code of ['EEXIST', 'EPERM']) {
+    const output = path.join(root, `reserved-${code}`);
+    await assert.rejects(importIntoLibrary(pkg, output, { link: async (_, target) => {
+      await fs.writeFile(target, ''); failing(code);
+    } }), { code: 'import_unfinished' });
+    assert.equal((await fs.stat(summaryIn(output))).size, 0);
+  }
+
+  // It published the meeting, which was deleted again at once.
+  const deleted = path.join(root, 'deleted');
+  await assert.rejects(importIntoLibrary(pkg, deleted, { link: async (_, target) => {
+    const pending = path.join(path.dirname(target), '.pending-delete', 'someone');
+    await fs.mkdir(pending, { recursive: true });
+    await fs.writeFile(path.join(pending, path.basename(target)), '{}');
+    failing('EEXIST');
+  } }), { code: 'delete_pending' });
+
+  // It cleared this import's empty reservation and published the same meeting.
+  const done = path.join(root, 'done');
+  await importIntoLibrary(pkg, done);
+  const published = await fs.readFile(summaryIn(done));
+  const output = path.join(root, 'replaced');
+  const lstat = fs.lstat; let replaced = false;
+  const mocked = t.mock.method(fs, 'lstat', async (...args) => {
+    if (args[0] === summaryIn(output) && !replaced && (await lstat(args[0]).catch(() => null))?.size === 0) {
+      replaced = true;
+      await fs.rename(args[0], `${args[0]}.old`); await fs.writeFile(args[0], published);
+    }
+    return lstat.apply(fs, args);
+  });
+  const result = await importIntoLibrary(pkg, output, { link: async () => failing('EPERM') });
+  mocked.mock.restore();
+  assert.ok(replaced);
+  assert.equal(result.duplicate, true);
+  assert.deepEqual(await fs.readFile(summaryIn(output)), published);
+});
+
 test('an import that meets another one of the same meeting reports what happened', async t => {
   const root = await fs.realpath(await setup(t)); // the paths the store itself uses
   const pkg = await readPackage(path.join(__dirname, '..', 'tests', 'fixtures', 'swift-meeting-v1.stenomeeting'));

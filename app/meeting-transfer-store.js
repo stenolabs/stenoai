@@ -69,6 +69,11 @@ function unchangedFile(a, b) {
   return sameIdentity(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 
+// The same without the change time, which a link or a rename may set.
+function sameDocument(a, b) {
+  return sameIdentity(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs;
+}
+
 // Remove a file this import created, but never one that has replaced it since.
 async function unlinkIfSame(file, identity) {
   const current = await fs.lstat(file, { bigint: true }).catch(() => null);
@@ -164,8 +169,7 @@ async function removeUnpublishedMedia(directory, identity, summaryFile) {
     // A second link means it was published, even if the meeting has since been
     // moved aside for Undo. Inode numbers can be reused, or missing on some
     // network shares, so size and time have to match too.
-    if (!sameIdentity(staged, identity) || staged.ino === 0n || staged.nlink > 1n
-      || staged.size !== identity.size || staged.mtimeNs !== identity.mtimeNs) return false;
+    if (!sameDocument(staged, identity) || staged.ino === 0n || staged.nlink > 1n) return false;
     // Any failure but ENOENT leaves the question open, so nothing is deleted.
     const absent = () => fs.lstat(summaryFile).then(() => false, error => error.code === 'ENOENT');
     // Asked twice: an Undo may restore the meeting between the two places.
@@ -328,20 +332,22 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
     try {
       await link(staged, summaryFile);
     } catch (error) {
-      if (error.code === 'EEXIST') return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
-      try {
-        if (!NO_HARD_LINKS.has(error.code)) throw error;
-        if (!await publishWithoutLink(staged, summaryFile, rename)) {
-          return await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
-        }
-      } catch (failure) {
-        // Another computer took this stalled import for an interrupted one and
-        // may already have put its own in place.
-        if (failure.code !== 'ENOENT' || !audio.length
-          || sameIdentity(await fs.lstat(staged, { bigint: true }).catch(() => null), stagedIdentity)) throw failure;
+      const overtaken = async () => {
         const imported = await importedMeanwhile();
         if (imported) return imported;
         throw new StoreError('import_unfinished');
+      };
+      if (error.code === 'EEXIST') return await overtaken();
+      try {
+        if (!NO_HARD_LINKS.has(error.code)) throw error;
+        if (!await publishWithoutLink(staged, summaryFile, rename)) return await overtaken();
+      } catch (failure) {
+        // Another computer replaced the empty reservation, or took this stalled
+        // import for an interrupted one and may already have put its own in place.
+        if (failure.code === 'transfer_conflict') return await overtaken();
+        if (failure.code !== 'ENOENT' || !audio.length
+          || sameDocument(await fs.lstat(staged, { bigint: true }).catch(() => null), stagedIdentity)) throw failure;
+        return await overtaken();
       }
     }
     published = true;
