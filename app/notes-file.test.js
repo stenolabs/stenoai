@@ -95,6 +95,12 @@ test('takeDraft gives the job the whole draft, also when the copy cannot be writ
   assert.strictEqual(fs.readFileSync(aside, 'utf-8'), 'typed again');
 
   fs.renameSync(aside, draft);
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('EPERM'); });
+  assert.strictEqual(takeDraft(draft, copy), copy);
+  rename.mock.restore();
+  assert.strictEqual(fs.readFileSync(draft, 'utf-8'), 'typed again');
+  assert.deepStrictEqual(fs.readdirSync(dir), [path.basename(draft)]);
+
   const again = takeDraft(draft, copy);
   assert.strictEqual(fs.readFileSync(again, 'utf-8'), 'typed again');
   assert.deepStrictEqual(fs.readdirSync(dir), [path.basename(again)]);

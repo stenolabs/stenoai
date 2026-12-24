@@ -235,8 +235,8 @@ export function useUpdateUserNotes() {
   // True when there was one: it may have carried other news, so it runs again.
   const dropRefetch = async (summaryFile: string) => {
     const queryKey = meetingsKeys.detail(summaryFile);
-    const running = qc.isFetching({ queryKey }) > 0;
-    await qc.cancelQueries({ queryKey });
+    const running = qc.isFetching({ queryKey, exact: true }) > 0;
+    await qc.cancelQueries({ queryKey, exact: true });
     return running;
   };
   return useMutation({
@@ -255,10 +255,10 @@ export function useUpdateUserNotes() {
       const dropped = await dropRefetch(args.summaryFile);
       const queryKey = meetingsKeys.detail(args.summaryFile);
       qc.setQueryData<Meeting>(queryKey, (prev) => (prev ? { ...prev, user_notes: stored } : prev));
-      if (dropped || droppedBefore) void qc.invalidateQueries({ queryKey });
+      if (dropped || droppedBefore) void qc.invalidateQueries({ queryKey, exact: true });
     },
     onError: (_error, args, droppedBefore) => {
-      if (droppedBefore) void qc.invalidateQueries({ queryKey: meetingsKeys.detail(args.summaryFile) });
+      if (droppedBefore) void qc.invalidateQueries({ queryKey: meetingsKeys.detail(args.summaryFile), exact: true });
     },
   });
 }

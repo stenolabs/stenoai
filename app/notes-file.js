@@ -32,14 +32,18 @@ function setDraftAside(draftFile, now = Date.now()) {
 
 // Hand the draft to the job of a stopped recording and return the file that has
 // it. When the copy cannot be written (a full disk), that is the draft itself,
-// set aside: the name is free for the next recording and nothing is lost.
+// set aside: the name is free for the next recording and nothing is lost. If it
+// cannot be renamed either, the returned file does not exist: part of the text
+// would replace the whole one kept with the recording, and the draft itself may
+// be the next recording's by the time the job reads it.
 function takeDraft(draftFile, jobFile) {
   try {
     fs.writeFileSync(jobFile, fs.readFileSync(draftFile, 'utf-8'), 'utf-8');
   } catch (_) {
-    const aside = setDraftAside(draftFile);
-    try { fs.rmSync(jobFile, { force: true }); } catch (_) { /* a part of the text, unused */ }
-    return aside;
+    let taken = jobFile;
+    try { taken = setDraftAside(draftFile); } catch (_) { /* stays where it is */ }
+    try { fs.rmSync(jobFile, { force: true }); } catch (_) { /* best effort */ }
+    return taken;
   }
   fs.unlinkSync(draftFile);
   return jobFile;

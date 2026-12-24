@@ -158,7 +158,10 @@ function handoff({ stopNotes, draft, engine = 'parakeet' }) {
     note,
     queued,
     debugLog,
-    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => {
+      for (const [, , jobNotes] of queued) if (jobNotes) fs.rmSync(jobNotes, { force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 
@@ -171,7 +174,6 @@ test('the handoff puts the notes typed last into the instant note', async () => 
     assert.equal(t.queued.length, 1);
     const jobNotes = t.queued[0][2];
     assert.equal(fs.readFileSync(jobNotes, 'utf-8'), 'Ask Dana about the budget');
-    fs.rmSync(jobNotes);
   } finally { t.cleanup(); }
 });
 
