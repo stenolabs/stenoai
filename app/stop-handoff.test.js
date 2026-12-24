@@ -57,6 +57,8 @@ async function handOff({ writeTemp, renameSync } = {}) {
     sendDebugLog() {},
     trackEvent() {},
     classifyErrorReason: () => 'x',
+    lastClosedSysAudio: null,
+    instantNoteNotes: new Map(),
     console: { log() {}, error() {}, warn() {} },
   };
   vm.runInNewContext(
