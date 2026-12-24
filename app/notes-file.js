@@ -53,8 +53,9 @@ function takeDraft(draftFile, jobFile) {
     if (!theirs) {
       try { fs.rmSync(jobFile, { force: true }); } catch (_) { /* best effort */ }
     }
-    // Never hand the job a file someone else has at that name.
-    if (aside === taken && theirs) return `${jobFile}.${crypto.randomUUID()}.missing`;
+    // Never hand the job a file that is there: someone else's, or a part copy
+    // that could not be removed.
+    if (aside === taken && fs.existsSync(jobFile)) return `${jobFile}.${crypto.randomUUID()}.missing`;
     return aside;
   }
   fs.unlinkSync(draftFile);
