@@ -1319,7 +1319,7 @@
     },
     "renderer/src/components/UndoDeleteToast.tsx": {
       "copy": [
-        "Dismiss and delete permanently",
+        "Dismiss and delete now",
         "Note deleted",
         "Undo",
         "Undo to name them — it needs the recording, which goes with this note.",

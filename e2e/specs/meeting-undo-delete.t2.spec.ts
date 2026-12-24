@@ -15,7 +15,12 @@ import path from 'path';
  *       note vanishes from list-meetings, transcript + recording REMAIN, id set.
  *   (b) undo    -> summary back at its original path, note reappears in the list,
  *       .pending-delete/<id> cleaned.
- *   (c) commit  -> summary + transcript + recording + sidecars all gone.
+ *   (c) commit  -> summary + transcript + recording + sidecars all gone. In the
+ *       app they go to the system trash; the suite must not fill the trash of
+ *       the machine it runs on, so here they are removed outright unless
+ *       STENOAI_E2E_TRASH_DIR names a folder that stands in for the trash.
+ *   (c2) with that folder: commit, and a quit inside the undo window, put the
+ *       note's files there instead of removing them.
  *   (d) startup recovery -> a hidden summary left under .pending-delete/ before
  *       launch is recovered to output/ (note reappears — fail-safe).
  *
@@ -401,6 +406,67 @@ test('commit (explicit dismiss) permanently removes the summary + transcript + r
   expect(commitAgain.success).toBe(true);
 
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+});
+
+test('commit moves the note to the trash instead of removing it for good', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  const seed = seedNote(userDataDir, 'undo-trash', 'Undo Trash');
+  const trashDir = path.join(userDataDir, 'trash-stand-in');
+  const { page } = await launchApp({ env: { STENOAI_E2E_TRASH_DIR: trashDir } });
+
+  const summaryText = readFileSync(seed.summaryFile, 'utf8');
+  const del = await page.evaluate(
+    (m) => (window as StenoWindow).stenoai.meetings.delete(m),
+    seed.meeting,
+  );
+  expect(del.success).toBe(true);
+  const commit = await page.evaluate(
+    (id) => (window as StenoWindow).stenoai.meetings.commitDelete(id),
+    del.id!,
+  );
+  expect(commit.success).toBe(true);
+
+  // Gone from Steno's folders, scaffold removed ...
+  for (const f of [seed.summaryFile, seed.transcriptFile, seed.audioFile, seed.reportsSidecar]) {
+    expect(existsSync(f)).toBe(false);
+  }
+  expect(existsSync(path.join(seed.outputDir, '.pending-delete'))).toBe(false);
+  // ... and still there to take back out of the trash.
+  const trashed = readdirSync(trashDir);
+  for (const f of [seed.summaryFile, seed.transcriptFile, seed.audioFile, seed.reportsSidecar]) {
+    expect(trashed).toContain(path.basename(f));
+  }
+  expect(readFileSync(path.join(trashDir, path.basename(seed.summaryFile)), 'utf8')).toBe(summaryText);
+});
+
+test('quitting inside the undo window moves the note to the trash before the app goes', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  const seed = seedNote(userDataDir, 'undo-quit', 'Undo Quit');
+  const trashDir = path.join(userDataDir, 'trash-stand-in');
+  const { app, page } = await launchApp({ env: { STENOAI_E2E_TRASH_DIR: trashDir } });
+
+  const del = await page.evaluate(
+    (m) => (window as StenoWindow).stenoai.meetings.delete(m),
+    seed.meeting,
+  );
+  expect(del.success).toBe(true);
+
+  const exited = app.waitForEvent('close');
+  await app.evaluate(({ app: electronApp }) => {
+    setImmediate(() => electronApp.quit());
+  });
+  await exited;
+
+  expect(existsSync(seed.summaryFile)).toBe(false);
+  expect(existsSync(path.join(seed.outputDir, '.pending-delete'))).toBe(false);
+  const trashed = readdirSync(trashDir);
+  for (const f of [seed.summaryFile, seed.transcriptFile, seed.audioFile]) {
+    expect(trashed).toContain(path.basename(f));
+  }
 });
 
 test('a second delete of the same note (already pending) is rejected', async ({

@@ -144,6 +144,7 @@ const { createNoteWriteDrain } = require('./note-write-drain');
 const { createQuitHold } = require('./quit-hold');
 const { createCloudKeyStore, createEarlierKeyRecord, readCloudTarget } = require('./cloud-key-store');
 const { createSecretStore } = require('./mcp-secret-store');
+const { createNoteRemover } = require('./note-remover');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
 const { readSnapshot, captureSnapshot, markEdited, editedFieldNames } = require('./note-snapshot');
 const { updateReportInSidecar } = require('./report-body');
@@ -1858,50 +1859,64 @@ function removeHiddenScaffold(idDir) {
   } catch (_) {}
 }
 
-// Commit a pending delete: PERMANENTLY unlink the hidden summary + every
-// ancillary file (transcript / recording(s) / reports sidecar), then the
-// `.pending-delete/<id>` scaffold. This is the FINAL delete — no rollback.
-// Called when the undo window elapses, on an explicit dismiss
-// (commit-delete-meeting), and synchronously for every entry at clean quit.
-// Best-effort + idempotent: a missing file / unknown id is fine.
+// Where a deleted note's files go once Undo is over: the system trash. Under
+// E2E nothing may reach the real trash of the machine running the suite, so
+// STENOAI_E2E_TRASH_DIR names a folder that stands in for it, and without it
+// the files are removed outright.
+function trashForDeletedNotes() {
+  const standIn = ALLOW_E2E_PATH_SEAMS ? process.env.STENOAI_E2E_TRASH_DIR : undefined;
+  if (standIn) {
+    return async (file) => {
+      fs.mkdirSync(standIn, { recursive: true });
+      fs.renameSync(file, path.join(standIn, path.basename(file)));
+    };
+  }
+  if (IS_E2E) return null;
+  return (file) => shell.trashItem(file);
+}
+const noteRemover = createNoteRemover({ fs, trashItem: trashForDeletedNotes() });
+
+// Commit a pending delete: move the hidden summary + every ancillary file
+// (transcript / recording(s) / reports sidecar) to the trash, then remove the
+// `.pending-delete/<id>` scaffold. Steno has no rollback after this; the
+// person can still take the files out of the trash. Called when the undo
+// window elapses, on an explicit dismiss (commit-delete-meeting), and for
+// every entry at a clean quit. Best-effort + idempotent: a missing file /
+// unknown id is fine. Runs once per pending delete; a second caller gets the
+// run that is already under way.
 function commitPendingDelete(id) {
   const entry = pendingDeletes.get(id);
-  if (!entry) return;
-  // Mark committing FIRST so a racing undo-delete-meeting loses (it checks state).
-  entry.state = 'committing';
-  if (entry.timer) {
-    clearTimeout(entry.timer);
-    entry.timer = null;
-  }
-  // Returns true if the file is gone after this call (unlinked or already
-  // absent), false if it survived every retry (e.g. a permanently locked file).
-  const unlinkBestEffort = (p) => {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        fs.unlinkSync(p);
-        return true;
-      } catch (err) {
-        if (err && err.code === 'ENOENT') return true; // already gone — done.
-        // Transient (EBUSY/EPERM on Windows): retry a couple of times, else give
-        // up (best-effort — a residual file is recovered/cleaned on next launch).
-      }
+  if (!entry) return Promise.resolve();
+  if (!entry.commit) {
+    // Mark committing FIRST so a racing undo-delete-meeting loses (it checks state).
+    entry.state = 'committing';
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
     }
-    return false;
-  };
-  // The hidden summary IS the note. If it can't be permanently removed (e.g. a
-  // locked file), do NOT drop the pending record, remove the scaffold, or delete
-  // the ancillaries: leaving the hidden summary under .pending-delete/<id>/ lets
-  // startup recovery rename it back so the note REAPPEARS intact (fail-safe — the
-  // note un-deletes rather than half-committing with its transcript/recording
-  // already gone). Bailing before the ancillary unlinks keeps a full restore
-  // possible. A later quit-time sweep / next launch retries the commit.
-  if (!unlinkBestEffort(entry.hiddenSummaryPath)) {
+    entry.commit = finishPendingDelete(entry).catch((err) => {
+      console.warn('Commit: delete could not be finished:', err?.message);
+    });
+  }
+  return entry.commit;
+}
+
+async function finishPendingDelete(entry) {
+  const { id } = entry;
+  // The hidden summary IS the note. If it can neither go to the trash nor be
+  // removed (e.g. a locked file), do NOT drop the pending record, remove the
+  // scaffold, or touch the ancillaries: leaving the hidden summary under
+  // .pending-delete/<id>/ lets startup recovery rename it back so the note
+  // REAPPEARS intact (fail-safe — the note un-deletes rather than half-committing
+  // with its transcript/recording already gone). Bailing before the ancillaries
+  // keeps a full restore possible.
+  if (!(await noteRemover.remove(entry.hiddenSummaryPath))) {
     console.warn(
       `Commit: hidden summary unremovable, leaving for startup recovery: ${entry.hiddenSummaryPath}`,
     );
     return;
   }
-  // The note is now permanently gone — mirror the deletion into the Obsidian
+  // The note is now gone from Steno — mirror the deletion into the Obsidian
   // vault (#413) if sync is on. Runs at the single commit choke point so the
   // timer, explicit-dismiss and quit paths all mirror; preserves an
   // externally-edited vault copy (skip + flag) rather than clobbering it.
@@ -1916,13 +1931,13 @@ function commitPendingDelete(id) {
       console.warn('Commit: retained transfer media after storage revalidation failed:', path.basename(entry.transferMediaDir));
       continue;
     }
-    if (!unlinkBestEffort(p)) {
+    if (!(await noteRemover.remove(p))) {
       console.warn(`Commit: orphaned ancillary file (could not remove): ${p}`);
     }
   }
   if (entry.transferMediaDir
     && transferMediaDirectory(path.dirname(entry.originalSummaryPath), path.basename(entry.transferMediaDir)) === entry.transferMediaDir) {
-    // Only an empty directory may go; a failed unlink preserves its contents.
+    // Only an empty directory may go; a file that stayed preserves its contents.
     try { fs.rmdirSync(entry.transferMediaDir); } catch (_) {}
   }
   removeHiddenScaffold(entry.hiddenDir);
@@ -1932,17 +1947,31 @@ function commitPendingDelete(id) {
   }
 }
 
-// Synchronously commit EVERY pending delete. Called at clean quit — the undo
-// window ends at quit, so a still-pending delete becomes permanent. Electron
-// does NOT await quit handlers, so this does only synchronous fs work and never
-// blocks quit. A force-kill / crash that skips this leaves hidden summaries on
-// disk, which startup recovery turns back into visible notes (fail-safe).
-function commitAllPendingDeletesSync() {
-  for (const id of [...pendingDeletes.keys()]) {
-    try {
-      commitPendingDelete(id);
-    } catch (_) {}
-  }
+// How long a quit waits for the deletes below before it goes on without them.
+const DELETE_COMMIT_QUIT_TIMEOUT_MS = 5000;
+let quitHeldForDeletes = false;
+
+// For `will-quit`: the undo window ends at quit, so a still-pending delete is
+// committed now. Moving files to the trash is asynchronous and Electron does
+// not await quit handlers, so this cancels the exit once, commits, and quits
+// again; returns true when it did, and the caller leaves its teardown to the
+// exit that follows. A delete that is not through after the timeout, or on
+// the way into an update (where the exit is not held), keeps its hidden
+// summary: startup recovery brings that note back rather than lose it.
+function holdQuitForPendingDeletes(event) {
+  if (quitHeldForDeletes || pendingDeletes.size === 0) return false;
+  quitHeldForDeletes = true;
+  event.preventDefault();
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(resolve, DELETE_COMMIT_QUIT_TIMEOUT_MS);
+  });
+  const commits = Promise.all([...pendingDeletes.keys()].map((id) => commitPendingDelete(id)));
+  Promise.race([commits, timeout]).then(() => {
+    clearTimeout(timer);
+    app.quit();
+  });
+  return true;
 }
 
 // Whether this launch works on a recording (records, hands over, queues or
@@ -3192,6 +3221,9 @@ if (!gotSingleInstanceLock) {
     // the rest of this handler. Not on the way into an update, where a
     // cancelled quit could lose the install.
     if (!installingUpdate && quitHold.holdExit(event)) return;
+    // Commit every pending soft-delete (#234) before any teardown: the files go
+    // to the trash, which takes a moment, so the exit is held for it once.
+    if (!installingUpdate && holdQuitForPendingDeletes(event)) return;
     globalShortcut.unregisterAll();
     destroyTray();
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
@@ -3221,13 +3253,6 @@ if (!gotSingleInstanceLock) {
       if (ollamaPid !== stoppedOllamaPid) killProcessTree(ollamaPid);
       ollamaPid = null;
     }
-    // Commit every pending soft-delete synchronously (#234): the undo window ends
-    // at quit, so a still-pending delete becomes permanent. Sync-only (Electron
-    // does not await quit handlers). A crash that skips this leaves hidden
-    // summaries that startup recovery turns back into notes (fail-safe).
-    try {
-      commitAllPendingDeletesSync();
-    } catch (_) {}
     // Drain the teardown registry (RFC #327 ground rule 4) BEFORE the async
     // telemetry shutdown — Electron does not await quit handlers, so work after
     // the first await is not a reliable barrier. Synchronous + idempotent;
@@ -6132,9 +6157,7 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
       timer: null,
     };
     entry.timer = setTimeout(() => {
-      try {
-        commitPendingDelete(id);
-      } catch (_) {}
+      void commitPendingDelete(id);
     }, DELETE_WINDOW_MS);
     pendingDeletes.set(id, entry);
     pendingDeleteBySummary.set(canonicalSummary, id);
@@ -6193,14 +6216,14 @@ ipcMain.handle('undo-delete-meeting', async (event, id) => {
 });
 
 // Explicit COMMIT (#234): the user dismissed the toast (or its window elapsed and
-// the renderer wants to finalize now). Permanently removes the note's files.
+// the renderer wants to finalize now). Moves the note's files to the trash.
 // Idempotent: an unknown / already-committed id is a success (nothing to do).
 ipcMain.handle('commit-delete-meeting', async (event, id) => {
   try {
     if (!isSafePendingId(id)) {
       return { success: false, error: 'Invalid delete id' };
     }
-    commitPendingDelete(id);
+    await commitPendingDelete(id);
     return { success: true };
   } catch (error) {
     console.error('Commit delete meeting error:', error);

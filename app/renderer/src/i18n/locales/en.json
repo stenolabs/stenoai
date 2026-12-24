@@ -295,7 +295,7 @@
   "quitDialog.cancel": "Cancel",
   "undoDelete.title": "Note deleted",
   "undoDelete.undo": "Undo",
-  "undoDelete.dismissAria": "Dismiss and delete permanently",
+  "undoDelete.dismissAria": "Dismiss and delete now",
   "chat.presets.composerLabel": "Ask about your notes",
   "chat.presets.recentTodos.label": "List recent todos",
   "chat.presets.recentTodos.prompt": "List my action items from the last week.",
