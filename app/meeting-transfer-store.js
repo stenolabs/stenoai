@@ -95,7 +95,12 @@ async function publishWithoutLink(staged, summaryFile, rename = fs.rename) {
   let reserved = null;
   try {
     try { reserved = await handle.stat({ bigint: true }); } finally { await handle.close(); }
-    if (!unchangedFile(await fs.lstat(summaryFile, { bigint: true }), reserved)) throw new StoreError('transfer_conflict');
+    // Another computer may have cleared the reservation, or put its own there.
+    const current = await fs.lstat(summaryFile, { bigint: true }).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!unchangedFile(current, reserved)) throw new StoreError('transfer_conflict');
     await rename(staged, summaryFile);
     return true;
   } catch (error) {
@@ -248,7 +253,12 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
   let stagedIdentity = null;
   // What another computer has done with the same meeting since the first look.
   const importedMeanwhile = async () => {
-    const imported = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest).catch(failure => {
+    const look = () => existingImport(summaryFile, sourceID, pkg.manifest.contentDigest);
+    // A reservation replaced by the meeting while it is being read: read again.
+    const imported = await look().catch(failure => {
+      if (failure.code === 'unsafe_storage') return look();
+      throw failure;
+    }).catch(failure => {
       // An empty file: the other computer is publishing right now.
       throw failure instanceof SyntaxError ? new StoreError('import_unfinished') : failure;
     });
@@ -329,14 +339,14 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
     const staged = path.join(owned, STAGED_DOCUMENT);
     await refusePendingDeletion(summaryFile);
     beforePublish();
+    const overtaken = async () => {
+      const imported = await importedMeanwhile();
+      if (imported) return imported;
+      throw new StoreError('import_unfinished');
+    };
     try {
       await link(staged, summaryFile);
     } catch (error) {
-      const overtaken = async () => {
-        const imported = await importedMeanwhile();
-        if (imported) return imported;
-        throw new StoreError('import_unfinished');
-      };
       if (error.code === 'EEXIST') return await overtaken();
       try {
         if (!NO_HARD_LINKS.has(error.code)) throw error;
@@ -349,6 +359,14 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
           || sameDocument(await fs.lstat(staged, { bigint: true }).catch(() => null), stagedIdentity)) throw failure;
         return await overtaken();
       }
+    }
+    // Another computer's import may have taken the place of this stalled one
+    // just before: then that one was published, perhaps in another version.
+    // The content decides, as exFAT may number a file anew when it is moved.
+    if (audio.length) {
+      const visible = await fs.lstat(summaryFile, { bigint: true }).catch(() => null);
+      if (visible && !sameDocument(visible, stagedIdentity)
+        && await fs.readFile(summaryFile, 'utf8').catch(() => serialized) !== serialized) return await overtaken();
     }
     published = true;
     await fs.unlink(staged).catch(() => {});

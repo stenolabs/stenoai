@@ -387,6 +387,58 @@ test('an import overtaken while it publishes reports what happened', async t => 
   assert.ok(replaced);
   assert.equal(result.duplicate, true);
   assert.deepEqual(await fs.readFile(summaryIn(output)), published);
+
+  // It has cleared the reservation and published nothing yet.
+  const cleared = path.join(root, 'cleared');
+  let removed = false;
+  const clearing = t.mock.method(fs, 'lstat', async (...args) => {
+    if (args[0] === summaryIn(cleared) && !removed && (await lstat(args[0]).catch(() => null))?.size === 0) {
+      removed = true; await fs.unlink(args[0]);
+    }
+    return lstat.apply(fs, args);
+  });
+  await assert.rejects(importIntoLibrary(pkg, cleared, { link: async () => failing('EPERM') }), { code: 'import_unfinished' });
+  clearing.mock.restore();
+  assert.ok(removed);
+
+  // It replaced the empty reservation while this import was reading it.
+  const reading = path.join(root, 'reading');
+  const open = fs.open; let swapped = false;
+  const opening = t.mock.method(fs, 'open', async (...args) => {
+    if (args[0] === summaryIn(reading) && !swapped) {
+      swapped = true;
+      await fs.rename(args[0], `${args[0]}.old`); await fs.writeFile(args[0], published);
+    }
+    return open.apply(fs, args);
+  });
+  const read = await importIntoLibrary(pkg, reading, { link: async (_, target) => {
+    await fs.writeFile(target, ''); failing('EEXIST');
+  } });
+  opening.mock.restore();
+  assert.ok(swapped);
+  assert.equal(read.duplicate, true);
+
+  // Nothing happened, but the volume gives a moved file a new number.
+  const renumbered = await importIntoLibrary(pkg, path.join(root, 'renumbered'), {
+    link: async () => failing('EPERM'),
+    rename: async (from, to) => { await fs.copyFile(from, to); await fs.unlink(from); },
+  });
+  assert.equal(renumbered.duplicate, false);
+
+  // It put its own import in place of this stalled one, which then publishes
+  // that: the same meeting is a duplicate, another version a conflict.
+  for (const digest of [pkg.manifest.contentDigest, '0'.repeat(64)]) {
+    const theirs = JSON.parse(published); theirs.steno_transfer.contentDigest = digest;
+    const stalled = path.join(root, `stalled-${digest.slice(0, 4)}`);
+    const importing = importIntoLibrary(pkg, stalled, { link: async (staged, target) => {
+      await fs.rename(staged, `${staged}.old`); await fs.writeFile(staged, JSON.stringify(theirs));
+      return fs.link(staged, target);
+    } });
+    if (digest === pkg.manifest.contentDigest) assert.equal((await importing).duplicate, true);
+    else await assert.rejects(importing, { code: 'transfer_conflict' });
+    const media = path.join(stalled, '.meeting-transfer', path.basename(summaryIn('')).replace('_summary.json', ''));
+    assert.ok((await fs.readdir(media)).includes('track-1.caf'));
+  }
 });
 
 test('an import that meets another one of the same meeting reports what happened', async t => {
