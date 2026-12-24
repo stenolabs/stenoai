@@ -329,9 +329,10 @@ test('a recording of the same name does not cost an earlier one the notes still 
   const started = await first.page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Note'));
   expect(started.success, started.error).toBe(true);
   expect(existsSync(draft), 'the new recording starts without them').toBe(false);
-  // Ended without a quit, as a crash does.
+  // Ended without a quit, so without Stop, as after a crash. Not killed: on
+  // Windows its helper processes can outlive it and break the next launch.
   const exited = exitOf(first.app);
-  first.app.process().kill('SIGKILL');
+  await first.app.evaluate(({ app }) => app.exit(0)).catch(() => {});
   await exited;
 
   await launchApp();

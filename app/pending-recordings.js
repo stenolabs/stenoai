@@ -304,18 +304,18 @@ function fileStem(sessionName) {
 
 const RECORDING = /^\.sysaudio-(\d+)-(.+)\.webm\.pending$/;
 
-// The marker of the recording started last, by the start time in its file
-// name, for each name part of a file name (`byStem`) and for each draft file
-// (`byDraft`): names whose file names differ (an emoji, or a name cut at 64
-// characters) can share a draft. A marker that cannot be read, or tells no
-// name, still counts by its file name; only a readable one tells its draft.
+// The recording started last for each draft file, by the start time in its file
+// name: names whose file names differ (an emoji) can share a draft, and names
+// cut to the same file name can have one each. On a disk that ignores case,
+// "Call" and "call" share a draft too. A marker that cannot be read, or tells
+// no name, does not tell its draft: nothing started before it under its file
+// name owns one.
 // Continuations count too: one may have typed into the draft of its name last.
 // An import never matches, and a Try again copy (`...-<name>-1.webm`, whose
 // marker keeps the original's name) counts for neither: it started nothing.
-// On a disk that ignores case, "Call" and "call" share a draft too.
 function latestRecordings(recordingsDir, entries) {
-  const byStem = newest();
   const byDraft = newest();
+  const nameless = newest();
   const fold = ignoresCase(recordingsDir, entries) ? (key) => key.toLowerCase() : (key) => key;
   const draftKey = (name) => fold(safeSessionStem(name));
   for (const entry of entries) {
@@ -327,14 +327,18 @@ function latestRecordings(recordingsDir, entries) {
     try {
       info = readMarker(path.join(recordingsDir, entry));
     } catch (_) { /* counts by its file name */ }
-    const named = typeof info.sessionName === 'string';
-    const startName = named && info.sessionName ? info.sessionName : 'Note';
-    if (named && fileStem(startName) !== stem) continue;
-    byStem.add(stem, entry, time);
-    if (named) byDraft.add(draftKey(startName), entry, time);
+    if (typeof info.sessionName !== 'string') {
+      nameless.add(fold(stem), entry, time);
+    } else if (fileStem(info.sessionName || 'Note') === stem) {
+      byDraft.add(draftKey(info.sessionName || 'Note'), entry, time);
+    }
   }
   const ofDraft = (name) => byDraft.map.get(draftKey(name));
-  const owns = (entry, name) => byStem.map.get(fileStem(name)) === entry && ofDraft(name) === entry;
+  const owns = (entry, name) => {
+    if (ofDraft(name) !== entry) return false;
+    const other = nameless.at.get(fold(fileStem(name)));
+    return other === undefined || other < byDraft.at.get(draftKey(name));
+  };
   return { ofDraft, owns };
 }
 
@@ -352,6 +356,7 @@ function newest() {
   const at = new Map();
   return {
     map,
+    at,
     add(key, entry, time) {
       if (!map.has(key) || time > at.get(key)) {
         map.set(key, entry);

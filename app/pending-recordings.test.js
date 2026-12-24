@@ -614,19 +614,38 @@ test('names that differ only in case share a draft where the disk ignores case',
   }
 });
 
-test('names whose recordings and drafts differ in more than case keep their notes where the disk ignores case', (t) => {
+test('a newer marker of another draft does not cost a recording its notes', (t) => {
+  const long = 'x'.repeat(70);
+  const cases = {
+    // Recordings A__B and a__b, drafts A_B_notes.txt and a__b_notes.txt.
+    'on a disk that ignores case': ['A\u{1F600}B', 'a__b'],
+    // One file name, cut at 64 characters, and a draft each.
+    'with names cut to one file name': [`${long}1`, `${long}2`],
+  };
+  for (const [name, [first, second]] of Object.entries(cases)) {
+    const { recordings, summaryFileFor } = dirs();
+    const stem = (n) => n.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    marker(path.join(recordings, `sysaudio-1-${stem(first)}.webm`), { sessionName: first });
+    marker(path.join(recordings, `sysaudio-2-${stem(second)}.webm`), { sessionName: second });
+    const mock = t.mock.method(fs, 'existsSync', (file) => fs.readdirSync(path.dirname(file))
+      .some((n) => n.toLowerCase() === path.basename(file).toLowerCase()));
+    const written = {};
+    surfaceUnprocessed({
+      recordingsDir: recordings,
+      summaryFileFor,
+      writeNote: (_file, sessionName, notes) => { written[sessionName] = notes; },
+      draft: draftStore({ [first]: 'first', [second]: 'second' }).draft,
+    });
+    mock.mock.restore();
+    assert.deepStrictEqual(written, { [first]: 'first', [second]: 'second' }, name);
+  }
+});
+
+test('a newer marker that tells no name blocks its file name, in any case the disk ignores', (t) => {
   const { recordings, summaryFileFor } = dirs();
-  // Recordings A__B and a__b, drafts A_B_notes.txt and a__b_notes.txt.
-  marker(path.join(recordings, 'sysaudio-1-A__B.webm'), { sessionName: 'A\u{1F600}B' });
-  marker(path.join(recordings, 'sysaudio-2-a__b.webm'), { sessionName: 'a__b' });
+  marker(path.join(recordings, 'sysaudio-1-Call.webm'), { sessionName: 'Call' });
+  fs.writeFileSync(path.join(recordings, '.sysaudio-2-call.webm.pending'), 'garbled');
   t.mock.method(fs, 'existsSync', (file) => fs.readdirSync(path.dirname(file))
-    .some((name) => name.toLowerCase() === path.basename(file).toLowerCase()));
-  const written = [];
-  surfaceUnprocessed({
-    recordingsDir: recordings,
-    summaryFileFor,
-    writeNote: (_file, _name, notes) => written.push(notes),
-    draft: draftStore({ 'A\u{1F600}B': 'first', a__b: 'second' }).draft,
-  });
-  assert.deepStrictEqual(written.sort(), ['first', 'second']);
+    .some((n) => n.toLowerCase() === path.basename(file).toLowerCase()));
+  assert.strictEqual(settleDraft({ recordingsDir: recordings, sessionName: 'Call', text: 'typed', summaryFileFor }), false);
 });
