@@ -104,22 +104,26 @@ test('@pipeline stereo LIVE_SEG carries correct per-channel speaker, no cross-ch
 
   writeUserConfig(userDataDir, { transcription_engine: 'parakeet' });
 
+  // A missing model is the one reason to skip, asked up front: every LIVE_ERROR
+  // below is a failure.
+  const status = await runBackend(['parakeet-status'], userDataDir);
+  expect(status.code, status.stderr).toBe(0);
+  // Parse the reply: anything but a clear yes or no fails instead of skipping.
+  const { installed } = JSON.parse(status.stdout.trim().split('\n').pop()!) as { installed?: unknown };
+  expect(typeof installed, status.stdout).toBe('boolean');
+  if (!installed) {
+    // eslint-disable-next-line no-console
+    console.warn('[t2:@pipeline] SKIPPED live-transcript-speaker: parakeet model not installed on this runner.');
+    test.info().annotations.push({ type: 'skip-reason', description: 'parakeet model not installed' });
+  }
+  test.skip(installed === false, 'parakeet model not installed');
+
   const realDirBefore = fileSig(realUserDataDir());
   const { buffer } = makeSequentialStereoSpeech();
 
   const { segments, liveError } = await runTranscribeStream(buffer, userDataDir);
 
-  if (liveError) {
-    // A missing/uninstalled model surfaces as LIVE_ERROR, not a process
-    // crash (see runTranscribeStream) — that's a legitimate skip, not a
-    // failure. Anything else is a real bug and should fail loudly.
-    const skippable = /parakeet|silero|model/i.test(JSON.stringify(liveError));
-    // eslint-disable-next-line no-console
-    console.warn(`[t2:@pipeline] live-transcript-speaker LIVE_ERROR: ${JSON.stringify(liveError)}`);
-    test.info().annotations.push({ type: 'skip-reason', description: `LIVE_ERROR: ${JSON.stringify(liveError)}` });
-    test.skip(skippable, `parakeet/silero unavailable: ${JSON.stringify(liveError)}`);
-    throw new Error(`Unexpected LIVE_ERROR: ${JSON.stringify(liveError)}`);
-  }
+  expect(liveError, 'transcribe-stream reported LIVE_ERROR').toBeNull();
 
   const finals = segments.filter((s) => s.is_final);
   expect(finals.length, `expected at least 2 final segments, got: ${JSON.stringify(finals)}`)

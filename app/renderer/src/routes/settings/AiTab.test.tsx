@@ -220,4 +220,16 @@ describe('Individual speakers row with the engine picker', () => {
     fireEvent.click(screen.getByTestId('diarization-engine-retry'));
     expect(diarization.engine.refetch).toHaveBeenCalledOnce();
   });
+
+  test('a failed engine read shows the error in danger colour but keeps the retry button in ink', () => {
+    diarization.engine = { data: undefined, isError: true, refetch: vi.fn() };
+    render(<SpeakerSeparationSetting />);
+
+    const alert = screen.getByRole('alert');
+    const retry = screen.getByTestId('diarization-engine-retry');
+    // The button inherits colour from its parents, so the danger colour must
+    // sit on the message only.
+    expect(retry.closest('[style*="--danger"]')).toBeNull();
+    expect(alert.querySelector('[style*="--danger"]')?.textContent).toBeTruthy();
+  });
 });

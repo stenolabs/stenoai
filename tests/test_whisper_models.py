@@ -1,4 +1,5 @@
 import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,28 @@ def _pin_main_hash(content: bytes):
     return patch.dict(whisper_models.SUPPORTED_WHISPER_MODELS, {MAIN: entry})
 
 
+def _isolate_ca_state(test: unittest.TestCase) -> None:
+    """Stub tls_bootstrap and restore the CA environment for one test.
+
+    tls_bootstrap rewrites CA variables in os.environ and records broken ones
+    in module state, which other suites can leave populated. Any test that
+    reaches the download path needs this so it neither depends on nor changes
+    the run order.
+    """
+    env = patch.dict(os.environ)
+    env.start()
+    test.addCleanup(env.stop)
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE"):
+        os.environ.pop(name, None)
+    for target, kwargs in (
+        ("src.tls_bootstrap.configure", {}),
+        ("src.tls_bootstrap.missing_ca_variables", {"return_value": ()}),
+    ):
+        patcher = patch(target, **kwargs)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+
+
 class IsInstalledTests(unittest.TestCase):
     def test_false_when_ggml_file_missing(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -30,6 +53,31 @@ class IsInstalledTests(unittest.TestCase):
 
 
 class DownloadWithProgressTests(unittest.TestCase):
+    def setUp(self):
+        _isolate_ca_state(self)
+
+    def test_refuses_download_when_ca_override_is_broken(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch("src.tls_bootstrap.missing_ca_variables", return_value=("SSL_CERT_FILE",)), \
+                 patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 patch("requests.get") as mock_get:
+                ok = whisper_models.download_with_progress("large-v3-turbo", lambda *a: None)
+            self.assertFalse(ok)
+            mock_get.assert_not_called()
+            # The CLI reports this reason instead of a bare "Download failed".
+            self.assertIn("SSL_CERT_FILE", whisper_models.get_last_download_error() or "")
+
+    def test_installed_model_ignores_broken_ca_override(self):
+        # The CA check guards the network fetch only; a model already on disk
+        # must keep loading.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            (Path(tmp_dir) / "ggml-large-v3-turbo.bin").write_bytes(b"abc")
+            with patch("src.tls_bootstrap.missing_ca_variables", return_value=("SSL_CERT_FILE",)), \
+                 patch.object(whisper_models, "get_models_dir", return_value=Path(tmp_dir)), \
+                 _pin_main_hash(b"abc"):
+                ok = whisper_models.download_with_progress("large-v3-turbo", lambda *a: None)
+            self.assertTrue(ok)
+
     def test_rejects_unknown_model_name(self):
         # Guards the HF URL construction: anything not in the registry must
         # never reach `requests.get`.
@@ -136,6 +184,9 @@ class DownloadWithProgressTests(unittest.TestCase):
 
 
 class MainModelPinTests(unittest.TestCase):
+    def setUp(self):
+        _isolate_ca_state(self)
+
     def test_main_model_url_is_pinned_to_a_commit(self):
         url = whisper_models._download_url(MAIN)
         self.assertRegex(

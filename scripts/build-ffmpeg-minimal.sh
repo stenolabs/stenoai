@@ -149,4 +149,27 @@ fi
 mkdir -p "$(dirname "$OUTPUT")"
 cp ffmpeg "$OUTPUT"
 chmod +x "$OUTPUT"
+
+# Licence notices travel with the binary (#604): stenoai.spec bundles
+# <output dir>/licenses/ as the app's third-party notices. The FFmpeg texts come
+# from the same checksum-verified tarball the binary was built from; musl's from
+# the toolchain package the Linux binary was statically linked against.
+LICENSE_DIR="$(dirname "$OUTPUT")/licenses"
+# Only the files these scripts write themselves: the output path is the caller's.
+rm -f "$LICENSE_DIR/ffmpeg/COPYING.LGPLv2.1" "$LICENSE_DIR/ffmpeg/LICENSE.md" \
+    "$LICENSE_DIR/ffmpeg/LICENSE.txt" "$LICENSE_DIR/musl/COPYRIGHT"
+mkdir -p "$LICENSE_DIR/ffmpeg"
+cp COPYING.LGPLv2.1 LICENSE.md "$LICENSE_DIR/ffmpeg/"
+if [ "$HOST_OS" = "Linux" ]; then
+    MUSL_NOTICE=""
+    for candidate in /usr/share/doc/musl/copyright /usr/share/doc/musl-dev/copyright /usr/lib/musl/COPYRIGHT; do
+        if [ -f "$candidate" ]; then MUSL_NOTICE="$candidate"; break; fi
+    done
+    if [ -z "$MUSL_NOTICE" ]; then
+        echo "musl licence notice not found; the static Linux ffmpeg cannot ship without it" >&2
+        exit 1
+    fi
+    mkdir -p "$LICENSE_DIR/musl"
+    cp "$MUSL_NOTICE" "$LICENSE_DIR/musl/COPYRIGHT"
+fi
 echo "Built $OUTPUT ($(du -h "$OUTPUT" | cut -f1))"

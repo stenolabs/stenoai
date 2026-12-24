@@ -2435,17 +2435,16 @@ class MarkSpeakerClusterCliTests(unittest.TestCase):
                         return_value=0,
                     )
                 else:
-                    real_write_text = Path.write_text
-                    summary_tmp = summary.with_name(summary.name + ".tmp")
+                    real_write_text = simple_recorder._atomic_write_text
 
                     def fail_participants_write(path, text, *args, **kwargs):
-                        if path == summary_tmp and "## Participants" not in text:
+                        if path == summary and "## Participants" not in text:
                             raise OSError("simulated participants write failure")
                         return real_write_text(path, text, *args, **kwargs)
 
                     failure_patch = mock.patch.object(
-                        Path,
-                        "write_text",
+                        simple_recorder,
+                        "_atomic_write_text",
                         new=fail_participants_write,
                     )
 

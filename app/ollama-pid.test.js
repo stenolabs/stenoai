@@ -14,6 +14,7 @@ const {
   readOllamaPid,
   isOllamaServeOf,
   takeOwnedOllamaPid,
+  processCommandLine,
 } = require('./ollama-pid');
 
 const BINARY = '/Applications/Steno.app/Contents/Resources/stenoai/ollama/ollama';
@@ -200,5 +201,45 @@ test('the real process reader finds a running process by its command line', { sk
     assert.equal(processStartTime(child.pid, probe), start, 'and it is stable');
   } finally {
     child.kill();
+  }
+});
+
+test('the ps and powershell.exe probes never pass on an ambient credential', () => {
+  const names = [
+    'STENOAI_CLOUD_API_KEY',
+    'stenoai_adapter_token',
+    'STENOAI_OAI_API_KEY',
+    'STENOAI_OAI_API_ORIGIN',
+    'STENOAI_OAI_API_URL',
+  ];
+  const prior = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of names) process.env[name] = `ambient-secret-${name}`;
+    for (const platform of ['darwin', 'win32']) {
+      const dir = tempUserData();
+      const procs = fakeProcesses({ 1234: { cmd: `${BINARY} serve`, start: 'START' } });
+      const envs = [];
+      const execFileSync = (cmd, args, opts) => {
+        envs.push([cmd, opts && opts.env]);
+        return procs.execFileSync(cmd, args, opts);
+      };
+      writeOllamaPid({ ...procs, execFileSync, path, userDataDir: dir, pid: 1234, binaryPath: BINARY, platform });
+      takeOwnedOllamaPid({ ...procs, execFileSync, path, userDataDir: dir, platform });
+      // On Windows the quit check reads both values in one call, so the
+      // separate command-line probe is called directly.
+      processCommandLine(1234, { ...procs, execFileSync, platform });
+      assert.ok(envs.length > 0);
+      for (const [cmd, env] of envs) {
+        assert.ok(env, `${platform} ${cmd} inherits the whole environment`);
+        const leaked = Object.keys(env).filter((name) =>
+          names.map((n) => n.toUpperCase()).includes(name.toUpperCase()));
+        assert.deepEqual(leaked, [], `${platform} ${cmd}`);
+      }
+    }
+  } finally {
+    for (const name of names) {
+      if (prior[name] === undefined) delete process.env[name];
+      else process.env[name] = prior[name];
+    }
   }
 });
