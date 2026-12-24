@@ -5,8 +5,9 @@ import { ipc } from '@/lib/ipc';
 /**
  * Top-right toast that appears when electron-updater has finished
  * downloading a new release in the background. Click "Restart" to call
- * the main-side `install-update` IPC, which triggers `quitAndInstall` and
- * relaunches into the new version. Dismiss with × to hide for the rest
+ * the main-side `install-update` IPC, which asks first if work is still
+ * running (QuitDialog), then triggers `quitAndInstall` and relaunches into
+ * the new version. Dismiss with × to hide for the rest
  * of the session — the next launch will surface it again if a newer
  * version is still pending.
  */

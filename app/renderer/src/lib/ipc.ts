@@ -1954,7 +1954,7 @@ export interface StenoaiBridge {
     navigateToMeeting: Subscribe<{ summaryFile: string }>;
     trayOpenSettings: Subscribe<void>;
     meetingTransferImported: Subscribe<MeetingTransferImportedEvent>;
-    showQuitDialog: Subscribe<{ id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number }>;
+    showQuitDialog: Subscribe<{ id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number; restart?: boolean }>;
     hideQuitDialog: Subscribe<void>;
     showNotification: Subscribe<{
       id?: string;

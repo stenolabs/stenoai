@@ -2382,6 +2382,82 @@ function rewarmParakeet(reason) {
   spawnParakeetWarmup();
 }
 
+// Quit stops every backend job, so ask before throwing any of them away
+// (quit-confirmation.js). systemAudioRecordingActive is a synchronous flag,
+// updated via IPC on each state change; capture is renderer-driven everywhere.
+function workQuitWouldStop() {
+  return quitConfirmation({
+    recording: systemAudioRecordingActive,
+    isProcessing,
+    queueLength: processingQueue.length,
+    noteJobs: activeReprocessJobs.size,
+    backendJobs: backendJobs.size,
+  });
+}
+
+const quitDialog = registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow });
+let quitFlowRunning = false;
+
+// Every way out of the app a person can take goes through here first: quitting
+// (before-quit) and restarting into an update (install-update, `restart`). Asks
+// about work that would be thrown away, and stops and saves a recording.
+// Resolves true once the app may go.
+async function confirmQuit({ restart = false } = {}) {
+  // One quit flow at a time, from the wait for a Stop's handoff and the
+  // question to the stop after Stop & quit: a second quit in that span must
+  // neither ask again nor skip or cut short that stop.
+  if (quitFlowRunning) {
+    quitDialog.remind();
+    return false;
+  }
+  quitFlowRunning = true;
+  try {
+    let agreed = null;
+    let waitedFor = null;
+    for (;;) {
+      // Stop, then quit straight away: the recording is not running any more
+      // but not handed over yet either. Wait for that the way Stop & quit
+      // does, then ask about the work it queued.
+      while (pendingCaptureStop && pendingCaptureStop !== waitedFor) {
+        waitedFor = pendingCaptureStop;
+        await Promise.race([
+          waitedFor.promise,
+          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+        ]);
+      }
+      // The question may have been open for long. Work that began since then (a
+      // detected meeting, the hotkey, a shortcut) was not part of it.
+      const work = workQuitWouldStop();
+      if (!work || coversWork(agreed, work)) break;
+      if (!(await quitDialog.ask({ ...work, restart }))) return false;
+      agreed = work;
+    }
+    if (systemAudioRecordingActive) {
+      // Stop the way the Stop button does, so the renderer finalises its WebM,
+      // flushes the typed notes and hands the recording over (and a Parakeet
+      // recording gets its instant note) before the app goes. Bounded: a
+      // wedged renderer must not keep the app from quitting; the file is on
+      // disk either way (written as it was recorded) and the next launch
+      // shows a recording that was never processed (pending-recordings.js).
+      try {
+        await Promise.race([
+          // A Stop pressed while the dialog was open is still handing over.
+          stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
+            .then(() => pendingCaptureStop?.promise),
+          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+        ]);
+      } catch (err) {
+        sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
+      }
+      systemAudioRecordingActive = false;
+      updateTrayIcon(false);
+    }
+    return true;
+  } finally {
+    quitFlowRunning = false;
+  }
+}
+
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
@@ -2418,81 +2494,16 @@ if (!gotSingleInstanceLock) {
     exposeMainWindow();
   });
 
-  const quitDialog = registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow });
-  // One quit flow at a time, from the wait for a Stop's handoff and the
-  // question to the stop after Stop & quit and app.quit(): a second quit in
-  // that span must neither ask again nor skip or cut short that stop.
-  let quitFlowRunning = false;
   app.on('before-quit', async (event) => {
     if (isQuitting) return;
-    if (quitFlowRunning) {
-      event.preventDefault();
-      quitDialog.remind();
-      return;
-    }
-
-    // Synchronous flag — systemAudioRecordingActive is updated via IPC on each
-    // state change. Capture is renderer-driven on every platform now.
-    // Quit stops every backend job, so ask before throwing any of them away
-    // (quit-confirmation.js).
-    const whatToAsk = () => quitConfirmation({
-      recording: systemAudioRecordingActive,
-      isProcessing,
-      queueLength: processingQueue.length,
-      noteJobs: activeReprocessJobs.size,
-      backendJobs: backendJobs.size,
-    });
-    if (!pendingCaptureStop && !whatToAsk()) {
+    if (!quitFlowRunning && !pendingCaptureStop && !workQuitWouldStop()) {
       isQuitting = true;
       return;
     }
     event.preventDefault();
-    quitFlowRunning = true;
-    try {
-      let agreed = null;
-      let waitedFor = null;
-      for (;;) {
-        // Stop, then quit straight away: the recording is not running any more
-        // but not handed over yet either. Wait for that the way Stop & quit
-        // does, then ask about the work it queued.
-        while (pendingCaptureStop && pendingCaptureStop !== waitedFor) {
-          waitedFor = pendingCaptureStop;
-          await Promise.race([
-            waitedFor.promise,
-            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-          ]);
-        }
-        // The question may have been open for long. Work that began since then (a
-        // detected meeting, the hotkey, a shortcut) was not part of it.
-        const ask = whatToAsk();
-        if (!ask || coversWork(agreed, ask)) break;
-        if (!(await quitDialog.ask(ask))) return;
-        agreed = ask;
-      }
-      if (systemAudioRecordingActive) {
-        // Stop the way the Stop button does, so the renderer finalises its WebM,
-        // flushes the typed notes and hands the recording over (and a Parakeet
-        // recording gets its instant note) before the app goes. Bounded: a
-        // wedged renderer must not keep the app from quitting; the file is on
-        // disk either way (written as it was recorded) and the next launch
-        // shows a recording that was never processed (pending-recordings.js).
-        try {
-          await Promise.race([
-            // A Stop pressed while the dialog was open is still handing over.
-            stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
-              .then(() => pendingCaptureStop?.promise),
-            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-          ]);
-        } catch (err) {
-          sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
-        }
-        systemAudioRecordingActive = false;
-        updateTrayIcon(false);
-      }
+    if (await confirmQuit()) {
       isQuitting = true;
       app.quit();
-    } finally {
-      quitFlowRunning = false;
     }
   });
 
@@ -8488,7 +8499,7 @@ function setupAutoUpdater() {
   }, 30 * 60 * 1000);
 }
 
-ipcMain.on('install-update', () => {
+ipcMain.on('install-update', async () => {
   // Defense in depth for #432: today the renderer only shows "Restart to
   // Update" once a real 'update-downloaded' fired (impossible under the floor,
   // since setupAutoUpdater is skipped), so this is unreachable on an under-floor
@@ -8498,10 +8509,21 @@ ipcMain.on('install-update', () => {
     sendDebugLog('install-update: ignored — OS below the auto-update floor (#432).');
     return;
   }
+  // A second click while the first one is installing. A failed install ends that.
+  if (installingUpdate) return;
+  // isQuitting below skips the question before-quit asks, so ask it here:
+  // "Restart" must not drop a recording or running work without a word.
+  if (!(await confirmQuit({ restart: true }))) return;
   // Bypass the mainWindow 'close' handler's preventDefault+hide so that
   // quitAndInstall's window-close step actually quits the app. Without this
   // the app just minimises and Squirrel never gets to apply the update.
   isQuitting = true;
+  // The window was closed instead of answering: that leaves the app, so do not
+  // bring it back. The update is installed on the way out, as with any quit.
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    app.quit();
+    return;
+  }
   // From here on, an updater error is an INSTALL failure, not a failed check.
   installingUpdate = true;
   autoUpdater.quitAndInstall(false, true);
