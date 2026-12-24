@@ -109,7 +109,7 @@ test('once the quit is agreed, a detected meeting starts no unattended recording
   assert.deepEqual(run({ quitting: true, focus: true }).sent, []);
 });
 
-test('an auto-record start that arrives after the quit was agreed is refused', async () => {
+test('an auto-record or notification start that arrives after the quit was agreed is refused', async () => {
   const handlerNode = findAll(file, (node) => ts.isCallExpression(node) &&
     node.expression.getText(file) === 'ipcMain.handle' &&
     ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === 'start-recording-ui')[0];
@@ -138,8 +138,15 @@ test('an auto-record start that arrives after the quit was agreed is refused', a
   assert.equal(refused.result.success, false);
   assert.equal(refused.result.cancelled, true);
   assert.equal(refused.failed, 1);
+  // A tapped notification is refused too, with no unattended start to fail.
+  const tapped = await run('notification_click', true);
+  assert.equal(tapped.result.success, false);
+  assert.equal(tapped.result.cancelled, true);
+  assert.equal(tapped.result.error, 'The app is quitting');
+  assert.equal(tapped.failed, 0);
   // Before the agreement, and for a start by hand, the guard is not what answers.
   assert.notEqual((await run('auto_record', false)).result.error, 'The app is quitting');
+  assert.notEqual((await run('notification_click', false)).result.error, 'The app is quitting');
   assert.notEqual((await run('manual', true)).result.error, 'The app is quitting');
 });
 

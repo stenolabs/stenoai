@@ -7802,9 +7802,10 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     if (systemAudioRecordingActive) {
       return { success: false, error: 'Recording already in progress' };
     }
-    // An auto-record request sent just before the person agreed to quit.
-    if (trigger === 'auto_record' && (isQuitting || backendJobs.quitting)) {
-      autoStarts.startFailed();
+    // An auto-record request or a notification tap (Take Notes, Join) that
+    // arrives after the person agreed to quit.
+    if ((trigger === 'auto_record' || trigger === 'notification_click') && (isQuitting || backendJobs.quitting)) {
+      if (trigger === 'auto_record') autoStarts.startFailed();
       return { success: false, cancelled: true, error: 'The app is quitting' };
     }
 
