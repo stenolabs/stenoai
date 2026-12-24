@@ -72,6 +72,7 @@ const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation } = require('./quit-confirmation');
 const pendingRecordings = require('./pending-recordings');
+const { syncInstantNoteNotes } = require('./instant-note-notes');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
@@ -7279,6 +7280,10 @@ function liveTranscriptForPlaceholder(sessionName) {
   return { text: (isDiarised ? diarisedText : plainText) || '', isDiarised };
 }
 
+// The notes each instant note got from Stop, by its summary file, until its
+// recording is handed to the queue (see instant-note-notes.js).
+const instantNoteNotes = new Map();
+
 // Write the instant-stop placeholder note atomically. `processing: true` marks
 // it as still upgrading; process-streaming rewrites it fresh on success (which
 // drops the flag), and a failure/startup sweep clears it otherwise. Always
@@ -7903,6 +7908,7 @@ async function stopRecordingUi(sender) {
             isDiarised,
             notesText,
           });
+          instantNoteNotes.set(activeSysAudioSummaryFile, notesText.trim());
           instantSummaryFile = activeSysAudioSummaryFile;
           sendDebugLog(`[instant-stop] wrote placeholder note: ${path.basename(activeSysAudioSummaryFile)}`);
         }
@@ -12327,9 +12333,13 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     // in the queue's finally.
     const notesFile = userNotesFilePath(getOutputDir(), actualSessionName);
     let notesPath;
+    let draftNotes;
     if (fs.existsSync(notesFile)) {
       try {
         const draft = fs.readFileSync(notesFile, 'utf-8');
+        // An empty draft reaches the instant note too: the user cleared the
+        // notes, or never typed any and Stop saved none either.
+        draftNotes = draft;
         // Kept with the recording before the draft goes: a quit stops the job
         // below, and the next launch puts them in the note it shows for it.
         if (draft.trim()) {
@@ -12347,6 +12357,22 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
         }
       } catch (e) {
         sendDebugLog(`[notes] failed to snapshot draft notes: ${e.message}`);
+      }
+    }
+
+    // Stop wrote the instant note before the renderer flushed the notes typed
+    // last: they go into it now, before anything below can wait and before the
+    // job (which prefers its notes) starts. An empty flush goes in too (see
+    // the snapshot above).
+    const instantNote = currentRecordingAppendTarget ? undefined : summaryFileForAudio(audioFilePath);
+    const stopNotes = instantNoteNotes.get(instantNote);
+    instantNoteNotes.delete(instantNote);
+    if (stopNotes !== undefined && draftNotes !== undefined) {
+      try {
+        const done = syncInstantNoteNotes(instantNote, stopNotes, draftNotes);
+        if (done !== 'same') sendDebugLog(`[instant-stop] notes at handoff: ${done}`);
+      } catch (e) {
+        sendDebugLog(`[instant-stop] could not update the instant note's notes: ${e.message}`);
       }
     }
 
