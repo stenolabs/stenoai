@@ -23,22 +23,26 @@ export function RecordingStatusAnnouncer({
   status: RecordingStatus;
   isLoading: boolean;
 }) {
-  const previous = React.useRef<RecordingStatus | null>(null);
-  const [announcement, setAnnouncement] = React.useState('');
-  React.useEffect(() => {
-    // Until the first answer the status reads as idle, which is not a change
-    // to announce later.
-    if (isLoading) return;
-    const before = previous.current;
-    previous.current = status;
-    if (before === null || before === status) return;
-    if (status === 'recording') setAnnouncement(t('liveDock.recording'));
-    else if (status === 'paused') setAnnouncement(t('liveDock.paused'));
-    else setAnnouncement('');
-  }, [status, isLoading]);
+  const [heard, setHeard] = React.useState<{ status: RecordingStatus | null; text: string }>({
+    status: null,
+    text: '',
+  });
+  // Adjusted during render, not in an effect. Until the first answer the status
+  // reads as idle, which is not a change to announce later.
+  if (!isLoading && status !== heard.status) {
+    const text =
+      heard.status === null
+        ? ''
+        : status === 'recording'
+          ? t('liveDock.recording')
+          : status === 'paused'
+            ? t('liveDock.paused')
+            : '';
+    setHeard({ status, text });
+  }
   return (
     <span className="sr-only" role="status" aria-live="polite">
-      {announcement}
+      {heard.text}
     </span>
   );
 }
