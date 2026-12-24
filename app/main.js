@@ -70,7 +70,8 @@ const { createDebugLog } = require('./debug-log');
 const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
-const { quitConfirmation } = require('./quit-confirmation');
+const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { registerQuitDialog } = require('./quit-dialog-ipc');
 const pendingRecordings = require('./pending-recordings');
 const { syncInstantNoteNotes } = require('./instant-note-notes');
 const { registerFoldersIpc } = require('./folders-ipc');
@@ -127,6 +128,8 @@ const {
   setDiscussionAreas,
   containsStructuralLine,
   normalizeMarkdownForParsing,
+  userNotesLine,
+  myNotesText,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
@@ -2331,31 +2334,7 @@ if (!gotSingleInstanceLock) {
     exposeMainWindow();
   });
 
-  let answerQuitDialog = null;
-  // Sends the custom in-app quit dialog to the renderer and waits for a response.
-  // Falls back to true (allow quit) if the window is unavailable. A 5s timeout
-  // guards against a wedged React tree — on timeout we resolve false to
-  // preserve any active recording rather than killing it silently.
-  async function showCustomQuitDialog(type, jobCount, noteJobCount) {
-    if (!mainWindow || mainWindow.isDestroyed()) return true;
-    exposeMainWindow();
-    mainWindow.webContents.send('show-quit-dialog', { type, jobCount, noteJobCount });
-    return new Promise((resolve) => {
-      const handler = (_event, data) => answerQuitDialog(data?.confirmed === true);
-      const timer = setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hide-quit-dialog');
-        answerQuitDialog(false);
-      }, 5000);
-      answerQuitDialog = (confirmed) => {
-        answerQuitDialog = null;
-        clearTimeout(timer);
-        ipcMain.removeListener('quit-dialog-response', handler);
-        resolve(confirmed);
-      };
-      ipcMain.once('quit-dialog-response', handler);
-    });
-  }
-
+  const quitDialog = registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow });
   // One quit flow at a time, from the wait for a Stop's handoff and the
   // question to the stop after Stop & quit and app.quit(): a second quit in
   // that span must neither ask again nor skip or cut short that stop.
@@ -2364,7 +2343,7 @@ if (!gotSingleInstanceLock) {
     if (isQuitting) return;
     if (quitFlowRunning) {
       event.preventDefault();
-      if (answerQuitDialog && (!mainWindow || mainWindow.isDestroyed())) answerQuitDialog(true);
+      quitDialog.remind();
       return;
     }
 
@@ -2379,43 +2358,37 @@ if (!gotSingleInstanceLock) {
       noteJobs: activeReprocessJobs.size,
       backendJobs: backendJobs.size,
     });
-    // Stop, then quit straight away: the recording is not running any more but
-    // not handed over yet either. Wait for that the way Stop & quit does, then
-    // ask about the work it queued.
-    const stopping = pendingCaptureStop;
-    let ask = stopping ? null : whatToAsk();
-    if (!stopping && !ask) {
+    if (!pendingCaptureStop && !whatToAsk()) {
       isQuitting = true;
       return;
     }
     event.preventDefault();
     quitFlowRunning = true;
     try {
-      if (stopping) {
-        await Promise.race([
-          stopping.promise,
-          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-        ]);
-        ask = whatToAsk();
-      }
-      if (ask) {
-        const confirmed = await showCustomQuitDialog(ask.type, ask.jobCount, ask.noteJobCount);
-        if (!confirmed) return;
+      let agreed = null;
+      let waitedFor = null;
+      for (;;) {
+        // Stop, then quit straight away: the recording is not running any more
+        // but not handed over yet either. Wait for that the way Stop & quit
+        // does, then ask about the work it queued.
+        while (pendingCaptureStop && pendingCaptureStop !== waitedFor) {
+          waitedFor = pendingCaptureStop;
+          await Promise.race([
+            waitedFor.promise,
+            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+          ]);
+        }
+        // The question may have been open for long. Work that began since then (a
+        // detected meeting, the hotkey, a shortcut) was not part of it.
+        const ask = whatToAsk();
+        if (!ask || coversWork(agreed, ask)) break;
+        if (!(await quitDialog.ask(ask))) return;
+        agreed = ask;
       }
       // The quit goes ahead: its Stop still hands the recording over (which
       // marks it for the next launch), but no run of it may start.
       backendJobs.quitting = true;
-      // Also a recording started (hotkey, tray) while another question was open.
-      const recording = (ask && ask.type === 'recording') || systemAudioRecordingActive;
-      if (!recording && pendingCaptureStop && pendingCaptureStop !== stopping) {
-        // ...and stopped again before the answer: its Stop is still handing
-        // it over, so wait for that as above (not again for one waited for).
-        await Promise.race([
-          pendingCaptureStop.promise,
-          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-        ]);
-      }
-      if (recording) {
+      if (systemAudioRecordingActive) {
         // Stop the way the Stop button does, so the renderer finalises its WebM,
         // flushes the typed notes and hands the recording over (and a Parakeet
         // recording gets its instant note) before the app goes. Bounded: a
@@ -5156,16 +5129,17 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
 // never touches the summary/transcript sections above it. `body` is everything
 // after the closing frontmatter `---`.
 function upsertUserNotesSection(body, notes) {
-  const idx = body.indexOf('\n## User Notes');
+  const lines = body.split('\n');
+  const notesAt = userNotesLine(lines);
   // Trim trailing whitespace from the kept head so re-appends don't accrete
   // blank lines across repeated autosaves.
-  const head = (idx === -1 ? body : body.slice(0, idx)).replace(/\s+$/, '');
+  const head = (notesAt === -1 ? body : lines.slice(0, notesAt).join('\n')).replace(/\s+$/, '');
   const trimmed = String(notes ?? '').replace(/\s+$/, '');
   if (!trimmed) {
     // Notes cleared → drop the section entirely.
     return head + '\n';
   }
-  return `${head}\n\n## User Notes\n\n${trimmed}\n`;
+  return `${head}\n\n## User Notes\n\n${myNotesText(trimmed)}\n`;
 }
 
 ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
@@ -5278,12 +5252,9 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
         ? updates.discussion_areas.flatMap((area) => [area && area.title, area && area.analysis])
         : []),
     ].filter((value) => typeof value === 'string');
-    // My notes supports Markdown. Only level-two headings split the stored
-    // .md note into sections; other heading levels remain ordinary notes.
-    // JSON notes store this field separately and need no heading restriction.
-    const userNotesBoundary = isMarkdown && typeof updates.user_notes === 'string'
-      && /^## /m.test(normalizeMarkdownForParsing(updates.user_notes));
-    if (userNotesBoundary || textCandidates.some((value) => containsStructuralLine(normalizeMarkdownForParsing(value)))) {
+    // My notes may hold any heading: the section is the last one and the
+    // readers take it to the end of the note (userNotesLine).
+    if (textCandidates.some((value) => containsStructuralLine(normalizeMarkdownForParsing(value)))) {
       return { success: false, error: 'A note field may not contain a markdown heading.' };
     }
 
@@ -7346,7 +7317,7 @@ function writeInstantPlaceholderNote({
     transcriptText || '',
   ];
   if (notesText && notesText.trim()) {
-    lines.push('', '## User Notes', '', notesText.trim());
+    lines.push('', '## User Notes', '', myNotesText(notesText.trim()));
   }
   const content = lines.join('\n') + '\n';
   const tmp = `${summaryFile}.tmp-${Date.now()}`;
@@ -8254,6 +8225,18 @@ function isFlatpakInstall() {
   });
 }
 
+// Looks for an update and lets a download of it run to its end. The check settles
+// while that download is still running (`downloadPromise`), and a connection that
+// drops then rejects it. Nothing else handles that, and an unhandled rejection
+// ends the app, also in the middle of a recording. The 'error' event below says
+// what went wrong.
+async function runUpdaterCheck() {
+  try {
+    const check = await autoUpdater.checkForUpdates();
+    await check?.downloadPromise;
+  } catch (_) { /* reported by the 'error' event */ }
+}
+
 function setupAutoUpdater() {
   if (IS_E2E) {
     sendDebugLog('Auto-updater: skipped (E2E mode)');
@@ -8425,12 +8408,12 @@ function setupAutoUpdater() {
 
   // Check on launch (after a short delay to not block startup)
   setTimeout(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
+    runUpdaterCheck();
   }, 10000);
 
   // Re-check every 30 minutes
   setInterval(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
+    runUpdaterCheck();
   }, 30 * 60 * 1000);
 }
 
@@ -12798,7 +12781,7 @@ ipcMain.handle('check-for-updates', async () => {
   // setupAutoUpdater(): no-op (and network-free) in e2e/dev, and never on a
   // Mac below the launch floor, which must not download a build it can't run (#432).
   if (!IS_E2E && app.isPackaged && osEligible && !isFlatpakInstall()) {
-    autoUpdater.checkForUpdates().catch(() => {});
+    runUpdaterCheck();
   }
   // A check that just succeeded and found nothing settles an earlier FAILED
   // check — otherwise a stale banner sits under a fresh "You're on the latest
