@@ -22,6 +22,7 @@ function classifyReprocessError(error) {
   if (/requires more system memory|out of memory|\bENOMEM\b/i.test(message)) {
     return 'generation_out_of_memory';
   }
+  if (/reached its output length limit/i.test(message)) return 'generation_truncated';
   if (/is not configured/i.test(message)) return 'generation_not_configured';
   return 'generation_failed';
 }

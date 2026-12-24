@@ -1913,9 +1913,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # (reprocess), which regenerates the summary and drops notes_generated.
         from src.config import get_config
         gate_config = get_config()
-        # An early note already has a summary, so a toggle flipped mid-run must
-        # not strip it back to a transcript-only note.
-        if early is None and not gate_config.get_auto_summarize_enabled():
+
+        def _save_transcript_only_note():
+            nonlocal notes_text
             output_language = recorder._resolve_output_language(
                 gate_config.get_language(),
                 transcript_data.get("detected_language"),
@@ -1936,6 +1936,11 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             }
             if is_live_transcript:
                 md_meta['is_live_transcript'] = True
+            # A space the user moved the note into while this ran lives only in
+            # its frontmatter, so carry it over.
+            carried_folders = _read_note_edits(summary_path).get('folders')
+            if carried_folders:
+                md_meta['folders'] = carried_folders
             md_lines = _render_frontmatter(md_meta)
             md_lines.append('')
             md_lines.append('## Transcript')
@@ -1968,6 +1973,12 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
 
             print("SUMMARY_SKIPPED", flush=True)
             print(f"SAVED:{summary_path}", flush=True)
+            return summary_path
+
+        # An early note already has a summary, so a toggle flipped mid-run must
+        # not strip it back to a transcript-only note.
+        if early is None and not gate_config.get_auto_summarize_enabled():
+            _save_transcript_only_note()
             return
 
         # Step 2: Stream summary
@@ -1991,6 +2002,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # covers it, so don't summarise the same text twice.
             streamed_md = early['streamed_md']
         else:
+            from src.summarizer import SummaryTruncatedError
+
             # An early note is already on screen: refine its summary silently
             # (no CHUNK stream replacing what the user is reading).
             streamed_md, _stream_error = _stream_summary_markdown(
@@ -2004,6 +2017,19 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 logger.warning(f"Refine summary failed, keeping the early summary: {_stream_error or 'empty result'}")
                 streamed_md = early['streamed_md']
                 notes_stale = True
+            elif isinstance(_stream_error, SummaryTruncatedError) and not keep_existing_note:
+                # The model stopped at its length limit. Half a summary must
+                # not pass for a finished note, but the transcript is good:
+                # keep it and My notes, and offer "Generate notes".
+                logger.warning(f"{_stream_error}; saving the transcript without a summary")
+                summary_path = _save_transcript_only_note()
+                # The template report is a request of its own and may well fit.
+                # "Generate notes" does not make it later, so try it here.
+                generate_default_template_report(
+                    summary_path, text_for_summary, notes_text, output_language,
+                    duration_minutes, config, recorder.summarizer,
+                )
+                return
             elif _stream_error is not None:
                 # Surface a summarization failure (e.g. a long-meeting map-reduce
                 # that overflows context) as STREAM_ERROR so the renderer shows
