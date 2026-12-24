@@ -1246,6 +1246,7 @@ test('only the file the user was asked about goes to the trash', async (t) => {
   // A folder where the file was.
   fs.unlinkSync(s.copy);
   fs.mkdirSync(s.copy);
+  assert.equal(s.eng.listConflicts().n1.replaceable, false);
   assert.deepEqual(await s.replace(), { status: 'skipped' });
   assert.deepEqual(s.trashed, []);
 });
@@ -1265,6 +1266,12 @@ test('a file of the user in another vault is not offered, a copy that Steno made
   assert.equal(s.eng.listConflicts().n1.replaceable, false);
   assert.deepEqual(await s.replace(), { status: 'skipped' });
   assert.deepEqual(s.trashed, []);
+  if (process.platform !== 'win32') { // needs a permission there
+    fs.unlinkSync(own);
+    fs.symlinkSync(s.copy, own);
+    assert.equal(moveTo(other), 'conflict');
+    assert.equal(s.eng.listConflicts().n1.replaceable, false, 'nor a link to a copy');
+  }
 
   // Steno writes to the other vault once the name is free. Back in the first one,
   // only the text of the copy says that it is Steno's.

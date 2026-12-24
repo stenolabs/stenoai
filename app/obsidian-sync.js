@@ -481,11 +481,12 @@ function registerObsidianSync({
   // A name without a file has nothing to lose, such as after a replacement that
   // sent the copy to the trash and then could not write.
   function isStenosCopy(entry, stem, vaultRelPath) {
-    if (entry?.vaultPath === currentVaultPath()
-      && isOneFile(entry.vaultRelPath, vaultRelPath)) return true;
     try {
-      const text = fs.readFileSync(path.join(currentVaultPath(), vaultRelPath), 'utf8');
-      const made = parseFrontmatter(text).fm.steno_stem;
+      const file = path.join(currentVaultPath(), vaultRelPath);
+      if (!fs.lstatSync(file).isFile()) return false; // Steno makes no links
+      if (entry?.vaultPath === currentVaultPath()
+        && isOneFile(entry.vaultRelPath, vaultRelPath)) return true;
+      const made = parseFrontmatter(fs.readFileSync(file, 'utf8')).fm.steno_stem;
       return made === stem || made === `'${stem}'`; // other tools may change the quotes
     } catch (err) { return err.code === 'ENOENT'; }
   }
