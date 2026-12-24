@@ -27,26 +27,57 @@ test('a file goes to the trash and is not removed for good', async (t) => {
   assert.equal(fs.readFileSync(path.join(trash, 'note_summary.md'), 'utf8'), 'note');
 });
 
-test('without a trash the file is removed', async (t) => {
+test('a refusal by the trash is tried once more, then the file is removed', async (t) => {
   const { file } = tempFile(t);
   const calls = [];
+  const waits = [];
+  const log = [];
   const remover = createNoteRemover({
     fs,
-    trashItem: async (p) => { calls.push(p); throw new Error('no trash on this volume'); },
+    trashItem: async (p) => { calls.push(p); throw new Error(`no trash for ${p}`); },
+    setTimer: (fn, ms) => { waits.push(ms); fn(); },
+    log: (m) => log.push(m),
   });
   assert.equal(await remover.remove(file), true);
-  assert.deepEqual(calls, [file]);
+  assert.deepEqual(calls, [file, file]);
+  assert.deepEqual(waits, [250]);
   assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(log, [
+    'delete: the trash refused a summary file (attempt 1): no trash for <file>',
+    'delete: the trash refused a summary file (attempt 2): no trash for <file>',
+    'delete: removing a summary file for good',
+  ]);
+});
 
-  const { file: other } = tempFile(t);
-  assert.equal(await createNoteRemover({ fs, trashItem: null }).remove(other), true);
-  assert.equal(fs.existsSync(other), false);
+test('a passing refusal does not cost the file: the second attempt trashes it', async (t) => {
+  const { dir, file } = tempFile(t);
+  let calls = 0;
+  const remover = createNoteRemover({
+    fs: { ...fs, unlinkSync: () => assert.fail('removed for good') },
+    trashItem: async (p) => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      fs.renameSync(p, path.join(dir, 'trashed'));
+    },
+    setTimer: (fn) => fn(),
+  });
+  assert.equal(await remover.remove(file), true);
+  assert.equal(calls, 2);
+  assert.equal(fs.existsSync(path.join(dir, 'trashed')), true);
+});
+
+test('without any trash the file is removed', async (t) => {
+  const { file } = tempFile(t);
+  assert.equal(await createNoteRemover({ fs, trashItem: null }).remove(file), true);
+  assert.equal(fs.existsSync(file), false);
 });
 
 test('a file that is already gone counts as removed and is not sent to the trash', async (t) => {
   const { dir } = tempFile(t);
-  const remover = createNoteRemover({ fs, trashItem: async () => assert.fail('trash') });
+  let calls = 0;
+  const remover = createNoteRemover({ fs, trashItem: async () => { calls += 1; } });
   assert.equal(await remover.remove(path.join(dir, 'missing.md')), true);
+  assert.equal(calls, 0);
 });
 
 test('a file that neither the trash nor a removal can take is reported as left', async (t) => {
@@ -56,7 +87,9 @@ test('a file that neither the trash nor a removal can take is reported as left',
     ...fs,
     unlinkSync() { unlinks += 1; throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); },
   };
-  const remover = createNoteRemover({ fs: locked, trashItem: async () => { throw new Error('locked'); } });
+  const remover = createNoteRemover({
+    fs: locked, trashItem: async () => { throw new Error('locked'); }, setTimer: (fn) => fn(),
+  });
   assert.equal(await remover.remove(file), false);
   assert.equal(unlinks, 3);
   assert.equal(fs.existsSync(file), true);

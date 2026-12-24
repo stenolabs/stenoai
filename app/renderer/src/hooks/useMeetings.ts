@@ -356,12 +356,15 @@ export function useUndoDeleteMeeting() {
 
 /**
  * Commit a soft-delete (#234): the toast was dismissed or its window elapsed.
- * Main permanently unlinks the note's files. Idempotent on the backend; the
+ * Main moves the note's files to the trash. Idempotent on the backend; the
  * store entry + the (possibly still-cached) list row are cleaned up in the toast.
+ * A note that could not be deleted is back on disk, so the list is read again.
  */
 export function useCommitDeleteMeeting() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => unwrap(await ipc().meetings.commitDelete(id)),
+    onError: () => qc.invalidateQueries({ queryKey: meetingsKeys.list() }),
   });
 }
 

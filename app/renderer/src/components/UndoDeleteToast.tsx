@@ -17,7 +17,7 @@ import { t } from '@/i18n';
  * survives MeetingDetail's post-delete navigate) renders one toast per entry.
  *
  * Undo renames the summary back (near-infallible); letting the window elapse (or
- * dismissing) commits the permanent delete. The countdown is DISPLAY-ONLY — main
+ * dismissing) commits the delete. The countdown is DISPLAY-ONLY — main
  * owns the real deadline (entry.deadline), so a slightly-off renderer countdown
  * is fine and a reload can't drift or lose the window (it rehydrates from main).
  */
@@ -224,7 +224,7 @@ export function UndoDeleteToast() {
   };
 
   const handleExpire = (entry: UndoDeleteEntry) => {
-    // Dismiss / window elapsed: drop the toast and commit the permanent delete.
+    // Dismiss / window elapsed: drop the toast and commit the delete.
     // The list row was already removed from the cache on delete (and can't be
     // re-introduced — the summary is hidden on disk), so no cache surgery here.
     // Main's own timer is an idempotent backstop if this never fires (reload).

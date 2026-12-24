@@ -1,0 +1,121 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { createDeleteCommit } = require('./note-delete-commit');
+const { createNoteRemover } = require('./note-remover');
+
+const pathIsOccupied = (p) => {
+  try { fs.lstatSync(p); return true; } catch (err) { return err.code !== 'ENOENT'; }
+};
+
+// A pending delete on disk: the note file hidden, everything else in place.
+function setup(t, { trashItem, fsOverrides = {}, occupied = false } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'delete-commit-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const at = (...parts) => path.join(root, ...parts);
+  for (const dir of ['output/.pending-delete/1', 'recordings', 'trash']) fs.mkdirSync(at(dir), { recursive: true });
+  const entry = {
+    id: '1',
+    state: 'pending',
+    timer: setTimeout(() => assert.fail('the undo timer must be cleared'), 60_000),
+    originalSummaryPath: at('output', 'call_summary.md'),
+    hiddenSummaryPath: at('output', '.pending-delete', '1', 'call_summary.md'),
+    ancillaryPaths: [at('recordings', 'call.webm'), at('output', 'call_reports.json')],
+    markerPaths: [at('recordings', '.call.webm.pending')],
+  };
+  for (const p of [entry.hiddenSummaryPath, ...entry.ancillaryPaths, ...entry.markerPaths]) {
+    fs.writeFileSync(p, path.basename(p));
+  }
+  if (occupied) fs.writeFileSync(entry.originalSummaryPath, 'a newer note');
+  const seen = { trashed: [], gone: 0, done: 0 };
+  const testFs = { ...fs, ...fsOverrides };
+  const remover = createNoteRemover({
+    fs: testFs,
+    setTimer: (fn) => fn(),
+    trashItem: async (p) => {
+      if (trashItem) await trashItem(p, entry);
+      seen.trashed.push(p);
+      fs.renameSync(p, at('trash', path.basename(p)));
+    },
+  });
+  const commit = createDeleteCommit({
+    fs: testFs, remover, pathIsOccupied,
+    onNoteGone: () => { seen.gone += 1; },
+    onDone: () => { seen.done += 1; },
+  });
+  return { entry, commit, seen, at };
+}
+
+const locked = () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
+
+test('the note goes to the trash from its own place, then the rest; the marker goes first', async (t) => {
+  const { entry, commit, seen } = setup(t, {
+    trashItem: (_p, e) => assert.equal(fs.existsSync(e.markerPaths[0]), false),
+  });
+  assert.equal(await commit(entry), 'done');
+  assert.deepEqual(seen.trashed, [entry.originalSummaryPath, ...entry.ancillaryPaths]);
+  assert.deepEqual([seen.gone, seen.done, entry.state], [1, 1, 'done']);
+});
+
+test('while the note file is on its way, the note is complete on disk', async (t) => {
+  let release;
+  const { entry, commit } = setup(t, { trashItem: () => new Promise((resolve) => { release = resolve; }) });
+  const run = commit(entry);
+  await new Promise((resolve) => setImmediate(resolve));
+  // This is what an exit at the time limit leaves behind.
+  assert.equal(fs.existsSync(entry.originalSummaryPath), true);
+  for (const p of entry.ancillaryPaths) assert.equal(fs.existsSync(p), true);
+  assert.equal(entry.state, 'committing');
+  assert.equal(commit(entry), run, 'a second caller gets the same run');
+  const drain = setInterval(() => release(), 1);
+  assert.equal(await run, 'done');
+  clearInterval(drain);
+});
+
+test('with a newer note in its place the hidden file goes, and the newer note stays', async (t) => {
+  const { entry, commit, seen } = setup(t, { occupied: true });
+  assert.equal(await commit(entry), 'done');
+  assert.equal(seen.trashed[0], entry.hiddenSummaryPath);
+  assert.equal(fs.readFileSync(entry.originalSummaryPath, 'utf8'), 'a newer note');
+});
+
+test('a note that neither the trash nor a removal can take is back in place, complete', async (t) => {
+  const refusing = (p) => (p.endsWith('_summary.md') ? locked() : fs.unlinkSync(p));
+  const { entry, commit, seen } = setup(t, { trashItem: locked, fsOverrides: { unlinkSync: refusing } });
+  assert.equal(await commit(entry), 'visible');
+  assert.equal(fs.existsSync(entry.originalSummaryPath), true);
+  for (const p of entry.ancillaryPaths) assert.equal(fs.existsSync(p), true);
+  assert.deepEqual([seen.gone, seen.done], [0, 1]);
+});
+
+test('a delete that had to leave the hidden note file can be tried again', async (t) => {
+  let blocked = true;
+  const { entry, commit, seen } = setup(t, {
+    occupied: true,
+    trashItem: () => { if (blocked) locked(); },
+    fsOverrides: { unlinkSync: (p) => (blocked && p.endsWith('_summary.md') ? locked() : fs.unlinkSync(p)) },
+  });
+  assert.equal(await commit(entry), 'kept');
+  assert.equal(fs.existsSync(entry.hiddenSummaryPath), true);
+  for (const p of entry.ancillaryPaths) assert.equal(fs.existsSync(p), true);
+  assert.deepEqual([seen.gone, seen.done], [0, 0]);
+  blocked = false;
+  assert.equal(await commit(entry), 'done');
+  assert.deepEqual([seen.gone, seen.done], [1, 1]);
+});
+
+test('a marker that cannot be removed stops the delete before the note file moves', async (t) => {
+  const { entry, commit, seen } = setup(t, { fsOverrides: { unlinkSync: locked } });
+  assert.equal(await commit(entry), 'kept');
+  assert.equal(fs.existsSync(entry.hiddenSummaryPath), true);
+  assert.deepEqual(seen.trashed, []);
+});
+
+test('a note file that cannot be moved back goes to the trash from where it is', async (t) => {
+  const { entry, commit, seen } = setup(t, { fsOverrides: { renameSync: locked } });
+  assert.equal(await commit(entry), 'done');
+  assert.equal(seen.trashed[0], entry.hiddenSummaryPath);
+});

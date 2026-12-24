@@ -439,6 +439,9 @@ test('commit moves the note to the trash instead of removing it for good', async
     expect(trashed).toContain(path.basename(f));
   }
   expect(readFileSync(path.join(trashDir, path.basename(seed.summaryFile)), 'utf8')).toBe(summaryText);
+  // The note file left from its own place, so a restore puts it back there and
+  // not into the hidden folder; it went before anything else did.
+  expect(readFileSync(path.join(trashDir, 'from.txt'), 'utf8').split('\n')[0]).toBe(seed.summaryFile);
 });
 
 test('quitting inside the undo window moves the note to the trash before the app goes', async ({
@@ -455,17 +458,55 @@ test('quitting inside the undo window moves the note to the trash before the app
   );
   expect(del.success).toBe(true);
 
+  const proc = app.process();
   const exited = app.waitForEvent('close');
   await app.evaluate(({ app: electronApp }) => {
     setImmediate(() => electronApp.quit());
   });
   await exited;
 
+  expect(proc.exitCode).toBe(0);
   expect(existsSync(seed.summaryFile)).toBe(false);
   expect(existsSync(path.join(seed.outputDir, '.pending-delete'))).toBe(false);
   const trashed = readdirSync(trashDir);
   for (const f of [seed.summaryFile, seed.transcriptFile, seed.audioFile]) {
     expect(trashed).toContain(path.basename(f));
+  }
+});
+
+test('a note on its way to a slow trash is not listed, and a second quit does not cut it off', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  const seed = seedNote(userDataDir, 'undo-slow', 'Undo Slow');
+  const trashDir = path.join(userDataDir, 'trash-stand-in');
+  const { app, page } = await launchApp({
+    env: { STENOAI_E2E_TRASH_DIR: trashDir, STENOAI_E2E_TRASH_DELAY_MS: '250' },
+  });
+  const listed = await page.evaluate(async (m) => {
+    const { meetings } = (window as StenoWindow).stenoai;
+    const del = await meetings.delete(m);
+    void meetings.commitDelete(del.id!).catch(() => {});
+    return meetings.list();
+  }, seed.meeting);
+  expect(listed.success).toBe(true);
+  expect((listed.meetings ?? []).map((m) => m.session_info?.summary_file)).not.toContain(seed.summaryFile);
+
+  const proc = app.process();
+  const exited = app.waitForEvent('close');
+  await app.evaluate(({ app: electronApp }) => {
+    setImmediate(() => electronApp.quit());
+    setTimeout(() => electronApp.quit(), 300);
+  });
+  await exited;
+
+  expect(proc.exitCode).toBe(0);
+  // One file after the other, and all of them made it.
+  const trashed = readdirSync(trashDir);
+  for (const [key, f] of Object.entries(seed)) {
+    if (key === 'meeting' || key === 'outputDir') continue;
+    expect(existsSync(f as string), key).toBe(false);
+    expect(trashed).toContain(path.basename(f as string));
   }
 });
 

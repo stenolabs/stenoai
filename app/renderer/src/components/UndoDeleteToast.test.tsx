@@ -122,4 +122,17 @@ describe('UndoDeleteToast — tombstone Undo flow', () => {
     await waitFor(() => expect(commitMock).toHaveBeenCalled());
     await waitFor(() => expect(entries().find((x) => x.id === 'd-dismiss')).toBeUndefined());
   });
+
+  test('a delete that failed reads the list again, as the note is back on disk', async () => {
+    commitMock.mockResolvedValueOnce({ success: false, error: 'locked' } as never);
+    useUndoDeleteStore.getState().add(mkEntry('d-locked', 'a.json', 'Alpha'));
+
+    const { qc, getByRole } = renderToast();
+    const invalidate = vi.spyOn(qc, 'invalidateQueries');
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: /dismiss and delete now/i }));
+    });
+
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['meetings', 'list'] }));
+  });
 });
