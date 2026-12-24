@@ -150,7 +150,35 @@ test('an auto-record or notification start that arrives after the quit was agree
   assert.notEqual((await run('manual', true)).result.error, 'The app is quitting');
 });
 
-test('will-quit keeps tearing down when stopping meeting detection throws', () => {
+test('will-quit keeps tearing down when stopping meeting detection throws', async () => {
   const [handler] = listenersOf('will-quit');
-  assert.match(handler.arguments[1].getText(file), /try \{ stopMeetingDetection\(\); \} catch/);
+  const calls = [];
+  const note = (name) => () => calls.push(name);
+  const app = new EventEmitter();
+  const sandbox = {
+    app,
+    globalShortcut: { unregisterAll: note('shortcuts') },
+    destroyTray: note('tray'),
+    stopMeetingDetection: () => {
+      calls.push('detection');
+      throw new Error('stop failed');
+    },
+    mcpActionsService: { shutdown: note('mcp') },
+    takeOwnedOllamaPid: () => 11,
+    require: () => ({}),
+    path,
+    getUserDataDir: () => '/unused',
+    process: { platform: 'linux' },
+    killProcessTree: (pid) => calls.push(`kill:${pid}`),
+    ollamaPid: 12,
+    commitAllPendingDeletesSync: note('deletes'),
+    teardown: { drain: note('teardown') },
+    shutdownTelemetry: async () => { calls.push('telemetry'); },
+  };
+  vm.runInNewContext(`app.on('will-quit', ${handler.arguments[1].getText(file)});`, sandbox);
+  const [listener] = app.listeners('will-quit');
+  await listener();
+  assert.deepEqual(calls, [
+    'shortcuts', 'tray', 'detection', 'mcp', 'kill:11', 'kill:12', 'deletes', 'teardown', 'telemetry',
+  ]);
 });
