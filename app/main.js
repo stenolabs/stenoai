@@ -106,7 +106,7 @@ const {
 } = require('./calendar-now');
 const { createMicActivity, micSourceKey } = require('./mic-activity');
 
-const { readConfigFile, readConfigFlag, flagFromConfig } = require('./config-flags');
+const { readConfigFile, readConfigFileAtLaunch, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
   buildAutoRecordStartedOptions,
@@ -1858,6 +1858,88 @@ function commitAllPendingDeletesSync() {
   }
 }
 
+// Bring back what the last run left behind: soft-deleted notes and recordings
+// that were never processed. Synchronous and run before the window is created:
+// a recording start clears the notes draft of its name, which can be the only
+// copy of what was typed before a crash, and a delete of this launch must not
+// be taken for an interrupted one. Never throws.
+function recoverLastRun() {
+  // The chosen storage folder, for file validation and for the passes below.
+  // Read like the other startup settings, without a backend process. Skipped
+  // under E2E, where get_data_dirs() ignores it as well.
+  if (!IS_E2E) {
+    const storagePath = readConfigFileAtLaunch(configJsonPath())?.storage_path;
+    if (typeof storagePath === 'string' && storagePath) {
+      _cachedCustomStoragePath = storagePath;
+      console.log('Custom storage path loaded:', _cachedCustomStoragePath);
+    }
+  }
+
+  // Recover any soft-deleted notes whose undo window was cut short by a crash
+  // (#234): a hidden summary still under output/.pending-delete/ is renamed back
+  // so the note REAPPEARS (fail-safe — a lost window never vanishes a note).
+  // Best-effort — a failure here must never block launch. Cross-platform;
+  // getUserDataDir() honors STENOAI_USER_DATA_DIR so tests/e2e stay isolated.
+  // MUST run AFTER the custom storage path load above: recovery scans every
+  // getAllowedBaseDirs() output/ dir, and that list only includes the custom
+  // storage path once _cachedCustomStoragePath is set — sweeping earlier would
+  // miss a custom-storage user's hidden summaries, leaving a crash-orphaned
+  // note invisible (effectively lost) instead of restoring it.
+  try {
+    recoverPendingDeletesOnLaunch();
+  } catch (e) {
+    console.warn('pending-delete recovery on launch failed (non-fatal):', e?.message);
+  }
+
+  // A recording the app went away from before processing it (quit while
+  // recording, quit or crash while it was queued or processed) is still on
+  // disk; give each one a note so it is visible and can be processed with
+  // Re-transcribe. Nothing is processed automatically: the quit dialog says
+  // quitting cancels processing. Same ordering reason as above (custom
+  // storage path); synchronous and small (only marker files).
+  try {
+    pendingRecordings.surfaceUnprocessed({
+      recordingsDir: resolveRecordingsDir(),
+      summaryFileFor: summaryFileForAudio,
+      writeNote: (summaryFile, name, notesText) => {
+        fs.mkdirSync(path.dirname(summaryFile), { recursive: true });
+        writeInstantPlaceholderNote({
+          summaryFile,
+          name,
+          transcriptText: '',
+          isDiarised: false,
+          notesText,
+          processing: false,
+          isLiveTranscript: false,
+        });
+      },
+      // Defensive: nothing can record or process this early, but a
+      // recording of this launch (also one between Stop and its hand-over)
+      // must never get a note of its own here, nor a note whose delete waits
+      // for Undo get one back.
+      inUse: (audioFile) => audioFile === activeSysAudioFilePath
+        || Boolean(pendingCaptureStop || sysAudioHandoff)
+        || audioFile === currentProcessingJob?.audioFile
+        || processingQueue.some((job) => job.audioFile === audioFile)
+        || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
+      // The debug panel needs the window, which does not exist yet.
+      log: (message) => console.warn(message),
+      // A recording that never reached Stop left its typed notes here. Not
+      // once a recording of this launch started: the draft may be its own.
+      draft: {
+        read: (name) => {
+          if (recordingStartCount > 0) return null;
+          const file = userNotesFilePath(getOutputDir(), name);
+          return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
+        },
+        drop: (name) => fs.rmSync(userNotesFilePath(getOutputDir(), name), { force: true }),
+      },
+    });
+  } catch (e) {
+    console.warn(`[recovery] unprocessed-recording pass failed: ${e.message}`);
+  }
+}
+
 // Startup RECOVERY (NON-destructive — replaces the old purge-on-launch). A hidden
 // summary still under `output/.pending-delete/<id>/` at launch is from a prior
 // session whose undo window was cut short by a crash / force-kill. RENAME it back
@@ -2740,6 +2822,7 @@ if (!gotSingleInstanceLock) {
       console.log('Global record hotkey disabled by preference — not registering');
     }
 
+    recoverLastRun();
     createWindow();
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
@@ -2881,37 +2964,6 @@ if (!gotSingleInstanceLock) {
       console.warn('Share temp sweep failed (non-fatal):', e?.message);
     }
 
-    // Load custom storage path for file validation. Skipped under E2E (spawns
-    // the backend; the test tiers keep startup backend-free).
-    if (!IS_E2E) {
-      try {
-        const spResult = await runPythonScript('simple_recorder.py', ['get-storage-path'], true);
-        const spData = JSON.parse(spResult.trim());
-        if (spData.storage_path) {
-          _cachedCustomStoragePath = spData.storage_path;
-          console.log('Custom storage path loaded:', _cachedCustomStoragePath);
-        }
-      } catch {
-        // Non-fatal - custom path just won't be cached
-      }
-    }
-
-    // Recover any soft-deleted notes whose undo window was cut short by a crash
-    // (#234): a hidden summary still under output/.pending-delete/ is renamed back
-    // so the note REAPPEARS (fail-safe — a lost window never vanishes a note).
-    // Best-effort — a failure here must never block launch. Cross-platform;
-    // getUserDataDir() honors STENOAI_USER_DATA_DIR so tests/e2e stay isolated.
-    // MUST run AFTER the custom storage path load above: recovery scans every
-    // getAllowedBaseDirs() output/ dir, and that list only includes the custom
-    // storage path once _cachedCustomStoragePath is set — sweeping earlier would
-    // miss a custom-storage user's hidden summaries, leaving a crash-orphaned
-    // note invisible (effectively lost) instead of restoring it.
-    try {
-      recoverPendingDeletesOnLaunch();
-    } catch (e) {
-      console.warn('pending-delete recovery on launch failed (non-fatal):', e?.message);
-    }
-
     // Load the Obsidian sync config into the engine's cache (so per-note hooks
     // never shell Python) and reconcile any index drift from changes made while
     // the app was closed (#413). After the storage-path + pending-delete steps
@@ -2939,59 +2991,6 @@ if (!gotSingleInstanceLock) {
     // keys off _cachedCustomStoragePath, so sweeping earlier would scan the
     // default dir and miss a custom-storage user's recordings/ entirely.
     await sweepStaleImportMarkers();
-
-    // A recording the app went away from before processing it (quit while
-    // recording, quit or crash while it was queued or processed) is still on
-    // disk; give each one a note so it is visible and can be processed with
-    // Re-transcribe. Nothing is processed automatically: the quit dialog says
-    // quitting cancels processing. Same ordering reason as the sweep above
-    // (custom storage path); synchronous and small (only marker files).
-    try {
-      const recovered = pendingRecordings.surfaceUnprocessed({
-        recordingsDir: resolveRecordingsDir(),
-        summaryFileFor: summaryFileForAudio,
-        writeNote: (summaryFile, name, notesText) => {
-          fs.mkdirSync(path.dirname(summaryFile), { recursive: true });
-          writeInstantPlaceholderNote({
-            summaryFile,
-            name,
-            transcriptText: '',
-            isDiarised: false,
-            notesText,
-            processing: false,
-            isLiveTranscript: false,
-          });
-        },
-        // Defensive: nothing should record or process this early, but a
-        // recording of this launch (also one between Stop and its hand-over)
-        // must never get a note of its own here, nor a note whose delete waits
-        // for Undo get one back.
-        inUse: (audioFile) => audioFile === activeSysAudioFilePath
-          || Boolean(pendingCaptureStop || sysAudioHandoff)
-          || audioFile === currentProcessingJob?.audioFile
-          || processingQueue.some((job) => job.audioFile === audioFile)
-          || pendingDeleteBySummary.has(canonicalPathForCompare(summaryFileForAudio(audioFile))),
-        log: sendDebugLog,
-        // A recording that never reached Stop left its typed notes here. Not
-        // once a recording of this launch started: the draft may be its own.
-        draft: {
-          read: (name) => {
-            if (recordingStartCount > 0) return null;
-            const file = userNotesFilePath(getOutputDir(), name);
-            return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
-          },
-          drop: (name) => fs.rmSync(userNotesFilePath(getOutputDir(), name), { force: true }),
-        },
-      });
-      // The window may already have listed the notes; show the new ones.
-      if (recovered.surfaced.length && mainWindow && !mainWindow.isDestroyed()) {
-        for (const { summaryFile } of recovered.surfaced) {
-          mainWindow.webContents.send('note-updated', { summaryFile });
-        }
-      }
-    } catch (e) {
-      sendDebugLog(`[recovery] unprocessed-recording pass failed: ${e.message}`);
-    }
 
     // Instant-stop recovery: clear any `processing: true` left on a note by an
     // app quit mid-pipeline (the child died with it). No queue is active at

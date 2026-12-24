@@ -46,6 +46,18 @@ function readConfigFile(configPath) {
   }
 }
 
+/**
+ * readConfigFile for a value that is kept for the whole session: a file that is
+ * there but cannot be read just now (a virus scanner on Windows) gets a second
+ * try after a moment, like Config._load in src/config.py. Blocks for `waitMs`.
+ */
+function readConfigFileAtLaunch(configPath, waitMs = 200) {
+  const cfg = readConfigFile(configPath);
+  if (cfg || !fs.existsSync(configPath)) return cfg;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+  return readConfigFile(configPath);
+}
+
 /** A boolean flag from CONFIG_FLAG_DEFAULTS, read fresh from disk. */
 function readConfigFlag(configPath, key) {
   return flagFromConfig(readConfigFile(configPath), key);
@@ -65,5 +77,6 @@ module.exports = {
   CONFIG_VALUE_DEFAULTS,
   flagFromConfig,
   readConfigFile,
+  readConfigFileAtLaunch,
   readConfigFlag,
 };

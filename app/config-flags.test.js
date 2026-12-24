@@ -9,6 +9,7 @@ const {
   CONFIG_VALUE_DEFAULTS,
   flagFromConfig,
   readConfigFile,
+  readConfigFileAtLaunch,
   readConfigFlag,
 } = require('./config-flags');
 
@@ -26,6 +27,21 @@ test('readConfigFile returns null for a missing, broken or non-object file', () 
   assert.equal(readConfigFile(configWith('null')), null);
   assert.equal(readConfigFile(configWith('[1]')), null);
   assert.deepEqual(readConfigFile(configWith('{"a": 1}')), { a: 1 });
+});
+
+test('readConfigFileAtLaunch tries a file it could not read once more', (t) => {
+  const p = configWith('{"a": 1}');
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (...args) => {
+    reads += 1;
+    if (reads === 1) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    return read(...args);
+  });
+  assert.deepEqual(readConfigFileAtLaunch(p, 1), { a: 1 });
+  assert.equal(reads, 2);
+  assert.equal(readConfigFileAtLaunch(configWith('broken'), 1), null);
+  assert.equal(readConfigFileAtLaunch(configWith(undefined), 1), null);
 });
 
 test('default-on flags are off only for a literal false', () => {
