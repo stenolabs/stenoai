@@ -26,7 +26,7 @@ export function PrimaryDock({ showAskBar }: { showAskBar: boolean }) {
 
   return (
     <>
-    {recordingActive && <RecordingStatusAnnouncer paused={recording.status === 'paused'} />}
+    <RecordingStatusAnnouncer status={recording.status} isLoading={recording.isLoading} />
     {transcriptExpanded && <LiveTranscriptBar />}
     <div
       data-testid="primary-dock-row"

@@ -2,32 +2,40 @@ import * as React from 'react';
 import { ChevronUp, Play, Square } from 'lucide-react';
 import { AudioWave } from '@/components/AudioWave';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
-import { useRecording } from '@/hooks/useRecording';
+import { useRecording, type RecordingStatus } from '@/hooks/useRecording';
 import { useLiveTranscriptStatus } from '@/hooks/useLiveTranscript';
 import { useLiveTranscriptOpen } from '@/hooks/liveTranscriptOpenStore';
 import { useLiveTranscriptAvailable } from '@/hooks/useModels';
 import { t } from '@/i18n';
 
 /**
- * Announces Recording / Paused to screen readers. PrimaryDock renders it
- * outside the dock row, which the open live transcript hides, so a pause is
- * still announced then.
+ * Announces Recording / Paused to screen readers. PrimaryDock keeps it mounted
+ * at all times, outside the dock row, which the open live transcript hides.
  *
- * A live region that mounts with its text is often not announced, so the
- * region mounts empty and gets the status a frame later; changes after that
- * are announced as they happen.
+ * The region mounts empty and only a change of status writes to it: a live
+ * region that mounts with its text is often not announced, and one that is
+ * remounted would repeat itself.
  */
-export function RecordingStatusAnnouncer({ paused }: { paused: boolean }) {
-  const [regionReady, setRegionReady] = React.useState(false);
+export function RecordingStatusAnnouncer({
+  status,
+  isLoading,
+}: {
+  status: RecordingStatus;
+  isLoading: boolean;
+}) {
+  const previous = React.useRef<RecordingStatus | null>(null);
+  const [announcement, setAnnouncement] = React.useState('');
   React.useEffect(() => {
-    const frame = requestAnimationFrame(() => setRegionReady(true));
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  const announcement = regionReady
-    ? paused
-      ? t('liveDock.paused')
-      : t('liveDock.recording')
-    : '';
+    // Until the first answer the status reads as idle, which is not a change
+    // to announce later.
+    if (isLoading) return;
+    const before = previous.current;
+    previous.current = status;
+    if (before === null || before === status) return;
+    if (status === 'recording') setAnnouncement(t('liveDock.recording'));
+    else if (status === 'paused') setAnnouncement(t('liveDock.paused'));
+    else setAnnouncement('');
+  }, [status, isLoading]);
   return (
     <span className="sr-only" role="status" aria-live="polite">
       {announcement}
