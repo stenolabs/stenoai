@@ -3,7 +3,7 @@ import { actionRecords } from '@/components/chat/ChatAgentTrail';
 import { useChatSessions, type ChatMessage } from '@/hooks/useChatSessions';
 import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { GLOBAL_SCOPE } from '@/lib/chat';
-import { setChatTurnSaveFailed, untrackChatTurn, useChatTurns } from '@/lib/chatTurns';
+import { setChatTurnSaveFailed, setChatTurnSaving, untrackChatTurn, useChatTurns } from '@/lib/chatTurns';
 import { saveWithRetry } from '@/lib/chatSave';
 import { aiErrorSavedText } from '@/lib/aiError';
 
@@ -45,6 +45,7 @@ export function ChatTurnPersister() {
         ...(stream.steps?.length ? { steps: stream.steps } : {}),
         ...(actions ? { actions } : {}),
       };
+      setChatTurnSaving(turn.streamId, message.ts);
       // The stream is cleared only once the answer is on disk. A failed save
       // is retried once; if that fails too the turn stays, flagged, and the
       // conversation shows the answer with a retry and a dismiss.
