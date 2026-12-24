@@ -7,6 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { SettingRow } from './primitives';
 
@@ -83,6 +84,48 @@ describe('SettingRow accessible name', () => {
     );
     const control = screen.getByRole('combobox', { name: 'Model' });
     expect(descriptionOf(control)).toBe('Runs on this device');
+  });
+
+  test('an input is named and described by its row', () => {
+    render(
+      <SettingRow label="Server address" description="Where the model runs">
+        <Input />
+      </SettingRow>
+    );
+    const control = screen.getByRole('textbox', { name: 'Server address' });
+    expect(descriptionOf(control)).toBe('Where the model runs');
+  });
+
+  test('a button keeps the name its text gives it', () => {
+    render(
+      <SettingRow label="Storage folder">
+        <button type="button">Change</button>
+      </SettingRow>
+    );
+    const control = screen.getByRole('button', { name: 'Change' });
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
+  });
+
+  test('a blank aria-label does not count as a name', () => {
+    render(
+      <SettingRow label="Notifications">
+        <Switch aria-label="  " />
+      </SettingRow>
+    );
+    expect(screen.getByRole('switch', { name: 'Notifications' })).toBeTruthy();
+  });
+
+  test('an aria-labelledby of its own is kept', () => {
+    render(
+      <>
+        <span id="own-name">Own name</span>
+        <SettingRow label="Notifications">
+          <Switch aria-labelledby="own-name" />
+        </SettingRow>
+      </>
+    );
+    const control = screen.getByRole('switch', { name: 'Own name' });
+    expect(control.getAttribute('aria-labelledby')).toBe('own-name');
   });
 
   test('two controls in one row are left alone', () => {

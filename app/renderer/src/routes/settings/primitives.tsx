@@ -66,8 +66,9 @@ function labelControl(
   }
   if (!ROW_LABELLED_CONTROLS.has(control.type)) return control;
   const props = control.props;
-  const hasAccessibleName =
-    typeof props['aria-label'] === 'string' || typeof props['aria-labelledby'] === 'string';
+  // An empty name is no name.
+  const isName = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+  const hasAccessibleName = isName(props['aria-label']) || isName(props['aria-labelledby']);
   const hasDescribedBy = typeof props['aria-describedby'] === 'string';
   if (hasAccessibleName && (!descId || hasDescribedBy)) return control;
   const injected: Record<string, unknown> = {};
