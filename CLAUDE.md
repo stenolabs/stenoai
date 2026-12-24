@@ -240,7 +240,7 @@ overrides an agent's own test-level defaults.
   diarize-sidecar/** + native-audio-helper/**>`); a hit skips the build and every T2 job
   restores from the cache, falling back to the uploaded artifact only on a miss. Bump
   `BACKEND_CACHE_VERSION` in `e2e.yml` to invalidate. The CI-only Linux bundle is built
-  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which drops Ollama's cuda/vulkan runners (~3.3 GB
+  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which drops Ollama's cuda/vulkan runners (~0.9 GB
   that a GPU-less runner can never use) and is verified with
   `scripts/verify_ollama_gpu_bundle.py --expect-pruned`; release builds
   (`build-linux.yml`) never set it.
@@ -457,7 +457,7 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
    git push origin v0.3.0
    ```
    (If using `-m` instead of `-F`, pass `--cleanup=whitespace` anyway — the comment-stripping default applies to both.)
-9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. A `.deb` of 2 GiB or more is skipped with a warning (GitHub's asset limit); an AppImage that large fails the build. `build-release.yml`:
+9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. An AppImage or `.deb` of 2 GiB or more (GitHub's asset limit) fails the build. `build-release.yml`:
    - Builds the signed + notarized macOS arm64 DMG and ZIP; the release workflow is Apple-Silicon-only
    - Creates a GitHub Release with the tag message in the body (see step 6 for the subject)
    - Uploads the DMG, ZIP, stable download alias, and `latest-mac.yml` update manifest as release assets
