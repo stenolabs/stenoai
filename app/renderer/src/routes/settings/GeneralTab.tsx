@@ -716,7 +716,9 @@ export function GeneralTab() {
               ))}
             </SelectContent>
           </Select>
+          {/* Not the row's direct child, so SettingRow cannot name it. */}
           <Switch
+            aria-label={t('settings.general.autoStopSilence')}
             checked={silenceAutoStop.data?.enabled ?? true}
             onCheckedChange={(v) => setSilenceAutoStopEnabled.mutate(v)}
             disabled={silenceAutoStop.data === undefined}
