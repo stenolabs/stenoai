@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, MODEL_FREE_ASR } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
@@ -58,6 +58,7 @@ test('auto-summarize off writes a transcript-only note with no LLM call; the Gen
   // marker triggers the upgrade privacy notice and blocks the Generate button.
   writeUserConfig(userDataDir, {
     ai_provider: 'local', auto_summarize_enabled: false, privacy_notice_seen: true,
+    ...MODEL_FREE_ASR,
   });
 
   // Silent STEREO wav -> both channels skip the RMS gate -> batch transcription
@@ -165,6 +166,7 @@ test('auto-summarize off also skips title generation and the default-template re
     ai_provider: 'local',
     auto_summarize_enabled: false,
     default_template_id: 'shareable-summary',
+    ...MODEL_FREE_ASR,
   });
 
   const recordingsDir = path.join(userDataDir, 'recordings');

@@ -35,6 +35,17 @@ export function writeUserConfig(
   writeFileSync(cfgPath, JSON.stringify({ ...cfg, ...partial }, null, 2));
 }
 
+/**
+ * Spread into the config of a model-free T2 spec whose silent audio goes through
+ * `process-streaming`. The backend builds its transcriber before it looks at the
+ * audio, and a config.json without an engine counts as an existing Whisper user,
+ * so the whisper.cpp weight (1.6 GB) would be downloaded and loaded although
+ * nothing is decoded. Parakeet loads its model only on the first decode, which
+ * silent channels never reach (on an Intel Mac, without parakeet-mlx, the
+ * backend still falls back to Whisper).
+ */
+export const MODEL_FREE_ASR = { transcription_engine: 'parakeet' } as const;
+
 /** Explicitly opt a test user into local biometric speaker identification. */
 export function enableSpeakerIdentification(userDataDir: string): void {
   writeUserConfig(userDataDir, {
