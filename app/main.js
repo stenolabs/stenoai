@@ -3140,6 +3140,7 @@ if (!gotSingleInstanceLock) {
   app.on('will-quit', async () => {
     globalShortcut.unregisterAll();
     destroyTray();
+    stopMeetingDetection();
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
     // computer): kill each process tree so none outlives the app.
     try { if (mcpActionsService) mcpActionsService.shutdown(); } catch (_) {}
@@ -9467,14 +9468,18 @@ function setupAutoMeetingDetector() {
   startMicMonitor();
 }
 
-app.on('before-quit', () => {
+// The mic monitor and the pre-meeting timers stop in will-quit, not in
+// before-quit: before-quit also runs for a quit the person then cancels in the
+// quit dialog, and nothing would start them again (stopMicMonitor also forgets
+// the auto-started session that auto-stop follows).
+function stopMeetingDetection() {
   stopMicMonitor();
   if (premeetingRescheduleTimer) {
     clearInterval(premeetingRescheduleTimer);
     premeetingRescheduleTimer = null;
   }
   clearPreMeetingTimers();
-});
+}
 
 // sendDebugLog now comes from ./debug-log via createDebugLog(...) wired near the
 // top of this file (the main-window sink is injected as an accessor).

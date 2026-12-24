@@ -1,0 +1,76 @@
+'use strict';
+// A quit the person cancels in the quit dialog must leave meeting detection
+// running: before-quit runs for that quit too, so the mic monitor and the
+// pre-meeting timers stop in will-quit only.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
+const ts = require('typescript');
+
+const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+
+function findAll(node, match, out = []) {
+  if (match(node)) out.push(node);
+  ts.forEachChild(node, (child) => { findAll(child, match, out); });
+  return out;
+}
+const listenersOf = (event) => findAll(file, (node) =>
+  ts.isCallExpression(node) && node.expression.getText(file) === 'app.on' &&
+  ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === event);
+const functionNamed = (name) => findAll(file, (node) =>
+  ts.isFunctionDeclaration(node) && node.name?.text === name)[0];
+const TEARDOWN = ['stopMeetingDetection', 'stopMicMonitor', 'clearPreMeetingTimers'];
+
+test('stopMeetingDetection stops the mic monitor and the pre-meeting timers', () => {
+  const fn = functionNamed('stopMeetingDetection');
+  assert.ok(fn, 'stopMeetingDetection must exist in main.js');
+  const calls = [];
+  const sandbox = {
+    stopMicMonitor: () => calls.push('monitor'),
+    clearPreMeetingTimers: () => calls.push('timers'),
+    clearInterval: (t) => calls.push(`interval:${t}`),
+    premeetingRescheduleTimer: 7,
+  };
+  vm.runInNewContext(`${fn.getText(file)}; stopMeetingDetection();`, sandbox);
+  assert.deepEqual(calls, ['monitor', 'interval:7', 'timers']);
+  assert.equal(sandbox.premeetingRescheduleTimer, null);
+});
+
+test('will-quit stops meeting detection', () => {
+  const [handler, ...rest] = listenersOf('will-quit');
+  assert.ok(handler, 'main.js must have a will-quit listener');
+  assert.equal(rest.length, 0, 'one will-quit listener');
+  assert.match(handler.arguments[1].getText(file), /\bstopMeetingDetection\(\)/);
+});
+
+test('a quit cancelled in the quit dialog leaves meeting detection running', async () => {
+  const handlers = listenersOf('before-quit');
+  assert.ok(handlers.length > 0, 'main.js must have a before-quit listener');
+  const calls = [];
+  const app = new EventEmitter();
+  app.quit = () => calls.push('quit');
+  const sandbox = {
+    app,
+    isQuitting: false,
+    quitFlowRunning: false,
+    pendingCaptureStop: null,
+    // A recording is running, so the quit asks first; the person cancels.
+    workQuitWouldStop: () => ({ type: 'recording' }),
+    confirmQuit: async () => false,
+  };
+  for (const name of TEARDOWN) sandbox[name] = () => calls.push(name);
+  for (const handler of handlers) {
+    vm.runInNewContext(`app.on('before-quit', ${handler.arguments[1].getText(file)});`, sandbox);
+  }
+  let prevented = 0;
+  for (const listener of app.listeners('before-quit')) {
+    await listener({ preventDefault: () => { prevented++; } });
+  }
+  assert.ok(prevented > 0, 'the quit waits for the dialog');
+  assert.deepEqual(calls, [], 'nothing stopped, and the app stays');
+  assert.equal(sandbox.isQuitting, false);
+});
