@@ -69,10 +69,14 @@ function labelControl(
   // An empty name is no name.
   const isName = (value: unknown) => typeof value === 'string' && value.trim() !== '';
   const hasAccessibleName = isName(props['aria-label']) || isName(props['aria-labelledby']);
-  const hasDescribedBy = typeof props['aria-describedby'] === 'string';
+  const hasDescribedBy = isName(props['aria-describedby']);
   if (hasAccessibleName && (!descId || hasDescribedBy)) return control;
   const injected: Record<string, unknown> = {};
-  if (!hasAccessibleName) injected['aria-labelledby'] = labelId;
+  if (!hasAccessibleName) {
+    injected['aria-labelledby'] = labelId;
+    // A blank one would only sit beside the real name.
+    injected['aria-label'] = undefined;
+  }
   if (descId && !hasDescribedBy) injected['aria-describedby'] = descId;
   return React.cloneElement(control, injected);
 }

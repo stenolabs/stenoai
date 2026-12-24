@@ -112,7 +112,17 @@ describe('SettingRow accessible name', () => {
         <Switch aria-label="  " />
       </SettingRow>
     );
-    expect(screen.getByRole('switch', { name: 'Notifications' })).toBeTruthy();
+    const control = screen.getByRole('switch', { name: 'Notifications' });
+    expect(control.hasAttribute('aria-label')).toBe(false);
+  });
+
+  test('a blank aria-describedby is replaced by the row description', () => {
+    render(
+      <SettingRow label="Notifications" description="Tell me when notes are ready">
+        <Switch aria-describedby=" " />
+      </SettingRow>
+    );
+    expect(descriptionOf(screen.getByRole('switch'))).toBe('Tell me when notes are ready');
   });
 
   test('an aria-labelledby of its own is kept', () => {
