@@ -650,6 +650,14 @@ describe('GeneralTab meeting sections', () => {
 
 test('the auto-stop switch and its duration select have names of their own', () => {
   render(<GeneralTab />);
-  expect(screen.getByRole('switch', { name: 'Auto-stop on silence' })).toBeTruthy();
-  expect(screen.getByRole('combobox', { name: 'Silence duration' })).toBeTruthy();
+  const toggle = screen.getByRole('switch', { name: 'Auto-stop on silence' });
+  const duration = screen.getByRole('combobox', { name: 'Silence duration' });
+  // Both are described by the row's description.
+  for (const control of [toggle, duration]) {
+    const id = control.getAttribute('aria-describedby');
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id!)?.textContent).toBe(
+      'End the recording and start processing it once both the mic and system audio have been silent for the chosen duration. Useful when you forget to stop after a meeting ends.',
+    );
+  }
 });

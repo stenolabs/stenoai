@@ -66,8 +66,8 @@ describe('SettingRow accessible name', () => {
   });
 
   test('a select followed by status lines is still named by its row', () => {
-    const downloading = false;
-    const failed = false;
+    const downloading = true as boolean;
+    const failed = false as boolean;
     render(
       <SettingRow label="Model" description="Runs on this device">
         <Select value="parakeet">
@@ -84,6 +84,8 @@ describe('SettingRow accessible name', () => {
     );
     const control = screen.getByRole('combobox', { name: 'Model' });
     expect(descriptionOf(control)).toBe('Runs on this device');
+    // The status line next to the select is still rendered, unnamed.
+    expect(screen.getByText('Downloading').getAttribute('aria-labelledby')).toBeNull();
   });
 
   test('an input is named and described by its row', () => {

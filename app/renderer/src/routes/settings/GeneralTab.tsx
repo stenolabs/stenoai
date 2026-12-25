@@ -72,6 +72,7 @@ const MAX_LEAD_MINUTES = 30;
 const OPEN_PROVIDERS: AutoOpenProvider[] = ['meet', 'zoom', 'teams'];
 
 export function GeneralTab() {
+  const autoStopDescriptionId = React.useId();
   const { theme, setTheme } = useTheme();
   const notifications = useNotificationsSetting();
   const setNotifications = useSetNotifications();
@@ -695,6 +696,7 @@ export function GeneralTab() {
       <SettingRow
         label={t('settings.general.autoStopSilence')}
         description={t('settings.general.endRecordingStart')}
+        descriptionId={autoStopDescriptionId}
         noBorder
       >
         <div className="flex items-center gap-3">
@@ -706,9 +708,10 @@ export function GeneralTab() {
             }
           >
             {/* Neither control is the row's direct child, so SettingRow
-                cannot name them. */}
+                cannot name or describe them. */}
             <SelectTrigger
               aria-label={t('settings.general.autoStopSilence.duration')}
+              aria-describedby={autoStopDescriptionId}
               className="h-8 w-28 text-sm"
             >
               <SelectValue />
@@ -723,6 +726,7 @@ export function GeneralTab() {
           </Select>
           <Switch
             aria-label={t('settings.general.autoStopSilence')}
+            aria-describedby={autoStopDescriptionId}
             checked={silenceAutoStop.data?.enabled ?? true}
             onCheckedChange={(v) => setSilenceAutoStopEnabled.mutate(v)}
             disabled={silenceAutoStop.data === undefined}
