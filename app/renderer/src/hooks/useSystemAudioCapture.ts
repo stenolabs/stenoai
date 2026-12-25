@@ -114,6 +114,7 @@ export function useSystemAudioCapture() {
 
   const recorderRef = React.useRef<MediaRecorder | null>(null);
   const micStreamRef = React.useRef<MediaStream | null>(null);
+  const stopMicWatchRef = React.useRef<(() => void) | null>(null);
   const sysStreamRef = React.useRef<MediaStream | null>(null);
   const audioCtxRef = React.useRef<AudioContext | null>(null);
   const mixedStreamRef = React.useRef<MediaStream | null>(null);
@@ -189,6 +190,8 @@ export function useSystemAudioCapture() {
 
     const teardownStreams = () => {
       teardownSilenceDetector();
+      stopMicWatchRef.current?.();
+      stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
       sysStreamRef.current?.getTracks().forEach((t) => t.stop());
       mixedStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -360,7 +363,8 @@ export function useSystemAudioCapture() {
               onEnded: ({ code, signal }) => {
                 appendDebugLog(`[linux-loopback] capture ended (code=${code}, signal=${signal})`);
                 if (cancelled()) return;
-                if (!noInputDeviceErr) {
+                // A microphone may have been connected since the start.
+                if (!noInputDeviceErr || micStreamRef.current) {
                   // Still starting: the start can fail yet, so report it once
                   // the recorder runs.
                   if (!recorderStarted) {
@@ -900,35 +904,34 @@ export function useSystemAudioCapture() {
 
         // A microphone that is unplugged or switched off ends its track and
         // would leave the user's side silent to the end of the recording. Go
-        // on with the next one, and say so.
-        if (micStream) {
-          keepMicrophoneAlive({
-            stream: micStream,
-            open: () => openMicrophone(pinnedDeviceId, { replacing: true }),
-            isActive: () => !cancelled() && activeRef.current,
-            attach: (stream) => {
-              micSource?.disconnect();
-              micSource = stream ? ctx.createMediaStreamSource(stream) : null;
-              micSource?.connect(micGain);
-              micSource?.connect(micAnalyser);
-              micStreamRef.current = stream;
-            },
-            onChange: (change) => {
-              const switched = change.kind === 'switched';
-              appendDebugLog(
-                switched
-                  ? '[microphone] disconnected; recording continues with another one'
-                  : `[microphone] disconnected and none available (${describeError(change.error)})`,
-              );
-              void bridge.settings.showMicrophoneChangedNotification({
-                label: switched ? change.label : null,
-                systemAudio: Boolean(
-                  sysStreamRef.current?.getAudioTracks().some((t) => t.readyState !== 'ended'),
-                ),
-              });
-            },
-          });
-        }
+        // on with the next one, and say so. Without one at the start, take the
+        // first that appears.
+        stopMicWatchRef.current = keepMicrophoneAlive({
+          stream: micStream,
+          open: () => openMicrophone(pinnedDeviceId, { replacing: true }),
+          isActive: () => !cancelled() && activeRef.current,
+          attach: (stream) => {
+            micSource?.disconnect();
+            micSource = stream ? ctx.createMediaStreamSource(stream) : null;
+            micSource?.connect(micGain);
+            micSource?.connect(micAnalyser);
+            micStreamRef.current = stream;
+          },
+          onChange: (change) => {
+            const switched = change.kind === 'switched';
+            appendDebugLog(
+              switched
+                ? '[microphone] disconnected; recording continues with another one'
+                : `[microphone] disconnected and none available (${describeError(change.error)})`,
+            );
+            void bridge.settings.showMicrophoneChangedNotification({
+              label: switched ? change.label : null,
+              systemAudio: Boolean(
+                sysStreamRef.current?.getAudioTracks().some((t) => t.readyState !== 'ended'),
+              ),
+            });
+          },
+        });
 
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now.
@@ -1189,6 +1192,8 @@ export function useSystemAudioCapture() {
         // without overwriting its onstop flush+close handoff.
         try { recorder.stop(); } catch { /* already stopping */ }
       }
+      stopMicWatchRef.current?.();
+      stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
       sysStreamRef.current?.getTracks().forEach((t) => t.stop());
       mixedStreamRef.current?.getTracks().forEach((t) => t.stop());

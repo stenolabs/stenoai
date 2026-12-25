@@ -70,7 +70,7 @@ describe('keepMicrophoneAlive', () => {
   const attach = vi.fn();
   const onChange = vi.fn();
   let active = true;
-  const keep = (stream: MediaStream) =>
+  const keep = (stream: MediaStream | null) =>
     keepMicrophoneAlive({ stream, open, isActive: () => active, attach, onChange });
   beforeEach(() => { [open, attach, onChange].forEach((f) => f.mockReset()); active = true; });
 
@@ -123,6 +123,18 @@ describe('keepMicrophoneAlive', () => {
     expect(onChange.mock.calls).toEqual([[{ kind: 'switched', label: 'Headset' }]]);
   });
 
+  test('a device plugged in before the last attempt that is slow to open is picked up', async () => {
+    const [usb, headset] = [mic('USB'), mic('Headset')];
+    keep(usb.stream);
+    open.mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing())
+      .mockRejectedValueOnce(missing('NotReadableError')).mockResolvedValue(headset.stream);
+    usb.unplug();
+    await advance(2_000);
+    devices.dispatchEvent(new Event('devicechange'));
+    await advance(2_000);
+    expect(attach).toHaveBeenLastCalledWith(headset.stream);
+  });
+
   test('without any microphone it says so once and picks up the next device', async () => {
     const [usb, again] = [mic('USB'), mic('USB')];
     keep(usb.stream);
@@ -139,6 +151,35 @@ describe('keepMicrophoneAlive', () => {
     await advance(0);
     expect(attach).toHaveBeenLastCalledWith(again.stream);
     expect(onChange).toHaveBeenLastCalledWith({ kind: 'switched', label: 'USB' });
+  });
+
+  test('a recording started without a microphone takes the first one that appears', async () => {
+    const usb = mic('USB');
+    open.mockRejectedValue(missing());
+    keep(null);
+    await advance(10_000);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+    open.mockResolvedValue(usb.stream);
+    devices.dispatchEvent(new Event('devicechange'));
+    await advance(0);
+    expect(attach).toHaveBeenLastCalledWith(usb.stream);
+    expect(onChange.mock.calls).toEqual([[{ kind: 'switched', label: 'USB' }]]);
+  });
+
+  test('once stopped, it no longer reacts to devices', async () => {
+    const usb = mic('USB');
+    const stop = keep(usb.stream);
+    open.mockRejectedValue(missing());
+    usb.unplug();
+    await advance(10_000);
+    const attempts = open.mock.calls.length;
+    const removed = vi.spyOn(devices, 'removeEventListener');
+    stop();
+    expect(removed).toHaveBeenCalledWith('devicechange', expect.any(Function));
+    devices.dispatchEvent(new Event('devicechange'));
+    await advance(10_000);
+    expect(open).toHaveBeenCalledTimes(attempts);
   });
 
   test('a microphone opened after the recording ended is released', async () => {

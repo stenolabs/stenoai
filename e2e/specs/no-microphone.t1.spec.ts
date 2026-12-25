@@ -138,9 +138,10 @@ test('a pinned microphone that is gone, with no default either, also records sys
   expect(sendsOn(sends, 'recording-capture-error')).toEqual([]);
   expect(sendsOn(sends, 'system-audio-recording-state').map((s) => s.args[0])).toEqual([true]);
   // Both requests happened: the pinned device first, then the system default.
+  // The running recording then looks for a microphone again, in the same order.
   expect(
     await page.evaluate(
-      () => (window as typeof window & { __micRequests?: boolean[] }).__micRequests
+      () => (window as typeof window & { __micRequests?: boolean[] }).__micRequests?.slice(0, 2)
     )
   ).toEqual([true, false]);
 });

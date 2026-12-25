@@ -75,19 +75,32 @@ export type MicrophoneChange =
  *
  * `attach` puts a new stream into the recording, or takes the dead one out
  * (null). `onChange` is for telling the user; it is not called when the same
- * device comes straight back.
+ * device comes straight back. A recording that starts without any microphone
+ * (`stream` null, the caller has said so) takes the first one that appears.
+ *
+ * Returns the way to stop, for when the recording is over.
  */
 export function keepMicrophoneAlive(opts: {
-  stream: MediaStream;
+  stream: MediaStream | null;
   open: () => Promise<MediaStream>;
   /** False once the recording this microphone belongs to is over. */
   isActive: () => boolean;
   attach: (stream: MediaStream | null) => void;
   onChange: (change: MicrophoneChange) => void;
-}): void {
-  const { open, isActive, attach, onChange } = opts;
+}): () => void {
+  const { open, attach, onChange } = opts;
+  const { mediaDevices } = navigator;
   let lastDevice = '';
   let reportedLost = false;
+  let stopped = false;
+  let stopListening = () => {};
+  const isActive = () => !stopped && opts.isActive();
+
+  const onNextDevice = () => {
+    const onDeviceChange = () => { stopListening(); void replace(); };
+    mediaDevices.addEventListener('devicechange', onDeviceChange);
+    stopListening = () => mediaDevices.removeEventListener('devicechange', onDeviceChange);
+  };
 
   const watch = (stream: MediaStream) => {
     const [track] = stream.getAudioTracks();
@@ -98,26 +111,20 @@ export function keepMicrophoneAlive(opts: {
     if (track.readyState === 'ended') void replace();
   };
 
-  const replace = async () => {
+  const replace = async (delays = REOPEN_DELAYS_MS) => {
     if (!isActive()) return;
     attach(null);
     // From here on, so a device plugged in during the attempts is not missed.
     let deviceAppeared = false;
-    let waiting = false;
-    const { mediaDevices } = navigator;
-    const onDeviceChange = () => {
-      deviceAppeared = true;
-      if (!waiting) return;
-      mediaDevices.removeEventListener('devicechange', onDeviceChange);
-      void replace();
-    };
+    const onDeviceChange = () => { deviceAppeared = true; };
     mediaDevices.addEventListener('devicechange', onDeviceChange);
-    const stopListening = () => mediaDevices.removeEventListener('devicechange', onDeviceChange);
+    stopListening = () => mediaDevices.removeEventListener('devicechange', onDeviceChange);
     let error: unknown = null;
-    for (const delay of REOPEN_DELAYS_MS) {
+    for (const delay of delays) {
+      // Before the wait: a device that appears during it may not open yet.
+      deviceAppeared = false;
       if (delay) await new Promise((resolve) => { setTimeout(resolve, delay); });
       if (!isActive()) return stopListening();
-      deviceAppeared = false;
       let stream: MediaStream;
       try {
         stream = await open();
@@ -138,18 +145,23 @@ export function keepMicrophoneAlive(opts: {
       if (changed) onChange({ kind: 'switched', label: track?.label ?? '' });
       return;
     }
-    if (!isActive()) return stopListening();
-    if (deviceAppeared) {
-      // While the last attempt was failing.
-      stopListening();
-      return void replace();
-    }
-    waiting = true;
+    stopListening();
+    if (!isActive()) return;
+    // While the last attempt was failing.
+    if (deviceAppeared) return void replace();
+    onNextDevice();
     if (!reportedLost) {
       reportedLost = true;
       onChange({ kind: 'lost', error });
     }
   };
 
-  watch(opts.stream);
+  if (opts.stream) {
+    watch(opts.stream);
+  } else {
+    // One try at once: it may have been connected while the recording started.
+    reportedLost = true;
+    void replace([0]);
+  }
+  return () => { stopped = true; stopListening(); };
 }
