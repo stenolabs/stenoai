@@ -6,7 +6,7 @@ import {
   type Page,
   type TestInfo,
 } from '@playwright/test';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { execFileSync, execSync } from 'child_process';
@@ -155,6 +155,25 @@ export function testStartedAt(info: TestInfo): number | undefined {
 // Signals a process dies of when it crashes, as opposed to being killed.
 const CRASH_SIGNALS = new Set(['SIGSEGV', 'SIGBUS', 'SIGABRT', 'SIGILL', 'SIGTRAP', 'SIGFPE']);
 
+// Linux keeps a crashed process around until its core dump is written, half a
+// minute or more. The teardown would run out of patience and take the crash for a
+// hang. So keep memory out of the dump, and where a file or pipe takes it, skip it
+// (a limit of 1 byte; 0 does not stop a pipe, see core(5)).
+function skipCoreDump(pid: number | undefined): void {
+  if (process.platform !== 'linux' || !pid) return;
+  const steps = [
+    () => writeFileSync(`/proc/${pid}/coredump_filter`, '0'),
+    () => execFileSync('prlimit', ['--pid', String(pid), '--core=1:'], { stdio: 'ignore', timeout: 2_000 }),
+  ];
+  for (const step of steps) {
+    try {
+      step();
+    } catch (err) {
+      console.warn(`[e2e] a crash of the app may take long to show: ${(err as Error).message}`);
+    }
+  }
+}
+
 type Fixtures = {
   testClock: void;
   userDataDir: string;
@@ -240,6 +259,7 @@ export const test = base.extend<Fixtures>({
       // Capture before a restart spec closes the app; Playwright releases the
       // process handle on close, so app.process() is unavailable afterward.
       launched.push({ app, proc: app.process() });
+      skipCoreDump(app.process().pid);
 
       const page = await app.firstWindow();
       // Deterministic launch gate — set in App.tsx's readiness effect. No
