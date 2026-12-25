@@ -188,8 +188,8 @@ SILENCE_SENTINEL = "No speech detected in audio"
 OPENAI_ASR_CHUNK_THRESHOLD_BYTES = 23 * 1024 * 1024
 OPENAI_ASR_MAX_CHUNK_SECONDS = 600
 # Each request deliberately overlaps the preceding one. Speech recognisers are
-# less reliable at a hard audio cutoff; timestamped overlap is assigned to one
-# temporal ownership window, while untimed responses are preserved verbatim.
+# less reliable at a hard audio cutoff. Text from the overlap is kept from both
+# requests, ordered by start time where the provider sends timestamps.
 OPENAI_ASR_CHUNK_OVERLAP_SECONDS = 5
 OPENAI_ASR_REQUEST_DEADLINE_SECONDS = 10 * 60
 OPENAI_ASR_SOCKET_TIMEOUT_SECONDS = 300
@@ -370,15 +370,31 @@ def _openai_asr_analyse_canonical_wav(audio_path: Path) -> Optional[tuple[float,
         return None
 
 
+class _OpenAIASREmptyError(RuntimeError):
+    """The provider answered correctly but heard no words in non-silent audio.
+
+    A room with nobody speaking looks like this, and so does a provider that
+    missed the speech, so on its own it counts as a failure and the recording
+    is kept. A stereo recording whose other channel has text may ignore it.
+    """
+
+    def __init__(self):
+        super().__init__(
+            "openai-asr returned empty transcription for audio with signal"
+        )
+
+
 def _merge_openai_asr_timed_chunks(
     chunk_segments: list[list[dict]], duration_seconds: float,
 ) -> list[dict]:
     """Preserve every timed observation and order it by global provider time.
 
     Equal text and nearby timestamps do not prove that two observations are
-    the same utterance. Duplicated overlap text is preferable to deletion. If
-    the complete stable ordering is not globally monotone, validation fails and
-    the source recording stays available for retry.
+    the same utterance. Duplicated overlap text is preferable to deletion.
+
+    Two chunks hear the same few seconds with different sentence boundaries,
+    so a short sentence of one can lie inside a longer one of the other. That
+    is normal and must not fail a recording whose chunks were all transcribed.
     """
     ordered = []
     for chunk_index, segments in enumerate(chunk_segments):
@@ -395,9 +411,13 @@ def _merge_openai_asr_timed_chunks(
 def _validate_openai_asr_global_segments(
     segments: list[dict], duration_seconds: float,
 ) -> list[dict]:
-    """Reject, rather than reorder or clamp, uncertain global segment times."""
+    """Reject, rather than reorder or clamp, invalid global segment times.
+
+    Starts must be in order. Ends need not be: see the overlap note on
+    ``_merge_openai_asr_timed_chunks``. The order within one response was
+    already checked when it arrived.
+    """
     previous_start = 0.0
-    previous_end = 0.0
     for segment in segments:
         start = segment["start"]
         end = segment["end"]
@@ -410,11 +430,9 @@ def _validate_openai_asr_global_segments(
             or end < start
             or end > duration_seconds + OPENAI_ASR_TIMESTAMP_TOLERANCE_SECONDS
             or start < previous_start
-            or end < previous_end
         ):
             raise RuntimeError("openai-asr final segment times are not globally monotone")
         previous_start = start
-        previous_end = end
     return segments
 
 # Resolve a usable ffmpeg binary. Electron-spawned subprocesses don't inherit
@@ -3039,10 +3057,7 @@ class WhisperTranscriber:
                 # The bytes actually consumed are authoritative. Provider
                 # duration is validation metadata, never the returned duration.
                 result["duration_seconds"] = request_duration
-            if not result.get("text") and has_signal:
-                raise RuntimeError(
-                    "openai-asr returned empty transcription for audio with signal"
-                )
+            result["empty_despite_signal"] = not result.get("text") and has_signal
             return result
 
         def _transcribe_one(request_audio_path: Path) -> dict:
@@ -3069,10 +3084,10 @@ class WhisperTranscriber:
                         "openai-asr verbose_json response 'text' must be a string"
                     )
                 raw_text = data["text"].strip()
-                if not raw_text and data.get("segments") != []:
+                if not raw_text and data.get("segments") not in (None, []):
                     raise RuntimeError(
-                        "openai-asr verbose_json empty 'text' requires present-and-empty "
-                        "'segments'"
+                        "openai-asr verbose_json response has segments but an "
+                        "empty 'text'"
                     )
                 raw_segs = data.get("segments") or []
                 detected_lang = data.get("language") or (
@@ -3231,7 +3246,10 @@ class WhisperTranscriber:
             return _validate_response_for_request(_text_result(text), request_audio_path)
 
         if audio_filepath.stat().st_size <= OPENAI_ASR_CHUNK_THRESHOLD_BYTES:
-            return _transcribe_one(audio_filepath)
+            single_result = _transcribe_one(audio_filepath)
+            if single_result.pop("empty_despite_signal", False):
+                raise _OpenAIASREmptyError()
+            return single_result
 
         limit_error = (
             "openai-asr audio exceeds the 25 MB upload limit and is not a "
@@ -3275,6 +3293,7 @@ class WhisperTranscriber:
             ]
             saw_timed_chunk = False
             saw_untimed_chunk = False
+            empty_chunks_with_signal = 0
             detected_language = None
             duration_seconds = source_analysis[0]
 
@@ -3308,6 +3327,16 @@ class WhisperTranscriber:
                 finally:
                     _unlink_temporary_audio(chunk_path, "openai-asr chunk")
 
+                if chunk_result.get("empty_despite_signal"):
+                    # Ten minutes without a word (a break, music) are normal
+                    # in a long meeting. Whether the recording as a whole has
+                    # any text is decided after the last chunk.
+                    empty_chunks_with_signal += 1
+                    logger.warning(
+                        "openai-asr returned no text for chunk %d of %d although "
+                        "it is not silent",
+                        chunk_index + 1, total_chunks,
+                    )
                 chunk_text = (chunk_result.get("text") or "").strip()
                 chunk_segments = chunk_result.get("segments") or []
                 has_timed_segments = any(
@@ -3350,6 +3379,8 @@ class WhisperTranscriber:
                 if (
                     detected_language is None
                     and chunk_result.get("detected_language")
+                    # A provider names a language for pure noise, too.
+                    and chunk_text
                 ):
                     detected_language = chunk_result["detected_language"]
                 _emit_heartbeat(chunk_index + 1, total_chunks)
@@ -3361,12 +3392,17 @@ class WhisperTranscriber:
                 timed_chunk_segments, duration_seconds
             )
             merged_text_parts = [segment["text"] for segment in segments]
+        if empty_chunks_with_signal and not merged_text_parts:
+            raise _OpenAIASREmptyError()
         return {
             "text": " ".join(merged_text_parts) or None,
             "segments": segments,
             "duration_seconds": duration_seconds,
             "detected_language": detected_language,
             "detected_language_probability": None,
+            # Maybe the provider missed speech in them: the caller keeps the
+            # recording (see _batch_has_gaps in simple_recorder).
+            "unheard_audio": empty_chunks_with_signal > 0,
         }
 
     def _run_parakeet(self, audio_filepath: Path, language: str) -> dict:
@@ -3608,7 +3644,9 @@ class WhisperTranscriber:
         the ``openai-asr`` backend a too-small file is reported as
         ``transcription_failed`` instead. A crash that the whisper.cpp
         fallback does not recover sets ``transcription_failed`` (with
-        ``error``), and an empty result sets ``transcription_empty``.
+        ``error``), and an empty result sets ``transcription_empty``. An empty
+        ``openai-asr`` answer for audio that is not silent is reported as
+        ``transcription_failed`` with ``empty_despite_signal: True``.
 
         ``_preprocessed`` skips the cleaning pass only when the caller has
         already applied the complete high-pass + loudness-normalisation
@@ -3717,6 +3755,9 @@ class WhisperTranscriber:
                 "detected_language_probability": None,
                 "transcription_failed": True,
                 "error": str(e),
+                # Lets transcribe_diarised tell a channel nobody spoke on
+                # from a crash.
+                "empty_despite_signal": isinstance(e, _OpenAIASREmptyError),
             }
         finally:
             if preprocess_temp is not None:
@@ -3939,10 +3980,15 @@ class WhisperTranscriber:
                     _preprocess_include_highpass=False,
                     _preprocess_timeout_s=preprocess_timeout,
                 )
-                if mic_result and mic_result.get("transcription_failed"):
+                if (
+                    mic_result
+                    and mic_result.get("transcription_failed")
+                    and not mic_result.get("empty_despite_signal")
+                ):
                     channel_failed = True
                     channel_error = channel_error or mic_result.get("error")
-                elif mic_result and not mic_result.get("transcription_empty") \
+                elif mic_result and not mic_result.get("transcription_failed") \
+                        and not mic_result.get("transcription_empty") \
                         and mic_result.get("text"):
                     mic_segments = mic_result.get("segments") or []
                     if not detected_language and mic_result.get("detected_language"):
@@ -3971,10 +4017,15 @@ class WhisperTranscriber:
                     _preprocess_include_highpass=False,
                     _preprocess_timeout_s=preprocess_timeout,
                 )
-                if sys_result and sys_result.get("transcription_failed"):
+                if (
+                    sys_result
+                    and sys_result.get("transcription_failed")
+                    and not sys_result.get("empty_despite_signal")
+                ):
                     channel_failed = True
                     channel_error = channel_error or sys_result.get("error")
-                elif sys_result and not sys_result.get("transcription_empty") \
+                elif sys_result and not sys_result.get("transcription_failed") \
+                        and not sys_result.get("transcription_empty") \
                         and sys_result.get("text"):
                     system_segments = sys_result.get("segments") or []
                     if not detected_language and sys_result.get("detected_language"):
@@ -4183,6 +4234,12 @@ class WhisperTranscriber:
                 "window_coverage": _worst_window_coverage(
                     mic_result if mic_segments else None,
                     sys_result if system_segments else None,
+                ),
+                # The provider heard nothing in part of the audio, or on one
+                # whole channel, although it is not silent.
+                "unheard_audio": any(
+                    r and (r.get("unheard_audio") or r.get("empty_despite_signal"))
+                    for r in (mic_result, sys_result)
                 ),
             }
         finally:

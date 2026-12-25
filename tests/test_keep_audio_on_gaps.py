@@ -20,6 +20,10 @@ class BatchHasGapsTests(unittest.TestCase):
         self.assertTrue(_batch_has_gaps({"window_coverage": 0.75}))
         self.assertTrue(_batch_has_gaps({"window_coverage": 0.999}))
 
+    def test_audio_the_provider_heard_nothing_in_is_a_gap(self):
+        self.assertTrue(_batch_has_gaps({"unheard_audio": True, "window_coverage": None}))
+        self.assertFalse(_batch_has_gaps({"unheard_audio": False}))
+
     def test_full_or_unknown_coverage_is_not(self):
         self.assertFalse(_batch_has_gaps({"window_coverage": 1.0}))
         self.assertFalse(_batch_has_gaps({"window_coverage": None}))
