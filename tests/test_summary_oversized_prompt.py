@@ -119,9 +119,14 @@ class OversizedPromptTests(unittest.TestCase):
         s, server = self._summarizer()
         lines = [f"[You] 第{i:04}项预算已经讨论过了。" for i in range(2000)]
         notes = [f"第{i:04}条笔记很重要。" for i in range(700)]
+        steps = []
         self.assertTrue("".join(s.summarize_transcript_streaming(
-            "\n".join(lines), notes="\n".join(notes))))
+            "\n".join(lines), notes="\n".join(notes),
+            progress_callback=lambda step, total: steps.append((step, total, len(server.read))))))
         self._assert_everything_read(server, lines + notes)
+        # Announced before the model starts on the notes.
+        first_notes = next(i for i, prompt in enumerate(server.read) if "笔记" in prompt)
+        self.assertIn(1, [step for step, _total, read in steps if read == first_notes])
         self.assertEqual(server.cut, 0)
 
     def test_a_context_error_after_the_first_words_is_not_retried(self):

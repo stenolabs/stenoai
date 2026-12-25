@@ -1087,9 +1087,10 @@ class OllamaSummarizer:
                 # Long notes may be what does not fit: extract them too, as
                 # _report_in_parts does.
                 parts = self._split_into_chunks(f"{_NOTES_LABEL}{notes}")
-                map_results = map_results + [
-                    self._summarize_chunk(part, i + 1, len(parts)) for i, part in enumerate(parts)
-                ]
+                for i, part in enumerate(parts):
+                    if progress_callback:
+                        progress_callback(i + 1, len(parts))
+                    map_results = map_results + [self._summarize_chunk(part, i + 1, len(parts))]
                 notes = None
             map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback, notes=notes)
             yield from self._reduce_streaming(map_results, language, notes)
