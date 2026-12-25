@@ -470,6 +470,7 @@
   "settings.general.unknownDeviceDisconnected": "未知裝置（已中斷連線）",
   "settings.general.recordSystemAudio": "錄製系統音訊",
   "settings.general.autoStopSilence": "靜音自動停止",
+  "settings.general.autoStopSilence.duration": "靜音時間",
   "settings.general.endRecordingStart": "當麥克風與系統音訊皆靜音達所選時間，即結束錄音並開始處理。適合忘記在會議結束後停止錄音的情況。",
   "settings.general.silenceMinutes": "{{minutes}} 分鐘",
   "settings.general.systemSection": "系統",

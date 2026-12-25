@@ -593,6 +593,7 @@
   "settings.general.unknownDeviceDisconnected": "Unknown device (disconnected)",
   "settings.general.recordSystemAudio": "Record system audio",
   "settings.general.autoStopSilence": "Auto-stop on silence",
+  "settings.general.autoStopSilence.duration": "Silence duration",
   "settings.general.endRecordingStart": "End the recording and start processing it once both the mic and system audio have been silent for the chosen duration. Useful when you forget to stop after a meeting ends.",
   "settings.general.silenceMinutes": "{{minutes}} minutes",
   "settings.general.systemSection": "System",
