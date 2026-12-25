@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/electron';
+import { mainWindow } from '../fixtures/main-window';
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 
@@ -54,8 +55,8 @@ for (const how of ['quit', 'close'] as const) {
         setImmediate(() => electronApp.quit());
       });
     } else {
-      await app.evaluate(({ BrowserWindow }) => {
-        setImmediate(() => BrowserWindow.getAllWindows()[0].close());
+      await (await mainWindow(app)).evaluate((win) => {
+        setImmediate(() => win.close());
       });
     }
     await exited;
