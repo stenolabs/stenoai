@@ -43,11 +43,12 @@ function renderTab() {
       mutations: { retry: false },
     },
   });
-  return render(
+  render(
     <QueryClientProvider client={qc}>
       <AdvancedTab />
     </QueryClientProvider>,
   );
+  return qc;
 }
 
 describe('AdvancedTab storage reset', () => {
@@ -71,7 +72,9 @@ describe('AdvancedTab storage reset', () => {
   });
 
   test('a chosen folder is set only after the notice is confirmed', async () => {
-    renderTab();
+    const qc = renderTab();
+    qc.setQueryData(['meetings', 'list'], []);
+    qc.setQueryData(['folders', 'list'], []);
     await screen.findByRole('button', { name: 'Reset' });
     fireEvent.click(screen.getByRole('button', { name: 'Choose…' }));
 
@@ -83,16 +86,19 @@ describe('AdvancedTab storage reset', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Change location' }));
     await waitFor(() => expect(setStoragePath).toHaveBeenCalledWith('/new/path'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // Both lists were read from the location before.
+    expect(qc.getQueryState(['meetings', 'list'])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(['folders', 'list'])?.isInvalidated).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  test('leaving the default location does not claim that notes disappear', async () => {
+  test('leaving the default location says what still shows its notes', async () => {
     customPath.value = null;
     renderTab();
     await screen.findByTitle('/default/path');
     fireEvent.click(screen.getByRole('button', { name: 'Choose…' }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('stay in /default/path and still appear in Steno');
+    expect(dialog.textContent).toContain('stay in /default/path. They still appear in your list of notes, but folders');
   });
 
   test('Cancel changes nothing', async () => {

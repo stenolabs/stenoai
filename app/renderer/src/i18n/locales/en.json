@@ -501,7 +501,7 @@
   "settings.advanced.storage.reset": "Reset",
   "settings.advanced.storage.confirmTitle": "Change the storage location?",
   "settings.advanced.storage.confirmDescription": "New notes and recordings will be saved in {{next}}. Nothing is moved: the notes you already have stay in {{current}} and will no longer appear in Steno until you switch back or move them there yourself.",
-  "settings.advanced.storage.confirmDescriptionFromDefault": "New notes and recordings will be saved in {{next}}. Nothing is moved: the notes you already have stay in {{current}} and still appear in Steno.",
+  "settings.advanced.storage.confirmDescriptionFromDefault": "New notes and recordings will be saved in {{next}}. Nothing is moved: the notes you already have stay in {{current}}. They still appear in your list of notes, but folders and the chat across all notes only use the new location.",
   "settings.advanced.storage.confirmAction": "Change location",
   "settings.advanced.storage.confirmCancel": "Cancel",
   "settings.advanced.setupWizard.label": "Setup wizard",

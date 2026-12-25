@@ -378,7 +378,7 @@
   "settings.advanced.storage.reset": "重設",
   "settings.advanced.storage.confirmTitle": "要變更儲存路徑嗎？",
   "settings.advanced.storage.confirmDescription": "新的筆記與錄音會儲存在 {{next}}。不會搬移任何檔案：現有的筆記會留在 {{current}}，在您切換回原路徑或自行搬移之前，不會再顯示於 Steno。",
-  "settings.advanced.storage.confirmDescriptionFromDefault": "新的筆記與錄音會儲存在 {{next}}。不會搬移任何檔案：現有的筆記會留在 {{current}}，並且仍會顯示於 Steno。",
+  "settings.advanced.storage.confirmDescriptionFromDefault": "新的筆記與錄音會儲存在 {{next}}。不會搬移任何檔案：現有的筆記會留在 {{current}}，並且仍會顯示在筆記清單中，但資料夾與跨所有筆記的聊天只會使用新的路徑。",
   "settings.advanced.storage.confirmAction": "變更路徑",
   "settings.advanced.storage.confirmCancel": "取消",
   "settings.advanced.setupWizard.label": "設定精靈",

@@ -146,6 +146,13 @@ test('set-storage-path does NOT touch the cache when the backend fails', async (
   const res = await h.handlers['set-storage-path']({}, '/vault');
   assert.deepStrictEqual(res, { success: false, error: 'disk full' });
   assert.deepStrictEqual(h.calls.setCache, []); // cache untouched on failure
+
+  // A folder the backend cannot use: it says so and exits normally.
+  const refused = harness({ pyResult: '{"success": false, "error": "Failed to set storage path"}' });
+  assert.deepStrictEqual(await refused.handlers['set-storage-path']({}, '/read-only'), {
+    success: false, error: 'Failed to set storage path',
+  });
+  assert.deepStrictEqual(refused.calls.setCache, []);
 });
 
 test('set-storage-path is refused before any backend call while the storage is in use', async () => {

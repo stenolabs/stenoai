@@ -77,13 +77,12 @@ function registerFoldersIpc({
         args.push(storagePath);
       }
       const result = await runPythonScript('simple_recorder.py', args);
-      // Update cached custom path for file validation
-      setCachedCustomStoragePath(storagePath || null);
       const jsonMatch = result.match(/\{.*\}/s);
-      if (jsonMatch) {
-        return JSON.parse(jsonMatch[0]);
-      }
-      return { success: true, storage_path: storagePath };
+      const answer = jsonMatch ? JSON.parse(jsonMatch[0]) : { success: true, storage_path: storagePath };
+      // The cached path that file validation uses. The backend reports a folder
+      // it cannot use with success: false and stays with the one it had.
+      if (answer.success !== false) setCachedCustomStoragePath(storagePath || null);
+      return answer;
     } catch (error) {
       return { success: false, error: error.message };
     }
