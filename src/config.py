@@ -1389,7 +1389,7 @@ class Config:
             "remote_ollama_url": "",
             "cloud_api_url": "",
             "cloud_provider": "openai",
-            "cloud_model": "gpt-4o-mini",
+            "cloud_model": "gpt-6-luna",
             "anonymous_id": str(uuid.uuid4()),
             "storage_path": "",
             "keep_recordings": False,
@@ -3169,7 +3169,7 @@ class Config:
     # Per-provider sensible defaults. Used when the user switches provider for
     # the first time and we have no remembered model for that provider yet.
     CLOUD_MODEL_DEFAULTS = {
-        "openai": "gpt-4o-mini",
+        "openai": "gpt-6-luna",
         "anthropic": "claude-haiku-4-5-20251001",
         "bedrock": "anthropic.claude-haiku-4-5-20251001-v1:0",
         "custom": "gpt-4o-mini",

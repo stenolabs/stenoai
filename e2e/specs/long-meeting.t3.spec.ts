@@ -4,6 +4,7 @@ import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { selectEngine, isEngineModelReady, E2E_ENGINE } from '../fixtures/engine';
 import { killOllama } from '../fixtures/kill-ollama';
+import { BACKEND } from '../fixtures/backend';
 import { mkdirSync, existsSync } from 'fs';
 import path from 'path';
 
@@ -49,6 +50,8 @@ test('@long-meeting long WAV runs the chunking path to completion; real dir unto
   if (E2E_ENGINE !== 'parakeet') {
     test.skip(true, 'long-meeting chunking is parakeet-only (whisper.cpp does not window via PARAKEET_CHUNK_DURATION_S)');
   }
+
+  test.skip(!existsSync(BACKEND), `backend bundle not built (${BACKEND})`);
 
   // A multi-minute CPU transcription far outlasts any per-test default; size the
   // budget off the audio length with generous headroom for model load.

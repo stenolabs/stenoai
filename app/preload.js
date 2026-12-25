@@ -522,6 +522,7 @@ const stenoai = {
     setupFlowTriggered: (cb) => subscribe('trigger-setup-flow', cb),
     toggleRecordingHotkey: (cb) => subscribe('toggle-recording-hotkey', cb),
     summaryChunk: (cb) => subscribe('summary-chunk', cb),
+    summaryDiscarded: (cb) => subscribe('summary-discarded', cb),
     summaryTitle: (cb) => subscribe('summary-title', cb),
     summaryComplete: (cb) => subscribe('summary-complete', cb),
     processingComplete: (cb) => subscribe('processing-complete', cb),

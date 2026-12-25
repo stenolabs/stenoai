@@ -35,6 +35,39 @@ export function writeUserConfig(
   writeFileSync(cfgPath, JSON.stringify({ ...cfg, ...partial }, null, 2));
 }
 
+/**
+ * Spread into the config of a model-free T2 spec whose silent audio goes through
+ * `process-streaming`. The backend builds its transcriber before it looks at the
+ * audio, and a config.json without an engine counts as an existing Whisper user,
+ * so the whisper.cpp weight (1.6 GB) would be downloaded and loaded although
+ * nothing is decoded. Parakeet loads its model only on the first decode, which
+ * silent channels never reach (on an Intel Mac, without parakeet-mlx, the
+ * backend still falls back to Whisper).
+ */
+export const MODEL_FREE_ASR = { transcription_engine: 'parakeet' } as const;
+
+/**
+ * For a model-free T2 spec that stops or processes a recording with audible
+ * audio (the fake microphone beeps), where {@link MODEL_FREE_ASR} is not enough:
+ * the audio would be decoded on-device and the model downloaded for it. A closed
+ * local port fails that job at once, and starts no live sidecar.
+ */
+export const CLOSED_PORT_ASR = {
+  transcription_engine: 'openai-asr',
+  openai_asr_api_url: 'http://127.0.0.1:9/v1',
+} as const;
+
+/**
+ * Launch env for a spec that needs the Parakeet engine itself (instant notes,
+ * engine switching) without its model: an empty Hugging Face cache and no
+ * network, so the backend's model load fails instead of downloading, also on a
+ * machine that already has the model. Covers Hugging Face hub downloads only;
+ * the whisper.cpp weight is fetched by other means.
+ */
+export function noParakeetModelEnv(userDataDir: string): Record<string, string> {
+  return { HF_HUB_OFFLINE: '1', HF_HUB_CACHE: path.join(userDataDir, 'hf-cache') };
+}
+
 /** Explicitly opt a test user into local biometric speaker identification. */
 export function enableSpeakerIdentification(userDataDir: string): void {
   writeUserConfig(userDataDir, {

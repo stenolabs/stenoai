@@ -1208,6 +1208,12 @@ export interface SummaryChunkEvent {
   sessionName: string;
   summaryFile?: string;
 }
+/** The summary streamed so far is not kept (the model hit its length limit).
+ *  Only the text goes: the job is still running. */
+export interface SummaryDiscardedEvent {
+  sessionName: string;
+  summaryFile?: string;
+}
 export interface SummaryTitleEvent {
   title: string;
   sessionName: string;
@@ -1933,6 +1939,7 @@ export interface StenoaiBridge {
     setupFlowTriggered: Subscribe<unknown>;
     toggleRecordingHotkey: Subscribe<void>;
     summaryChunk: Subscribe<SummaryChunkEvent>;
+    summaryDiscarded: Subscribe<SummaryDiscardedEvent>;
     summaryTitle: Subscribe<SummaryTitleEvent>;
     summaryComplete: Subscribe<SummaryCompleteEvent>;
     processingComplete: Subscribe<ProcessingCompleteEvent>;
