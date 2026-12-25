@@ -20,7 +20,8 @@
  *     connection the user marked "Always allow" (autoApprove): its proposals
  *     go through the same approve() right away, and only when the org policy
  *     allows that, the connection is enabled and allowed, and the arguments
- *     validate; anything else still gets a card (see autoRunnable()).
+ *     validate; anything else still gets a card (see autoRunnable()), and so
+ *     does an action already dealt with (see alreadyHandled()).
  *   - approve() sends exactly the arguments it is given, after validating
  *     them against the tool's schema, to a tool the enabled connection
  *     actually listed. Dismiss sends nothing.
@@ -36,6 +37,7 @@
  * runs under node --test against the mock MCP server (mcp-actions.test.js).
  */
 
+const { isDeepStrictEqual } = require('node:util');
 const crypto = require('node:crypto');
 const nodeFs = require('node:fs');
 const nodePath = require('node:path');
@@ -201,6 +203,8 @@ function createActionsService({
   const cardsDir = path.join(userDataDir, 'mcp-actions');
   const tokenManagers = new Map();
   const running = new Set();
+  /** Suggestion runs in progress, by the note's cards file. */
+  const suggesting = new Map();
   const simpleCache = new Map(); // connection id -> { key, at, actions }
   let activeAuth = null;
 
@@ -872,11 +876,40 @@ function createActionsService({
   }
 
   /**
+   * Suggest actions for this note, one run at a time. The run after a note is
+   * generated and a click on "Suggest actions" can overlap, and with "Always
+   * allow" each would run the same action. A second call takes the result of
+   * the run already going, unless that one turns out to have been skipped.
+   */
+  async function suggest(summaryPath, { auto = false } = {}) {
+    const key = cardsFile(summaryPath);
+    while (suggesting.has(key)) {
+      const result = await suggesting.get(key);
+      if (auto || !result.skipped) return result;
+    }
+    const run = runSuggestion(summaryPath, { auto }).finally(() => suggesting.delete(key));
+    suggesting.set(key, run);
+    return run;
+  }
+
+  /**
+   * Whether the user or an earlier run already dealt with what this card
+   * proposes: the same app was used, or dismissed, for the same action item,
+   * or with the same arguments. A failed run counts too, since the app may
+   * have carried it out before the answer was lost.
+   */
+  function alreadyHandled(card, history) {
+    return history.some((c) => c.connectionId === card.connectionId
+      && ((card.actionItem && c.actionItem === card.actionItem)
+        || (c.tool === card.tool && isDeepStrictEqual(c.arguments, card.arguments))));
+  }
+
+  /**
    * Ask the summariser for up to five tool calls for this note. `auto` is the
    * after-generation path: it respects the auto-suggest setting and never
    * replaces cards the note already has.
    */
-  async function suggest(summaryPath, { auto = false } = {}) {
+  async function runSuggestion(summaryPath, { auto }) {
     const p = await policy();
     if (!p.actionsEnabled) throw new ActionError('disabled-by-org', 'Your organisation has turned off actions');
     const existing = readCards(summaryPath);
@@ -947,12 +980,17 @@ function createActionsService({
       });
     }
     // Keep the history (approved, failed, dismissed); replace open proposals.
-    const cards = [...existing.filter((c) => c.status !== 'proposed'), ...fresh];
-    writeCards(summaryPath, cards);
+    // Read again: the user may have approved or dismissed a card meanwhile.
+    const current = readCards(summaryPath);
+    const history = (current.length ? current : existing).filter((c) => c.status !== 'proposed');
+    writeCards(summaryPath, [...history, ...fresh]);
     const droppedTotal = Object.values(dropped).reduce((a, b) => a + b, 0);
     log(`[actions] suggested ${fresh.length} action(s) from ${proposals.length} proposal(s)`
       + (droppedTotal ? `; dropped ${droppedTotal} (uncited ${dropped.uncited}, placeholder ${dropped.placeholder}, invented id ${dropped['ungrounded-id']}, invented email ${dropped['ungrounded-email']})` : ''));
-    await autoRun(summaryPath, fresh, p);
+    // Suggested again, an action that was already dealt with waits for a click.
+    await autoRun(summaryPath, fresh.filter((c, i) => !alreadyHandled(c, history)
+      && !fresh.slice(0, i).some((d) => d.connectionId === c.connectionId && d.tool === c.tool
+        && isDeepStrictEqual(d.arguments, c.arguments))), p);
     return { skipped: false, cards: await getCards(summaryPath) };
   }
 
@@ -982,11 +1020,22 @@ function createActionsService({
    *   auto         internal: the run was started by autoRun(), so the card
    *                and the audit line say so.
    */
-  async function approve(summaryPath, cardId, args, { alwaysAllow = false, auto = false } = {}) {
+  async function approve(summaryPath, cardId, args, options = {}) {
+    // Claimed before anything is awaited: a click and an automatic run of the
+    // same card can come at the same moment.
+    if (running.has(cardId)) throw new ActionError('invalid-state', 'This action is already running');
+    running.add(cardId);
+    try {
+      return await approveClaimed(summaryPath, cardId, args, options);
+    } finally {
+      running.delete(cardId);
+    }
+  }
+
+  async function approveClaimed(summaryPath, cardId, args, { alwaysAllow = false, auto = false }) {
     const card = readCards(summaryPath).find((c) => c.id === cardId);
     if (!card) throw new ActionError('not-found', 'Action not found');
     if (card.status !== 'proposed' && card.status !== 'failed') throw new ActionError('invalid-state', 'This action has already run');
-    if (running.has(cardId)) throw new ActionError('invalid-state', 'This action is already running');
     const connection = getConnection(card.connectionId);
     if (!connection || !connection.enabled) throw new ActionError('connection-unavailable', 'The connection for this action is off or removed');
     await assertAllowed(connection);
@@ -1006,7 +1055,6 @@ function createActionsService({
     }
     if (alwaysAllow === true) await setAutoApprove(connection.id, true);
 
-    running.add(cardId);
     // A manual retry of a run that started automatically is the user's own approval.
     updateCard(summaryPath, cardId, { status: 'running', arguments: args, validationErrors: [], autoApproved: auto === true });
     let outcome;
@@ -1019,8 +1067,6 @@ function createActionsService({
       const status = classifyError(e);
       if (status === 'needs-auth' && transportOf(connection) === 'http') connections.update(connection.id, { status: 'needs-auth' });
       outcome = { status: 'failed', result: { status, link: null, text: '', detail: status === 'needs-auth' ? '' : failureDetail(e?.message) } };
-    } finally {
-      running.delete(cardId);
     }
     audit.append({
       connectionId: connection.id,

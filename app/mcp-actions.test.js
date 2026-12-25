@@ -495,9 +495,9 @@ test('always allow: approve with alwaysAllow trusts the app; later suggestions a
   assert.equal(stored.connections[0].autoApprove, true);
   assert.equal(svc.recent()[0].autoApproved, undefined, 'a user approval is not marked automatic');
 
-  // Next suggestions: a valid one runs at once; one with a validation problem still asks.
+  // Next suggestions: a valid one for another action item runs at once; one with a validation problem still asks.
   proposals = (id) => [
-    { connection_id: id, tool: 'create_issue', arguments: { title: 'Second' }, action_item: 1 },
+    { connection_id: id, tool: 'create_issue', arguments: { title: 'Second' }, action_item: 2 },
     { connection_id: id, tool: 'create_issue', arguments: { title: 'Bad', priority: 'urgent' }, action_item: 1 },
   ];
   const second = (await svc.suggest(summary)).cards;
@@ -556,4 +556,97 @@ test('always allow: approve with alwaysAllow trusts the app; later suggestions a
   assert.equal(mock.calls().length, 3);
   // And it survives a restart either way.
   assert.equal((await service().list()).connections.find((c) => c.id === added.id).autoApprove, false);
+});
+
+/** A service with one connection on "Always allow", whose proposals the test sets. */
+async function trustedService() {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const state = { proposals: [], runs: 0, gate: Promise.resolve() };
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      state.runs += 1;
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      await state.gate;
+      return { success: true, note: NOTE, proposals: state.proposals.map((p) => ({ connection_id: id, tool: 'create_issue', ...p })) };
+    },
+  });
+  const { id } = await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  await svc.setAutoApprove(id, true);
+  return { svc, state };
+}
+const titles = () => mock.calls().map((c) => c.args.title);
+
+test('always allow: overlapping suggestion runs for a note run its action once', async () => {
+  const { svc, state } = await trustedService();
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const results = await Promise.all([svc.suggest(summary, { auto: true }), svc.suggest(summary), svc.suggest(summary)]);
+  assert.equal(state.runs, 1);
+  assert.deepEqual(titles(), ['Prep release notes']);
+  for (const r of results) assert.deepEqual(r.cards.map((c) => c.status), ['done']);
+});
+
+test('a click during a run that is skipped still gets its suggestions', async () => {
+  const { svc, state } = await trustedService();
+  svc.setAutoSuggest(false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const [auto, clicked] = await Promise.all([svc.suggest(summary, { auto: true }), svc.suggest(summary)]);
+  assert.equal(auto.skipped, true);
+  assert.equal(clicked.cards.length, 1);
+});
+
+test('always allow: suggesting again asks before repeating an action', async () => {
+  const { svc, state } = await trustedService();
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  await svc.suggest(summary);
+  // The model words the same action item differently, and proposes the second twice.
+  state.proposals = [
+    { arguments: { title: 'Prepare the release notes' }, action_item: 1 },
+    { arguments: { title: 'Tell support' }, action_item: 2 },
+    { arguments: { title: 'Tell support' }, action_item: 2 },
+  ];
+  const { cards } = await svc.suggest(summary);
+  assert.deepEqual(titles(), ['Prep release notes', 'Tell support']);
+  assert.deepEqual(cards.map((c) => c.status), ['done', 'proposed', 'done', 'proposed']);
+  // It is still one click away.
+  await svc.approve(summary, cards[1].id, cards[1].arguments);
+  assert.equal(titles().length, 3);
+});
+
+test('always allow: a dismissed action does not run when suggested again', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const { cards } = await svc.suggest(summary);
+  await svc.dismiss(summary, cards[0].id);
+  await svc.setAutoApprove(id, true);
+  await svc.suggest(summary);
+  assert.deepEqual(titles(), []);
+});
+
+test('an action approved while suggestions are being made keeps its card', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const { cards } = await svc.suggest(summary);
+  let open;
+  state.gate = new Promise((resolve) => { open = resolve; });
+  const again = svc.suggest(summary);
+  await svc.approve(summary, cards[0].id, cards[0].arguments);
+  open();
+  assert.deepEqual((await again).cards.map((c) => c.status), ['done', 'proposed']);
+});
+
+test('two approvals of one card at the same moment run it once', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const { cards } = await svc.suggest(summary);
+  const approve = () => svc.approve(summary, cards[0].id, cards[0].arguments);
+  const [first, second] = await Promise.allSettled([approve(), approve()]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(second.reason?.code, 'invalid-state');
+  assert.deepEqual(titles(), ['Prep release notes']);
 });
