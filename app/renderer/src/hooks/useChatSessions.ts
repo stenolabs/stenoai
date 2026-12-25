@@ -41,6 +41,18 @@ function migrateLegacyBlob(legacy: LegacyBlob): ChatSessionsBlob {
   return { sessions };
 }
 
+async function loadChatBlob(): Promise<ChatSessionsBlob> {
+  const res = await ipc().chat.load();
+  if (!res.success) throw new Error(res.error);
+  const data = res.data;
+  if (!data) return emptyBlob();
+  if (Array.isArray(data.sessions)) return data;
+  // Migrate legacy format: [[meetingName, OldSession[]], ...]
+  // Old sessions have {id, title, messages: [{role:'user'|'ai', content}], pending}
+  if (Array.isArray(data)) return migrateLegacyBlob(data as unknown as LegacyBlob);
+  return emptyBlob();
+}
+
 /**
  * Returns the full chat blob (every session across every meeting). Used by
  * the Chat tab's Recents list and any future global chat-history view.
@@ -50,15 +62,7 @@ function migrateLegacyBlob(legacy: LegacyBlob): ChatSessionsBlob {
 export function useAllChatSessions() {
   return useQuery<ChatSessionsBlob>({
     queryKey: CHAT_KEY,
-    queryFn: async () => {
-      const res = await ipc().chat.load();
-      if (!res.success) throw new Error(res.error);
-      const data = res.data;
-      if (!data) return emptyBlob();
-      if (Array.isArray(data.sessions)) return data;
-      if (Array.isArray(data)) return migrateLegacyBlob(data as unknown as LegacyBlob);
-      return emptyBlob();
-    },
+    queryFn: loadChatBlob,
     staleTime: Infinity,
   });
 }
@@ -69,17 +73,7 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
 
   const query = useQuery<ChatSessionsBlob>({
     queryKey: CHAT_KEY,
-    queryFn: async () => {
-      const res = await ipc().chat.load();
-      if (!res.success) throw new Error(res.error);
-      const data = res.data;
-      if (!data) return emptyBlob();
-      if (Array.isArray(data.sessions)) return data;
-      // Migrate legacy format: [[meetingName, OldSession[]], ...]
-      // Old sessions have {id, title, messages: [{role:'user'|'ai', content}], pending}
-      if (Array.isArray(data)) return migrateLegacyBlob(data as unknown as LegacyBlob);
-      return emptyBlob();
-    },
+    queryFn: loadChatBlob,
     staleTime: Infinity,
   });
 
@@ -122,6 +116,23 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
     setActiveId(sorted[0]?.id ?? null);
   }, [summaryFile, readLatest, query.isSuccess]);
 
+  // What a change is applied to. Every change saves the whole history, so it
+  // must start from the history on disk: until that has loaded there is no
+  // cached blob, and an empty stand-in would be saved over every earlier chat.
+  // So a change waits for the load first, and a failed load fails the change.
+  // It awaits only when nothing is cached, which keeps a change on a loaded
+  // history synchronous up to its save (see createSession), and it reads the
+  // cache after the wait, not the loaded value: a second change that waited
+  // for the same load must build on what the first one has just put there.
+  const loadedBlob = React.useCallback(
+    () => queryClient.fetchQuery({ queryKey: CHAT_KEY, queryFn: loadChatBlob, staleTime: Infinity }),
+    [queryClient],
+  );
+  const cachedBlob = React.useCallback(
+    () => queryClient.getQueryData<ChatSessionsBlob>(CHAT_KEY),
+    [queryClient],
+  );
+
   const persist = React.useCallback(
     async (next: ChatSessionsBlob) => {
       const previous = queryClient.getQueryData<ChatSessionsBlob>(CHAT_KEY);
@@ -161,6 +172,7 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
         createdAt: now,
         updatedAt: now,
       };
+      if (!cachedBlob()) await loadedBlob();
       const current = readLatest();
       // Switch the view to the new empty session immediately. persist() awaits
       // the disk write (ipc().chat.save), which is slow enough on some machines
@@ -172,11 +184,12 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
       await persist({ sessions: [session, ...current.sessions] });
       return session.id;
     },
-    [persist, readLatest, summaryFile],
+    [persist, cachedBlob, loadedBlob, readLatest, summaryFile],
   );
 
   const appendMessage = React.useCallback(
     async (sessionId: string, message: ChatMessage) => {
+      if (!cachedBlob()) await loadedBlob();
       const current = readLatest();
       await persist({
         sessions: current.sessions.map((s) =>
@@ -190,10 +203,11 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
         ),
       });
     },
-    [persist, readLatest],
+    [persist, cachedBlob, loadedBlob, readLatest],
   );
 
   const setScope = React.useCallback(async (sessionId: string, scopeFolderId: string | null) => {
+    // An unloaded history holds no session to change, so this needs no wait.
     const current = readLatest();
     if (!current.sessions.some((s) => s.id === sessionId)) return;
     await persist({ sessions: current.sessions.map((s) => s.id === sessionId ? { ...s, scopeFolderId, updatedAt: Date.now() } : s) });
@@ -201,6 +215,7 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
 
   const renameSession = React.useCallback(
     async (sessionId: string, name: string) => {
+      if (!cachedBlob()) await loadedBlob();
       const current = readLatest();
       await persist({
         sessions: current.sessions.map((s) =>
@@ -208,18 +223,19 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
         ),
       });
     },
-    [persist, readLatest],
+    [persist, cachedBlob, loadedBlob, readLatest],
   );
 
   const deleteSession = React.useCallback(
     async (sessionId: string) => {
+      if (!cachedBlob()) await loadedBlob();
       const current = readLatest();
       if (activeId === sessionId) setActiveId(null);
       await persist({
         sessions: current.sessions.filter((s) => s.id !== sessionId),
       });
     },
-    [persist, readLatest, activeId],
+    [persist, cachedBlob, loadedBlob, readLatest, activeId],
   );
 
   return {

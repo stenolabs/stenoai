@@ -386,6 +386,9 @@ export type MicPermissionStatus =
 export type AiProvider = 'local' | 'remote' | 'cloud' | 'adapter';
 export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter';
 
+/** The service a cloud API key is for; `url` counts for `custom` only. */
+export type CloudKeyService = { provider: CloudProvider; url: string };
+
 // ---------- response envelopes ----------
 export type AppVersionResponse = Result<{ version: string; name: string }>;
 export type StatusResponse = Result<{ status: string; details?: unknown }>;
@@ -1898,7 +1901,8 @@ export interface StenoaiBridge {
     setRemoteOllamaUrl: RequestFn<[url: string], Result<Record<string, never>>>;
     testRemoteOllama: RequestFn<[url: string], Result<{ ok: boolean; message?: string }>>;
     setCloudApiUrl: RequestFn<[url: string], Result<Record<string, never>>>;
-    setCloudApiKey: RequestFn<[key: string], Result<Record<string, never>>>;
+    /** Refused (`service_changed`) when `service` is no longer the configured one. */
+    setCloudApiKey: RequestFn<[key: string, service: CloudKeyService], Result<Record<string, never>>>;
     setCloudProvider: RequestFn<[p: CloudProvider], Result<Record<string, never>>>;
     setCloudModel: RequestFn<[m: string], Result<Record<string, never>>>;
     setBedrockRegion: RequestFn<[region: string], Result<Record<string, never>>>;

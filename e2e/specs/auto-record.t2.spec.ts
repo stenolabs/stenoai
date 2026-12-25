@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, CLOSED_PORT_ASR } from '../fixtures/user-config';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { settleSetupGate } from '../fixtures/setup-gate';
 
@@ -17,7 +17,8 @@ import { settleSetupGate } from '../fixtures/setup-gate';
  *  - STENOAI_E2E_CALENDAR_EVENTS points meeting detection at a JSON file of
  *    calendar events (null = no calendar), for the browser rule (#262).
  *  - fakeAudio gives the renderer a microphone to capture, so the recording
- *    really starts; Whisper and no summary keep the post-stop work local.
+ *    really starts; a closed local ASR port and no summary keep the post-stop
+ *    work local and model-free.
  */
 
 test.skip(process.platform !== 'darwin', 'meeting detection is macOS-only');
@@ -29,7 +30,8 @@ const CHROME = { event: 'start', app_id: 'com.google.Chrome.helper', app_name: '
 function configure(userDataDir: string) {
   writeUserConfig(userDataDir, {
     ai_provider: 'local',
-    transcription_engine: 'whisper',
+    // The stopped recordings are processed, and no test reads the result.
+    ...CLOSED_PORT_ASR,
     system_audio_enabled: false,
     auto_summarize_enabled: false,
     privacy_notice_seen: true,

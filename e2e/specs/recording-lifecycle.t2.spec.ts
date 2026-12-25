@@ -1,12 +1,15 @@
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { enableDeterministicRecording } from '../fixtures/user-config';
+import { enableDeterministicRecording, readUserConfig } from '../fixtures/user-config';
+import { existsSync } from 'fs';
+import path from 'path';
 
 /**
  * T2 — recording lifecycle state machine (highest release risk). Drives the real
  * backend's recording IPC through the preload bridge and asserts the in-memory
  * state machine via get-queue-status: idle -> recording -> paused -> resumed ->
- * stopped, plus the idempotent/guard edges.
+ * stopped, plus the idempotent/guard edges, one of them being that the storage
+ * location cannot be changed under a running recording.
  *
  * Deterministic + model-free: enableDeterministicRecording() puts the app in the
  * renderer-driven (system-audio) path with the Whisper engine, so start sets the
@@ -37,6 +40,7 @@ type StenoWindow = Window & {
       getQueue: () => Promise<QueueStatus>;
       getSystemAudioSupport: () => Promise<SupportResult>;
     };
+    settings: { setStoragePath: (p: string) => Promise<RecResult & { in_use?: boolean }> };
   };
 };
 
@@ -94,6 +98,16 @@ test('recording state machine: start -> pause -> resume -> stop is reflected in 
     (window as StenoWindow).stenoai.recording.start('Second'),
   );
   expect(dup.success).toBe(false);
+
+  // The storage location stays where it is while the recording runs.
+  const elsewhere = path.join(userDataDir, 'elsewhere');
+  const moved = await page.evaluate(
+    (p) => (window as StenoWindow).stenoai.settings.setStoragePath(p),
+    elsewhere,
+  );
+  expect(moved).toMatchObject({ success: false, in_use: true });
+  expect(readUserConfig(userDataDir).storage_path || '').toBe('');
+  expect(existsSync(elsewhere)).toBe(false);
 
   // Pause -> paused.
   const paused = await page.evaluate(() =>

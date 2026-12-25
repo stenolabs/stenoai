@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { registerFoldersIpc } = require('./folders-ipc');
+const { registerFoldersIpc, STORAGE_IN_USE_ERROR } = require('./folders-ipc');
 
 // Minimal fakes: capture handlers by channel, record backend calls, and let
 // each test drive one handler and assert its argv/seam usage. No electron.
@@ -32,6 +32,7 @@ function harness(overrides = {}) {
       return overrides.validate ?? { realPath: `/real/${p}` };
     },
     setCachedCustomStoragePath: (v) => { calls.setCache.push(v); },
+    ...(overrides.storageInUse ? { storageInUse: overrides.storageInUse } : {}),
   };
   registerFoldersIpc(deps);
   return { handlers, calls };
@@ -145,6 +146,29 @@ test('set-storage-path does NOT touch the cache when the backend fails', async (
   const res = await h.handlers['set-storage-path']({}, '/vault');
   assert.deepStrictEqual(res, { success: false, error: 'disk full' });
   assert.deepStrictEqual(h.calls.setCache, []); // cache untouched on failure
+
+  // A folder the backend cannot use: it says so and exits normally.
+  const refused = harness({ pyResult: '{"success": false, "error": "Failed to set storage path"}' });
+  assert.deepStrictEqual(await refused.handlers['set-storage-path']({}, '/read-only'), {
+    success: false, error: 'Failed to set storage path',
+  });
+  assert.deepStrictEqual(refused.calls.setCache, []);
+});
+
+test('set-storage-path is refused before any backend call while the storage is in use', async () => {
+  let inUse = true;
+  const h = harness({ storageInUse: () => inUse });
+  for (const target of ['/vault', '']) { // a new folder, and the reset
+    const res = await h.handlers['set-storage-path']({}, target);
+    assert.deepStrictEqual(res, { success: false, error: STORAGE_IN_USE_ERROR, in_use: true });
+  }
+  assert.deepStrictEqual(h.calls.py, []);
+  assert.deepStrictEqual(h.calls.setCache, []);
+
+  // Asked anew each time.
+  inUse = false;
+  assert.strictEqual((await h.handlers['set-storage-path']({}, '/vault')).success, true);
+  assert.deepStrictEqual(h.calls.setCache, ['/vault']);
 });
 
 test('select-storage-folder opens the dialog parented to the injected window', async () => {

@@ -9,6 +9,7 @@ const ts = require('typescript');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
 const { createWindowBuilds } = require('./window-builds');
+const { createQuitHold } = require('./quit-hold');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -73,6 +74,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {}, cra
     ipcMain,
     isQuitting: false,
     windowBuilds: createWindowBuilds(),
+    quitHold: createQuitHold({ quit: () => app.quit() }),
     installingUpdate: false,
     updateHoldsQueue: false,
     autoUpdateOSEligible: () => true,
@@ -367,6 +369,27 @@ test('a quit with nothing running goes through without asking', () => {
   assert.deepEqual(t.channels(), []);
 });
 
+test('a quit while the exit waits for the last writes is held, and asks nothing', async () => {
+  const t = load();
+  assert.equal(t.quit(), false);
+  assert.equal(t.sandbox.isQuitting, true);
+  t.sandbox.quitHold.register('writes', { hasWork: () => true, finish: () => new Promise(() => {}) });
+  assert.equal(t.sandbox.quitHold.holdExit({ preventDefault() {} }), true);
+  assert.equal(t.quit(), true);
+  await settle();
+  assert.deepEqual(t.sent, []);
+  assert.deepEqual(t.quits, []);
+});
+
+test('the quit of an update that starts meanwhile is not held', async () => {
+  const t = load();
+  assert.equal(t.quit(), false);
+  t.sandbox.quitHold.register('writes', { hasWork: () => true, finish: () => new Promise(() => {}) });
+  t.sandbox.quitHold.holdExit({ preventDefault() {} });
+  t.sandbox.installingUpdate = true;
+  assert.equal(t.quit(), false);
+});
+
 test('the extracted quit flow declares all the state it uses', async () => {
   const t = load({ jobs: 1 });
   t.quit();
@@ -603,4 +626,42 @@ test('installing an update waits for the constructor', async () => {
   });
   await settle();
   assert.deepEqual(t.installs, [[false, true]]);
+});
+
+// Both reasons to hold a quit at once: the exit already waits for a note write
+// (quit-hold.js) when another quit arrives inside a window's constructor.
+test('a quit during a construction does not cut off the last note write', async () => {
+  const t = load();
+  const hold = t.sandbox.quitHold;
+  let written;
+  let writing = true;
+  hold.register('note writes', {
+    hasWork: () => writing,
+    finish: () => new Promise((resolve) => { written = resolve; }),
+  });
+  assert.equal(t.quit(), false);
+  assert.equal(hold.holdExit({ preventDefault() {} }), true, 'will-quit waits for the write');
+
+  t.sandbox.windowBuilds.build(() => assert.equal(t.quit(), true));
+  await settle();
+  assert.deepEqual(t.quits, [true], 'asked for again after the constructor');
+  assert.equal(t.quit(), true, 'and held for the write that still runs');
+
+  writing = false;
+  written();
+  await settle();
+  await settle();
+  assert.deepEqual(t.quits, [true, true]);
+  assert.equal(t.quit(), false);
+  assert.equal(hold.holdExit({ preventDefault() {} }), false);
+});
+
+test('a quit on the way into an update waits for the constructor too', async () => {
+  const t = load();
+  t.sandbox.installingUpdate = true;
+  t.sandbox.isQuitting = true; // before-quit-for-update
+  t.sandbox.windowBuilds.build(() => assert.equal(t.quit(), true));
+  await settle();
+  assert.deepEqual(t.quits, [true]);
+  assert.equal(t.quit(), false);
 });
