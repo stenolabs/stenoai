@@ -1238,6 +1238,9 @@ def generate_default_template_report(summary_path, transcript, notes, language,
         )
         last_beat = 0.0
         try:
+            # Without a readable sidecar the report could not be saved: skip it
+            # before the model work, not after.
+            _store.check_sidecar_readable(summary_path)
             chunks = []
             for chunk in summarizer.summarize_transcript_streaming(
                 transcript, duration_minutes, report_language, notes,
