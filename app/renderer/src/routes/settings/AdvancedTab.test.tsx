@@ -11,7 +11,10 @@ import { AdvancedTab } from './AdvancedTab';
 
 const customPath = vi.hoisted(() => ({ value: '/custom/path' as string | null }));
 type SetResult = { success: true } | { success: false; error: string; in_use?: boolean };
-const setStoragePath = vi.fn(async (_path: string): Promise<SetResult> => ({ success: true }));
+const setStoragePath = vi.fn(async (path: string): Promise<SetResult> => {
+  customPath.value = path || null;
+  return { success: true };
+});
 const pickStorageFolder = vi.fn(async () => ({ success: true, folderPath: '/new/path' }));
 
 vi.mock('@/lib/ipc', () => ({
@@ -69,6 +72,7 @@ describe('AdvancedTab storage reset', () => {
 
     await waitFor(() => expect(setStoragePath).toHaveBeenCalledTimes(1));
     expect(setStoragePath).toHaveBeenCalledWith('');
+    expect(await screen.findByTitle('/default/path')).toBeTruthy();
   });
 
   test('a chosen folder is set only after the notice is confirmed', async () => {
@@ -80,12 +84,13 @@ describe('AdvancedTab storage reset', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Change the storage location?' });
     expect(dialog.textContent).toContain('saved in /new/path');
-    expect(dialog.textContent).toContain('stay in /custom/path and will no longer appear');
+    expect(dialog.textContent).toContain('the notes in /custom/path stay there and will no longer appear');
     expect(setStoragePath).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Change location' }));
     await waitFor(() => expect(setStoragePath).toHaveBeenCalledWith('/new/path'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByTitle('/new/path')).toBeTruthy();
     // Both lists were read from the location before.
     expect(qc.getQueryState(['meetings', 'list'])?.isInvalidated).toBe(true);
     expect(qc.getQueryState(['folders', 'list'])?.isInvalidated).toBe(true);

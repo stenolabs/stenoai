@@ -23,7 +23,7 @@
  */
 
 const STORAGE_IN_USE_ERROR =
-  'The storage location cannot be changed while Steno is recording or working on a note. Try again when it has finished.';
+  'The storage location cannot be changed while Steno is recording or working on a note, or while a deleted note can still be restored. Try again afterwards.';
 
 function registerFoldersIpc({
   ipcMain,

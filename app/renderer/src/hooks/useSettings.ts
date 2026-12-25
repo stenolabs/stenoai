@@ -13,7 +13,7 @@ import { unwrap } from '@/lib/result';
 import { DEFAULT_RECORD_ACCELERATOR } from '@/lib/accelerator';
 import { isLinux } from '@/lib/utils';
 import { meetingsKeys } from './meetingKeys';
-import { foldersKeys } from './useFolders';
+import { foldersKeys } from './folderKeys';
 
 export const settingsKeys = {
   all: ['settings'] as const,

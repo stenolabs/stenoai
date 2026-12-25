@@ -1673,6 +1673,12 @@
         "'opsz' 96"
       ]
     },
+    "renderer/src/hooks/folderKeys.ts": {
+      "uncertain": [
+        "folders",
+        "list"
+      ]
+    },
     "renderer/src/hooks/meetingKeys.ts": {
       "uncertain": [
         "detail",
@@ -1744,12 +1750,6 @@
         "connect",
         "info",
         "settings"
-      ]
-    },
-    "renderer/src/hooks/useFolders.ts": {
-      "uncertain": [
-        "folders",
-        "list"
       ]
     },
     "renderer/src/hooks/useImportAudio.ts": {
@@ -4378,7 +4378,7 @@
         "Fix stuck recordings or processing",
         "Help improve Steno — no meeting content is ever sent",
         "Identifies this install in analytics. Useful when reporting bugs.",
-        "New notes and recordings will be saved in {{…}}. Nothing is moved: the notes you already have stay in {{…}} and will no longer appear in Steno until you switch back or move them there yourself.",
+        "New notes and recordings will be saved in {{…}}. Nothing is moved: the notes in {{…}} stay there and will no longer appear in Steno until you switch back or move them yourself.",
         "New notes and recordings will be saved in {{…}}. Nothing is moved: the notes you already have stay in {{…}}. They still appear in your list of notes, but folders and the chat across all notes only use the new location.",
         "Reinstall dependencies or fix configuration",
         "Reset",

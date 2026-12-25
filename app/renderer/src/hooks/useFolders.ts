@@ -2,11 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ipc } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { meetingsKeys } from './useMeetings';
+import { foldersKeys } from './folderKeys';
 
-export const foldersKeys = {
-  all: ['folders'] as const,
-  list: () => [...foldersKeys.all, 'list'] as const,
-};
+export { foldersKeys };
 
 export function useFolders() {
   return useQuery({
