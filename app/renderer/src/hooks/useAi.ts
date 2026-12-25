@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ipc } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
-import type { AiProvider, CloudProvider } from '@/lib/ipc';
+import type { AiProvider, CloudKeyService, CloudProvider } from '@/lib/ipc';
 import { modelsKeys } from '@/hooks/useModels';
 
 export const aiKeys = {
@@ -64,7 +64,8 @@ export function useSetCloudApiUrl() {
 export function useSetCloudApiKey() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (key: string) => unwrap(await ipc().ai.setCloudApiKey(key)),
+    mutationFn: async ({ key, service }: { key: string; service: CloudKeyService }) =>
+      unwrap(await ipc().ai.setCloudApiKey(key, service)),
     onSuccess: () => qc.invalidateQueries({ queryKey: aiKeys.provider() }),
   });
 }
