@@ -60,7 +60,7 @@ const KNOWN: Record<string, KnownModel> = {
 /** Recommended cloud models per provider, fastest first, shown in the
  *  Settings picker before any connection test. Custom endpoints have none. */
 export const RECOMMENDED_CLOUD_MODELS: Record<CloudProvider, readonly string[]> = {
-  openai: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol'],
+  openai: ['gpt-6-luna', 'gpt-6.1-terra'],
   anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6', 'claude-opus-5-6'],
   bedrock: [],
   custom: [],
