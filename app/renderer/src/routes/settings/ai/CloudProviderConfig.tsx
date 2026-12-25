@@ -202,8 +202,10 @@ export function CloudProviderConfig() {
     if (keyFor.current !== service) return;
     try {
       await setCloudKey.mutateAsync({ key: apiKey, service });
-      setKeyError(null);
+      if (keyFor.current === service) setKeyError(null);
     } catch (err) {
+      // By now the field may hold a key for another service: leave that one be.
+      if (keyFor.current !== service) return;
       if (err instanceof ResultError && err.code) clearKey();
       setKeyError(keyErrorText(err));
     }

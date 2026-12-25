@@ -20,6 +20,7 @@ const backend = vi.hoisted(() => ({
   urlGate: null as Promise<void> | null,
   urlError: null as string | null,
   keyError: null as { error: string; error_code?: string } | null,
+  keyGate: null as Promise<void> | null,
 }));
 
 vi.mock('@/lib/ipc', async (importOriginal) => ({
@@ -42,7 +43,9 @@ vi.mock('@/lib/ipc', async (importOriginal) => ({
         return { success: true };
       },
       setCloudApiKey: async (key: string, service: { provider: string; url: string }) => {
-        if (backend.keyError) return { success: false, ...backend.keyError };
+        const { keyGate, keyError } = backend;
+        if (keyGate) await keyGate;
+        if (keyError) return { success: false, ...keyError };
         // The rule of app/cloud-key-store.js.
         if (service.provider !== backend.provider || service.url !== backend.url) {
           return { success: false, error: 'changed', error_code: 'service_changed' };
@@ -79,6 +82,7 @@ describe('CloudProviderConfig key field', () => {
     backend.urlGate = null;
     backend.urlError = null;
     backend.keyError = null;
+    backend.keyGate = null;
   });
 
   test('a changed address empties the key field, so the old key is not saved for it', async () => {
@@ -158,6 +162,23 @@ describe('CloudProviderConfig key field', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.blur(key);
     expect((await screen.findByRole('alert')).textContent).toBe('Could not save the API key. Try again.');
+  });
+
+  test('a late refusal of one key leaves the key typed for the next address alone', async () => {
+    let release = () => {};
+    backend.keyGate = new Promise((resolve) => (release = resolve));
+    backend.keyError = { error: 'changed', error_code: 'service_changed' };
+    const { url, key } = await renderConfig();
+    enter(key, 'key-one');
+    await act(async () => {});
+    enter(url, TWO);
+    await waitFor(() => expect(backend.url).toBe(TWO));
+    fireEvent.change(key, { target: { value: 'key-two' } });
+
+    await act(async () => release());
+    await act(async () => {});
+    expect(key.value).toBe('key-two');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   test('a custom service without an address asks for it', async () => {
