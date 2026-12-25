@@ -1633,8 +1633,8 @@ def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
 
 
 def _without_labels(transcript: str) -> str:
-    """The words of a transcript, without its ``[..]`` times and speakers."""
-    return ' '.join(re.sub(r'\[[^\]\n]*\]', ' ', transcript).split())
+    """The words of a transcript, without the ``[time] [speaker]`` its lines start with."""
+    return ' '.join(re.sub(r'(?m)^(?:[ \t]*\[[^\]\n]*\]){1,2}', ' ', transcript).split())
 
 
 def _stream_summary_markdown(summarizer, text, duration_minutes, output_language,

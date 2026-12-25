@@ -178,6 +178,11 @@ class ReprocessKeepsAppendedSegmentTests(unittest.TestCase):
             self.assertIn("Mine.", data["user_notes"])
             self.assertTrue(data["session_info"]["notes_stale"])
 
+    def test_only_the_labels_of_a_line_do_not_count_as_words(self):
+        words = simple_recorder._without_labels
+        self.assertEqual(words("[00:01] [Speaker 2] Done [by Monday]."), words("[00:01] [Anna] Done [by Monday]."))
+        self.assertNotEqual(words("[00:01] [Anna] Done [by Monday]."), words("[00:01] [Anna] Done [by Friday]."))
+
     def test_a_transcript_replaced_meanwhile_leaves_the_note_stale(self):
         with tempfile.TemporaryDirectory() as tmp:
             meeting = _Meeting(tmp)
