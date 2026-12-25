@@ -128,6 +128,23 @@ test('auto-backup leaves existing and unshared notes alone', async ({ launchApp,
       expect(pendingOrgBackups(userDataDir)).toEqual([]);
     }
 
+    // Signed out before its notes were written.
+    markPendingOrgBackup(userDataDir, oldNote, adapter.url);
+    await page.evaluate(() => (window as any).stenoai.org.logout());
+    expect(pendingOrgBackups(userDataDir)).toEqual([]);
+
+    // Without a session, as when it has expired, a note stays due unless
+    // auto-backup was turned off.
+    const notSignedIn = { attempted: false, reason: 'not-signed-in' };
+    markPendingOrgBackup(userDataDir, oldNote, adapter.url);
+    expect(await tryBackup(oldNote)).toEqual(notSignedIn);
+    expect(pendingOrgBackups(userDataDir)).toHaveLength(1);
+    await setAutoBackup(false);
+    expect(await tryBackup(oldNote)).toEqual(notSignedIn);
+    expect(pendingOrgBackups(userDataDir)).toEqual([]);
+    await setAutoBackup(true);
+    await signIn(page, adapter.url);
+
     // Notes written while auto-backup is off stay private when it is on again.
     markPendingOrgBackup(userDataDir, oldNote, adapter.url);
     await setAutoBackup(false);

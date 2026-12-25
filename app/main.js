@@ -15178,6 +15178,13 @@ function dropPendingOrgBackup(summaryFile) {
   if (deletePending(state, summaryFile)) saveOrgBackupState(state);
 }
 
+function dropAllPendingOrgBackups() {
+  const state = loadOrgBackupState();
+  if (!state.pending) return;
+  delete state.pending;
+  saveOrgBackupState(state);
+}
+
 // Record an upload failure WITHOUT marking the note as attempted — kept in a
 // separate map so isOrgBackupAttempted() stays driven by successes only. A note
 // auto-backup was uploading stays pending, so the next run that writes its
@@ -15405,6 +15412,9 @@ ipcMain.handle('org-login', async (_event, payload) => {
 
 ipcMain.handle('org-logout', async () => {
   clearOrgSession();
+  // Signing out ends it for the notes still waiting. An expired session does
+  // not: they go on once the user is signed in to the same org again.
+  dropAllPendingOrgBackups();
   // Await the restore — the user just clicked sign-out and expects the
   // app to settle into the signed-out state before returning. If we
   // fire-and-forget here there's a race window where Python config
@@ -15980,9 +15990,12 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
     if (!title) return { attempted: false, reason: 'missing-title' };
     if (typeof body !== 'string') return { attempted: false, reason: 'missing-body' };
 
-    const { session, exists } = loadOrgSessionEx();
+    const session = loadOrgSession();
     if (!session) {
-      if (!exists) dropPendingOrgBackup(summaryFile);
+      // Turned off ends it for this note, also while the session is expired.
+      if (readConfigFile(configJsonPath())?.org_auto_backup_enabled === false) {
+        dropPendingOrgBackup(summaryFile);
+      }
       return { attempted: false, reason: 'not-signed-in' };
     }
 
@@ -16006,9 +16019,16 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
       return { attempted: false, reason: 'already-attempted' };
     }
     // Switched off, unshared, or signed in elsewhere, while the toggle was read.
-    if (isOrgAutoBackupOff()) return { attempted: false, reason: 'disabled' };
-    if (!isDueForOrg(getPendingOrgBackup(summaryFile), loadOrgSession())) {
-      return { attempted: false, reason: 'not-due' };
+    // A config or session that cannot be read right now decides nothing.
+    const config = readConfigFile(configJsonPath());
+    if (!config || config.org_auto_backup_enabled === false) {
+      if (config) dropPendingOrgBackup(summaryFile);
+      return { attempted: false, reason: 'disabled' };
+    }
+    const sessionNow = loadOrgSession();
+    if (!isDueForOrg(getPendingOrgBackup(summaryFile), sessionNow)) {
+      if (sessionNow) dropPendingOrgBackup(summaryFile);
+      return { attempted: false, reason: sessionNow ? 'not-due' : 'not-signed-in' };
     }
 
     // Reuse the proven manual-share path verbatim. On failure the note stays

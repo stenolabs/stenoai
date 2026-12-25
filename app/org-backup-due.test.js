@@ -17,14 +17,14 @@ const functionText = (name) => {
 };
 
 // The changes made to the pending marks when a recording is queued.
-function queue({ config, session = { adapterUrl: 'https://org' }, shared = false, appendTo = null }) {
+function queue({ config, session = { adapterUrl: 'https://org', orgId: 'acme' }, shared = false, appendTo = null }) {
   const changes = [];
   const sandbox = {
     readConfigFile: () => config,
     configJsonPath: () => '/config.json',
     loadOrgSession: () => session,
     isOrgBackupAttempted: () => shared,
-    recordPendingOrgBackup: (note) => changes.push(`due ${note}`),
+    recordPendingOrgBackup: (note, org) => changes.push(`due ${note} for ${org.orgId} at ${org.adapterUrl}`),
     dropPendingOrgBackup: (note) => changes.push(`dropped ${note}`),
   };
   vm.runInNewContext(`${functionText('updateOrgBackupDue')}\n${functionText('isOrgAutoBackupOff')}`, sandbox);
@@ -36,8 +36,8 @@ const ON = { org_auto_backup_enabled: true };
 const OFF = { org_auto_backup_enabled: false };
 
 test('a new recording is due only while signed in with auto-backup on', () => {
-  assert.deepEqual(queue({ config: ON }), ['due new']);
-  assert.deepEqual(queue({ config: {} }), ['due new'], 'not stored yet: the upload decides');
+  assert.deepEqual(queue({ config: ON }), ['due new for acme at https://org']);
+  assert.deepEqual(queue({ config: {} }), ['due new for acme at https://org'], 'not stored yet: the upload decides');
   assert.deepEqual(queue({ config: OFF }), []);
   assert.deepEqual(queue({ config: null }), [], 'unreadable');
   assert.deepEqual(queue({ config: ON, session: null }), []);
