@@ -21,6 +21,8 @@ const backend = vi.hoisted(() => ({
   urlError: null as string | null,
   keyError: null as { error: string; error_code?: string } | null,
   keyGate: null as Promise<void> | null,
+  providerGate: null as Promise<void> | null,
+  tested: [] as string[],
 }));
 
 vi.mock('@/lib/ipc', async (importOriginal) => ({
@@ -35,6 +37,15 @@ vi.mock('@/lib/ipc', async (importOriginal) => ({
         cloud_model: 'gpt-4o-mini',
         cloud_api_key_set: false,
       }),
+      setCloudProvider: async (provider: string) => {
+        if (backend.providerGate) await backend.providerGate;
+        backend.provider = provider;
+        return { success: true };
+      },
+      testCloudApi: async () => {
+        backend.tested.push(backend.provider);
+        return { success: true, models: ['only-from-the-test'] };
+      },
       setCloudApiUrl: async (url: string) => {
         const { urlGate, urlError } = backend;
         if (urlGate) await urlGate;
@@ -83,6 +94,8 @@ describe('CloudProviderConfig key field', () => {
     backend.urlError = null;
     backend.keyError = null;
     backend.keyGate = null;
+    backend.providerGate = null;
+    backend.tested = [];
   });
 
   test('a changed address empties the key field, so the old key is not saved for it', async () => {
@@ -179,6 +192,51 @@ describe('CloudProviderConfig key field', () => {
     await act(async () => {});
     expect(key.value).toBe('key-two');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('a test started while the service is being changed shows the models of the new one', async () => {
+    backend.provider = 'openai';
+    Element.prototype.scrollIntoView ??= () => {}; // jsdom has none, the select needs it
+    let release = () => {};
+    backend.providerGate = new Promise((resolve) => (release = resolve));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <CloudProviderConfig />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    fireEvent.keyDown(screen.getByTestId('cloud-service-select'), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /^Custom endpoint/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection', hidden: true }));
+    await act(async () => {});
+    expect(backend.tested).toEqual([]);
+
+    await act(async () => release());
+    await screen.findByLabelText('API base URL');
+    expect(await screen.findByText('1 models available')).toBeTruthy();
+    expect(backend.tested).toEqual(['custom']);
+    // Without a list for this service there is a text field here.
+    expect(screen.getByTestId('cloud-model-select')).toBeTruthy();
+  });
+
+  test('a test is dropped when its address is changed again before it could start', async () => {
+    const gates: Array<() => void> = [];
+    const gate = () => new Promise<void>((resolve) => gates.push(resolve));
+    const { url } = await renderConfig();
+    backend.urlGate = gate();
+    enter(url, TWO);
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    await act(async () => {});
+    backend.urlGate = gate();
+    enter(url, 'https://three.example/v1');
+    await act(async () => gates[0]!());
+    await waitFor(() => expect(backend.url).toBe(TWO));
+    await act(async () => {});
+    expect(backend.tested).toEqual([]);
+    await act(async () => gates[1]!());
+    await act(async () => {});
+    expect(backend.tested).toEqual([]);
   });
 
   test('a custom service without an address asks for it', async () => {

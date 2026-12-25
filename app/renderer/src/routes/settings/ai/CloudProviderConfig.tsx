@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Waypoints } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -18,6 +19,7 @@ import { ResultError } from '@/lib/result';
 import { isGuidedProvider, KEY_PAGE_URL } from '@/lib/cloudKeys';
 import { describeModel, modelTierLabel as tierLabel, RECOMMENDED_CLOUD_MODELS } from '@/lib/modelNames';
 import {
+  aiKeys,
   useAiProvider,
   useSetBedrockInferenceProfile,
   useSetBedrockRegion,
@@ -70,6 +72,7 @@ function keyErrorText(error: unknown): string {
 export function CloudProviderConfig() {
   const baseUrlId = React.useId();
   const keyId = React.useId();
+  const queryClient = useQueryClient();
   const provider = useAiProvider();
   const setCloudProvider = useSetCloudProvider();
   const setCloudUrl = useSetCloudApiUrl();
@@ -91,6 +94,7 @@ export function CloudProviderConfig() {
   const serviceSaves = React.useRef(0);
   const keySave = React.useRef<Promise<unknown>>(Promise.resolve());
   const chosenProvider = React.useRef<CloudProvider | null>(null);
+  const testedProvider = React.useRef<CloudProvider | null>(null);
   const [model, setModel] = React.useState('gpt-4o-mini');
   const [bedrockRegion, setBedrockRegionState] = React.useState('us-east-1');
   const [bedrockProfile, setBedrockProfileState] = React.useState('');
@@ -133,7 +137,9 @@ export function CloudProviderConfig() {
         prev === provider.data!.cloud_provider ? prev : null,
       );
       setCustomModelMode(false);
-      testConnection.reset();
+      // Not a test that waited for this very change (see onTest).
+      if (testedProvider.current !== provider.data.cloud_provider) testConnection.reset();
+      testedProvider.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider.data?.cloud_provider]);
@@ -212,9 +218,17 @@ export function CloudProviderConfig() {
   };
 
   const onTest = () => {
-    setModelListFor(cloudProvider);
     // With the service, address and key of this window, not the ones before.
-    void Promise.all([serviceSave.current, keySave.current]).then(() => testConnection.mutate());
+    void Promise.all([serviceSave.current, keySave.current]).then(() => {
+      // Changed once more meanwhile: this test was not meant for that service.
+      if (serviceSaves.current > 0) return;
+      // The saved service, which this window may not have rendered yet.
+      const tested =
+        queryClient.getQueryData<typeof provider.data>(aiKeys.provider())?.cloud_provider ?? cloudProvider;
+      testedProvider.current = tested;
+      setModelListFor(tested);
+      testConnection.mutate();
+    });
   };
 
   // Bedrock surfaces a curated list of Claude model ids from the backend, so

@@ -60,7 +60,7 @@ function setup(t, config) {
   const save = (key) => store.save(key, readTarget());
   const writeLegacy = (key) => fs.writeFileSync(legacyPath, safeStorage.encryptString(key));
   const writeOldCopy = (key) => fs.writeFileSync(oldCopyPath, safeStorage.encryptString(key));
-  return { dir, store, save, start, setConfig, legacy, secretStore, writeLegacy, writeOldCopy, legacyPath, configPath };
+  return { dir, store, save, start, setConfig, legacy, secretStore, writeLegacy, writeOldCopy, legacyPath, recordPath, configPath };
 }
 
 test('reads the selected service like the backend does', (t) => {
@@ -194,6 +194,16 @@ test('the copy of an early Windows or Linux version is brought in once', (t) => 
   assert.deepEqual(save(''), { success: true });
   assert.equal(store.load(), null);
   assert.equal(start().load(), null);
+});
+
+test('a record with unknown content gives the earlier key to nobody', (t) => {
+  for (const content of ['{"someday": 1}', '{"service": 7}', '{"waiting": "yes"}', '{"done": true, "waiting": true}', '{"done": true, "service": "openai"}', '[1]', '"text"', 'null', 'not json']) {
+    const { store, writeLegacy, recordPath } = setup(t, { cloud_provider: 'openai' });
+    writeLegacy('sk-legacy');
+    fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+    fs.writeFileSync(recordPath, content);
+    assert.equal(store.load(), null, content);
+  }
 });
 
 test('an earlier key waits while the settings cannot be read', (t) => {

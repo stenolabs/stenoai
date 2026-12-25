@@ -468,10 +468,11 @@ function callerIdSettings(state) {
   };
 }
 
-// One cloud key per service, and per address of the custom one, like
-// app/cloud-key-store.js.
+// One cloud key per service, by the rule of the real store. Null for a custom
+// service without a usable address.
+const { bindingFor } = require('./cloud-key-store');
 function cloudKeyId(state) {
-  return state.cloudProvider === 'custom' ? `custom:${state.cloudApiUrl}` : state.cloudProvider;
+  return bindingFor({ provider: state.cloudProvider, url: state.cloudApiUrl || '' })?.id ?? null;
 }
 
 function cloudKeyOf(state) {
@@ -1607,7 +1608,7 @@ function install({ ipcMain }) {
       if (service?.provider !== state.cloudProvider || (custom && service.url !== state.cloudApiUrl)) {
         return { success: false, error: 'service changed', error_code: 'service_changed' };
       }
-      if (custom && !state.cloudApiUrl) {
+      if (!cloudKeyId(state)) {
         return { success: false, error: 'address missing', error_code: 'address_missing' };
       }
       state.cloudKeys = { ...(state.cloudKeys || {}), [cloudKeyId(state)]: key || '' };

@@ -98,11 +98,15 @@ function createEarlierKeyRecord({ path, fs, writeFileAtomicSync, file }) {
         if (err && err.code === 'ENOENT') return null;
         throw err;
       }
+      let record = null;
       try {
-        return JSON.parse(raw) || { done: true };
+        record = JSON.parse(raw);
       } catch (_) {
-        return { done: true };
+        // settled, like any other content below
       }
+      if (!record || record.done) return { done: true };
+      if (typeof record.service === 'string' && record.service) return { service: record.service };
+      return record.waiting === true ? { waiting: true } : { done: true };
     },
     write(record) {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
