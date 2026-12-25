@@ -185,7 +185,7 @@ test('OpenRouter is a first-class cloud provider: config keys, its own default m
     .poll(() => (readUserConfig(userDataDir).cloud_models as Record<string, string> | undefined)?.openrouter)
     .toBe('anthropic/claude-sonnet-4.5');
   await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudProvider('openai'));
-  expect((await getProvider(page)).cloud_model).toBe('gpt-4o-mini');
+  expect((await getProvider(page)).cloud_model).toBe('gpt-6-luna');
   await page.evaluate(() => (window as StenoWindow).stenoai.ai.setCloudProvider('openrouter'));
   expect((await getProvider(page)).cloud_model).toBe('anthropic/claude-sonnet-4.5');
 
