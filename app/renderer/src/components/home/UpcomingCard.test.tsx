@@ -44,6 +44,7 @@ describe('UpcomingCard', () => {
     show();
     fireEvent.click(screen.getByRole('button', { name: 'Join' }));
     expect(h.open).toHaveBeenCalledTimes(1);
+    expect(h.open).toHaveBeenCalledWith('https://meet.example.test/abc', '1');
     expect(h.start).not.toHaveBeenCalled();
   });
 
