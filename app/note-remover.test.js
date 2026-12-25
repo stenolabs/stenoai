@@ -118,6 +118,29 @@ test('a file that was replaced between the attempts is neither trashed nor remov
   }
 });
 
+test('a file that was replaced between two tries of the removal stays', async (t) => {
+  for (const trashItem of [null, async () => { throw new Error('no trash'); }]) {
+    const { file } = tempFile(t);
+    let unlinks = 0;
+    const remover = createNoteRemover({
+      fs: {
+        ...fs,
+        unlinkSync: (p) => {
+          unlinks += 1;
+          if (unlinks > 1) return fs.unlinkSync(p);
+          fs.writeFileSync(p, 'a newer version');
+          throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        },
+      },
+      trashItem,
+      setTimer: (fn) => fn(),
+    });
+    assert.equal(await remover.remove(file), false);
+    assert.equal(unlinks, 1);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'a newer version');
+  }
+});
+
 test('a drive that does not answer for a moment is not taken for a replaced file', async (t) => {
   // Looks 2 and 5 ask for the version: at the start and before the second attempt.
   for (const failAt of [2, 5]) {

@@ -65,7 +65,7 @@ editor changes are not part of the export.
   meeting becomes visible. Existing destination files are never overwritten.
   Failed imports remove their staging files. Deleting an imported meeting
   retains audio during Undo and moves its owned tracks to the trash when
-  deletion commits.
+  deletion commits. A track that the trash refuses twice is removed for good.
 - The transfer UI and macOS document integration are gated to macOS. Windows
   and Linux retain their existing import and export behavior.
 

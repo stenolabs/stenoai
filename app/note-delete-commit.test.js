@@ -26,6 +26,9 @@ function setup(t, { trashItem, fsOverrides = {}, occupied = false } = {}) {
     ancillaryPaths: [at('recordings', 'call.webm'), at('output', 'call_reports.json')],
     markerPaths: [at('recordings', '.call.webm.pending')],
   };
+  // A test that fails before the commit would otherwise wait for this timer.
+  const undoTimer = entry.timer;
+  t.after(() => clearTimeout(undoTimer));
   for (const p of [entry.hiddenSummaryPath, ...entry.ancillaryPaths, ...entry.markerPaths]) {
     fs.writeFileSync(p, path.basename(p));
   }

@@ -12,9 +12,11 @@ function createNoteRemover({
   fs, trashItem, attempts = 3, retryMs = 250, setTimer = setTimeout, log = () => {},
 }) {
   // True if the file is gone after this call (removed or already absent),
-  // false if it survived every attempt (e.g. a permanently locked file).
-  function unlinkBestEffort(p) {
+  // false if it survived every attempt (e.g. a permanently locked file) or if
+  // `wasReplaced` says before one of them that another file is there now.
+  function unlinkBestEffort(p, wasReplaced = () => false) {
     for (let attempt = 0; attempt < attempts; attempt++) {
+      if (wasReplaced()) return replaced(p);
       try {
         fs.unlinkSync(p);
         return true;
@@ -59,8 +61,8 @@ function createNoteRemover({
       if (now && !versions.has(p)) versions.set(p, now);
       return now !== null && versions.get(p) !== now;
     };
+    if (!trashItem) return unlinkBestEffort(p, wasReplaced);
     if (wasReplaced()) return replaced(p);
-    if (!trashItem) return unlinkBestEffort(p);
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (attempt > 1) {
         await new Promise((resolve) => setTimer(resolve, retryMs));
@@ -76,9 +78,8 @@ function createNoteRemover({
       }
     }
     if (isGone(p)) return true;
-    if (wasReplaced()) return replaced(p);
     log(`delete: removing ${kindOf(p)} for good`);
-    return unlinkBestEffort(p);
+    return unlinkBestEffort(p, wasReplaced);
   }
 
   function replaced(p) {
