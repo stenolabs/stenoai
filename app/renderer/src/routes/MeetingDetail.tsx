@@ -31,6 +31,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { MeetingsShell } from '@/components/MeetingsShell';
 import { SpeakerReviewPanel } from '@/components/SpeakerReviewPanel';
 import { SuggestedActions } from '@/components/actions/SuggestedActions';
+import { ObsidianNotice } from '@/components/ObsidianNotice';
 import {
   Select,
   SelectContent,
@@ -103,7 +104,7 @@ import { pendingTitleRegens, streamCache, type StreamPhase } from '@/lib/meeting
 import { useReprocessBridge } from '@/hooks/reprocessBridgeStore';
 import { useRecording } from '@/hooks/useRecording';
 import { useAutoSummarizeSetting } from '@/hooks/useSettings';
-import { hasUserNotesSectionBoundary, type NoteDraft } from '@/lib/noteDraft';
+import type { NoteDraft } from '@/lib/noteDraft';
 import { isEditableNoteFile, noteEditLock } from '@/lib/noteEditability';
 import {
   IDLE_SAVE_STATE,
@@ -460,6 +461,13 @@ function DetailContent({
       setStreamPhase((prev) => (prev === 'analyzing' || prev === 'idle' ? 'generating' : prev));
       setStreamText((prev) => prev + e.chunk);
     });
+    // The streamed text was cut off and is not kept. Only the text goes: the
+    // phase stays, because the job still owns the note until it completes.
+    const offDiscarded = ipc().on.summaryDiscarded((e) => {
+      if (e.summaryFile !== summaryFile) return;
+      setChunkProgress(null);
+      setStreamText('');
+    });
     const offComplete = ipc().on.summaryComplete((e) => {
       if (e.summaryFile !== summaryFile) return;
       if (!e.success) {
@@ -559,6 +567,7 @@ function DetailContent({
     });
     return () => {
       offChunk();
+      offDiscarded();
       offComplete();
       offProcessing();
       offProgress();
@@ -1670,6 +1679,7 @@ function DetailContent({
             {titleError}
           </p>
         )}
+        <ObsidianNotice summaryFile={summaryFile} />
       </header>
 
       <div className="flex flex-col gap-3">
@@ -2342,7 +2352,29 @@ function MyNotesEditor({
   const pendingRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const errorId = React.useId();
-  const invalidHeading = summaryFile.endsWith('.md') && hasUserNotesSectionBoundary(value);
+  // My notes as last known on disk: more than was typed here when a continued
+  // recording added notes. Shown once nothing is unsaved and nobody is typing.
+  const storedRef = React.useRef(initialNotes);
+  const loadedRef = React.useRef(initialNotes);
+  const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  const showStored = React.useCallback(() => {
+    if (
+      pendingRef.current ||
+      valueRef.current !== savedRef.current ||
+      document.activeElement === inputRef.current
+    ) {
+      return;
+    }
+    savedRef.current = storedRef.current;
+    valueRef.current = storedRef.current;
+    setValue(storedRef.current);
+  }, []);
+  React.useEffect(() => {
+    loadedRef.current = initialNotes;
+    if (pendingRef.current) return; // the save returns what is stored
+    storedRef.current = initialNotes;
+    showStored();
+  }, [initialNotes, showStored]);
 
   const flush = React.useCallback(function flush() {
     if (timerRef.current !== null) {
@@ -2351,14 +2383,14 @@ function MyNotesEditor({
     }
     const next = valueRef.current;
     if (pendingRef.current || next === savedRef.current) return;
-    if (summaryFile.endsWith('.md') && hasUserNotesSectionBoundary(next)) return;
     pendingRef.current = true;
     void (async () => {
       try {
-        await save({ summaryFile, userNotes: next });
+        storedRef.current = await save({ summaryFile, userNotes: next, baseNotes: savedRef.current });
         savedRef.current = next;
         if (mountedRef.current && valueRef.current === next) setSaveFailed(false);
       } catch {
+        storedRef.current = loadedRef.current; // notes added meanwhile
         if (mountedRef.current && valueRef.current === next) setSaveFailed(true);
       } finally {
         pendingRef.current = false;
@@ -2366,9 +2398,10 @@ function MyNotesEditor({
         // to the previously saved value. Never retry the same failed value
         // automatically; blur or the explicit retry action can try it again.
         if (valueRef.current !== next) flush();
+        if (mountedRef.current) showStored();
       }
     })();
-  }, [save, summaryFile]);
+  }, [save, showStored, summaryFile]);
 
   // Flush any pending edit on unmount (tab switch / navigation).
   React.useEffect(() => {
@@ -2386,17 +2419,19 @@ function MyNotesEditor({
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(flush, 800);
   };
-  const error = invalidHeading
-    ? t('myNotes.headingError')
-    : saveFailed ? t('myNotes.saveError') : null;
+  const error = saveFailed ? t('myNotes.saveError') : null;
 
   return (
     <section className="flex flex-col gap-2" data-testid="my-notes">
       <textarea
+        ref={inputRef}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onBlur={flush}
-        aria-invalid={invalidHeading || undefined}
+        onBlur={() => {
+          flush();
+          // Focus has not left the field yet.
+          window.setTimeout(showStored, 0);
+        }}
         aria-describedby={error ? errorId : undefined}
         placeholder={t('meeting.writeNotesPlaceholder')}
         spellCheck
@@ -2415,9 +2450,7 @@ function MyNotesEditor({
           <p id={errorId} role="alert" className="text-sm" style={{ color: 'var(--danger)' }}>
             {error}
           </p>
-          {saveFailed && !invalidHeading && (
-            <Button variant="outline" size="sm" onClick={flush}>{t('myNotes.retry')}</Button>
-          )}
+          <Button variant="outline" size="sm" onClick={flush}>{t('myNotes.retry')}</Button>
         </div>
       )}
     </section>

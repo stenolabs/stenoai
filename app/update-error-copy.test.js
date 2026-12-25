@@ -2,6 +2,9 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 
 const {
   describeUpdateError,
@@ -255,4 +258,37 @@ test('a non-string error does not throw', () => {
   assert.strictEqual(isMissingUpdateFeedError(undefined), false);
   assert.strictEqual(isMissingUpdateFeedError(null), false);
   assert.strictEqual(isMissingUpdateFeedError(new Error('404 latest-linux.yml')), true);
+});
+
+// ── a failed update must not end the app ───────────────────────────────────
+
+const mainSource = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+const [updaterCheck] = mainSource.match(/^async function runUpdaterCheck\(\) \{[\s\S]*?^\}/m);
+const runUpdaterCheck = (checkForUpdates) =>
+  vm.runInNewContext(`${updaterCheck}; runUpdaterCheck()`, {
+    autoUpdater: { checkForUpdates }, process,
+    updaterCheckRunning: false, updateAtSquirrel: null, updateDownloadedReady: false,
+  });
+
+test('neither a failed check nor a dropped download is left unhandled', async () => {
+  // An unhandled rejection exits the app, so every check has to go through it.
+  assert.strictEqual(mainSource.split('autoUpdater.checkForUpdates(').length - 1, 1);
+
+  const unhandled = [];
+  const listener = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', listener);
+  try {
+    for (const checkForUpdates of [
+      () => Promise.reject(new Error('net::ERR_INTERNET_DISCONNECTED')),
+      async () => ({ downloadPromise: Promise.reject(new Error('net::ERR_CONTENT_LENGTH_MISMATCH')) }),
+      async () => ({ downloadPromise: null }), // up to date
+      async () => null, // the updater is switched off
+    ]) {
+      await runUpdaterCheck(checkForUpdates);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.off('unhandledRejection', listener);
+  }
+  assert.deepStrictEqual(unhandled, []);
 });

@@ -282,7 +282,8 @@
         "libatspi2.0-0",
         "libuuid1",
         "libsecret-1-0",
-        "libportaudio2"
+        "libportaudio2",
+        "libvulkan1"
       ]
     },
     "nsis": {

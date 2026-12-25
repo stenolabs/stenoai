@@ -5,8 +5,9 @@ import { ipc } from '@/lib/ipc';
 /**
  * Top-right toast that appears when electron-updater has finished
  * downloading a new release in the background. Click "Restart" to call
- * the main-side `install-update` IPC, which triggers `quitAndInstall` and
- * relaunches into the new version. Dismiss with × to hide for the rest
+ * the main-side `install-update` IPC, which asks first if work is still
+ * running (QuitDialog), then triggers `quitAndInstall` and relaunches into
+ * the new version. Dismiss with × to hide for the rest
  * of the session — the next launch will surface it again if a newer
  * version is still pending.
  */
@@ -15,19 +16,26 @@ export function UpdateToast() {
   const [dismissed, setDismissed] = React.useState(false);
 
   React.useEffect(() => {
-    return ipc().on.updateDownloaded((evt) => {
+    const offDownloaded = ipc().on.updateDownloaded((evt) => {
       setPendingVersion(evt.version);
       // A newer version arriving overrides any prior dismiss for this
       // session — the user dismissed v0.2.14, but v0.2.15 just landed.
       setDismissed(false);
     });
+    const offError = ipc().on.updateError((evt) => {
+      if (evt.installFailed) setPendingVersion(null);
+    });
+    return () => {
+      offDownloaded();
+      offError();
+    };
   }, []);
 
   if (!pendingVersion || dismissed) return null;
 
   return (
     <div
-      className="pointer-events-auto fixed right-4 top-4 z-50 flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px]"
+      className="update-toast pointer-events-auto fixed right-4 top-4 z-50 flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px]"
       style={{
         background: 'var(--surface-raised)',
         color: 'var(--fg-1)',

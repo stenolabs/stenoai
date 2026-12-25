@@ -18,6 +18,7 @@ transcribes/summarizes the resulting file. Usage (called by Electron):
 import click
 import asyncio
 import filelock
+import glob
 import hashlib
 import logging
 import json
@@ -62,6 +63,7 @@ except ImportError:
 
 from src.language_detect import detect_transcript_language
 from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
+from src.note_sections import my_notes_text, transcript_line, user_notes_line
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -293,6 +295,28 @@ def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max
 
     threading.Thread(target=_beat, daemon=True, name="summary-heartbeat").start()
     return stop
+
+
+class _PartHeartbeat:
+    """A summary heartbeat whose cap counts per part of a long meeting.
+
+    Working through many parts can outlast the cap of a single heartbeat on a
+    slow machine although every part makes progress. ``next_part`` is a
+    ``progress_callback``: it forwards to ``on_part`` and starts a fresh one.
+    """
+
+    def __init__(self, label: str, on_part):
+        self._label = label
+        self._on_part = on_part
+        self._stop = _start_summary_heartbeat(label=label)
+
+    def next_part(self, step: int, total: int) -> None:
+        self._stop.set()
+        self._on_part(step, total)
+        self._stop = _start_summary_heartbeat(label=self._label)
+
+    def set(self) -> None:
+        self._stop.set()
 
 
 def _emit_progress(step: int, total: int) -> None:
@@ -875,7 +899,7 @@ Summary output language: {config.get_language_name(output_language)}
             md_lines.append('')
             md_lines.append('## User Notes')
             md_lines.append('')
-            md_lines.append(notes_text)
+            md_lines.append(my_notes_text(notes_text))
         _atomic_write_text(summary_path, '\n'.join(md_lines))
 
         print(f"⚠️ Transcription failed; preserved audio: {audio_path}")
@@ -969,14 +993,18 @@ Summary output language: {config.get_language_name(output_language)}
                 md_lines.append('')
                 md_lines.append('## User Notes')
                 md_lines.append('')
-                md_lines.append(notes_text)
+                md_lines.append(my_notes_text(notes_text))
             _atomic_write_text(summary_path, '\n'.join(md_lines))
             # Before the audio is deleted below: the sidecar is the only
             # place these embeddings survive, and this gate is about
             # skipping the SUMMARY, not about discarding diarization that
             # already ran.
             _persist_speaker_sidecar(self.output_dir, audio_path.stem, transcript_data)
-            if not gate_config.get_keep_recordings():
+            if _batch_has_gaps(transcript_data):
+                logger.warning(
+                    "Keeping %s: the transcript is missing part of the audio", audio_path.name
+                )
+            elif not gate_config.get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -1065,7 +1093,7 @@ Summary output language: {config.get_language_name(output_language)}
             md_lines.append('')
             md_lines.append('## User Notes')
             md_lines.append('')
-            md_lines.append(notes_text)
+            md_lines.append(my_notes_text(notes_text))
         _atomic_write_text(summary_path, '\n'.join(md_lines))
         _write_original_snapshot(summary_path)
 
@@ -1081,7 +1109,11 @@ Summary output language: {config.get_language_name(output_language)}
 
         # Clean up
         from src.config import get_config
-        if not get_config().get_keep_recordings():
+        if _batch_has_gaps(transcript_data):
+            logger.warning(
+                "Keeping %s: the transcript is missing part of the audio", audio_path.name
+            )
+        elif not get_config().get_keep_recordings():
             try:
                 audio_path.unlink()
                 print(f"🗑️ Cleaned up audio file: {audio_path}")
@@ -1194,14 +1226,33 @@ def generate_default_template_report(summary_path, transcript, notes, language,
         # inactivity watchdog would otherwise fire on a slow model and FAIL the
         # recording AFTER the Standard note was already saved. Heartbeat keeps it
         # alive; a distinct label avoids polluting the parsed summary stream.
-        heartbeat = _start_summary_heartbeat(label="default-report")
+        # Not PROGRESS for the parts of a long meeting: that would restart the
+        # summary's progress bar after the note is already done.
+        def _beat(detail):
+            sys.stdout.write(f"HEARTBEAT:default-report:{detail}\n")
+            sys.stdout.flush()
+
+        heartbeat = _PartHeartbeat(
+            "default-report",
+            lambda step, total: _beat(f"{step}/{total}" if step <= total else "merge"),
+        )
+        last_beat = 0.0
         try:
             chunks = []
             for chunk in summarizer.summarize_transcript_streaming(
                 transcript, duration_minutes, report_language, notes,
+                progress_callback=heartbeat.next_part,
                 template_prompt=tmpl["prompt"],
             ):
                 chunks.append(chunk)
+                # From here on only real text counts as progress, so a model that
+                # hangs mid-report is still stopped. It is collected silently,
+                # so say that it is flowing.
+                heartbeat.set()
+                now = time.monotonic()
+                if now - last_beat >= 10:
+                    last_beat = now
+                    _beat("stream")
         finally:
             heartbeat.set()
         content = "".join(chunks).strip()
@@ -1274,6 +1325,32 @@ def _unusable_batch_reason(
     return None
 
 
+def _batch_has_gaps(transcript_data: Optional[dict]) -> bool:
+    """True when the batch transcript is known to be missing part of the audio.
+
+    A transcript that covers at least _MIN_BATCH_WINDOW_COVERAGE of the
+    recording stands as the note's transcript (see _unusable_batch_reason),
+    but the windows the backend skipped are words that exist nowhere except in
+    the recording. Deleting the audio then makes the gap permanent, so every
+    clean-up site keeps the recording while this is true, whatever
+    keep_recordings says -- the same rule as the live-transcript fallback and
+    the transcription-failure path. With the audio on disk the note keeps its
+    re-transcribe action.
+
+    None (a backend that does no windowing of its own) is "unknown", never a
+    gap.
+    """
+    if not isinstance(transcript_data, dict):
+        return False
+    coverage = transcript_data.get("window_coverage")
+    if coverage is None:
+        return False
+    try:
+        return float(coverage) < 1.0
+    except (TypeError, ValueError):
+        return False
+
+
 # The separator _append_segment_to_note writes between a note's recordings.
 _RESUMED_SEPARATOR_RE = re.compile(r'^--- Resumed\b.*---$', re.MULTILINE)
 
@@ -1302,8 +1379,41 @@ def _parse_continued_recordings(frontmatter: str) -> list:
     return found
 
 
+def _add_to_my_notes(body: str, notes_text: Optional[str]) -> str:
+    """The note body with `notes_text` at the end of My notes, the last section
+    of a note, which is started when there is none."""
+    if not notes_text:
+        return body
+    lines = body.split('\n')
+    heading = '\n\n## User Notes' if user_notes_line(lines) == len(lines) else ''
+    return f'{body.rstrip()}{heading}\n\n{my_notes_text(notes_text)}\n'
+
+
+def _add_to_json_notes(data: dict, notes_text: Optional[str]) -> None:
+    """The same for a JSON note, which keeps My notes in a field."""
+    if notes_text:
+        data['user_notes'] = f"{(data.get('user_notes') or '').rstrip()}\n\n{notes_text}".lstrip('\n')
+
+
+def _append_typed_notes(target: Path, notes_text: str) -> None:
+    """Add notes typed during a silent continuation to My notes, nothing else."""
+    if target.suffix == '.md':
+        content = target.read_text(encoding='utf-8')
+        split = split_frontmatter(content)
+        if split.frontmatter is None and opens_frontmatter(content):
+            raise ValueError(f"{target.name}: frontmatter is never closed; not appending")
+        body = _add_to_my_notes(split.body, notes_text)
+        _atomic_write_text(
+            target, body if split.frontmatter is None else join_frontmatter(split.frontmatter, body))
+    else:
+        data = json.loads(target.read_text(encoding='utf-8'))
+        _add_to_json_notes(data, notes_text)
+        _atomic_write_json(target, data)
+
+
 def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
-                            recording_stem: Optional[str] = None):
+                            recording_stem: Optional[str] = None,
+                            notes_text: Optional[str] = None):
     """Fold a continue-recording segment into an existing note.
 
     Appends `new_text` (with a resumed-at separator) to the note's Transcript
@@ -1315,6 +1425,8 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
     `recording_stem` (the continuation's recording filename stem) is added to
     the note's `continued_recordings` list, so re-transcribe can find every
     segment's audio: the note's own stem only matches the first recording.
+    `notes_text`, typed during the continuation, goes to the end of My notes in
+    the same write.
     """
     if not target.exists():
         raise FileNotFoundError(f"append target not found: {target}")
@@ -1335,6 +1447,7 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         #    helper: a split on every '---' cut quoted values such as a title
         #    "A---B" in half and wrote the tail into the body.
         split = split_frontmatter(content)
+        fm_lines = None
         if split.frontmatter is None and opens_frontmatter(content):
             # Opens like frontmatter but never closes: refuse, as the old
             # split did by failing, rather than append without the metadata.
@@ -1361,23 +1474,26 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
             if recording_stem or continued:
                 stems = continued + [recording_stem] if recording_stem else continued
                 fm_lines.append(f'continued_recordings: {json.dumps(stems)}')
-            content = join_frontmatter('\n'.join(fm_lines), split.body)
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 
         # 2. Append to the Transcript section: insert before a trailing
         #    "## User Notes" section if one follows the transcript, else at
         #    the end of the file.
-        t_idx = content.find('\n## Transcript')
-        notes_idx = content.find('\n## User Notes')
-        if t_idx != -1 and notes_idx > t_idx:
-            content = content[:notes_idx] + segment + '\n' + content[notes_idx:]
+        lines = split.body.split('\n')
+        notes_at = user_notes_line(lines)
+        if transcript_line(lines) != -1 and notes_at < len(lines):
+            content = '\n'.join(lines[:notes_at]) + segment + '\n\n' + '\n'.join(lines[notes_at:])
         else:
-            content = content.rstrip('\n') + segment + '\n'
+            content = split.body.rstrip('\n') + segment + '\n'
+        content = _add_to_my_notes(content, notes_text)
+        if fm_lines is not None:
+            content = join_frontmatter('\n'.join(fm_lines), content)
         _atomic_write_text(target, content)
     else:
         with open(target, 'r', encoding='utf-8') as f:
             data = json.load(f)
         data['transcript'] = (data.get('transcript') or '').rstrip('\n') + segment
+        _add_to_json_notes(data, notes_text)
         si = data.setdefault('session_info', {})
         si['notes_stale'] = True
         if recording_stem:
@@ -1413,12 +1529,8 @@ def _read_existing_user_notes(summary_path: Path):
         content = summary_path.read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError):
         return None
-    idx = content.find('\n## User Notes')
-    if idx == -1:
-        return None
-    section = content[idx + len('\n## User Notes'):].lstrip('\n')
-    text = section.strip()
-    return text or None
+    lines = split_frontmatter(content).body.split('\n')
+    return '\n'.join(lines[user_notes_line(lines) + 1:]).strip() or None
 
 
 def _read_note_edits(summary_path: Path) -> dict:
@@ -1573,7 +1685,7 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
     md_lines += ['', streamed_md, '', '## Transcript', '', text]
     notes_text = refresh_notes()
     if notes_text:
-        md_lines += ['', '## User Notes', '', notes_text]
+        md_lines += ['', '## User Notes', '', my_notes_text(notes_text)]
     _atomic_write_text(summary_path, '\n'.join(md_lines))
     _add_callers_to_participants(recorder.output_dir, audio_path.stem)
     _write_original_snapshot(summary_path)
@@ -1634,6 +1746,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                     logger.info(f"Loaded user notes ({len(notes_text)} chars)")
             except Exception as e:
                 logger.warning(f"Failed to read notes file: {e}")
+                if append_to:
+                    raise  # finishing without them would drop the marker's copy
 
         # Instant-stop: if a placeholder note already exists at the target path
         # (main wrote it from the live transcript at stop), prefer ITS
@@ -1780,6 +1894,14 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             batch_text, batch_failed, transcript_data.get("window_coverage"),
             audio_too_small=bool(transcript_data.get("audio_too_small")),
         )
+        # Words the batch run skipped exist only in the recording: keep it
+        # (see _batch_has_gaps). Read here, before the fallback below swaps
+        # transcript_data for the live text.
+        batch_has_gaps = _batch_has_gaps(transcript_data)
+        if batch_has_gaps:
+            logger.warning(
+                "Batch transcript is missing part of the audio; keeping the recording"
+            )
         is_live_transcript = False
         if reason and live_transcript_text and live_transcript_text.strip():
             logger.warning(
@@ -1880,14 +2002,17 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # handled above) but it must not pollute the note with the
             # silence sentinel or mark it stale for nothing. Exit non-zero so
             # the renderer surfaces the failure notification; the target note
-            # is untouched. CONTINUATION_SILENT tells the app this run is
-            # done with the recording (nothing to recover at the next launch).
+            # only gets the notes typed meanwhile. CONTINUATION_SILENT tells
+            # the app this run is done with the recording (nothing to recover
+            # at the next launch), so it comes after that write.
             if not segment_text.strip() or segment_text.strip() == _SILENCE_SENTINEL:
                 print(
                     "No speech detected in continuation; nothing appended "
                     f"to {append_to}",
                     flush=True,
                 )
+                if notes_text:
+                    _append_typed_notes(Path(append_to), notes_text)
                 print("CONTINUATION_SILENT", flush=True)
                 sys.exit(1)
             _append_segment_to_note(
@@ -1895,9 +2020,10 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 segment_text,
                 duration_seconds,
                 recording_stem=Path(audio_file).stem,
+                notes_text=notes_text,
             )
             audio_path = Path(audio_file)
-            if not is_live_transcript and not _get_config().get_keep_recordings():
+            if not (is_live_transcript or batch_has_gaps) and not _get_config().get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -1914,9 +2040,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # (reprocess), which regenerates the summary and drops notes_generated.
         from src.config import get_config
         gate_config = get_config()
-        # An early note already has a summary, so a toggle flipped mid-run must
-        # not strip it back to a transcript-only note.
-        if early is None and not gate_config.get_auto_summarize_enabled():
+
+        def _save_transcript_only_note():
+            nonlocal notes_text
             output_language = recorder._resolve_output_language(
                 gate_config.get_language(),
                 transcript_data.get("detected_language"),
@@ -1937,6 +2063,11 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             }
             if is_live_transcript:
                 md_meta['is_live_transcript'] = True
+            # A space the user moved the note into while this ran lives only in
+            # its frontmatter, so carry it over.
+            carried_folders = _read_note_edits(summary_path).get('folders')
+            if carried_folders:
+                md_meta['folders'] = carried_folders
             md_lines = _render_frontmatter(md_meta)
             md_lines.append('')
             md_lines.append('## Transcript')
@@ -1949,7 +2080,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 md_lines.append('')
                 md_lines.append('## User Notes')
                 md_lines.append('')
-                md_lines.append(notes_text)
+                md_lines.append(my_notes_text(notes_text))
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
             )
@@ -1961,7 +2092,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # already ran.
             _persist_speaker_sidecar(recorder.output_dir, audio_path.stem, transcript_data)
 
-            if not is_live_transcript and not gate_config.get_keep_recordings():
+            if not (is_live_transcript or batch_has_gaps) and not gate_config.get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -1969,6 +2100,12 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
 
             print("SUMMARY_SKIPPED", flush=True)
             print(f"SAVED:{summary_path}", flush=True)
+            return summary_path
+
+        # An early note already has a summary, so a toggle flipped mid-run must
+        # not strip it back to a transcript-only note.
+        if early is None and not gate_config.get_auto_summarize_enabled():
+            _save_transcript_only_note()
             return
 
         # Step 2: Stream summary
@@ -1992,6 +2129,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # covers it, so don't summarise the same text twice.
             streamed_md = early['streamed_md']
         else:
+            from src.summarizer import SummaryTruncatedError
+
             # An early note is already on screen: refine its summary silently
             # (no CHUNK stream replacing what the user is reading).
             streamed_md, _stream_error = _stream_summary_markdown(
@@ -2005,6 +2144,22 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 logger.warning(f"Refine summary failed, keeping the early summary: {_stream_error or 'empty result'}")
                 streamed_md = early['streamed_md']
                 notes_stale = True
+            elif isinstance(_stream_error, SummaryTruncatedError) and not keep_existing_note:
+                # The model stopped at its length limit. Half a summary must
+                # not pass for a finished note, but the transcript is good:
+                # keep it and My notes, and offer "Generate notes".
+                logger.warning(f"{_stream_error}; saving the transcript without a summary")
+                # The half summary is on screen: tell the app to take it down
+                # now, not when the job (and a template report) is done.
+                print("SUMMARY_DISCARDED", flush=True)
+                summary_path = _save_transcript_only_note()
+                # The template report is a request of its own and may well fit.
+                # "Generate notes" does not make it later, so try it here.
+                generate_default_template_report(
+                    summary_path, text_for_summary, notes_text, output_language,
+                    duration_minutes, config, recorder.summarizer,
+                )
+                return
             elif _stream_error is not None:
                 # Surface a summarization failure (e.g. a long-meeting map-reduce
                 # that overflows context) as STREAM_ERROR so the renderer shows
@@ -2088,7 +2243,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             md_lines.append('')
             md_lines.append('## User Notes')
             md_lines.append('')
-            md_lines.append(notes_text)
+            md_lines.append(my_notes_text(notes_text))
         recorder.save_note_with_transcripts(
             lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
         )
@@ -2110,7 +2265,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # keep_recordings setting — it's the user's only retry material if they
         # want a proper batch transcript later (mirrors the failure path).
         from src.config import get_config
-        if not is_live_transcript and not get_config().get_keep_recordings():
+        if not (is_live_transcript or batch_has_gaps) and not get_config().get_keep_recordings():
             try:
                 audio_path.unlink()
             except OSError:
@@ -3639,8 +3794,10 @@ def _parse_meeting_markdown(md_path):
     current_section = None
     current_lines = []
 
-    for line in body.split('\n'):
-        if line.startswith('## '):
+    lines = body.split('\n')
+    notes_at = user_notes_line(lines)
+    for i, line in enumerate(lines):
+        if line.startswith('## ') and i <= notes_at:
             if current_section:
                 sections[current_section] = '\n'.join(current_lines).strip()
             current_section = line[3:].strip().lower()
@@ -4424,7 +4581,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 md_lines.append('')
                 md_lines.append('## User Notes')
                 md_lines.append('')
-                md_lines.append(notes_text)
+                md_lines.append(my_notes_text(notes_text))
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
             )
@@ -4870,12 +5027,12 @@ def generate_report(summary_file, template_id):
 
     print("Generating report...", flush=True)
     streamed_chunks = []
-    summary_heartbeat = _start_summary_heartbeat()
+    summary_heartbeat = _PartHeartbeat("summarize", _emit_progress)
     _stream_error = None
     try:
         for chunk in recorder.summarizer.summarize_transcript_streaming(
             transcript, duration_minutes, output_language, notes_text,
-            progress_callback=_emit_progress,
+            progress_callback=summary_heartbeat.next_part,
             template_prompt=tmpl["prompt"],
         ):
             summary_heartbeat.set()
@@ -8537,7 +8694,12 @@ def _find_recording_file(recordings_dir, stem, extension=None):
     wav_path = recordings_dir / f"{stem}.wav"
     if wav_path.exists():
         return wav_path
-    matches = sorted(recordings_dir.glob(f"{stem}.*"))
+    # Imported names can contain [ ] * ?, which must not act as a pattern.
+    # `<stem>.*` also matches `<stem>.en.webm`, another meeting's recording.
+    matches = sorted(
+        p for p in recordings_dir.glob(f"{glob.escape(stem)}.*")
+        if os.path.normcase(p.stem) == os.path.normcase(stem)
+    )
     return matches[0] if matches else None
 
 
@@ -9244,13 +9406,18 @@ def _update_summary_participants(
         logger.warning(f"Could not read {md_path} to update participants: {e}")
         return False
 
-    lines = original.split("\n")
+    # Only the body: a frontmatter line can look like a section heading.
+    body = split_frontmatter(original).body
+    lines = body.split("\n")
     spliced = _splice_participants(lines, participant_names)
     if spliced == lines:
         return True
 
+    head = original[:len(original) - len(body)]
+    if head and not head.endswith("\n"):
+        head += "\n"  # an older fence with the body's first heading glued to it
     try:
-        _atomic_write_text(md_path, "\n".join(spliced))
+        _atomic_write_text(md_path, head + "\n".join(spliced))
     except OSError as e:
         logger.warning(f"Could not write {md_path} to update participants: {e}")
         return False
@@ -9271,7 +9438,8 @@ def _splice_participants(lines: list, participant_names: list) -> list:
     summary_end = None  # line AFTER "## Summary"'s body, for insertion when no Participants section exists
     transcript_start = None  # the "## Transcript" line, the insertion point without a Summary
     i = 0
-    while i < len(lines):
+    notes_at = user_notes_line(lines)  # headings in My notes are the user's
+    while i < notes_at:
         m = _MD_SECTION_HEADER_RE.match(lines[i])
         if m:
             header = m.group(1).strip().lower()
@@ -9312,7 +9480,7 @@ def _splice_participants(lines: list, participant_names: list) -> list:
             # Neither section found (shouldn't happen for any summary this
             # codebase writes) -- append at the end rather than silently
             # dropping the update.
-            spliced = lines + [""] + new_section
+            spliced = lines[:notes_at] + [""] + new_section + lines[notes_at:]
         else:
             # Every section this codebase writes already ends its body with
             # a blank separator line before the next "## " header (or EOF),
@@ -11141,6 +11309,22 @@ def resolve_setup_model():
     print(json.dumps(result))
 
 
+def _http_only_opener():
+    """A urllib opener that refuses redirects to anything but http(s)."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    class HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if urllib.parse.urlparse(newurl).scheme not in ("http", "https"):
+                raise urllib.error.HTTPError(
+                    req.full_url, code, "redirect to a non-HTTP URL refused", headers, fp)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return urllib.request.build_opener(HttpOnlyRedirectHandler)
+
+
 @cli.command(name='check-adapter')
 @click.argument('url')
 def check_adapter_cmd(url: str):
@@ -11153,7 +11337,6 @@ def check_adapter_cmd(url: str):
     """
     import urllib.error
     import urllib.parse
-    import urllib.request
 
     try:
         parsed = urllib.parse.urlparse(url)
@@ -11166,7 +11349,7 @@ def check_adapter_cmd(url: str):
 
     url = url.rstrip('/') + '/health'
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        with _http_only_opener().open(url, timeout=10) as resp:
             body = resp.read().decode('utf-8', errors='replace')
         print(f"OK {resp.status} {url}")
         print(body)

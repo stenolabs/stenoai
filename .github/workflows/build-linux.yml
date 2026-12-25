@@ -30,6 +30,7 @@ on:
       - '.github/workflows/build-linux.yml'
       - 'scripts/download-ollama.sh'
       - 'scripts/build-ffmpeg-minimal.sh'
+      - 'scripts/ffmpeg-source.sh'
       - 'scripts/verify_ollama_gpu_bundle.py'
       - 'scripts/thin-macos-bin.sh'
       - 'scripts/diarize_bundle_guard.py'
@@ -52,7 +53,11 @@ permissions:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    # The oldest Ubuntu the packages support, not ubuntu-latest: PyInstaller
+    # bundles this runner's system libraries, and they need its glibc or newer.
+    # Built on 26.04, the bundled libasound did not load on Ubuntu 24.04 and
+    # Debian 13, and the setup check there reported PortAudio as missing.
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.package_version.outputs.version }}
 
@@ -98,7 +103,29 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      # Same ffmpeg cache as e2e.yml (#604), but never for a tag: the binary a
+      # release ships is built in that run from the checksum-pinned source.
+      - name: Compute ffmpeg cache key
+        id: ffmpeg-key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          FFMPEG_INPUTS_HASH: ${{ hashFiles('scripts/build-ffmpeg-minimal.sh', 'scripts/ffmpeg-source.sh') }}
+        run: echo "key=ffmpeg-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-local}-${FFMPEG_INPUTS_HASH}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore cached ffmpeg build
+        id: ffmpeg-cache
+        if: steps.ffmpeg-key.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
+
       - name: Download bundled binaries (Ollama Linux + ffmpeg)
+        env:
+          STENOAI_FFMPEG_PREBUILT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
@@ -115,6 +142,17 @@ jobs:
         run: |
           pyinstaller stenoai.spec --noconfirm
           ls -lh dist/stenoai
+
+      # Saved only after every check and the PyInstaller licence guard passed.
+      - name: Save ffmpeg build to cache
+        if: steps.ffmpeg-key.outputs.key != '' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Verify bundled Ollama GPU backends
         run: |
@@ -173,6 +211,16 @@ jobs:
           set -euo pipefail
           DEB=$(ls app/dist/*.deb | head -1)
 
+          # GitHub rejects release assets of 2 GiB or more, so fail here, where
+          # a PR sees it. v0.9.1 had no .deb because the package was too large.
+          SIZE=$(stat --format=%s "$DEB")
+          LIMIT=2147483648
+          echo ".deb size: $SIZE bytes (limit $LIMIT)"
+          if [ "$SIZE" -ge "$LIMIT" ]; then
+            echo "::error::The .deb is $SIZE bytes, over GitHub's 2 GiB release asset limit"
+            exit 1
+          fi
+
           # 1. The declared dependency list itself. fpm's customDepends REPLACES
           # electron-builder's defaults rather than extending them, so the
           # failure mode is a package that declares libportaudio2 and none of
@@ -181,7 +229,7 @@ jobs:
           DEPENDS=$(dpkg-deb -f "$DEB" Depends)
           echo "Depends: $DEPENDS"
           for dep in libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
-                     libatspi2.0-0 libuuid1 libsecret-1-0 libportaudio2; do
+                     libatspi2.0-0 libuuid1 libsecret-1-0 libportaudio2 libvulkan1; do
             # ,name, for a plain dep and ,name( for a versioned one. A bare
             # prefix match would let libnss3-tools satisfy a check for libnss3.
             case ",${DEPENDS// /}," in
@@ -299,9 +347,8 @@ jobs:
             echo "::error::Could not read the AppImage runtime (grep exit $status)"
             exit 1
           fi
-          # GitHub rejects release assets of 2 GiB or more, and the release
-          # step below then skips the file with only a warning. v0.9.1's
-          # AppImage was 1.96 GB, so fail here, where a PR sees it.
+          # GitHub rejects release assets of 2 GiB or more, so fail here,
+          # where a PR sees it, as for the .deb above.
           SIZE=$(stat --format=%s "$APPIMAGE")
           LIMIT=2147483648
           echo "AppImage size: $SIZE bytes (limit $LIMIT)"
@@ -329,14 +376,22 @@ jobs:
             echo "$line" >> "$GITHUB_STEP_SUMMARY"
           done
 
-      - name: Upload Linux artifacts
+      # One artifact per package: each is close to 1 GB, and testers need only one.
+      - name: Upload Linux AppImage
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: stenoai-linux-${{ steps.package_version.outputs.version }}
-          path: |
-            app/dist/*.deb
-            app/dist/*.AppImage
+          name: stenoai-linux-${{ steps.package_version.outputs.version }}-appimage
+          path: app/dist/*.AppImage
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload Linux .deb
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stenoai-linux-${{ steps.package_version.outputs.version }}-deb
+          path: app/dist/*.deb
           retention-days: 14
           if-no-files-found: warn
 
@@ -347,10 +402,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download verified Linux installers
+      # By name, not by pattern: a missing package then fails the step.
+      - name: Download verified Linux AppImage
         uses: actions/download-artifact@v4
         with:
-          name: stenoai-linux-${{ needs.build-linux.outputs.version }}
+          name: stenoai-linux-${{ needs.build-linux.outputs.version }}-appimage
+          path: app/dist
+
+      - name: Download verified Linux .deb
+        uses: actions/download-artifact@v4
+        with:
+          name: stenoai-linux-${{ needs.build-linux.outputs.version }}-deb
           path: app/dist
 
       # Mirrors build-windows.yml's attach step. Linux publishes no
@@ -389,9 +451,8 @@ jobs:
               echo "Published release $TAG exists — uploading Linux installers."
               # One file at a time: GitHub rejects release assets over 2 GiB
               # (HTTP 422), and a batched upload then aborts its siblings,
-              # leaving them half-uploaded ("starter"). The .deb is ~2.5 GB
-              # today, so it is skipped with a warning while the AppImage
-              # (under the limit) still ships.
+              # leaving them half-uploaded ("starter"). The build already
+              # fails for a package over the limit; this is the safety net.
               LIMIT=2147483648
               for f in app/dist/*.AppImage app/dist/*.deb; do
                 size=$(stat -c %s "$f")

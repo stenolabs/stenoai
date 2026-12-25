@@ -111,8 +111,21 @@ function buildCaptureErrorBody({ name, phase = 'start', platform = process.platf
   return "Steno couldn't start the recording. Try again in a moment.";
 }
 
+/**
+ * Body of the "Recording mic-only" notice: wanted system audio is missing from
+ * a running recording. The System Settings hint is for a denied permission on
+ * macOS only; anywhere else it would send the user to a setting that is not
+ * the cause (#694).
+ */
+function buildMicOnlyBody({ permissionDenied = false, platform = process.platform } = {}) {
+  return platform === 'darwin' && permissionDenied === true
+    ? 'System audio could not be captured. Check Steno’s Screen & System Audio Recording access in System Settings.'
+    : 'System audio could not be captured. Continuing with the microphone only.';
+}
+
 module.exports = {
   buildNoteReadyNotificationOptions,
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
+  buildMicOnlyBody,
 };

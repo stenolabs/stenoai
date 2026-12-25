@@ -228,6 +228,8 @@ export function useSystemAudioSetting() {
   return useQuery({
     queryKey: settingsKeys.systemAudio(),
     queryFn: async () => unwrap(await ipc().settings.getSystemAudio()).system_audio_enabled,
+    // A recording start waits for this read and asks again itself.
+    retry: false,
   });
 }
 
@@ -595,6 +597,27 @@ export function useObsidianConflicts() {
     // forget), so poll while the Integrations tab is mounted to surface a
     // freshly-recorded conflict rather than showing a stale count.
     refetchInterval: 4000,
+  });
+}
+
+/** Why the vault copy of one note is behind, polled for the same reason. Its key
+ *  sits under the conflicts, so whatever refreshes those refreshes this too. */
+export function useObsidianNoteState(summaryFile: string) {
+  return useQuery({
+    queryKey: [...settingsKeys.obsidianConflicts(), summaryFile],
+    queryFn: async () => unwrap(await ipc().settings.getObsidianNoteState(summaryFile)).state ?? null,
+    refetchInterval: 4000,
+    gcTime: 0, // sync may be off by the time the note is opened again
+  });
+}
+
+/** Hand a note whose vault copy was changed outside Steno back to Steno. */
+export function useReplaceObsidianCopy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ stem, path }: { stem: string; path: string }) =>
+      unwrap(await ipc().settings.replaceObsidianCopy(stem, path)),
+    onSettled: () => qc.invalidateQueries({ queryKey: settingsKeys.obsidianConflicts() }),
   });
 }
 

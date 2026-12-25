@@ -279,3 +279,19 @@ Draft notes from before
             parsed, raw = self._run_with_mid_stream_edit(tmp, _edit)
             self.assertIsNone(parsed["user_notes"])
             self.assertNotIn("User Notes", raw)
+
+    def test_headings_inside_my_notes_survive(self):
+        def _edit(md):
+            return md + "\n## Todo\n\nCall Dana\n\n## Participants\n\nMe\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            parsed, _raw = self._run_with_mid_stream_edit(tmp, _edit)
+            notes = "Draft notes from before\n\n## Todo\n\nCall Dana\n\n## Participants\n\nMe"
+            self.assertEqual(parsed["user_notes"], notes)
+            self.assertEqual(parsed["summary"], "Regenerated summary body")
+
+            # Confirming a speaker rewrites Participants, not the user's text.
+            simple_recorder._update_summary_participants(Path(tmp), "meeting", ["Dana"])
+            parsed = simple_recorder._parse_meeting_markdown(Path(tmp) / "meeting_summary.md")
+            self.assertEqual(parsed["participants"], ["Dana"])
+            self.assertEqual(parsed["user_notes"], notes)

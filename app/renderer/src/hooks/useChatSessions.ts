@@ -126,7 +126,14 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
     async (next: ChatSessionsBlob) => {
       const previous = queryClient.getQueryData<ChatSessionsBlob>(CHAT_KEY);
       queryClient.setQueryData(CHAT_KEY, next);
-      const res = await ipc().chat.save(next);
+      let res: Awaited<ReturnType<ReturnType<typeof ipc>['chat']['save']>>;
+      try {
+        res = await ipc().chat.save(next);
+      } catch (err) {
+        // A rejected save is a failed save too: same rollback.
+        queryClient.setQueryData(CHAT_KEY, previous);
+        throw err;
+      }
       if (!res.success) {
         // Rollback so the cache and disk stay in sync, and surface the error
         // to callers instead of swallowing the failure.

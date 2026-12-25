@@ -155,12 +155,12 @@ function continuationAppended(audioFile, appendTo) {
  * finish) has no notes in its marker; its typed notes are still in the shared
  * draft of its session name. `draft.read(name)` gives that draft (null without
  * one) and `draft.drop(name)` removes it once a note has it. Every recording
- * start deletes the draft of its name, so a draft belongs to the recording
- * started last under that name: it goes only to that recording, as its file
- * name (`sysaudio-<start>-<name>.webm`) tells, and only when its marker has no
- * notes, it continues no note and it never reached the queue (Stop took the
- * draft then). Imports and Try again copies never get a draft. A draft that
- * cannot be read just now keeps the marker.
+ * start clears the draft of its name (see settleDraft), so a draft belongs to
+ * the recording started last under that name: it goes only to that recording,
+ * as its file name (`sysaudio-<start>-<name>.webm`) tells, and only when its
+ * marker has no notes and it never reached the queue (Stop took the draft
+ * then). Imports and Try again copies never get a draft. A draft that cannot be
+ * read just now keeps the marker.
  * Returns what it did, for logging and tests.
  */
 function surfaceUnprocessed({
@@ -231,9 +231,7 @@ function surfaceUnprocessed({
     const startName = typeof info.sessionName === 'string' && info.sessionName ? info.sessionName : 'Note';
     let notesText = typeof info.notesText === 'string' ? info.notesText : '';
     let fromDraft = false;
-    if (draft && typeof info.notesText !== 'string' && !info.appendTo && !info.queued
-      && latest.byStem.get(fileStem(startName)) === entry
-      && latest.byDraft.get(safeSessionStem(startName)) === entry) {
+    if (draft && ownsDraft(info) && latest.owns(entry, startName)) {
       let text;
       try {
         text = draft.read(startName);
@@ -261,6 +259,44 @@ function surfaceUnprocessed({
   return result;
 }
 
+/**
+ * A recording is about to start under `sessionName`. `text` is what the draft
+ * file of that name still holds ('' without one), typed during an earlier
+ * recording that never got to Stop (a crash whose note could not be written at
+ * launch, or a window that went away while recording). It goes into the marker
+ * of the recording it belongs to, told as surfaceUnprocessed tells it, so the
+ * note the next launch writes for that recording has it. Without text the
+ * marker says so: what is typed from here on is not that recording's.
+ * True once a marker holds the text. False when it is still the caller's to
+ * keep: there is no such recording, this launch works on it (`inUse`), or the
+ * next launch would write no note for it (it has one, or no audio).
+ * Never throws.
+ */
+function settleDraft({ recordingsDir, sessionName, text, summaryFileFor, inUse = () => false }) {
+  try {
+    const latest = latestRecordings(recordingsDir, fs.readdirSync(recordingsDir));
+    const entry = latest.ofDraft(sessionName);
+    if (!entry) return false;
+    const audioFile = path.join(recordingsDir, entry.slice(1, -SUFFIX.length));
+    const info = readMarker(path.join(recordingsDir, entry));
+    if (!ownsDraft(info) || !latest.owns(entry, info.sessionName || 'Note') || inUse(audioFile)) return false;
+    const st = fs.statSync(audioFile);
+    if (!st.isFile() || !st.size || fs.existsSync(summaryFileFor(audioFile))
+      || continuationAppended(audioFile, info.appendTo)) return false;
+    return markPending(audioFile, {
+      sessionName: info.sessionName, appendTo: info.appendTo || null, notesText: text.trim() ? text : '',
+    });
+  } catch (_) {
+    return false;
+  }
+}
+
+// Whether a recording's typed notes are still in the draft of its name: Stop
+// moves them into the marker, and the queue only gets what Stop handed over.
+function ownsDraft(info) {
+  return typeof info.notesText !== 'string' && !info.queued;
+}
+
 // The name part of a recording's file name, as main.js builds it.
 function fileStem(sessionName) {
   return String(sessionName).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
@@ -268,17 +304,20 @@ function fileStem(sessionName) {
 
 const RECORDING = /^\.sysaudio-(\d+)-(.+)\.webm\.pending$/;
 
-// The marker of the recording started last, by the start time in its file
-// name, for each name part of a file name (`byStem`) and for each draft file
-// (`byDraft`): names whose file names differ (an emoji, or a name cut at 64
-// characters) can share a draft. A marker that cannot be read, or tells no
-// name, still counts by its file name; only a readable one tells its draft.
+// The recording started last for each draft file, by the start time in its file
+// name: names whose file names differ (an emoji) can share a draft, and names
+// cut to the same file name can have one each. On a disk that ignores case,
+// "Call" and "call" share a draft too. A marker that cannot be read, or tells
+// no name, does not tell its draft: nothing started before it under its file
+// name owns one.
 // Continuations count too: one may have typed into the draft of its name last.
 // An import never matches, and a Try again copy (`...-<name>-1.webm`, whose
 // marker keeps the original's name) counts for neither: it started nothing.
 function latestRecordings(recordingsDir, entries) {
-  const byStem = newest();
   const byDraft = newest();
+  const nameless = newest();
+  const fold = ignoresCase(recordingsDir, entries) ? (key) => key.toLowerCase() : (key) => key;
+  const draftKey = (name) => fold(safeSessionStem(name));
   for (const entry of entries) {
     const m = RECORDING.exec(entry);
     if (!m) continue;
@@ -288,13 +327,28 @@ function latestRecordings(recordingsDir, entries) {
     try {
       info = readMarker(path.join(recordingsDir, entry));
     } catch (_) { /* counts by its file name */ }
-    const named = typeof info.sessionName === 'string';
-    const startName = named && info.sessionName ? info.sessionName : 'Note';
-    if (named && fileStem(startName) !== stem) continue;
-    byStem.add(stem, entry, time);
-    if (named) byDraft.add(safeSessionStem(startName), entry, time);
+    if (typeof info.sessionName !== 'string') {
+      nameless.add(fold(stem), entry, time);
+    } else if (fileStem(info.sessionName || 'Note') === stem) {
+      byDraft.add(draftKey(info.sessionName || 'Note'), entry, time);
+    }
   }
-  return { byStem: byStem.map, byDraft: byDraft.map };
+  const ofDraft = (name) => byDraft.map.get(draftKey(name));
+  const owns = (entry, name) => {
+    if (ofDraft(name) !== entry) return false;
+    const other = nameless.at.get(fold(fileStem(name)));
+    return other === undefined || other < byDraft.at.get(draftKey(name));
+  };
+  return { ofDraft, owns };
+}
+
+// The disk decides, not the platform: whether a marker is also there under
+// another case. The drafts are in the same storage folder.
+function ignoresCase(recordingsDir, entries) {
+  const marker = entries.find((entry) => RECORDING.test(entry));
+  if (!marker) return false;
+  const other = marker.toUpperCase();
+  return !entries.includes(other) && fs.existsSync(path.join(recordingsDir, other));
 }
 
 function newest() {
@@ -302,6 +356,7 @@ function newest() {
   const at = new Map();
   return {
     map,
+    at,
     add(key, entry, time) {
       if (!map.has(key) || time > at.get(key)) {
         map.set(key, entry);
@@ -313,4 +368,4 @@ function newest() {
   };
 }
 
-module.exports = { markerPath, markPending, clearPending, pendingNotes, surfaceUnprocessed };
+module.exports = { markerPath, markPending, clearPending, pendingNotes, settleDraft, surfaceUnprocessed };

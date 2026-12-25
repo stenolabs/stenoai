@@ -12,7 +12,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const pendingRecordings = require('./pending-recordings');
-const { userNotesFilePath } = require('./notes-file');
+const { userNotesFilePath, takeDraft } = require('./notes-file');
 
 // As writeInstantPlaceholderNote writes it.
 function instantNote(notes, { processing = true } = {}) {
@@ -46,6 +46,18 @@ test('the flushed draft replaces the notes Stop wrote', () => {
     const raw = fs.readFileSync(note, 'utf-8');
     assert.ok(raw.endsWith('## User Notes\n\nAsk Dana about the budget\n'), raw);
     assert.ok(raw.includes('processing: true\n') && raw.includes('## Transcript\n\nlive text'), raw);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('section names typed in My notes stay one level down, in what Stop wrote and in the flush', () => {
+  const dir = tempDir();
+  try {
+    const note = path.join(dir, 'a_summary.md');
+    fs.writeFileSync(note, instantNote('Ask Dana\n\n### Transcript\n\nmine'));
+    const typed = 'Ask Dana\n\n## Transcript\n\nmine';
+    assert.equal(sync()(note, typed, `${typed}, all\n\n## User Notes\n\nlast`), 'updated');
+    const raw = fs.readFileSync(note, 'utf-8');
+    assert.ok(raw.endsWith('\n## User Notes\n\nAsk Dana\n\n### Transcript\n\nmine, all\n\n### User Notes\n\nlast\n'), raw);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -122,7 +134,7 @@ function handoff({ stopNotes, draft, engine = 'parakeet' }) {
   const queued = [];
   const debugLog = [];
   const sandbox = {
-    fs, path, os, pendingRecordings, userNotesFilePath,
+    fs, path, os, pendingRecordings, userNotesFilePath, takeDraft,
     instantNoteNotes: new Map([[note, stopNotes]]),
     syncInstantNoteNotes: (...args) => sync()(...args),
     sendDebugLog: (m) => { debugLog.push(m); },
@@ -146,7 +158,10 @@ function handoff({ stopNotes, draft, engine = 'parakeet' }) {
     note,
     queued,
     debugLog,
-    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => {
+      for (const [, , jobNotes] of queued) if (jobNotes) fs.rmSync(jobNotes, { force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 
@@ -157,6 +172,8 @@ test('the handoff puts the notes typed last into the instant note', async () => 
     assert.equal(r.success, true, `${r.error} ${t.debugLog.join(" | ")}`);
     assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana about the budget\n'));
     assert.equal(t.queued.length, 1);
+    const jobNotes = t.queued[0][2];
+    assert.equal(fs.readFileSync(jobNotes, 'utf-8'), 'Ask Dana about the budget');
   } finally { t.cleanup(); }
 });
 

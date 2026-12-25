@@ -20,7 +20,7 @@ const exitOf = (app: ElectronApplication) =>
  * The notes typed during it go along: after Stop & quit, after a quit right
  * after Stop, into a Parakeet instant note that Stop already wrote, into the
  * copy Try again queues, and from the draft of a recording that never reached
- * Stop.
+ * Stop, also when another recording of its name started in between.
  *
  * Model-free: the Whisper engine without a model, so the handed-over job can
  * never finish before the app is gone, and the renderer-driven capture on
@@ -268,6 +268,79 @@ test('a recording that never reached Stop gets the notes still in its draft', as
   expect(existsSync(markerOf(audio))).toBe(false);
 });
 
+for (const startedName of ['Crash test', 'Another meeting']) {
+  test(`a recording started as "${startedName}" right after launch does not cost a crashed one its notes`, async ({
+    launchApp,
+    userDataDir,
+  }) => {
+    enableDeterministicRecording(userDataDir);
+    writeUserConfig(userDataDir, { privacy_notice_seen: true });
+    const recordingsDir = path.join(userDataDir, 'recordings');
+    const outputDir = path.join(userDataDir, 'output');
+    mkdirSync(recordingsDir, { recursive: true });
+    mkdirSync(outputDir, { recursive: true });
+    const stem = 'sysaudio-1700000000003-Crash_test';
+    const audio = path.join(recordingsDir, `${stem}.webm`);
+    writeFileSync(audio, Buffer.alloc(4096, 1));
+    writeMarker(audio, { sessionName: 'Crash test' });
+    writeFileSync(path.join(outputDir, 'Crash_test_notes.txt'), 'Call the venue');
+
+    const { page } = await launchApp({ fakeAudio: true });
+    const note = path.join(outputDir, `${stem}_summary.md`);
+    const [started, saved] = await page.evaluate(
+      async (name) => {
+        const { recording, meetings } = (window as StenoWindow).stenoai;
+        return [await recording.start(name), await meetings.saveNotes(name, 'New topic')] as const;
+      },
+      startedName,
+    );
+    expect(started.success, started.error).toBe(true);
+    expect(saved.success).toBe(true);
+
+    const text = readFileSync(note, 'utf-8');
+    expect(text).toContain('Call the venue');
+    expect(text).not.toContain('New topic');
+    const draft = path.join(outputDir, `${startedName.replace(' ', '_')}_notes.txt`);
+    expect(readFileSync(draft, 'utf-8'), 'the new recording keeps its own notes').toBe('New topic');
+  });
+}
+
+test('a recording of the same name does not cost an earlier one the notes still in its draft', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  enableDeterministicRecording(userDataDir);
+  writeUserConfig(userDataDir, { privacy_notice_seen: true });
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const outputDir = path.join(userDataDir, 'output');
+  mkdirSync(recordingsDir, { recursive: true });
+  mkdirSync(outputDir, { recursive: true });
+  const first = await launchApp({ fakeAudio: true });
+  // As the app is left when the window goes away while recording, or when the
+  // launch could not write the note of a crashed one: the marker and the draft
+  // are still there. Put there after the launch, which would clear them.
+  const stem = 'sysaudio-1700000000004-Note';
+  const audio = path.join(recordingsDir, `${stem}.webm`);
+  writeFileSync(audio, Buffer.alloc(4096, 1));
+  writeMarker(audio, { sessionName: 'Note' });
+  const draft = path.join(outputDir, 'Note_notes.txt');
+  writeFileSync(draft, 'Call the venue');
+
+  const started = await first.page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Note'));
+  expect(started.success, started.error).toBe(true);
+  expect(existsSync(draft), 'the new recording starts without them').toBe(false);
+  // Ended without a quit, so without Stop, as after a crash. Not killed: on
+  // Windows its helper processes can outlive it and break the next launch.
+  const exited = exitOf(first.app);
+  await first.app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  await exited;
+
+  await launchApp();
+  const note = path.join(outputDir, `${stem}_summary.md`);
+  await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
+  expect(readFileSync(note, 'utf-8')).toContain('Call the venue');
+});
+
 test('Try again on a failed recording moves its marker to the new run', async ({ launchApp, userDataDir }) => {
   enableDeterministicRecording(userDataDir);
   const recordingsDir = path.join(userDataDir, 'recordings');
@@ -406,4 +479,64 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
   const note = path.join(userDataDir, 'output', `${files[0].replace(/\.webm$/, '')}_summary.md`);
   await expect.poll(() => existsSync(note), { timeout: 15_000 }).toBe(true);
   expect(readFileSync(note, 'utf-8')).toContain('Call the venue');
+});
+
+test('a page that hangs right after Stop is asked about before the app quits', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.setTimeout(120_000);
+  enableDeterministicRecording(userDataDir);
+  writeUserConfig(userDataDir, { privacy_notice_seen: true });
+  const recordingsDir = path.join(userDataDir, 'recordings');
+
+  const { app, page } = await launchApp({ fakeAudio: true, releaseHighlightsSeen: true });
+  const support = await page.evaluate(() => (window as StenoWindow).stenoai.recording.getSystemAudioSupport());
+  if (!support?.supported) {
+    // eslint-disable-next-line no-console
+    console.warn('[t2] SKIPPED page hangs after Stop: renderer-driven capture unsupported on this host.');
+  }
+  test.skip(!support?.supported, 'system-audio path unsupported on this runner');
+
+  type Boxes = { quitBoxes?: string[]; quitBoxAnswer?: number };
+  await app.evaluate(({ dialog }) => {
+    const boxes: string[] = ((globalThis as Boxes).quitBoxes = []);
+    dialog.showMessageBox = (async (...args: unknown[]) => {
+      boxes.push((args.at(-1) as { message: string }).message);
+      return { response: (globalThis as Boxes).quitBoxAnswer ?? 0, checkboxChecked: false };
+    }) as typeof dialog.showMessageBox;
+  });
+  const boxes = () => app.evaluate(() => (globalThis as Boxes).quitBoxes);
+
+  await settleSetupGate(page);
+  const started = await page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Hang test'));
+  expect(started.success, started.error).toBe(true);
+  await expect
+    .poll(() => recordingsOf(recordingsDir).map((f) => statSync(path.join(recordingsDir, f)).size)[0] ?? 0, {
+      timeout: 20_000,
+    })
+    .toBeGreaterThan(0);
+
+  // The page gets the Stop and hangs before it can hand the recording over.
+  const pageLog: string[] = [];
+  page.on('console', (msg) => pageLog.push(msg.text()));
+  await page.evaluate(() => {
+    (window as StenoWindow).stenoai.on.recordingStopRequested(() => {
+      console.log('e2e: page hangs');
+      for (;;);
+    });
+    void (window as StenoWindow).stenoai.recording.stop();
+  });
+  await expect.poll(() => pageLog).toContain('e2e: page hangs');
+
+  // 8 s for the handover, then 5 s for the page to draw the question.
+  await app.evaluate(({ app: electronApp }) => electronApp.quit());
+  await expect.poll(boxes, { timeout: 25_000 }).toEqual(['Recording in progress']);
+  expect(app.process().exitCode, 'Cancel keeps the app running').toBeNull();
+
+  await app.evaluate(() => { (globalThis as Boxes).quitBoxAnswer = 1; });
+  const exited = exitOf(app);
+  await app.evaluate(({ app: electronApp }) => electronApp.quit());
+  expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
+  expect(recordingsOf(recordingsDir), 'the audio is kept').toHaveLength(1);
 });

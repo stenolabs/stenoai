@@ -13,6 +13,7 @@ import { t } from '@/i18n';
 import type { ObsidianFailure } from '@/lib/ipc';
 import { BrandGlyph } from './ConnectGlyph';
 import { SectionHeading } from './ConnectionStatus';
+import { ObsidianConflicts } from './ObsidianConflicts';
 
 /**
  * Note sync (#413): Obsidian vault sync, a one-way mirror of notes into a
@@ -38,7 +39,6 @@ export function SyncSection() {
   };
 
   const path = vaultPath.data || '';
-  const conflictCount = conflicts.data ? Object.keys(conflicts.data).length : 0;
 
   const failureList = failures.data ?? [];
   const failureCount = failureList.length;
@@ -125,13 +125,10 @@ export function SyncSection() {
           </p>
         )}
 
-        {conflictCount > 0 && (
-          <p className="mt-3 text-[12.5px]" style={{ color: 'var(--fg-2)' }}>
-            {conflictCount === 1
-              ? t('connect.obsidian.conflicts.skipped.one', { count: conflictCount })
-              : t('connect.obsidian.conflicts.skipped.other', { count: conflictCount })}
-          </p>
-        )}
+        <ObsidianConflicts
+          conflicts={conflicts.data ?? {}}
+          canReplace={Boolean(enabled.data && path)}
+        />
 
         {enabled.data && path && failureCount > 0 && latestFailure && (
           <p className="mt-3 text-[12.5px]" style={{ color: 'var(--fg-2)' }} data-obsidian-failures>

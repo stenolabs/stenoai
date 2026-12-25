@@ -1246,7 +1246,7 @@ function install({ ipcMain }) {
     // The permissive default ({success:true}) would leave sampleRate/channels
     // undefined, making the renderer's bytesPerFrame NaN. Mirror the real
     // handler's shape (main.js start-linux-loopback) instead.
-    'start-linux-loopback': async () => ({ success: true, sampleRate: 48000, channels: 2 }),
+    'start-linux-loopback': async () => ({ success: true, id: 1, sampleRate: 48000, channels: 2 }),
     // A spec sets global.__holdNextOpenSystemAudioFile (via app.evaluate) to
     // park a capture start mid-way, then calls global.__releaseOpenSystemAudioFile.
     'open-system-audio-file': async () => {
@@ -1645,6 +1645,7 @@ function install({ ipcMain }) {
       return { success: true, obsidian_vault_path: vaultPath };
     },
     'get-obsidian-conflicts': async () => ({ success: true, conflicts: {} }),
+    'get-obsidian-note-state': async () => ({ success: true, state: null }),
     // Keep the seeded error even after disable/clear to exercise the renderer's
     // guard against stale query data, before its next polling refetch.
     'get-obsidian-failures': async () => ({
@@ -2533,6 +2534,7 @@ function install({ ipcMain }) {
     // {success:true} default (no show_menu_bar_icon/premeeting_notifications_enabled
     // field), and GeneralTab's disabled={...data === undefined} leaves both
     // switches permanently disabled under mock IPC.
+    'get-system-audio': { success: true, system_audio_enabled: true },
     'get-menu-bar-icon': { success: true, show_menu_bar_icon: true },
     'get-premeeting-notifications': { success: true, premeeting_notifications_enabled: true },
     // Global record shortcut toggle (GeneralTab's "Global record shortcut"
@@ -2799,6 +2801,7 @@ function install({ ipcMain }) {
   const LOGGED_SENDS = new Set([
     'live-transcribe-stop',
     'recording-capture-error',
+    'recording-loopback-status',
     'system-audio-recording-state',
   ]);
   global.__mockIpcSends = [];
