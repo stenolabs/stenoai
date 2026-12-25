@@ -35,7 +35,9 @@ const BROWSER_ALLOWLIST = [
 ];
 
 function isBrowserApp(evt) {
-  return Boolean(evt && evt.app_id) && BROWSER_ALLOWLIST.some((re) => re.test(evt.app_id));
+  return Boolean(evt && evt.app_id) && (BROWSER_ALLOWLIST.some((re) => re.test(evt.app_id)) ||
+    (evt.windowsMeeting === true && evt.detectionKind === 'browser' &&
+      /^windows:(chrome|msedge|firefox|brave)\.exe:family:[1-9]\d*$/.test(evt.app_id)));
 }
 
 // Decide whether an app_id-less ("device-level") mic event should still be

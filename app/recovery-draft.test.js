@@ -40,6 +40,8 @@ function load({ fsImpl = fs } = {}) {
     recordingRequestVersion: 0,
     recordingStartCount: 0,
     autoStarts: { recordingStarted() {}, startFailed() {} },
+    windowsMeetings: { failed() {}, starting() {}, bind() {} },
+    windowsRecordingRequestActive: () => true,
     pendingCaptureStop: null,
     currentRecordingProcess: null,
     systemAudioRecordingActive: false,

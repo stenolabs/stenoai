@@ -278,6 +278,10 @@ if _IS_DARWIN and not (
 if os.path.exists(ollama_bin_dir):
     for root, _dirs, files in os.walk(ollama_bin_dir):
         for filename in files:
+            # Electron ships this Windows observer as a top-level resource.
+            # It is not part of Ollama or the Python CLI bundle.
+            if _IS_WINDOWS and filename in {"mic-monitor.exe", "mic-monitor.obj", "mic-monitor.pdb"}:
+                continue
             filepath = os.path.join(root, filename)
             rel = os.path.relpath(filepath, ollama_bin_dir)
             rel_fs = rel.replace(os.sep, '/').lower()

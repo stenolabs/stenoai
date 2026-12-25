@@ -139,7 +139,7 @@ export function useRecordingActions() {
   const qc = useQueryClient();
 
   const startRecording = React.useCallback(
-    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string) => {
+    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string, meetingToken?: string) => {
       const requestStopVersion = recordingStopVersion;
       const requestStartVersion = ++recordingStartVersion;
       // Optimistic cache write so the UI flips to status='recording'
@@ -201,9 +201,10 @@ export function useRecordingActions() {
       // whatever route the user is on; /recording stays reachable as an
       // optional live-note editor but is never forced.
       try {
-        // Send the trimmed name: main keeps what it gets, and the draft, the
-        // queue and the completion must all use the same key.
-        const response = await ipc().recording.start(optimisticName, trigger, appendTo);
+        // Keep the draft, queue and completion keyed by the same trimmed name.
+        const response = await (meetingToken === undefined
+          ? ipc().recording.start(optimisticName, trigger, appendTo)
+          : ipc().recording.start(optimisticName, trigger, appendTo, meetingToken));
         if (!response.success && response.cancelled) {
           // A Stop cancelled this start before it began, so the draft cleared
           // above still belongs to the previous session. Restore it even when
@@ -470,7 +471,7 @@ export function useRecordingEvents() {
       bridge.on.shortcutStopRecording(() => {
         void actionsRef.current.stopRecording();
       }),
-      bridge.on.autoRecordRequested(({ sessionName, unattended }) => {
+      bridge.on.autoRecordRequested(({ sessionName, unattended, meetingToken }) => {
         // Suggested by the mic-monitor auto-detect notification ("Take Notes"),
         // or started without asking when Auto-record detected meetings is on
         // (`unattended`, tracked as its own trigger and what main uses to tie
@@ -483,7 +484,9 @@ export function useRecordingEvents() {
         if (statusRef.current === 'recording' || statusRef.current === 'paused') return;
         void actionsRef.current.startRecording(
           sessionName ?? undefined,
-          unattended ? 'auto_record' : 'notification_click'
+          unattended ? 'auto_record' : 'notification_click',
+          undefined,
+          meetingToken
         );
         // "Take Notes" is an explicit intent to write notes, so open the
         // live-note editor (main already brought the window forward). Mirrors

@@ -102,6 +102,7 @@ const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } 
 const linuxAutostart = require('./linux-autostart');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { WindowsMeetingSession } = require('./windows-meeting-session');
 const { recordingStartFromStem } = require('./meeting-start');
 const {
   createCalendarEventsSource,
@@ -242,6 +243,8 @@ const IS_E2E = process.env.STENOAI_E2E === '1';
 // the dock, the scheduler and telemetry, and re-gating those on packaging would
 // be a far wider behavioural change than closing this hole.
 const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app.isPackaged;
+const WINDOWS_MEETING_E2E_FAST = ALLOW_E2E_PATH_SEAMS && process.platform === 'win32' &&
+  process.env.STENOAI_E2E_WINDOWS_MEETING_FAST === '1';
 const IS_E2E_MOCK_IPC = !app.isPackaged && process.env.STENOAI_E2E_MOCK_IPC === '1';
 const IS_E2E_HEADLESS = IS_E2E && process.env.STENOAI_E2E_HEADLESS === '1';
 
@@ -379,11 +382,9 @@ function isCoreAudioTapSupported() {
   }
 }
 
-// Whether the auto-detect-meetings watcher may run on this OS. Gated to
-// macOS 14+ because the mic-monitor only has a reliable per-app signal there;
-// on macOS 12/13 it falls back to a coarse device-level signal that misfires
-// (see #116). Pure version logic lives in ./meeting-detect (unit-tested).
+// Windows uses Core Audio session evidence. Preserve macOS's 14+ gate (#116).
 function isAutoDetectSupported() {
+  if (process.platform === 'win32') return true;
   try {
     return isMacos14Plus(process.platform, process.getSystemVersion());
   } catch (_) {
@@ -754,9 +755,8 @@ function registerShortcutProtocolClient() {
 // getBackendPath / getBackendCwd / runPythonScript now come from ./backend-cli
 // via createBackendCli(...) wired near the top of this file.
 
-// Path to the mic-in-use helper. Keeps the .exe suffix branch ready for a
-// future Windows port — the JSON-line stdout contract is platform-agnostic,
-// so swapping in a Windows binary at this path is the only required change.
+// Both helpers ship beside the backend resources; the Windows protocol is
+// validated separately before entering the existing recording lifecycle.
 function getMicMonitorPath() {
   const binName = process.platform === 'win32' ? 'mic-monitor.exe' : 'mic-monitor';
   if (app.isPackaged) {
@@ -7810,7 +7810,7 @@ function abandonCaptureForRenderer(webContents) {
 // renderer arg can't smuggle an arbitrary string into PostHog.
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
-ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) => {
+ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo, meetingToken) => {
   const requestVersion = recordingRequestVersion;
   try {
     if (pendingCaptureStop) {
@@ -7821,6 +7821,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
         pendingRecordingStarts--;
       }
       if (requestVersion !== recordingRequestVersion) {
+        windowsMeetings.failed(meetingToken);
         return { success: false, cancelled: true, error: 'Recording start cancelled' };
       }
       if (pendingCaptureStop) {
@@ -7852,6 +7853,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
       }
     }
     if (requestVersion !== recordingRequestVersion) {
+      windowsMeetings.failed(meetingToken);
       return { success: false, cancelled: true, error: 'Recording start cancelled' };
     }
     // A second start can pass the first guard while the append-path check is
@@ -7859,6 +7861,13 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     if (currentRecordingProcess || systemAudioRecordingActive) {
       return { success: false, error: 'Recording already in progress' };
     }
+    // A Windows detection may have ended while capture handoff or validation
+    // awaited I/O. Only that occurrence can authorize its queued start.
+    if (!windowsRecordingRequestActive(meetingToken)) {
+      windowsMeetings.failed(meetingToken);
+      return { success: false, cancelled: true, error: 'Meeting recording request expired' };
+    }
+    windowsMeetings.starting(meetingToken);
     currentRecordingAppendTarget = validatedAppendTarget;
 
     const actualSessionName = sessionName || 'Note';
@@ -7903,6 +7912,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     autoStarts.recordingStarted(trigger);
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
+    windowsMeetings.bind(meetingToken);
     captureClaimedRecordingId = null;
     captureOwnerWebContents = null;
     // Flip the active flag immediately so the queue handler reports
@@ -7978,6 +7988,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
       message: 'Renderer-driven recording started',
     };
   } catch (error) {
+    windowsMeetings.failed(meetingToken);
     console.error('Start recording UI error:', error.message);
     systemAudioRecordingActive = false;
     currentRecordingSessionName = null;
@@ -8122,6 +8133,7 @@ async function stopRecordingUi(sender) {
   clearAutoStartedSession();
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
+  clearWindowsMeetingRecording();
   try {
     if (!systemAudioRecordingActive && !currentRecordingProcess) {
       // Capture may already have reported inactive (e.g. it failed to start).
@@ -8857,7 +8869,7 @@ const MEETING_END_DEBOUNCE_MS = 3_000;
 // brief device switch — since auto-resume cancels the auto-stop if the mic
 // returns within it. Because a released mic reliably means the call ended (not
 // mute), we finalize automatically after this rather than prompting the user.
-const MEETING_END_AUTOSTOP_GRACE_MS = 10_000;
+const MEETING_END_AUTOSTOP_GRACE_MS = WINDOWS_MEETING_E2E_FAST ? 200 : 10_000;
 
 // After the monitor exits, how long its stdout may take to close.
 const MIC_MONITOR_CLOSE_WAIT_MS = 3000;
@@ -8888,6 +8900,25 @@ let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, paused,
 // Auto-record's unattended starts, each with an id, so a "Recording started"
 // toast belongs to exactly one recording and its Stop to that recording only.
 const autoStarts = createAutoStarts();
+const windowsMeetings = new WindowsMeetingSession({
+  timing: WINDOWS_MEETING_E2E_FAST ? { start: 100, end: 300, gap: 10000 } : undefined,
+  enabled: process.platform === 'win32' ? loadAutoDetectMeetingsEnabled() : false,
+  getSession: () => autoStartedSession,
+  getRecordingId: () => recordingRuntimeState.startedAtMs,
+  activeApps: micActiveApps,
+  clearRecording: () => { clearAutoStartedSession(); autoStarts.startFailed(); },
+  log: sendDebugLog,
+  onEvent: evt => { void handleMicEvent(JSON.stringify(evt), true); },
+});
+function windowsMeetingStillActive(evt) {
+  return windowsMeetings.active(evt) && (!windowsMeetings.isWindows || loadAutoDetectMeetingsEnabled());
+}
+function windowsRecordingRequestActive(token) {
+  return windowsMeetings.requestActive(token) &&
+    (!windowsMeetings.isWindows || token === undefined || loadAutoDetectMeetingsEnabled());
+}
+function clearWindowsMeetingRecording() { windowsMeetings.clear(); }
+
 
 function humanizeAppName(evt) {
   for (const o of APP_NAME_OVERRIDES) {
@@ -8904,11 +8935,13 @@ function startMicMonitor() {
   }
   const binPath = getMicMonitorPath();
   if (!fs.existsSync(binPath)) {
-    sendDebugLog(`[auto-detect] mic-monitor missing at ${binPath}; auto-detect disabled`);
+    sendDebugLog(windowsMeetings.isWindows ? '[auto-detect] Windows audio monitor missing; auto-detect disabled' : `[auto-detect] mic-monitor missing at ${binPath}; auto-detect disabled`);
     return;
   }
-  sendDebugLog(`[auto-detect] spawning ${binPath}`);
-  const proc = spawn(binPath, [], { stdio: ['ignore', 'pipe', 'pipe'] });
+  sendDebugLog(windowsMeetings.isWindows ? '[auto-detect] starting Windows audio monitor' : `[auto-detect] spawning ${binPath}`);
+  const native = windowsMeetings.monitorOptions(process.pid);
+  const proc = spawn(binPath, native?.args || [], native?.options || { stdio: ['ignore', 'pipe', 'pipe'] });
+  windowsMeetings.setEnabled(true);
   micMonitorProc = proc;
 
   // Reset backoff once the process has stayed alive for a while.
@@ -8916,16 +8949,23 @@ function startMicMonitor() {
     if (micMonitorProc === proc) micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
   }, MIC_MONITOR_HEALTHY_RESET_MS);
 
+  const monitor = windowsMeetings.watch(proc, () => micMonitorProc === proc);
+
   let buf = '';
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => {
+    if (monitor && !monitor.current()) return;
     buf += chunk;
+    if (monitor?.overflow(buf.length)) { buf = ''; return; }
     let nl;
     while ((nl = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       // A monitor that was stopped or replaced no longer speaks for the mic.
-      if (line && micMonitorProc === proc) handleMicEvent(line);
+      if (line && micMonitorProc === proc) {
+        monitor?.line(line);
+        void handleMicEvent(line);
+      }
     }
   });
   // A last line without its newline, e.g. a stop written just before exiting.
@@ -8935,7 +8975,8 @@ function startMicMonitor() {
     if (line && micMonitorProc === proc) handleMicEvent(line);
   });
   proc.stderr.on('data', (chunk) => {
-    sendDebugLog(`[auto-detect] stderr: ${String(chunk).trim()}`);
+    if (windowsMeetings.isWindows) sendDebugLog('[auto-detect] Windows audio monitor reported an error');
+    else sendDebugLog(`[auto-detect] stderr: ${String(chunk).trim()}`);
   });
   // 'close', not 'exit': it comes after stdout has been read to the end, so
   // a stop line the monitor wrote before an unexpected exit is still handled
@@ -8949,14 +8990,16 @@ function startMicMonitor() {
     finished = true;
     clearTimeout(closeWait);
     clearTimeout(healthyTimer);
+    monitor?.close();
     sendDebugLog(`[auto-detect] mic-monitor exited (code=${code}, signal=${signal})`);
     // An old monitor exiting must not touch its successor's state;
     // stopMicMonitor already reset it when it let this one go.
     if (micMonitorProc === proc) {
       // Its open mics are unknown now: every waiting start is void.
-      micActiveApps.clear();
+      // Windows retains established presence until healthy snapshots prove an end.
+      if (!windowsMeetings.isWindows) micActiveApps.clear();
       pendingMicStarts.reset();
-      clearBrowserRechecks();
+      if (!windowsMeetings.isWindows) clearBrowserRechecks();
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -8970,7 +9013,8 @@ function startMicMonitor() {
     closeWait = setTimeout(() => finish(code, signal), MIC_MONITOR_CLOSE_WAIT_MS);
   });
   proc.on('error', (err) => {
-    sendDebugLog(`[auto-detect] spawn error: ${err.message}`);
+    sendDebugLog(windowsMeetings.isWindows ? '[auto-detect] Windows audio monitor could not start' : `[auto-detect] spawn error: ${err.message}`);
+    finish(null, null);
   });
 }
 
@@ -8983,11 +9027,12 @@ function stopMicMonitor() {
     sendDebugLog('[auto-detect] stopping mic-monitor');
     const proc = micMonitorProc;
     micMonitorProc = null;
-    try { proc.kill(); } catch (_) {}
+    if (!windowsMeetings.stopProcess(proc)) { try { proc.kill(); } catch (_) {} }
   }
   pendingMicStarts.reset();
   clearBrowserRechecks();
   lastNotifiedAt.clear();
+  windowsMeetings.stop();
   micActiveApps.clear();
   clearAutoStartedSession();
 }
@@ -9011,7 +9056,7 @@ function scheduleBrowserRecheck(evt, waitMs) {
   const timer = setTimeout(() => {
     browserRechecks.delete(key);
     pendingMicStarts.prune();
-    if (!pendingMicStarts.isOpen(key)) return;
+    if (evt.windowsMeeting ? !windowsMeetingStillActive(evt) : !pendingMicStarts.isOpen(key)) return;
     sendDebugLog(`[auto-detect] calendar event started; checking the open browser mic again: ${humanizeAppName(evt)}`);
     // Its own recording's app is a resume (the next meeting in the same
     // browser while the recording is still paused), not a new meeting.
@@ -9112,19 +9157,25 @@ async function resumeAutoStartedSession(evt) {
   }
 }
 
-async function handleMicEvent(line) {
+async function handleMicEvent(line, classifiedWindows = false) {
   let evt;
   try {
     evt = JSON.parse(line);
   } catch (_) {
-    sendDebugLog(`[auto-detect] bad json: ${line.slice(0, 200)}`);
+    sendDebugLog('[auto-detect] invalid helper message');
     return;
   }
+  if (!evt || typeof evt !== 'object') return;
+  if (windowsMeetings.isWindows) {
+    if (!windowsMeetings.enabled) return;
+    if (!classifiedWindows) { windowsMeetings.accept(evt); return; }
+  }
+  const meetingApp = classifiedWindows || isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK });
   if (evt.app_id === STENO_BUNDLE_ID) return; // never react to our own recording
   callerId?.micEvent(evt);
 
   const micKey = evt.app_id || `pid:${evt.pid || 'unknown'}`;
-  if (evt.event === 'start' && isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK })) {
+  if (evt.event === 'start' && meetingApp) {
     micActiveApps.add(micKey);
   } else if (evt.event === 'stop') {
     micActiveApps.delete(micKey);
@@ -9133,6 +9184,7 @@ async function handleMicEvent(line) {
   pendingMicStarts.prune();
 
   if (evt.event === 'stop') {
+    if (classifiedWindows) lastNotifiedAt.delete(micKey);
     // A start of this process still waiting for the calendar is void (#262).
     pendingMicStarts.stop(evt);
     clearBrowserRecheck(micSourceKey(evt));
@@ -9140,14 +9192,16 @@ async function handleMicEvent(line) {
     return;
   }
   if (evt.event !== 'start') return;
+  // Recheck persisted Windows consent at the start/resume decision boundary.
+  if (classifiedWindows && !windowsMeetingStillActive(evt)) return;
   pendingMicStarts.start(evt);
-
-  if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
+  const windowsResumed = classifiedWindows && windowsMeetings.resume(evt);
+  if (autoStartedSession && (evt.app_id === autoStartedSession.app_id || windowsResumed)) {
     await resumeAutoStartedSession(evt);
     return;
   }
 
-  if (!isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK })) {
+  if (!meetingApp) {
     sendDebugLog(`[auto-detect] ignoring non-meeting app: ${evt.app_name || evt.app_id || 'device-level (no app_id)'}`);
     return;
   }
@@ -9158,6 +9212,7 @@ async function handleMicEvent(line) {
 // Decides whether a meeting app's mic start is reported (or recorded): called
 // for the start itself and again for a browser whose event has now started.
 async function evaluateMicStart(evt) {
+  const classifiedWindows = windowsMeetings.isWindows && evt.windowsMeeting === true;
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${evt.app_name || evt.app_id || 'unknown'}) — already recording`);
     return;
@@ -9178,8 +9233,11 @@ async function evaluateMicStart(evt) {
   // needs a list fetched for this start, not one kept from a failed lookup.
   const freshLookup = browser && loadAutoRecordMeetingsEnabled(configJsonPath());
   const calEvent = await getCalendarEventForNow({ fresh: freshLookup });
+  if (classifiedWindows && !windowsMeetingStillActive(evt)) return;
   pendingMicStarts.prune();
-  const current = pendingMicStarts.isCurrent(startToken);
+  // Windows occurrences are validated above by detector identity, rather than
+  // a raw PID that can disappear during a media-process handoff or outage.
+  const current = classifiedWindows || pendingMicStarts.isCurrent(startToken);
   pendingMicStarts.done(startToken);
   if (!current) {
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
@@ -9211,7 +9269,7 @@ async function evaluateMicStart(evt) {
     return;
   }
   lastNotifiedAt.set(debounceKey, Date.now());
-  sendDebugLog(`[auto-detect] meeting detected: ${appName} (${evt.app_id || 'no-bundle-id'})`);
+  sendDebugLog(classifiedWindows ? `[auto-detect] meeting detected: ${appName}` : `[auto-detect] meeting detected: ${appName} (${evt.app_id || 'no-bundle-id'})`);
   if (calEvent) {
     sendDebugLog(`[auto-detect] matched a calendar event`);
   }
@@ -9220,7 +9278,7 @@ async function evaluateMicStart(evt) {
   // they are joining; the toast after capture starts says what happened.
   // Read again: the setting may have changed during the lookup, and a browser
   // whose lookup was not fresh is then only reported, never recorded unasked.
-  if (loadAutoRecordMeetingsEnabled(configJsonPath()) && (!browser || freshLookup)) {
+  if ((!classifiedWindows || evt.confidence === 'high') && loadAutoRecordMeetingsEnabled(configJsonPath()) && (!browser || freshLookup)) {
     // One unattended start at a time: a second detection before the first
     // recording has started would otherwise re-point auto-stop and the toast.
     if (autoStarts.begin({ appName, calendarTitle: calEvent?.title }) === null) {
@@ -9243,6 +9301,7 @@ if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
 
 function handleMicStop(evt) {
   if (!autoStartedSession) return;
+  if (windowsMeetings.ignoreEnd(evt)) return;
   // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
   // stop-recording-ui, which already cleared the session (#652). This guard
   // covers a recording that ended any other way (say, its recorder exited):
@@ -9255,6 +9314,8 @@ function handleMicStop(evt) {
   }
   const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
   if (!matches) return;
+
+  if (windowsMeetings.replace(evt)) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
   // A new pause starts its own grace: an auto-stop pending or deferred for an
@@ -9303,7 +9364,7 @@ function handleMicStop(evt) {
       sendDebugLog(`[auto-detect] auto-stopping ended meeting: ${autoStartedSession.appName}`);
       autoStopEndedMeeting();
     }, MEETING_END_AUTOSTOP_GRACE_MS);
-  }, MEETING_END_DEBOUNCE_MS);
+  }, evt.windowsMeeting ? 0 : MEETING_END_DEBOUNCE_MS);
 }
 
 function showMeetingDetectedNotification(appName, originatingEvt, calEvent) {
@@ -9313,7 +9374,7 @@ function showMeetingDetectedNotification(appName, originatingEvt, calEvent) {
   // unset gives us Granola's layout — single inline button to the right.
   const notif = new Notification({
     title: 'Meeting detected',
-    body: calEvent?.title || appName,
+    body: originatingEvt?.confidence === 'medium' ? appName : calEvent?.title || appName,
     actions: [{ type: 'button', text: 'Take Notes' }],
     // Only the latest detection is worth a tap; an older one waiting in the
     // toast queue would offer to record a meeting that is already over.
@@ -9321,7 +9382,10 @@ function showMeetingDetectedNotification(appName, originatingEvt, calEvent) {
   });
   // Both the "Take Notes" button and the notification body start recording — one
   // action, so a single tap anywhere works.
-  const trigger = () => requestAutoRecord(appName, originatingEvt, calEvent);
+  const trigger = () => {
+    if (originatingEvt?.windowsMeeting && !windowsMeetingStillActive(originatingEvt)) return;
+    requestAutoRecord(appName, originatingEvt, calEvent);
+  };
   notif.on('action', () => trigger()); // shown when banner style = Alerts
   notif.on('click', () => trigger());              // body tap (always available)
   trackNotificationLifecycle(notif, 'meeting_detected');
@@ -9357,7 +9421,10 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
 
   // Track the originating app so we can pair its mic-stop with this recording
   // and auto-stop when the meeting ends.
+  const binding = windowsMeetings.binding(originatingEvt);
+  const meetingToken = binding.meetingToken;
   autoStartedSession = {
+    ...binding,
     pid: originatingEvt?.pid ?? null,
     app_id: originatingEvt?.app_id ?? null,
     appName,
@@ -9377,7 +9444,7 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
     if (focus) exposeMainWindow();
     // `unattended` makes the renderer start it as trigger 'auto_record', which
     // is what binds it to its pending start (see createAutoStarts).
-    mainWindow.webContents.send('auto-record-requested', { sessionName, appName, unattended: !focus });
+    mainWindow.webContents.send('auto-record-requested', { sessionName, appName, unattended: !focus, ...(meetingToken ? { meetingToken } : {}) });
     return true;
   }
   return false;
@@ -9480,6 +9547,9 @@ function setupDevNotificationTriggers() {
 }
 
 function setupAutoMeetingDetector() {
+  windowsMeetings.watchConfig(fs, configJsonPath(), loadAutoDetectMeetingsEnabled, enabled => {
+    if (enabled) setupAutoMeetingDetector(); else stopMicMonitor();
+  });
   if (IS_E2E) return;
   // Dev mode still requires the env var so a developer running `npm start`
   // doesn't get notification spam — they have to opt in. Packaged builds
@@ -9499,8 +9569,9 @@ function setupAutoMeetingDetector() {
   startMicMonitor();
 }
 
-app.on('before-quit', () => {
+app.on('will-quit', () => {
   stopMicMonitor();
+  windowsMeetings.close();
   if (premeetingRescheduleTimer) {
     clearInterval(premeetingRescheduleTimer);
     premeetingRescheduleTimer = null;
@@ -11402,6 +11473,7 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
     // skip the spawn so toggling the setting during tests / dev work
     // doesn't accidentally start the watcher.
     if (parsed.success) {
+      windowsMeetings.setEnabled(enabled);
       if (enabled) {
         if (IS_E2E) {
           sendDebugLog('[auto-detect] E2E mode; setting saved but watcher not started');
@@ -12584,6 +12656,7 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
   // message itself is never consulted.
   sendDebugLog(`[sysaudio] capture error (${phase || 'start'}): ${name ? `${name}: ` : ''}${message}`);
   if ((phase || 'start') === 'start') {
+    clearWindowsMeetingRecording();
     // Capture failed to start a recording main had accepted; never a capture
     // flap ('ongoing' covers those). Drop its pending auto-record announcement,
     // and the session name the start set: it names no recording now, and

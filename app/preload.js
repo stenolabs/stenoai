@@ -133,8 +133,10 @@ const stenoai = {
   },
 
   recording: {
-    start: (name, trigger, appendTo) =>
-      invoke('start-recording-ui', name, trigger, appendTo),
+    start: (name, trigger, appendTo, meetingToken) =>
+      meetingToken === undefined
+        ? invoke('start-recording-ui', name, trigger, appendTo)
+        : invoke('start-recording-ui', name, trigger, appendTo, meetingToken),
     stop: () => invoke('stop-recording-ui'),
     pause: () => invoke('pause-recording-ui'),
     resume: () => invoke('resume-recording-ui'),
