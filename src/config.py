@@ -3149,9 +3149,28 @@ class Config:
         return self._save()
 
     def get_cloud_api_key(self) -> str:
-        """Get the cloud API key from env var (set by Electron via safeStorage)."""
+        """Get the cloud API key from env var (set by Electron via safeStorage).
+
+        Electron keeps one key per service and names the service this one
+        belongs to. The provider and the custom address are read from
+        config.json here, later than Electron read them, so a key whose
+        service is no longer the configured one is not used: it must never
+        reach a party it was not entered for. Without that name (a key set by
+        hand for the CLI) the key is used as it is.
+        """
         import os
-        return os.environ.get("STENOAI_CLOUD_API_KEY", "")
+        key = os.environ.get("STENOAI_CLOUD_API_KEY", "")
+        bound_provider = os.environ.get("STENOAI_CLOUD_API_KEY_PROVIDER")
+        if not key or bound_provider is None:
+            return key
+        provider = self.get_cloud_provider()
+        if bound_provider != provider:
+            logger.error("Cloud API key belongs to another service than the configured one; not using it")
+            return ""
+        if provider == "custom" and os.environ.get("STENOAI_CLOUD_API_KEY_URL", "") != self.get_cloud_api_url():
+            logger.error("Cloud API key belongs to another address than the configured one; not using it")
+            return ""
+        return key
 
     def get_adapter_url(self) -> str:
         """Get the org adapter base URL (set by Electron when a session is

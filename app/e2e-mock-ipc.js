@@ -469,6 +469,17 @@ function callerIdSettings(state) {
   };
 }
 
+// One cloud key per service, by the rule of the real store. Null for a custom
+// service without a usable address.
+const { bindingFor } = require('./cloud-key-store');
+function cloudKeyId(state) {
+  return bindingFor({ provider: state.cloudProvider, url: state.cloudApiUrl || '' })?.id ?? null;
+}
+
+function cloudKeyOf(state) {
+  return (state.cloudKeys && state.cloudKeys[cloudKeyId(state)]) || '';
+}
+
 function install({ ipcMain, noteWrites }) {
   // Renderer tests can save and reopen chat turns without a backend or disk.
   let chatSessions = { sessions: [] };
@@ -494,6 +505,7 @@ function install({ ipcMain, noteWrites }) {
     everSignedIn: false,
     model: 'gemma4:e2b-it-qat', // local/remote Ollama model (config.model)
     cloudProvider: 'openai',
+    cloudApiUrl: '',
     cloudModel: 'gpt-6-luna',
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
@@ -1546,10 +1558,11 @@ function install({ ipcMain, noteWrites }) {
       success: true,
       ai_provider: state.provider,
       cloud_provider: state.cloudProvider,
+      cloud_api_url: state.cloudApiUrl,
       cloud_model: state.cloudModel,
       model: state.model,
       remote_ollama_url: state.remoteUrl,
-      cloud_api_key_set: Boolean(state.cloudKey),
+      cloud_api_key_set: Boolean(cloudKeyOf(state)),
     }),
 
     // Mirror the real hard-lock: while a valid session exists the provider is
@@ -1587,15 +1600,26 @@ function install({ ipcMain, noteWrites }) {
       state.cloudModel = model;
       return { success: true, cloud_model: model };
     },
-    'set-cloud-api-key': async (_event, key) => {
-      state.cloudKey = key || '';
+    'set-cloud-api-url': async (_event, url) => {
+      state.cloudApiUrl = String(url || '').trim();
+      return { success: true, cloud_api_url: state.cloudApiUrl };
+    },
+    'set-cloud-api-key': async (_event, key, service) => {
+      const custom = state.cloudProvider === 'custom';
+      if (service?.provider !== state.cloudProvider || (custom && service.url !== state.cloudApiUrl)) {
+        return { success: false, error: 'service changed', error_code: 'service_changed' };
+      }
+      if (!cloudKeyId(state)) {
+        return { success: false, error: 'address missing', error_code: 'address_missing' };
+      }
+      state.cloudKeys = { ...(state.cloudKeys || {}), [cloudKeyId(state)]: key || '' };
       return { success: true, cloud_api_key_set: Boolean(key) };
     },
     'test-cloud-api': async () => {
       const tests = global.__cloudKeyTests ||= { calls: 0, providers: [] };
       tests.calls++;
       tests.providers.push(state.cloudProvider);
-      const key = state.cloudKey || '';
+      const key = cloudKeyOf(state);
       if (!key) return { success: false, error: 'No API key configured' };
       if (key.includes('bad')) {
         return { success: false, error: "Error code: 401 - {'error': {'code': 'invalid_api_key'}}", error_code: 'invalid_key' };
