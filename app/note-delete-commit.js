@@ -13,8 +13,11 @@
 //      nothing is missing: wherever the note file is, hidden or in place, the
 //      next launch shows the complete note.
 //   3. Only then the rest: transcript, recording, sidecars.
+// `entry.movedBack` says that the file at the note's own place is this note, and
+// not a newer one that took the place meanwhile.
 function createDeleteCommit({
   fs, remover, pathIsOccupied, onNoteGone = () => {}, mayRemove = () => true, onDone = () => {}, log = () => {},
+  retryMs = 30_000, maxRetries = 10, setTimer = setTimeout,
 }) {
   // 'done'    the note is gone
   // 'kept'    nothing changed: the note file is still hidden, try again later
@@ -28,6 +31,7 @@ function createDeleteCommit({
       try {
         fs.renameSync(entry.hiddenSummaryPath, entry.originalSummaryPath);
         source = entry.originalSummaryPath;
+        entry.movedBack = true;
       } catch (err) {
         log(`delete: note file not moved back before the trash: ${err?.code || 'error'}`);
       }
@@ -45,9 +49,32 @@ function createDeleteCommit({
     return 'done';
   }
 
+  // A note that was kept is hidden and out of the person's reach: it is no
+  // longer offered for Undo, and it holds its name and the storage location. So
+  // try again on our own for a while; after that a quit does, or the next launch
+  // shows the note again.
+  function retryLater(entry) {
+    entry.retries = (entry.retries || 0) + 1;
+    if (entry.retries > maxRetries) return;
+    entry.timer = setTimer(() => { void commit(entry); }, retryMs);
+    entry.timer?.unref?.();
+  }
+
+  // Ids of deletes that ended with the note back in place. The undo timer in main
+  // can end one before the renderer asks for it, and the renderer must still hear
+  // that the note is there, or its list goes on without it.
+  const failed = new Set();
+
+  // The outcome of a delete that is over; an id nobody knows is done already.
+  function finishedAs(id) {
+    return failed.has(id) ? 'visible' : 'done';
+  }
+
   // Resolves to one of the outcomes above, never rejects. A second caller gets
   // the run that is under way. After 'kept' the next call tries again.
-  return function commit(entry) {
+  return { commit, finishedAs };
+
+  function commit(entry) {
     if (entry.commit) return entry.commit;
     // First of all, so that an Undo arriving now loses (it checks the state).
     entry.state = 'committing';
@@ -62,13 +89,18 @@ function createDeleteCommit({
         return pathIsOccupied(entry.originalSummaryPath) ? 'visible' : 'done';
       })
       .then((outcome) => {
-        if (outcome === 'kept') entry.commit = null;
-        else onDone(entry);
         entry.state = outcome;
+        if (outcome === 'kept') {
+          entry.commit = null;
+          retryLater(entry);
+        } else {
+          if (outcome === 'visible') failed.add(entry.id);
+          onDone(entry);
+        }
         return outcome;
       });
     return entry.commit;
-  };
+  }
 }
 
 module.exports = { createDeleteCommit };

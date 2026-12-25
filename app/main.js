@@ -1521,8 +1521,9 @@ async function copyImportIntoRecordings(srcPath) {
   // its name, and so does the commit on the way to the trash. An import taking
   // that name meanwhile would lose its own note to the delete. Compared without
   // case, as the file systems of macOS and Windows do, and without regard to how
-  // an accent is encoded, as macOS does.
-  const sameFile = (f) => f.normalize('NFC').toLowerCase();
+  // an accent is encoded or to `ß` and `ss`, as macOS does (see foldName in
+  // obsidian-sync.js). Too strict elsewhere, which costs a number in the name.
+  const sameFile = (f) => f.normalize('NFKD').toLowerCase().toUpperCase().normalize('NFKD');
   const beingDeleted = (name) => {
     const taken = [`${name}_summary.md`, `${name}_summary.json`].map(sameFile);
     return [...pendingDeletes.values()].some((entry) =>
@@ -1687,7 +1688,7 @@ const PENDING_DELETE_DIRNAME = '.pending-delete';
 const DELETE_WINDOW_MS = 8000;
 // id -> { id, meeting, summaryFileKey, hiddenDir, originalSummaryPath,
 //         hiddenSummaryPath, canonicalSummary, ancillaryPaths, markerPaths,
-//         deadline, state, timer, commit }
+//         deadline, state, timer, commit, movedBack, retries }
 // A note names EXACTLY ONE summary_file; we hide that single file (one atomic
 // rename). No multi-variant/twin bookkeeping — see the delete handler's note on
 // the anomalous, fail-safe .json+.md twin edge.
@@ -1906,7 +1907,7 @@ function transferMediaStillOwned(entry) {
 }
 
 const noteRemover = createNoteRemover({ fs, trashItem: trashForDeletedNotes(), log: logDelete });
-const runDeleteCommit = createDeleteCommit({
+const deleteCommit = createDeleteCommit({
   fs,
   remover: noteRemover,
   pathIsOccupied,
@@ -1943,10 +1944,10 @@ const runDeleteCommit = createDeleteCommit({
 // Called when the undo window elapses, on an explicit dismiss
 // (commit-delete-meeting), and for every entry at a clean quit; each of them
 // tries again where an earlier one had to leave the note file. An unknown id is
-// fine: it is done already.
+// done already, unless it is one that failed.
 function commitPendingDelete(id) {
   const entry = pendingDeletes.get(id);
-  return entry ? runDeleteCommit(entry) : Promise.resolve('done');
+  return entry ? deleteCommit.commit(entry) : Promise.resolve(deleteCommit.finishedAs(id));
 }
 
 // The undo window ends at quit, so a still-pending delete is committed then. One
@@ -3563,7 +3564,8 @@ ipcMain.handle('list-meetings', async () => {
     const deletes = new Set(pendingDeletes.values());
     const result = await runPythonScript('simple_recorder.py', ['list-meetings'], true); // Silent mode
     for (const entry of pendingDeletes.values()) deletes.add(entry);
-    const leaving = [...deletes].filter((entry) => entry.state === 'committing' || entry.state === 'done');
+    const leaving = [...deletes].filter((entry) => entry.movedBack
+      && (entry.state === 'committing' || entry.state === 'done'));
     const meetings = JSON.parse(result).filter((meeting) => {
       const file = meeting.session_info?.summary_file;
       return !file || !leaving.some((entry) => path.basename(file) === path.basename(entry.originalSummaryPath)

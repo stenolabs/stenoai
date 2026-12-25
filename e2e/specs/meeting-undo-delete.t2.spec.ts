@@ -507,8 +507,10 @@ test('a note on its way to a slow trash is not listed, and a second quit does no
   const trashed = readdirSync(trashDir);
   for (const [key, f] of Object.entries(seed)) {
     if (key === 'meeting' || key === 'outputDir') continue;
-    expect(existsSync(f as string), key).toBe(false);
-    expect(trashed).toContain(path.basename(f as string));
+    for (const file of [f].flat() as string[]) {
+      expect(existsSync(file), key).toBe(false);
+      expect(trashed).toContain(path.basename(file));
+    }
   }
 });
 

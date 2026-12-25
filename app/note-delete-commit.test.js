@@ -30,7 +30,7 @@ function setup(t, { trashItem, fsOverrides = {}, occupied = false } = {}) {
     fs.writeFileSync(p, path.basename(p));
   }
   if (occupied) fs.writeFileSync(entry.originalSummaryPath, 'a newer note');
-  const seen = { trashed: [], gone: 0, done: 0 };
+  const seen = { trashed: [], gone: 0, done: 0, retries: [] };
   const testFs = { ...fs, ...fsOverrides };
   const remover = createNoteRemover({
     fs: testFs,
@@ -41,12 +41,14 @@ function setup(t, { trashItem, fsOverrides = {}, occupied = false } = {}) {
       fs.renameSync(p, at('trash', path.basename(p)));
     },
   });
-  const commit = createDeleteCommit({
+  const { commit, finishedAs } = createDeleteCommit({
     fs: testFs, remover, pathIsOccupied,
     onNoteGone: () => { seen.gone += 1; },
-    onDone: () => { seen.done += 1; },
+    onDone: (e) => { seen.done += 1; seen.doneAs = e.state; },
+    maxRetries: 2,
+    setTimer: (fn, ms) => { seen.retries.push({ fn, ms }); return null; },
   });
-  return { entry, commit, seen, at };
+  return { entry, commit, finishedAs, seen, at };
 }
 
 const locked = () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
@@ -84,15 +86,20 @@ test('with a newer note in its place the hidden file goes, and the newer note st
   assert.equal(await commit(entry), 'done');
   assert.equal(seen.trashed[0], entry.hiddenSummaryPath);
   assert.equal(fs.readFileSync(entry.originalSummaryPath, 'utf8'), 'a newer note');
+  assert.equal(entry.movedBack, undefined, 'the note in that place is not the deleted one');
 });
 
 test('a note that neither the trash nor a removal can take is back in place, complete', async (t) => {
   const refusing = (p) => (p.endsWith('_summary.md') ? locked() : fs.unlinkSync(p));
-  const { entry, commit, seen } = setup(t, { trashItem: locked, fsOverrides: { unlinkSync: refusing } });
+  const { entry, commit, finishedAs, seen } = setup(t, { trashItem: locked, fsOverrides: { unlinkSync: refusing } });
   assert.equal(await commit(entry), 'visible');
   assert.equal(fs.existsSync(entry.originalSummaryPath), true);
   for (const p of entry.ancillaryPaths) assert.equal(fs.existsSync(p), true);
-  assert.deepEqual([seen.gone, seen.done], [0, 1]);
+  assert.deepEqual([seen.gone, seen.done, seen.doneAs], [0, 1, 'visible']);
+  assert.equal(entry.movedBack, true);
+  // Whoever asks after the entry is gone still hears that the note is there.
+  assert.equal(finishedAs(entry.id), 'visible');
+  assert.equal(finishedAs('another'), 'done');
 });
 
 test('a delete that had to leave the hidden note file can be tried again', async (t) => {
@@ -116,6 +123,14 @@ test('a marker that cannot be removed stops the delete before the note file move
   assert.equal(await commit(entry), 'kept');
   assert.equal(fs.existsSync(entry.hiddenSummaryPath), true);
   assert.deepEqual(seen.trashed, []);
+  // It is tried again by itself, but not forever.
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal(seen.retries.length, i + 1);
+    assert.equal(seen.retries[i].ms, 30_000);
+    seen.retries[i].fn();
+    assert.equal(await commit(entry), 'kept');
+  }
+  assert.equal(seen.retries.length, 2);
 });
 
 test('a note file that cannot be moved back goes to the trash from where it is', async (t) => {

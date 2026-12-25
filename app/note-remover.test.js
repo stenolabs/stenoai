@@ -43,8 +43,8 @@ test('a refusal by the trash is tried once more, then the file is removed', asyn
   assert.deepEqual(waits, [250]);
   assert.equal(fs.existsSync(file), false);
   assert.deepEqual(log, [
-    'delete: the trash refused a summary file (attempt 1): no trash for <file>',
-    'delete: the trash refused a summary file (attempt 2): no trash for <file>',
+    'delete: the trash refused a summary file (attempt 1): Error',
+    'delete: the trash refused a summary file (attempt 2): Error',
     'delete: removing a summary file for good',
   ]);
 });
@@ -93,4 +93,27 @@ test('a file that neither the trash nor a removal can take is reported as left',
   assert.equal(await remover.remove(file), false);
   assert.equal(unlinks, 3);
   assert.equal(fs.existsSync(file), true);
+});
+
+test('a file that was replaced between the attempts is neither trashed nor removed', async (t) => {
+  // By the wait before the second attempt, or by the time of the final removal.
+  for (const replaceAt of [1, 2]) {
+    const { file } = tempFile(t);
+    let calls = 0;
+    const log = [];
+    const remover = createNoteRemover({
+      fs,
+      trashItem: async () => {
+        calls += 1;
+        if (calls === replaceAt) fs.writeFileSync(file, 'a newer version');
+        throw new Error('no trash');
+      },
+      setTimer: (fn) => fn(),
+      log: (m) => log.push(m),
+    });
+    assert.equal(await remover.remove(file), false);
+    assert.equal(calls, replaceAt);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'a newer version');
+    assert.equal(log.at(-1), 'delete: a summary file was replaced meanwhile and stays');
+  }
 });

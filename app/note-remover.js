@@ -36,23 +36,46 @@ function createNoteRemover({
     }
   }
 
+  // Tells a file from a newer one saved under the same name.
+  function versionOf(p) {
+    try {
+      const { ino, size, mtimeMs } = fs.lstatSync(p);
+      return `${ino}:${size}:${mtimeMs}`;
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Resolves true if the file is no longer at `p`: in the trash, removed, or
-  // never there. Never rejects.
+  // never there. False if it is still there, or if another file took its place
+  // between the attempts (a sync client, say): that one is not ours to remove.
+  // Never rejects.
   async function remove(p) {
     if (isGone(p)) return true;
+    const version = versionOf(p);
     if (!trashItem) return unlinkBestEffort(p);
     for (let attempt = 1; attempt <= 2; attempt++) {
-      if (attempt > 1) await new Promise((resolve) => setTimer(resolve, retryMs));
+      if (attempt > 1) {
+        await new Promise((resolve) => setTimer(resolve, retryMs));
+        if (isGone(p)) return true;
+        if (versionOf(p) !== version) return replaced(p);
+      }
       try {
         await trashItem(p);
         return true;
       } catch (err) {
         if (isGone(p)) return true;
-        log(`delete: the trash refused ${kindOf(p)} (attempt ${attempt}): ${reasonOf(err, p)}`);
+        log(`delete: the trash refused ${kindOf(p)} (attempt ${attempt}): ${reasonOf(err)}`);
       }
     }
+    if (versionOf(p) !== version) return replaced(p);
     log(`delete: removing ${kindOf(p)} for good`);
     return unlinkBestEffort(p);
+  }
+
+  function replaced(p) {
+    log(`delete: ${kindOf(p)} was replaced meanwhile and stays`);
+    return false;
   }
 
   return { remove, unlinkBestEffort };
@@ -65,10 +88,9 @@ function kindOf(p) {
   return kind ? `a ${kind[1]} file` : `a ${path.extname(p) || 'plain'} file`;
 }
 
-function reasonOf(err, p) {
-  if (err?.code) return err.code;
-  const message = String(err?.message || 'unknown error');
-  return message.split(p).join('<file>').split(path.basename(p)).join('<file>');
+// The system's own message can hold the name too, in more than one spelling.
+function reasonOf(err) {
+  return err?.code || err?.name || 'unknown error';
 }
 
 module.exports = { createNoteRemover };

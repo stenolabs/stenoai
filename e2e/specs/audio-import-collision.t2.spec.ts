@@ -122,13 +122,13 @@ test('an import does not take the name of a note that is being deleted', async (
   // During the Undo window the note file is hidden, so its name looks free. The
   // commit then moves it back on its way to the trash and would remove whatever
   // the import had written under that name. macOS takes both spellings of the
-  // accent and both cases for one name.
+  // accent, both cases, and `ß` and `ss` for one name.
   killOllama();
   const ollama = await startMockOllama();
   const outputDir = path.join(userDataDir, 'output');
   const recordingsDir = path.join(userDataDir, 'recordings');
   mkdirSync(outputDir, { recursive: true });
-  const note = path.join(outputDir, 'Cafe\u0301_summary.json');
+  const note = path.join(outputDir, 'Stra\u00dfeCafe\u0301_summary.json');
   writeFileSync(
     note,
     JSON.stringify({
@@ -138,7 +138,7 @@ test('an import does not take the name of a note that is being deleted', async (
   );
   const srcDir = path.join(userDataDir, 'import-src');
   mkdirSync(srcDir, { recursive: true });
-  const srcPath = path.join(srcDir, 'caf\u00e9.wav');
+  const srcPath = path.join(srcDir, 'strassecaf\u00e9.wav');
   makeWav(srcPath, { seconds: 2 });
 
   try {
@@ -161,8 +161,8 @@ test('an import does not take the name of a note that is being deleted', async (
     expect(result.queued.success).toBe(true);
     // Copied before processFile answered; the job itself may remove it later.
     await expect
-      .poll(() => readdirSync(recordingsDir).filter((f) => f.startsWith('caf')))
-      .toEqual(['caf\u00e9-1.wav']);
+      .poll(() => readdirSync(recordingsDir).filter((f) => f.startsWith('strasse')))
+      .toEqual(['strassecaf\u00e9-1.wav']);
   } finally {
     await ollama.close();
     killOllama();
