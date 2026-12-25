@@ -37,9 +37,11 @@ function createDeleteCommit({
     }
     onNoteGone(entry);
     // The rest is hygiene, not the note: one that stays behind is only logged.
-    for (const p of entry.ancillaryPaths) {
-      if (mayRemove(entry, p)) await remover.remove(p);
-    }
+    // All at once: a quit waits only so long, and what is not through by then
+    // (the transcript, the recording) would stay on disk without its note.
+    await Promise.all(entry.ancillaryPaths
+      .filter((p) => mayRemove(entry, p))
+      .map((p) => remover.remove(p)));
     return 'done';
   }
 

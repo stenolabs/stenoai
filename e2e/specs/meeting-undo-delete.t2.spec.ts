@@ -480,8 +480,10 @@ test('a note on its way to a slow trash is not listed, and a second quit does no
 }) => {
   const seed = seedNote(userDataDir, 'undo-slow', 'Undo Slow');
   const trashDir = path.join(userDataDir, 'trash-stand-in');
+  // Slow enough that the backend, which takes a moment to start, still finds the
+  // note file in its place, and that the quit comes before the trash is through.
   const { app, page } = await launchApp({
-    env: { STENOAI_E2E_TRASH_DIR: trashDir, STENOAI_E2E_TRASH_DELAY_MS: '250' },
+    env: { STENOAI_E2E_TRASH_DIR: trashDir, STENOAI_E2E_TRASH_DELAY_MS: '2000' },
   });
   const listed = await page.evaluate(async (m) => {
     const { meetings } = (window as StenoWindow).stenoai;
@@ -501,7 +503,7 @@ test('a note on its way to a slow trash is not listed, and a second quit does no
   await exited;
 
   expect(proc.exitCode).toBe(0);
-  // One file after the other, and all of them made it.
+  // All of them made it.
   const trashed = readdirSync(trashDir);
   for (const [key, f] of Object.entries(seed)) {
     if (key === 'meeting' || key === 'outputDir') continue;

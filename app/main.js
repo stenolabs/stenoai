@@ -1520,11 +1520,13 @@ async function copyImportIntoRecordings(srcPath) {
   // A note inside its Undo window is hidden, not gone: Undo puts it back under
   // its name, and so does the commit on the way to the trash. An import taking
   // that name meanwhile would lose its own note to the delete. Compared without
-  // case, as the file systems of macOS and Windows do.
+  // case, as the file systems of macOS and Windows do, and without regard to how
+  // an accent is encoded, as macOS does.
+  const sameFile = (f) => f.normalize('NFC').toLowerCase();
   const beingDeleted = (name) => {
-    const taken = [`${name}_summary.md`, `${name}_summary.json`].map((f) => f.toLowerCase());
+    const taken = [`${name}_summary.md`, `${name}_summary.json`].map(sameFile);
     return [...pendingDeletes.values()].some((entry) =>
-      taken.includes(path.basename(entry.originalSummaryPath).toLowerCase()));
+      taken.includes(sameFile(path.basename(entry.originalSummaryPath))));
   };
   const noteExists = (name) =>
     beingDeleted(name) ||

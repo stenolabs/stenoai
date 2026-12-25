@@ -61,8 +61,8 @@ test('the note goes to the trash from its own place, then the rest; the marker g
 });
 
 test('while the note file is on its way, the note is complete on disk', async (t) => {
-  let release;
-  const { entry, commit } = setup(t, { trashItem: () => new Promise((resolve) => { release = resolve; }) });
+  const waiting = [];
+  const { entry, commit } = setup(t, { trashItem: () => new Promise((resolve) => { waiting.push(resolve); }) });
   const run = commit(entry);
   await new Promise((resolve) => setImmediate(resolve));
   // This is what an exit at the time limit leaves behind.
@@ -70,9 +70,13 @@ test('while the note file is on its way, the note is complete on disk', async (t
   for (const p of entry.ancillaryPaths) assert.equal(fs.existsSync(p), true);
   assert.equal(entry.state, 'committing');
   assert.equal(commit(entry), run, 'a second caller gets the same run');
-  const drain = setInterval(() => release(), 1);
+  assert.equal(waiting.length, 1);
+  waiting.pop()();
+  await new Promise((resolve) => setImmediate(resolve));
+  // The rest goes at the same time, not one slow file after the other.
+  assert.equal(waiting.length, entry.ancillaryPaths.length);
+  for (const release of waiting) release();
   assert.equal(await run, 'done');
-  clearInterval(drain);
 });
 
 test('with a newer note in its place the hidden file goes, and the newer note stays', async (t) => {
