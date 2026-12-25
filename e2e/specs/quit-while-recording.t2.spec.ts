@@ -49,6 +49,9 @@ type StenoWindow = Window & {
     on: {
       recordingStopRequested: (cb: () => void) => void;
     };
+    openaiAsr: {
+      setKey: (key: string) => Promise<{ success: boolean; error?: string }>;
+    };
   };
 };
 
@@ -419,9 +422,14 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
   // No model, and the handed-over job must still be running when the quit
   // asks about it: a local ASR endpoint that accepts and never answers keeps
   // it waiting until the app is gone (a closed port would fail it at once).
+  // openai-asr refuses to connect without a key, so the test sets one below.
   const held = new Set<net.Socket>();
+  let asrConnections = 0;
   const silentAsr = net.createServer((socket) => {
+    asrConnections += 1;
     held.add(socket);
+    // The quit kills the job mid-request; a reset must not fail the test.
+    socket.on('error', () => {});
     socket.on('close', () => held.delete(socket));
   });
   await new Promise<void>((resolve) => silentAsr.listen(0, '127.0.0.1', resolve));
@@ -442,9 +450,23 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
       console.warn('[t2] SKIPPED quit right after Stop: renderer-driven capture unsupported on this host.');
     }
     test.skip(!support?.supported, 'system-audio path unsupported on this runner');
-
     // The setup redirect comes before the recording, not at its Stop (as above).
     await settleSetupGate(page);
+
+    // The key is bound to the endpoint above and kept with safeStorage. Without
+    // a usable keyring the job fails at once for want of a key, and the test
+    // falls back to racing that failure, as it did before.
+    const keyStored = await app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable());
+    if (keyStored) {
+      const set = await page.evaluate(
+        () => (window as StenoWindow).stenoai.openaiAsr.setKey('e2e-synthetic-asr-key'),
+      );
+      expect(set.success, set.error).toBe(true);
+    } else {
+      // eslint-disable-next-line no-console
+      console.warn('[t2] quit right after Stop: safeStorage unavailable, the ASR job will fail fast.');
+    }
+
     const started = await page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Stop test'));
     expect(started.success, started.error).toBe(true);
     await expect
@@ -487,7 +509,15 @@ test('quit right after Stop waits for the handoff, then asks about the queued re
     await app.evaluate(({ app: electronApp }) => electronApp.quit());
     // Before, the app went at once, before the recording was handed over. Now
     // the quit waits for the handoff and then asks about the queued job.
-    await page.getByRole('button', { name: 'Quit anyway' }).click({ timeout: 15_000 });
+    const quitAnyway = page.getByRole('button', { name: 'Quit anyway' });
+    await expect(quitAnyway).toBeVisible({ timeout: 15_000 });
+    // With a key, the job is waiting on the silent endpoint while the dialog is up.
+    if (keyStored) {
+      await expect
+        .poll(() => asrConnections, { timeout: 20_000, message: 'the job reached the silent endpoint' })
+        .toBeGreaterThan(0);
+    }
+    await quitAnyway.click();
     expect(await exited, 'a clean quit, not a crash').toEqual({ code: 0, signal: null });
     expect(existsSync(draft), 'the handoff ran: the typed notes went to the job').toBe(false);
     const files = recordingsOf(recordingsDir);
