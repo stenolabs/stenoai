@@ -1,5 +1,10 @@
 # tests/test_report_store.py
 import json, tempfile, unittest
+import os
+import stat
+import sys
+import unittest.mock
+from datetime import datetime
 from pathlib import Path
 from src import report_store as S
 
@@ -61,6 +66,110 @@ class LoadSaveSidecarTests(unittest.TestCase):
             sc = S.load_sidecar(mp)
             self.assertEqual(sc["reports"], [])
             self.assertIsNone(sc["active_report"])
+
+
+class UnreadableSidecarTests(unittest.TestCase):
+    """A sidecar that is there but cannot be used must not be replaced by an
+    empty one: every caller writes back what load_sidecar returned."""
+
+    def _sidecar(self, t, content):
+        mp = Path(t) / "m_summary.md"
+        sp = Path(t) / "m_reports.json"
+        sp.write_bytes(content)
+        return mp, sp
+
+    def _copies(self, sp):
+        return sorted(sp.parent.glob(sp.name + ".corrupt*"))
+
+    def test_truncated_file_is_kept_as_corrupt_copy(self):
+        whole = json.dumps({"reports": [{"id": "r1", "markdown": "# kept"}], "active_report": "r1"})
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, whole[: len(whole) // 2].encode("utf-8"))
+            sc = S.load_sidecar(mp)
+            self.assertEqual(sc, {"reports": [], "active_report": None})
+            [backup] = self._copies(sp)
+            self.assertEqual(backup.read_bytes(), whole[: len(whole) // 2].encode("utf-8"))
+            # The write that follows replaces the sidecar; the copy survives it.
+            S.save_sidecar(mp, {"reports": [{"id": "new"}], "active_report": None})
+            self.assertEqual(backup.read_bytes(), whole[: len(whole) // 2].encode("utf-8"))
+
+    def test_non_object_root_is_kept_as_corrupt_copy(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b"[1, 2]")
+            self.assertEqual(S.load_sidecar(mp)["reports"], [])
+            self.assertEqual(self._copies(sp)[0].read_bytes(), b"[1, 2]")
+
+    def test_wrong_typed_reports_are_kept_as_corrupt_copy(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b'{"reports": "oops"}')
+            self.assertEqual(S.load_sidecar(mp)["reports"], [])
+            self.assertEqual(len(self._copies(sp)), 1)
+
+    def test_read_error_refuses_instead_of_returning_empty(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b'{"reports": [{"id": "r1"}]}')
+            with unittest.mock.patch.object(Path, "read_bytes", side_effect=PermissionError("locked")):
+                with self.assertRaises(S.SidecarUnreadable):
+                    S.load_sidecar(mp)
+            self.assertEqual(json.loads(sp.read_text())["reports"], [{"id": "r1"}])
+
+    def test_refuses_when_the_corrupt_copy_cannot_be_written(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b"{not json")
+            for step in ("open", "fsync"):
+                with self.subTest(step=step), \
+                        unittest.mock.patch.object(S.os, step, side_effect=OSError("disk full")):
+                    with self.assertRaises(S.SidecarUnreadable):
+                        S.load_sidecar(mp)
+                self.assertEqual(sp.read_bytes(), b"{not json")
+                # No half-written copy stays behind.
+                self.assertEqual(self._copies(sp), [])
+
+    def test_a_later_copy_leaves_earlier_ones_alone(self):
+        with tempfile.TemporaryDirectory() as t, \
+                unittest.mock.patch.object(S, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 1, 2, 3, 4, 5)
+            mp, sp = self._sidecar(t, b"{first")
+            S.load_sidecar(mp)
+            sp.write_bytes(b"{second")
+            S.load_sidecar(mp)
+            self.assertEqual(
+                {p.name: p.read_bytes() for p in self._copies(sp)},
+                {
+                    "m_reports.json.corrupt-20260102030405": b"{first",
+                    "m_reports.json.corrupt-20260102030405-1": b"{second",
+                },
+            )
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX modes and links")
+    def test_the_copy_is_private_and_never_written_through_a_link(self):
+        with tempfile.TemporaryDirectory() as t, \
+                unittest.mock.patch.object(S, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 1, 2, 3, 4, 5)
+            mp, sp = self._sidecar(t, b"{not json")
+            other = Path(t) / "other.txt"
+            other.write_bytes(b"untouched")
+            sp.with_name(sp.name + ".corrupt-20260102030405").symlink_to(other)
+            old_umask = os.umask(0)
+            try:
+                S.load_sidecar(mp)
+            finally:
+                os.umask(old_umask)
+            self.assertEqual(other.read_bytes(), b"untouched")
+            copy = sp.with_name(sp.name + ".corrupt-20260102030405-1")
+            self.assertEqual(copy.read_bytes(), b"{not json")
+            self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o600)
+
+    def test_the_check_reports_a_read_error_and_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as t:
+            mp, sp = self._sidecar(t, b"{not json")
+            S.check_sidecar_readable(mp)
+            self.assertEqual(self._copies(sp), [])
+            with unittest.mock.patch.object(Path, "read_bytes", side_effect=PermissionError("locked")):
+                with self.assertRaises(S.SidecarUnreadable):
+                    S.check_sidecar_readable(mp)
+            sp.unlink()
+            S.check_sidecar_readable(mp)
 
 
 class ReadMeetingTests(unittest.TestCase):

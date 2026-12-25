@@ -52,7 +52,7 @@ class OpenRouterConfigTests(unittest.TestCase):
             config.set_cloud_provider("openrouter")
             config.set_cloud_model("anthropic/claude-sonnet-4.5")
             config.set_cloud_provider("openai")
-            self.assertEqual(config.get_cloud_model(), "gpt-4o-mini")
+            self.assertEqual(config.get_cloud_model(), "gpt-6-luna")
             config.set_cloud_provider("openrouter")
             self.assertEqual(config.get_cloud_model(), "anthropic/claude-sonnet-4.5")
 

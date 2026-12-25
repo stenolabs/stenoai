@@ -139,6 +139,9 @@ const {
   withAddedNotes,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
+const { createChatSessionsStore } = require('./chat-sessions-store');
+const { createNoteWriteDrain } = require('./note-write-drain');
+const { createQuitHold } = require('./quit-hold');
 const { createCloudKeyStore, createEarlierKeyRecord, readCloudTarget } = require('./cloud-key-store');
 const { createSecretStore } = require('./mcp-secret-store');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
@@ -244,6 +247,12 @@ const IS_E2E = process.env.STENOAI_E2E === '1';
 // the dock, the scheduler and telemetry, and re-gating those on packaging would
 // be a far wider behavioural change than closing this hole.
 const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app.isPackaged;
+// Makes the real note write handlers as slow as a storage folder that takes its
+// time (note-save-on-quit.t2); no delay outside the suite.
+async function e2eNoteSaveDelay() {
+  const ms = ALLOW_E2E_PATH_SEAMS ? Number(process.env.STENOAI_E2E_NOTE_SAVE_DELAY_MS) || 0 : 0;
+  if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+}
 const IS_E2E_MOCK_IPC = !app.isPackaged && process.env.STENOAI_E2E_MOCK_IPC === '1';
 const IS_E2E_HEADLESS = IS_E2E && process.env.STENOAI_E2E_HEADLESS === '1';
 
@@ -315,8 +324,17 @@ function applyRecordHotkey(enabled, accel = recordHotkeyAccelFromDisk()) {
   }
   return false;
 }
+// Work that must be on disk before the app goes: will-quit holds the exit for it
+// (see quit-hold.js).
+const quitHold = createQuitHold({
+  quit: () => app.quit(),
+  log: (message) => processingLog.logLine('app', message),
+});
+// Note writes still running when the app is asked to go.
+const noteWrites = createNoteWriteDrain();
+quitHold.register('note writes', { hasWork: () => noteWrites.pending() > 0, finish: () => noteWrites.whenIdle() });
 if (IS_E2E_MOCK_IPC) {
-  require('./e2e-mock-ipc').install({ ipcMain, BrowserWindow });
+  require('./e2e-mock-ipc').install({ ipcMain, BrowserWindow, noteWrites });
 }
 
 // Give development runs a distinct dock, About menu, and Cmd+Tab name.
@@ -773,6 +791,8 @@ function ensureMainWindow() {
     sendDebugLog('Shortcut action received before app ready; deferring window creation');
     return false;
   }
+  // The app is on its way out and only waits for its last writes.
+  if (quitHold.isWaiting()) return false;
 
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
@@ -2724,6 +2744,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', async (event) => {
+    // An update's own quit goes through, as in will-quit.
+    if (!installingUpdate && quitHold.holdRepeatedQuit(event)) return;
     if (isQuitting) return;
     if (!quitFlowRunning && !workQuitWouldStop()) {
       isQuitting = true;
@@ -3163,7 +3185,13 @@ if (!gotSingleInstanceLock) {
     }
   }
 
-  app.on('will-quit', async () => {
+  app.on('will-quit', async (event) => {
+    // The note editor saves what was typed last as its window closes, and that
+    // write may still be running. Hold this exit for it, before any teardown:
+    // the app quits again once the work has settled, and only that pass runs
+    // the rest of this handler. Not on the way into an update, where a
+    // cancelled quit could lose the install.
+    if (!installingUpdate && quitHold.holdExit(event)) return;
     globalShortcut.unregisterAll();
     destroyTray();
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
@@ -3221,6 +3249,8 @@ if (!gotSingleInstanceLock) {
     // mirrors the same guard already used in the second-instance/open-url
     // handlers above.
     if (!app.isReady()) return;
+    // On the way out, waiting for the last writes: no new window for that.
+    if (quitHold.isWaiting()) return;
     rewarmParakeet('activate');
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -4129,11 +4159,12 @@ ipcMain.handle('delete-report', async (_e, summaryFile, reportId) => {
 // slow) and the edit is a pure string transform (app/report-body.js) that
 // keeps the report's frontmatter byte-for-byte and refuses a body that would
 // grow a new one. Only this report's `content` (+ `edited_at`) changes.
-ipcMain.handle('update-report', async (_e, summaryFile, reportId, frontmatter, body) => {
+ipcMain.handle('update-report', noteWrites.track(async (_e, summaryFile, reportId, frontmatter, body) => {
   try {
     const validated = await validateMeetingFilePath(summaryFile);
     if (validated.error) return { success: false, error: validated.error };
     const { realPath, allowedOutputDirs } = validated;
+    await e2eNoteSaveDelay();
     // Python appends to this same sidecar when a report generation or a
     // regenerate (#249 backup) finishes; a write here meanwhile would race it.
     if (isSummaryBusy(realPath)) {
@@ -4167,7 +4198,7 @@ ipcMain.handle('update-report', async (_e, summaryFile, reportId, frontmatter, b
   } catch (error) {
     return { success: false, error: error.message };
   }
-});
+}));
 
 ipcMain.handle('regen-meeting-title', async (event, summaryFile, sessionName) => {
   try {
@@ -4946,47 +4977,22 @@ function chatSessionsLegacyPath() {
   return path.join(app.getPath('userData'), CHAT_SESSIONS_LEGACY_FILENAME);
 }
 
-ipcMain.handle('save-chat-sessions', async (event, data) => {
-  const filePath = chatSessionsV2Path();
-  const tmpPath = `${filePath}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
-    fs.renameSync(tmpPath, filePath);
-    return { success: true };
-  } catch (err) {
-    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
-    return { success: false, error: err.message };
+// Load and save live in chat-sessions-store.js: a history that cannot be read
+// is reported as a failure and never replaced by the next save.
+let chatSessionsStore = null;
+function getChatSessionsStore() {
+  if (!chatSessionsStore) {
+    chatSessionsStore = createChatSessionsStore({
+      v2Path: chatSessionsV2Path(),
+      legacyPath: chatSessionsLegacyPath(),
+    });
   }
-});
+  return chatSessionsStore;
+}
 
-ipcMain.handle('load-chat-sessions', async () => {
-  const v2Path = chatSessionsV2Path();
-  // Prefer v2 file when present
-  if (fs.existsSync(v2Path)) {
-    try {
-      const raw = fs.readFileSync(v2Path, 'utf-8');
-      return { success: true, data: JSON.parse(raw) };
-    } catch (err) {
-      // Corrupt v2 file — quarantine it so we don't keep failing on every load,
-      // then fall through to legacy migration / empty state.
-      const corruptPath = `${v2Path}.corrupt-${Date.now()}`;
-      try { fs.renameSync(v2Path, corruptPath); } catch (_) {}
-      console.error(`[chat-sessions] v2 file unreadable, quarantined to ${corruptPath}:`, err.message);
-    }
-  }
-  // First run on the new renderer: try to migrate from the legacy file.
-  // Legacy file is read but never modified, so legacy renderer remains intact.
-  const legacyPath = chatSessionsLegacyPath();
-  if (fs.existsSync(legacyPath)) {
-    try {
-      const raw = fs.readFileSync(legacyPath, 'utf-8');
-      return { success: true, data: JSON.parse(raw), migratedFromLegacy: true };
-    } catch (err) {
-      console.error('[chat-sessions] legacy file unreadable:', err.message);
-    }
-  }
-  return { success: true, data: null };
-});
+ipcMain.handle('save-chat-sessions', async (event, data) => getChatSessionsStore().save(data));
+
+ipcMain.handle('load-chat-sessions', async () => getChatSessionsStore().load());
 
 ipcMain.handle('save-meeting-notes', async (event, sessionName, notes) => {
   try {
@@ -5397,7 +5403,7 @@ function upsertUserNotesSection(body, notes) {
   return `${head}\n\n## User Notes\n\n${myNotesText(trimmed)}\n`;
 }
 
-ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
+ipcMain.handle('update-meeting', noteWrites.track(async (event, summaryFilePath, updates) => {
   // Which note content fields this call rewrote. Declared at handler scope, not
   // inside the markdown branch, so the single write site further down can record
   // the edit without guessing whether the variable exists. Only the markdown
@@ -5415,6 +5421,7 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       return { success: false, error: validated.error };
     }
     const { realPath } = validated;
+    await e2eNoteSaveDelay();
 
     if (!updates || typeof updates !== 'object') {
       return { success: false, error: 'Invalid update payload' };
@@ -5761,7 +5768,10 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       }
 
       data.session_info.updated_at = new Date().toISOString();
-      fs.writeFileSync(realPath, JSON.stringify(data, null, 2), 'utf8');
+      // Atomic like the markdown branch above: a crash or a full disk in the
+      // middle of a plain write leaves a truncated file, and list-meetings
+      // then skips the note as unreadable.
+      writeFileAtomicSync(realPath, JSON.stringify(data, null, 2));
     }
 
     console.log(`Updated meeting: ${realPath}`);
@@ -5778,7 +5788,7 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
     console.error('Update meeting error:', error);
     return { success: false, error: error.message };
   }
-});
+}));
 
 ipcMain.handle('reveal-meeting-folder', async (event, filePath) => {
   try {
@@ -5927,12 +5937,20 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
         path.join(outputDir, `${stem}_speakers.json`),
         path.join(path.dirname(outputDir), 'transcripts', `${stem}_transcript.txt`),
       ];
-      for (const source of backupSources) {
+      const copies = backupSources.map((source) => ({
+        source, tag: '.bak-', stamp: /^\d{14}(?:-[0-9a-f]{32})?$/,
+      }));
+      // A reports sidecar that would not parse is kept by src/report_store.py
+      // as `<file>.corrupt-<stamp>`, with the reports and earlier summaries in it.
+      copies.push({
+        source: path.join(outputDir, `${stem}_reports.json`), tag: '.corrupt-', stamp: /^\d{14}(?:-\d+)?$/,
+      });
+      for (const { source, tag, stamp } of copies) {
         const dir = path.dirname(source);
-        const prefix = `${path.basename(source)}.bak-`;
+        const prefix = `${path.basename(source)}${tag}`;
         try {
           for (const name of fs.readdirSync(dir)) {
-            if (name.startsWith(prefix) && /^\d{14}(?:-[0-9a-f]{32})?$/.test(name.slice(prefix.length))) {
+            if (name.startsWith(prefix) && stamp.test(name.slice(prefix.length))) {
               ancillaryCandidates.push(path.join(dir, name));
             }
           }

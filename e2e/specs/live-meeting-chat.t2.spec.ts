@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/electron';
-import { writeUserConfig, writeMeetingSummary } from '../fixtures/user-config';
+import { writeUserConfig, writeMeetingSummary, noParakeetModelEnv, CLOSED_PORT_ASR } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { settleSetupGate } from '../fixtures/setup-gate';
 import { readFileSync, writeFileSync } from 'fs';
@@ -50,6 +50,8 @@ test('Whisper recording allows general chat in the default meeting context', asy
       try { return JSON.parse(readFileSync(path.join(userDataDir, 'chat_sessions_v2.json'), 'utf8')).sessions[0].messages.at(-1)?.content; }
       catch { return null; }
     }).toBe('Hello! How can I help?');
+    // Stop queues the fake microphone audio; processing it must not load Whisper.
+    writeUserConfig(userDataDir, CLOSED_PORT_ASR);
     await page.evaluate(() => window.stenoai.recording.stop());
   } finally { await ollama.close(); }
 });
@@ -79,7 +81,9 @@ test(`live context, saved notes and general chat work during capture and persist
     const longNote = JSON.parse(readFileSync(longPath, 'utf8'));
     longNote.user_notes = 'Ask finance before extending the pilot.';
     writeFileSync(longPath, JSON.stringify(longNote));
-    const { page, app } = await launchApp({ fakeAudio: true });
+    // The test switches to Parakeet for its live path, and each Stop processes
+    // the fake microphone audio: without this the backend downloads the model.
+    const { page, app } = await launchApp({ fakeAudio: true, env: noParakeetModelEnv(userDataDir) });
     // Settle the launch's setup redirect first: if it lands on #/setup, the
     // reload below keeps that route and the gate never marks itself again.
     await settleSetupGate(page);

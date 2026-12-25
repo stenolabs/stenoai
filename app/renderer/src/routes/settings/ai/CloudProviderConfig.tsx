@@ -95,7 +95,7 @@ export function CloudProviderConfig() {
   const keySave = React.useRef<Promise<unknown>>(Promise.resolve());
   const chosenProvider = React.useRef<CloudProvider | null>(null);
   const testedProvider = React.useRef<CloudProvider | null>(null);
-  const [model, setModel] = React.useState('gpt-4o-mini');
+  const [model, setModel] = React.useState('gpt-6-luna');
   const [bedrockRegion, setBedrockRegionState] = React.useState('us-east-1');
   const [bedrockProfile, setBedrockProfileState] = React.useState('');
   // Bedrock has a curated dropdown of Claude model ids (from the backend) so

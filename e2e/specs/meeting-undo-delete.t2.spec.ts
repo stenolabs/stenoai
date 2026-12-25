@@ -83,6 +83,11 @@ function seedNote(userDataDir: string, stem: string, name: string) {
     transcriptsDir,
     `${stem}_transcript.txt.bak-20240101000000`,
   );
+  // src/report_store.py keeps a reports sidecar that would not parse.
+  const corruptReports = [
+    path.join(outputDir, `${stem}_reports.json.corrupt-20240101000000`),
+    path.join(outputDir, `${stem}_reports.json.corrupt-20240101000000-1`),
+  ];
   const transcriptFile = path.join(transcriptsDir, `${stem}_transcript.txt`);
   const audioFile = path.join(recordingsDir, `${stem}.wav`);
 
@@ -138,6 +143,7 @@ function seedNote(userDataDir: string, stem: string, name: string) {
   writeFileSync(speakersBackup, JSON.stringify({ clusters: [] }));
   writeFileSync(otherSuffixBackup, `Previous markdown note for ${name}`);
   writeFileSync(transcriptBackup, `previous transcript for ${name}`);
+  for (const f of corruptReports) writeFileSync(f, `{"reports": [{"markdown": "Report for ${name}`);
   // Minimal but non-empty "audio" payload — the handler never decodes it, so a
   // stub is enough to prove the recording survives the delete window.
   writeFileSync(audioFile, Buffer.from('RIFFstub-wav-bytes'));
@@ -154,6 +160,7 @@ function seedNote(userDataDir: string, stem: string, name: string) {
     otherSuffixBackup,
     speakersBackup,
     transcriptBackup,
+    corruptReports,
     transcriptFile,
     audioFile,
     outputDir,
@@ -224,6 +231,7 @@ test('delete hides only the summary (note vanishes from the backend); transcript
   expect(existsSync(seed.otherSuffixBackup)).toBe(true);
   expect(existsSync(seed.speakersBackup)).toBe(true);
   expect(existsSync(seed.transcriptBackup)).toBe(true);
+  for (const f of seed.corruptReports) expect(existsSync(f)).toBe(true);
 
   // main is the source of truth for the deadline: list-pending-deletes reports it.
   const pending = await page.evaluate(() =>
@@ -280,6 +288,7 @@ test('undo renames the summary back — the note reappears and the scaffold is c
   expect(existsSync(seed.otherSuffixBackup)).toBe(true);
   expect(existsSync(seed.speakersBackup)).toBe(true);
   expect(existsSync(seed.transcriptBackup)).toBe(true);
+  for (const f of seed.corruptReports) expect(existsSync(f)).toBe(true);
 
   // Nothing left pending.
   const pending = await page.evaluate(() =>
@@ -363,6 +372,7 @@ test('commit (explicit dismiss) permanently removes the summary + transcript + r
     seed.otherSuffixBackup,
     seed.speakersBackup,
     seed.transcriptBackup,
+    ...seed.corruptReports,
   ];
 
   const { page } = await launchApp();
