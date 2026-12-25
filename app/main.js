@@ -10129,6 +10129,9 @@ registerFoldersIpc({
   getUserDataDir,
   validateMeetingFilePath,
   setCachedCustomStoragePath: (v) => { _cachedCustomStoragePath = v; },
+  storageInUse: () => Boolean(
+    workQuitWouldStop() || pendingCaptureStop || sysAudioHandoff || pendingDeletes.size > 0,
+  ),
   // A folder add/remove rewrites the note's `folders:` frontmatter but fires no
   // processing-complete — mirror it so the vault subfolder tracks (#413).
   onNoteFoldersChanged: (summaryPath) => {
