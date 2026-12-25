@@ -1688,7 +1688,8 @@ const PENDING_DELETE_DIRNAME = '.pending-delete';
 const DELETE_WINDOW_MS = 8000;
 // id -> { id, meeting, summaryFileKey, hiddenDir, originalSummaryPath,
 //         hiddenSummaryPath, canonicalSummary, ancillaryPaths, markerPaths,
-//         deadline, state, timer, commit, movedBack, retries }
+//         deadline, state, timer, commit, movedBack, retries,
+//         versions }
 // A note names EXACTLY ONE summary_file; we hide that single file (one atomic
 // rename). No multi-variant/twin bookkeeping — see the delete handler's note on
 // the anomalous, fail-safe .json+.md twin edge.
@@ -1934,6 +1935,14 @@ const deleteCommit = createDeleteCommit({
     pendingDeletes.delete(entry.id);
     if (pendingDeleteBySummary.get(entry.canonicalSummary) === entry.id) {
       pendingDeleteBySummary.delete(entry.canonicalSummary);
+    }
+    // A later try can end this way, long after the renderer asked last.
+    if (entry.state === 'visible' && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('note-updated', {
+        sessionName: entry.meeting?.session_info?.name,
+        summaryFile: entry.summaryFileKey,
+        refining: false,
+      });
     }
   },
 });

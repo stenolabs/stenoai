@@ -26,6 +26,7 @@ function createDeleteCommit({
     for (const marker of entry.markerPaths) {
       if (!remover.unlinkBestEffort(marker)) return 'kept';
     }
+    entry.versions ??= new Map();
     let source = entry.hiddenSummaryPath;
     if (!pathIsOccupied(entry.originalSummaryPath)) {
       try {
@@ -36,7 +37,7 @@ function createDeleteCommit({
         log(`delete: note file not moved back before the trash: ${err?.code || 'error'}`);
       }
     }
-    if (!(await remover.remove(source))) {
+    if (!(await remover.remove(source, entry.versions))) {
       return source === entry.originalSummaryPath ? 'visible' : 'kept';
     }
     onNoteGone(entry);
@@ -45,7 +46,7 @@ function createDeleteCommit({
     // (the transcript, the recording) would stay on disk without its note.
     await Promise.all(entry.ancillaryPaths
       .filter((p) => mayRemove(entry, p))
-      .map((p) => remover.remove(p)));
+      .map((p) => remover.remove(p, entry.versions)));
     return 'done';
   }
 

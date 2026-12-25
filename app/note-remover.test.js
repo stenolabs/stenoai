@@ -117,3 +117,42 @@ test('a file that was replaced between the attempts is neither trashed nor remov
     assert.equal(log.at(-1), 'delete: a summary file was replaced meanwhile and stays');
   }
 });
+
+test('a drive that does not answer for a moment is not taken for a replaced file', async (t) => {
+  // Looks 2 and 5 ask for the version: at the start and before the second attempt.
+  for (const failAt of [2, 5]) {
+    const { file } = tempFile(t);
+    let looks = 0;
+    const remover = createNoteRemover({
+      fs: {
+        ...fs,
+        lstatSync: (...args) => {
+          looks += 1;
+          if (looks === failAt) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+          return fs.lstatSync(...args);
+        },
+      },
+      trashItem: async () => { throw new Error('no trash'); },
+      setTimer: (fn) => fn(),
+    });
+    assert.equal(await remover.remove(file), true);
+    assert.equal(fs.existsSync(file), false);
+  }
+});
+
+test('a file that goes away after the last refusal counts as removed', async (t) => {
+  const { file } = tempFile(t);
+  const log = [];
+  let calls = 0;
+  const remover = createNoteRemover({
+    fs,
+    trashItem: async () => { calls += 1; throw new Error('no trash'); },
+    setTimer: (fn) => fn(),
+    log: (m) => {
+      log.push(m);
+      if (calls === 2) fs.rmSync(file, { force: true });
+    },
+  });
+  assert.equal(await remover.remove(file), true);
+  assert.ok(!log.some((m) => m.includes('replaced')));
+});

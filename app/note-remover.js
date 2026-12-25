@@ -36,11 +36,12 @@ function createNoteRemover({
     }
   }
 
-  // Tells a file from a newer one saved under the same name.
+  // Tells a file from a newer one saved under the same name. Null if the drive
+  // does not say just now, which is no sign of another file.
   function versionOf(p) {
     try {
-      const { ino, size, mtimeMs } = fs.lstatSync(p);
-      return `${ino}:${size}:${mtimeMs}`;
+      const { ino, size, mtimeNs } = fs.lstatSync(p, { bigint: true });
+      return `${ino}:${size}:${mtimeNs}`;
     } catch (_) {
       return null;
     }
@@ -49,16 +50,22 @@ function createNoteRemover({
   // Resolves true if the file is no longer at `p`: in the trash, removed, or
   // never there. False if it is still there, or if another file took its place
   // between the attempts (a sync client, say): that one is not ours to remove.
-  // Never rejects.
-  async function remove(p) {
+  // `versions` remembers the files of one delete, so that trying again later does
+  // not take the other file for ours. Never rejects.
+  async function remove(p, versions = new Map()) {
     if (isGone(p)) return true;
-    const version = versionOf(p);
+    const wasReplaced = () => {
+      const now = versionOf(p);
+      if (now && !versions.has(p)) versions.set(p, now);
+      return now !== null && versions.get(p) !== now;
+    };
+    if (wasReplaced()) return replaced(p);
     if (!trashItem) return unlinkBestEffort(p);
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (attempt > 1) {
         await new Promise((resolve) => setTimer(resolve, retryMs));
         if (isGone(p)) return true;
-        if (versionOf(p) !== version) return replaced(p);
+        if (wasReplaced()) return replaced(p);
       }
       try {
         await trashItem(p);
@@ -68,7 +75,8 @@ function createNoteRemover({
         log(`delete: the trash refused ${kindOf(p)} (attempt ${attempt}): ${reasonOf(err)}`);
       }
     }
-    if (versionOf(p) !== version) return replaced(p);
+    if (isGone(p)) return true;
+    if (wasReplaced()) return replaced(p);
     log(`delete: removing ${kindOf(p)} for good`);
     return unlinkBestEffort(p);
   }

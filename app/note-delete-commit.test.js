@@ -128,7 +128,8 @@ test('a marker that cannot be removed stops the delete before the note file move
     assert.equal(seen.retries.length, i + 1);
     assert.equal(seen.retries[i].ms, 30_000);
     seen.retries[i].fn();
-    assert.equal(await commit(entry), 'kept');
+    assert.ok(entry.commit, 'the timer started the next try');
+    assert.equal(await entry.commit, 'kept');
   }
   assert.equal(seen.retries.length, 2);
 });
@@ -137,4 +138,33 @@ test('a note file that cannot be moved back goes to the trash from where it is',
   const { entry, commit, seen } = setup(t, { fsOverrides: { renameSync: locked } });
   assert.equal(await commit(entry), 'done');
   assert.equal(seen.trashed[0], entry.hiddenSummaryPath);
+});
+
+test('a try by the timer finishes the delete once the marker can go', async (t) => {
+  let blocked = true;
+  const { entry, commit, seen } = setup(t, {
+    fsOverrides: { unlinkSync: (p) => (blocked ? locked() : fs.unlinkSync(p)) },
+  });
+  assert.equal(await commit(entry), 'kept');
+  blocked = false;
+  seen.retries[0].fn();
+  assert.equal(await entry.commit, 'done');
+  assert.deepEqual([seen.gone, seen.done, seen.retries.length], [1, 1, 1]);
+  assert.equal(fs.existsSync(entry.originalSummaryPath), false);
+});
+
+test('a hidden file that was replaced is not removed by a later try either', async (t) => {
+  let calls = 0;
+  const { entry, commit } = setup(t, {
+    occupied: true,
+    trashItem: (p) => {
+      calls += 1;
+      if (calls === 1) fs.writeFileSync(p, 'another file');
+      locked();
+    },
+  });
+  assert.equal(await commit(entry), 'kept');
+  assert.equal(await commit(entry), 'kept');
+  assert.equal(calls, 1);
+  assert.equal(fs.readFileSync(entry.hiddenSummaryPath, 'utf8'), 'another file');
 });
