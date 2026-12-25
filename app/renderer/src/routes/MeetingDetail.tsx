@@ -470,6 +470,13 @@ function DetailContent({
       setStreamPhase((prev) => (prev === 'analyzing' || prev === 'idle' ? 'generating' : prev));
       setStreamText((prev) => prev + e.chunk);
     });
+    // The streamed text was cut off and is not kept. Only the text goes: the
+    // phase stays, because the job still owns the note until it completes.
+    const offDiscarded = ipc().on.summaryDiscarded((e) => {
+      if (e.summaryFile !== summaryFile) return;
+      setChunkProgress(null);
+      setStreamText('');
+    });
     const offComplete = ipc().on.summaryComplete((e) => {
       if (e.summaryFile !== summaryFile) return;
       if (!e.success) {
@@ -569,6 +576,7 @@ function DetailContent({
     });
     return () => {
       offChunk();
+      offDiscarded();
       offComplete();
       offProcessing();
       offProgress();

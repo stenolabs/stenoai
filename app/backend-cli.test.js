@@ -377,6 +377,17 @@ test('the live transcribe-stream sidecar gets no cloud key or adapter token', ()
   assert.match(source.slice(call, end), /^\s*env,$/m);
 });
 
+test('the Linux tray probe runs gdbus without the backend credentials', () => {
+  // Source check, as above: linuxTrayCanShowSteno lives in the main process.
+  const fs = require('fs');
+  const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  const start = source.indexOf('function linuxTrayCanShowSteno(');
+  const call = source.indexOf("spawnSync('gdbus'", start);
+  const end = source.indexOf('});', call);
+  assert.ok(start >= 0 && call > start && end > call, 'linuxTrayCanShowSteno or its gdbus call moved');
+  assert.match(source.slice(call, end), /env: withoutBackendCredentials\(process\.env\),/);
+});
+
 test('teardown: restore child_process.spawn', () => {
   cp.spawn = realSpawn;
 });

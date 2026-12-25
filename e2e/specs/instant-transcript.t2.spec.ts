@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, MODEL_FREE_ASR } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
@@ -52,7 +52,7 @@ test('early summary is saved from the labelled live transcript before the batch 
   test.skip(!existsSync(BACKEND), 'backend bundle not built');
 
   const realDirBefore = fileSig(realUserDataDir());
-  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true });
+  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true, ...MODEL_FREE_ASR });
 
   const recordingsDir = path.join(userDataDir, 'recordings');
   mkdirSync(recordingsDir, { recursive: true });

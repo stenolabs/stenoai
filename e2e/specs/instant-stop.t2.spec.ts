@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, MODEL_FREE_ASR } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
@@ -68,7 +68,7 @@ test('placeholder processing flag parses; the rewrite preserves the edited My no
   test.skip(!existsSync(BACKEND), 'backend bundle not built');
 
   const realDirBefore = fileSig(realUserDataDir());
-  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true });
+  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true, ...MODEL_FREE_ASR });
 
   const recordingsDir = path.join(userDataDir, 'recordings');
   const outputDir = path.join(userDataDir, 'output');
@@ -143,7 +143,7 @@ test('a title the user gave the placeholder survives the rewrite; no AI title re
   test.setTimeout(180_000);
   test.skip(!existsSync(BACKEND), 'backend bundle not built');
 
-  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true });
+  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true, ...MODEL_FREE_ASR });
   const recordingsDir = path.join(userDataDir, 'recordings');
   const outputDir = path.join(userDataDir, 'output');
   mkdirSync(recordingsDir, { recursive: true });

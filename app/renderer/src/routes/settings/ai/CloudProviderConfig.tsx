@@ -73,7 +73,7 @@ export function CloudProviderConfig() {
   const cloudProvider = provider.data?.cloud_provider ?? 'openai';
   const [apiUrl, setApiUrl] = React.useState('');
   const [apiKey, setApiKey] = React.useState('');
-  const [model, setModel] = React.useState('gpt-4o-mini');
+  const [model, setModel] = React.useState('gpt-6-luna');
   const [bedrockRegion, setBedrockRegionState] = React.useState('us-east-1');
   const [bedrockProfile, setBedrockProfileState] = React.useState('');
   // Bedrock has a curated dropdown of Claude model ids (from the backend) so
