@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { enableDeterministicRecording } from '../fixtures/user-config';
+import { enableDeterministicRecording, writeUserConfig, CLOSED_PORT_ASR } from '../fixtures/user-config';
 
 /**
  * T2 — pre-meeting notification: it's gated by its own dedicated "Scheduled
@@ -69,6 +69,8 @@ test('pre-meeting notification is suppressed for the meeting being recorded (nam
 }) => {
   const realDirBefore = fileSig(realUserDataDir());
   enableDeterministicRecording(userDataDir);
+  // The stopped recording is processed; keep that from loading a model.
+  writeUserConfig(userDataDir, CLOSED_PORT_ASR);
   // fakeAudio gives the renderer a microphone, so the recording really runs on
   // every runner, including one with no audio device.
   const { page } = await launchApp({ fakeAudio: true });
@@ -130,6 +132,8 @@ test('stop clears the suppression even when capture already reported inactive', 
   // start. Stop must still clear the session name, or the reminder for that
   // meeting stays suppressed until the next recording.
   enableDeterministicRecording(userDataDir);
+  // The stopped recording is processed; keep that from loading a model.
+  writeUserConfig(userDataDir, CLOSED_PORT_ASR);
   const { page } = await launchApp();
 
   const started = await page.evaluate(

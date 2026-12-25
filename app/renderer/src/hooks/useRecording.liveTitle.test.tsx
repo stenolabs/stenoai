@@ -3,7 +3,13 @@ import * as React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ProcessingCompleteEvent } from '@/lib/ipc';
-import { noteManualRename, useLiveDraftStore } from './liveDraftStore';
+import {
+  noteManualRename,
+  parkLiveTitle,
+  resetLiveTitleState,
+  takePendingTitle,
+  useLiveDraftStore,
+} from './liveDraftStore';
 
 /**
  * The live title typed during a recording is applied by the App-level
@@ -45,6 +51,7 @@ vi.mock('@/lib/ipc', () => ({
         };
       },
       noteUpdated: () => () => {},
+      summaryDiscarded: () => () => {},
       navigateToMeeting: () => () => {},
     },
   }),
@@ -73,6 +80,7 @@ describe('live title applied at processing-complete', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useLiveDraftStore.setState({ drafts: {} });
+    resetLiveTitleState();
     window.location.hash = '#/';
   });
 
@@ -219,5 +227,362 @@ describe('live title applied at processing-complete', () => {
 
     await new Promise((r) => setTimeout(r, 20));
     expect(h.update).not.toHaveBeenCalled();
+  });
+
+  test('a new recording started while the previous one processes keeps its live title', async () => {
+    h.start.mockResolvedValue({ success: true, recordingId: 'rec-b' });
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    // A was titled live, stopped, and is still processing.
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-a' });
+      s.setTitle('Note', 'Budget review');
+    });
+    // New note B under the same default name clears the 'Note' draft.
+    await act(async () => {
+      await result.current.startRecording();
+    });
+    expect(useLiveDraftStore.getState().drafts.Note?.title).not.toBe('Budget review');
+
+    complete('rec-a', 'a_summary.md');
+
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('a_summary.md', { name: 'Budget review' }),
+    );
+  });
+
+  test('a recording that takes over the name without startRecording leaves the earlier live title intact', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-a' });
+      s.setTitle('Note', 'Budget review');
+      // A start from the calendar toast: B's editor replaces A's draft.
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: 'rec-b' });
+      s.setTitle('Note', 'Design sync');
+    });
+
+    complete('rec-a', 'a_summary.md');
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('a_summary.md', { name: 'Budget review' }),
+    );
+    // B's own draft is untouched and still gets its title later.
+    expect(useLiveDraftStore.getState().drafts.Note?.title).toBe('Design sync');
+    complete('rec-b', 'b_summary.md');
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('b_summary.md', { name: 'Design sync' }),
+    );
+  });
+
+  test('a parked live title is used once', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-a' });
+      s.setTitle('Note', 'Budget review');
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: 'rec-b' });
+    });
+
+    complete('rec-a', 'a_summary.md');
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(1));
+    complete('rec-a', 'a_summary.md');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.update).toHaveBeenCalledTimes(1);
+  });
+
+  test('a start refused while A still records does not freeze A\'s title', async () => {
+    h.start.mockRejectedValue(new Error('Recording already in progress'));
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-p1' });
+      s.setTitle('Note', 'Q3');
+    });
+    // A URL-scheme start arrives while A records; main refuses it and the
+    // draft comes back.
+    await act(async () => {
+      await expect(result.current.startRecording(undefined, 'url_scheme')).rejects.toThrow();
+    });
+    expect(useLiveDraftStore.getState().drafts.Note?.title).toBe('Q3');
+    // A keeps recording and the user finishes the title.
+    act(() => useLiveDraftStore.getState().setTitle('Note', 'Q3 Planning'));
+
+    complete('rec-p1', 'p1_summary.md');
+
+    await waitFor(() => expect(h.update).toHaveBeenCalled());
+    expect(h.update).toHaveBeenCalledTimes(1);
+    expect(h.update).toHaveBeenCalledWith('p1_summary.md', { name: 'Q3 Planning' });
+  });
+
+  test('a start refused while A still records keeps A\'s title reverted to the default', async () => {
+    h.start.mockRejectedValue(new Error('Recording already in progress'));
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-p1b' });
+      s.setTitle('Note', 'Q3');
+    });
+    await act(async () => {
+      await expect(result.current.startRecording(undefined, 'url_scheme')).rejects.toThrow();
+    });
+    act(() => useLiveDraftStore.getState().setTitle('Note', 'Note'));
+
+    complete('rec-p1b', 'p1b_summary.md');
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
+  test('a failed start does not bring back a draft whose recording completed meanwhile', async () => {
+    let fail: (e: Error) => void = () => {};
+    h.start.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-p2' });
+      s.setTitle('Note', 'Budget review');
+    });
+    let started: Promise<unknown> = Promise.resolve();
+    act(() => {
+      started = result.current.startRecording();
+    });
+    await waitFor(() => expect(h.start).toHaveBeenCalled());
+    // A finishes while B's start is still waiting, then B's start fails.
+    complete('rec-p2', 'p2_summary.md');
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('p2_summary.md', { name: 'Budget review' }),
+    );
+    await act(async () => {
+      fail(new Error('start failed'));
+      await started.catch(() => {});
+    });
+
+    expect(useLiveDraftStore.getState().drafts.Note).toBeUndefined();
+  });
+
+  test('a rename by hand since the recording started also wins over a parked title', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-m' });
+      s.setTitle('Note', 'Budget review');
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: 'rec-m2' });
+    });
+    noteManualRename('m_summary.md');
+
+    complete('rec-m', 'm_summary.md');
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
+  test('a failed completion uses up the parked title without renaming', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-f' });
+      s.setTitle('Note', 'Budget review');
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: 'rec-f2' });
+    });
+    act(() => {
+      h.onComplete?.({
+        success: false,
+        sessionName: 'Note',
+        recordingId: 'rec-f',
+        message: 'failed',
+      } as ProcessingCompleteEvent);
+    });
+    complete('rec-f', 'f_summary.md');
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
+  test('the recording\'s own draft wins over a stale parked title', async () => {
+    renderHook(() => useRecordingProcessingEffects(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-o' });
+      s.setTitle('Note', 'Old title');
+    });
+    // A title was parked for this recording, and its draft still exists with
+    // a newer title.
+    parkLiveTitle('Note', useLiveDraftStore.getState().drafts.Note);
+    act(() => useLiveDraftStore.getState().setTitle('Note', 'New title'));
+
+    complete('rec-o', 'o_summary.md');
+
+    await waitFor(() => expect(h.update).toHaveBeenCalled());
+    expect(h.update).toHaveBeenCalledTimes(1);
+    expect(h.update).toHaveBeenCalledWith('o_summary.md', { name: 'New title' });
+    expect(takePendingTitle('rec-o')).toBeUndefined();
+  });
+
+  test('a refused start drops the title it parked', async () => {
+    h.start.mockRejectedValue(new Error('Recording already in progress'));
+    const { result } = renderHook(() => useRecording(), { wrapper });
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-r' });
+      s.setTitle('Note', 'Q3');
+    });
+    await act(async () => {
+      await expect(result.current.startRecording(undefined, 'url_scheme')).rejects.toThrow();
+    });
+
+    expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-r');
+    expect(takePendingTitle('rec-r')).toBeUndefined();
+  });
+
+  test('a failed start after the previous recording completed leaves no draft of its own behind', async () => {
+    let fail: (e: Error) => void = () => {};
+    h.start.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-p3' });
+      s.setTitle('Note', 'Budget review');
+    });
+    let started: Promise<unknown> = Promise.resolve();
+    act(() => {
+      started = result.current.startRecording();
+    });
+    await waitFor(() => expect(h.start).toHaveBeenCalled());
+    // B's editor is open and the user types before B's start answers.
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: null });
+      s.setTitle('Note', 'Design sync');
+      s.setNotes('Note', 'notes typed in B');
+    });
+    complete('rec-p3', 'p3_summary.md');
+    await act(async () => {
+      fail(new Error('start failed'));
+      await started.catch(() => {});
+    });
+
+    // A later same-named start (the calendar toast) must not inherit B's draft.
+    expect(useLiveDraftStore.getState().drafts.Note).toBeUndefined();
+  });
+
+  test('a cancelled start puts the previous draft back and parks nothing', async () => {
+    h.start.mockResolvedValue({ success: false, cancelled: true });
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-c' });
+      s.setTitle('Note', 'Budget review');
+    });
+    await act(async () => {
+      await result.current.startRecording();
+    });
+
+    expect(h.start).toHaveBeenCalledTimes(1);
+    expect(useLiveDraftStore.getState().drafts.Note).toMatchObject({
+      recordingId: 'rec-c',
+      title: 'Budget review',
+    });
+    expect(takePendingTitle('rec-c')).toBeUndefined();
+
+    complete('rec-c', 'c_summary.md');
+
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('c_summary.md', { name: 'Budget review' }),
+    );
+    expect(h.update).toHaveBeenCalledTimes(1);
+  });
+
+  test('an older start failing after a newer one succeeded leaves the newer draft alone', async () => {
+    let failOlder: (e: Error) => void = () => {};
+    let answerNewer: (v: unknown) => void = () => {};
+    h.start
+      .mockImplementationOnce(() => new Promise((_, reject) => { failOlder = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { answerNewer = resolve; }));
+    const { result } = renderHook(
+      () => {
+        useRecordingProcessingEffects();
+        return useRecording();
+      },
+      { wrapper },
+    );
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now() - 60_000, recordingId: 'rec-x' });
+      s.setTitle('Note', 'Q3');
+    });
+    let older: Promise<unknown> = Promise.resolve();
+    act(() => {
+      older = result.current.startRecording();
+    });
+    await waitFor(() => expect(h.start).toHaveBeenCalledTimes(1));
+    let newer: Promise<unknown> = Promise.resolve();
+    act(() => {
+      newer = result.current.startRecording();
+    });
+    await waitFor(() => expect(h.start).toHaveBeenCalledTimes(2));
+    // The newer recording's editor opens and the user types its title.
+    act(() => {
+      const s = useLiveDraftStore.getState();
+      s.ensure('Note', { startedAtMs: Date.now(), recordingId: null });
+      s.setTitle('Note', 'Design sync');
+    });
+    await act(async () => {
+      answerNewer({ success: true, recordingId: 'rec-new' });
+      await newer;
+    });
+    await act(async () => {
+      failOlder(new Error('Recording already in progress'));
+      await expect(older).rejects.toThrow();
+    });
+
+    expect(useLiveDraftStore.getState().drafts.Note).toMatchObject({
+      recordingId: 'rec-new',
+      title: 'Design sync',
+    });
+
+    // The first recording's title stayed parked and is still applied.
+    complete('rec-x', 'x_summary.md');
+
+    await waitFor(() =>
+      expect(h.update).toHaveBeenCalledWith('x_summary.md', { name: 'Q3' }),
+    );
+    expect(h.update).toHaveBeenCalledTimes(1);
+    expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-new');
   });
 });

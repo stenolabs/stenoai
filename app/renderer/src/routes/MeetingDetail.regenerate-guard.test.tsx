@@ -133,6 +133,7 @@ vi.mock('@/lib/ipc', () => ({
     on: {
       summaryChunk: h.noop,
       summaryComplete: h.noop,
+      summaryDiscarded: h.noop,
       processingComplete: h.noop,
       noteUpdated: h.noop,
       processingProgress: h.noop,

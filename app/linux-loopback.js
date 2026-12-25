@@ -11,7 +11,11 @@
 // MediaStreamTrackGenerator, landing in the same createMediaStreamSource call
 // mac/Windows already use.
 
-const { spawn, spawnSync } = require('child_process');
+const childProcess = require('child_process');
+const { withoutBackendCredentials } = require('./backend-cli');
+
+// PipeWire's tools need the session env (XDG_RUNTIME_DIR), not Steno's credentials.
+const helperEnv = () => withoutBackendCredentials(process.env);
 
 // Both tools ship in `pipewire-bin`, which Ubuntu's desktop image installs by
 // default — nothing to bundle. A runtime capability check, not a platform one:
@@ -19,7 +23,7 @@ const { spawn, spawnSync } = require('child_process');
 // binary reports unsupported instead of failing mid-recording. pw-dump is
 // checked too because getDefaultSinkName needs it.
 function isRunnable(bin) {
-  const probe = spawnSync(bin, ['--version']);
+  const probe = childProcess.spawnSync(bin, ['--version'], { env: helperEnv() });
   return !probe.error && probe.status === 0;
 }
 
@@ -58,9 +62,8 @@ function createFrameAligner(frameBytes) {
 // Resolves the current default output device's PipeWire node NAME (not a
 // numeric id — ids are per-session and can change; the name survives device
 // hot-swaps and is what PipeWire's own "default" metadata object tracks).
-// pw-record accepts a node name directly via --target, confirmed by hand.
 function getDefaultSinkName() {
-  const result = spawnSync('pw-dump', [], { maxBuffer: 32 * 1024 * 1024 });
+  const result = childProcess.spawnSync('pw-dump', [], { maxBuffer: 32 * 1024 * 1024, env: helperEnv() });
   // A spawn failure (pw-dump missing/unexecutable) leaves status null, so
   // report result.error first — otherwise this read as "pw-dump failed: null".
   if (result.error) throw new Error(`pw-dump could not run: ${result.error.message}`);
@@ -78,19 +81,41 @@ function getDefaultSinkName() {
   return name;
 }
 
-// Captures the default sink's monitor as raw interleaved PCM on stdout.
-// Resolves only once pw-record has actually spawned — otherwise a spawn error
-// surfaces after the IPC handler already reported success, leaving the
-// recording with a dead system channel. stop() SIGTERMs and awaits exit.
-function startLoopbackCapture({ sinkName, sampleRate = 48000, channels = 2, onError } = {}) {
-  const target = sinkName || getDefaultSinkName();
-  const proc = spawn('pw-record', [
-    `--target=${target}`,
+// pw-record arguments. Deliberately no --target. Naming an output there pins the
+// capture to it, so switching to a headset mid-meeting records only silence from
+// then on, and with a microphone present the session manager links such a capture
+// to the microphone instead. stream.capture.sink asks the session manager for the
+// monitor of the default output, and it relinks the running stream whenever the
+// default changes or the device goes away.
+//
+// The session manager also remembers the device, volume and mute state a user
+// once gave a stream, by the stream's role, and applies them to the next one. A
+// role of our own keeps other recordings' settings away from this capture, and
+// this capture's away from them. The other properties make it start unmuted on
+// the default output even if this capture itself was changed by hand before
+// (WirePlumber 0.4 does keep a mute the user set on Steno's own capture).
+// --media-role has to be a flag of its own: older pw-record versions overwrite
+// a role given in --properties.
+function loopbackArgs({ sampleRate, channels }) {
+  return [
+    '--properties={ stream.capture.sink = true, state.restore-props = false, state.restore-target = false, target.object = -1 }',
+    '--media-role=StenoSystemAudio',
     '--format=s16',
     `--rate=${sampleRate}`,
     `--channels=${channels}`,
     '-', // stdout, raw PCM
-  ]);
+  ];
+}
+
+// Captures the default output's monitor as raw interleaved PCM on stdout.
+// Resolves only once pw-record has actually spawned — otherwise a spawn error
+// surfaces after the IPC handler already reported success, leaving the
+// recording with a dead system channel. stop() SIGTERMs and awaits exit.
+function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError } = {}) {
+  // Only the output at the start, for the log. Still read up front: without a
+  // default output pw-record would run but never deliver audio, so fail here.
+  const target = getDefaultSinkName();
+  const proc = childProcess.spawn('pw-record', loopbackArgs({ sampleRate, channels }), { env: helperEnv() });
   proc.stderr.on('data', () => {}); // pw-record logs progress to stderr; not an error signal
   const stop = () =>
     new Promise((resolve) => {
@@ -112,6 +137,7 @@ function startLoopbackCapture({ sinkName, sampleRate = 48000, channels = 2, onEr
 module.exports = {
   isLinuxLoopbackSupported,
   getDefaultSinkName,
+  loopbackArgs,
   startLoopbackCapture,
   createFrameAligner,
   createSerialQueue,
