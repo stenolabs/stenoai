@@ -5,6 +5,7 @@ Handles storing and loading user preferences like model selection.
 """
 
 import copy
+import errno
 import hashlib
 import hmac
 import ipaddress
@@ -321,6 +322,23 @@ def _openai_asr_api_origin(value: object) -> Optional[str]:
 _PRESERVE_FILE_MODE = os.name == 'posix'
 
 
+# listxattr errors that mean the file cannot carry an ACL at all.
+_NO_XATTR_ERRNOS = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
+def _has_access_acl(path: Path) -> bool:
+    """Whether the file carries a POSIX access ACL. Checked on Linux only.
+
+    Any other error counts as an ACL, so the rewritten file stays 0600 rather
+    than taking group bits that may be an ACL mask."""
+    try:
+        return 'system.posix_acl_access' in os.listxattr(path, follow_symlinks=False)
+    except AttributeError:
+        return False
+    except OSError as e:
+        return e.errno not in _NO_XATTR_ERRNOS
+
+
 def _copy_mode_from_destination(path: Path, fd: int) -> None:
     """Give the open 0600 temp file the permission bits of the file it replaces.
 
@@ -329,12 +347,14 @@ def _copy_mode_from_destination(path: Path, fd: int) -> None:
     link target's mode says nothing about it), only the rwx bits (never
     setuid, setgid or sticky), and only when the temp file has the same owner
     and group: the same bits under another owner or group would grant access
-    to other people. In every other case, a new file included, it stays 0600.
+    to other people. With an access ACL the group bits are the ACL mask, so
+    copying them would give the owning group the mask's access. In every other
+    case, a new file included, it stays 0600.
     Works on the open file so the change is covered by the following fsync.
     """
     try:
         old = os.lstat(path)
-        if not stat.S_ISREG(old.st_mode):
+        if not stat.S_ISREG(old.st_mode) or _has_access_acl(path):
             return
         new = os.fstat(fd)
         if (old.st_uid, old.st_gid) == (new.st_uid, new.st_gid):
@@ -1746,8 +1766,31 @@ class Config:
         """All stored person profiles, each `{person_id, display_name,
         created_at, updated_at, prototypes, hard_negatives}`. See
         `add_speaker_prototype` for the `SpeakerPrototype` shape."""
+        return self._usable_person_profiles(self._config.get("person_profiles", []))
+
+    def read_person_profiles(self) -> list:
+        """`get_person_profiles`, but from the file as it is now, for a long
+        run whose loaded config may be out of date. Only reads: a new Config
+        would create a missing file and replace an existing .corrupt backup.
+        Raises OSError or ValueError when the file cannot be read."""
+        for attempt in range(2):
+            try:
+                data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                break
+            except FileNotFoundError:
+                raise
+            except (OSError, ValueError):
+                # As in _load: Windows refuses a read while a writer replaces
+                # the file, which is over in milliseconds.
+                if attempt == 1:
+                    raise
+                time.sleep(0.2)
+        if not isinstance(data, dict):
+            raise ValueError("config.json root is not an object")
+        return self._usable_person_profiles(data.get("person_profiles", []))
+
+    def _usable_person_profiles(self, raw) -> list:
         profiles = []
-        raw = self._config.get("person_profiles", [])
         if not isinstance(raw, list):
             return []
         for profile in raw:

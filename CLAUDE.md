@@ -8,14 +8,15 @@ Do not use excessive emojis anywhere.
 
 The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is no long-running Python service — every operation is a subprocess invocation.
 
-- **Electron main (`app/main.js`, ~14.6k lines)** owns the UI window, tray, deep-link protocol, and orchestrates everything via `ipcMain.handle(...)`. Handlers shell out to the bundled backend through `getBackendPath()` → `process.resourcesPath/stenoai/stenoai` (or `dist/stenoai/stenoai` in dev) using `child_process.spawn`.
+- **Electron main (`app/main.js`)** owns the UI window, tray, deep-link protocol, and orchestrates everything via `ipcMain.handle(...)`. Handlers shell out to the bundled backend through `getBackendPath()` → `process.resourcesPath/stenoai/stenoai` (or `dist/stenoai/stenoai` in dev) using `child_process.spawn`.
 - **Renderer (`app/renderer/`)** is a Vite-built React + TypeScript SPA. Runs with `contextIsolation: true` and talks to the main process exclusively through the typed bridge in `app/preload.js` → `ipc()` (`app/renderer/src/lib/ipc.ts`). Built output lives at `app/renderer/dist/index.html` and is what Electron loads at runtime.
-- **Python CLI (`simple_recorder.py`, ~10.2k lines, ~140 click commands)** is the single entry point bundled by `stenoai.spec`. Sub-modules in `src/`: `audio_recorder` (sounddevice), `transcriber` (pywhispercpp), `summarizer` (Ollama HTTP client), `ollama_manager` (lifecycle of the bundled `ollama serve`), `config` (JSON-backed user settings + model registry), `folders`, `models`, `whisper_models`.
-- **State across CLI invocations** is persisted to `recorder_state.json` and similar small JSON files — there is no daemon. Long-running recordings are a `record` subprocess kept alive by the Electron main process.
+- **Python CLI (`simple_recorder.py`)** is the single entry point bundled by `stenoai.spec`. Sub-modules in `src/` include `transcriber` (pywhispercpp), `summarizer` (Ollama HTTP client), `ollama_manager` (lifecycle of the bundled `ollama serve`), `config` (JSON-backed user settings + model registry), `folders`, `models`, `whisper_models`.
+- **State across CLI invocations** is persisted to small JSON files; there is no daemon. The renderer captures the audio (`app/renderer/src/hooks/useSystemAudioCapture.ts`); on Linux the system audio reaches it from `pw-record`, which the main process runs (`app/linux-loopback.js`). The one backend process that belongs to a running recording is the optional `transcribe-stream` sidecar for the live transcript, which the main process spawns and stops. A `process-streaming` job for an earlier recording can run alongside it.
 - **User data lives in `~/Library/Application Support/stenoai/`** (`recordings/`, `transcripts/`, `output/`), resolved via `src.config.get_data_dirs()`. Repo-root `recordings/`/`transcripts/`/`output/` dirs are dev-only scratch.
 - **Bundled binaries (`bin/`)**: Ollama + ffmpeg, downloaded by `scripts/download-ollama.sh`. PyInstaller copies them into `dist/stenoai/ollama/` and `dist/stenoai/ffmpeg`. Electron then re-bundles `dist/stenoai/` as an `extraResource`. `bin/steno-diarize` (macOS only) is a separate Swift/CoreML sidecar built by `scripts/build-diarize-sidecar.sh` — see "Speaker diarization" below.
-- **Steno MCP server (`app/steno-mcp/`)**: a read-only stdio MCP server over the notes on disk (`store.mjs` owns path safety + the `mcp_folder_allowlist` / `mcp_exclude_transcripts` scope from `config.json`). `scripts/build-steno-mcp.mjs` (also the electron-builder `beforePack` hook) bundles it to `steno-mcp/dist` (+ `Steno.mcpb` for Claude Desktop), shipped as `resources/steno-mcp`. Other assistants run it with Steno's own binary + `ELECTRON_RUN_AS_NODE=1` (`steno-mcp-install.js`). UI: the Connect page.
+- **Steno MCP server (`app/steno-mcp/`)**: a read-only stdio MCP server over the notes on disk (`store.mjs` owns path safety + the `mcp_folder_allowlist` / `mcp_exclude_transcripts` scope from `config.json`). `app/scripts/build-steno-mcp.mjs` (also run by the electron-builder `beforePack` hook, `app/scripts/before-pack.js`) bundles it to `steno-mcp/dist` (+ `Steno.mcpb` for Claude Desktop), shipped as `resources/steno-mcp`. Other assistants run it with Steno's own binary + `ELECTRON_RUN_AS_NODE=1` (`steno-mcp-install.js`). UI: the Connect page.
 - **Suggested actions (MCP client, `app/mcp-*.js`)**: see "Suggested actions" below.
+- **Swift sibling (`stenolabs/stenoai-swift`)**: the native app for macOS and iOS/iPadOS. This repository stays the only codebase for Windows and Linux. The two share no code, only `.stenomeeting` packages and the Legacy library layout that the Swift app migrates from. Both are specified in `docs/interop-contract.md`; change either only together with the Swift side.
 - **Deep links**: app registers the `stenoai://` URL scheme. Handler logic is in `app/main.js` near `SHORTCUT_PROTOCOL`. Used by macOS Shortcuts: `stenoai://record/start?name=...` and `stenoai://record/stop`.
 
 ## Development Commands
@@ -23,7 +24,7 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 ### Backend (Python)
 - Build the bundled backend: `source venv/bin/activate && pyinstaller stenoai.spec --noconfirm`
 - Inspect CLI surface: `dist/stenoai/stenoai --help`
-- Most relevant CLI commands for debugging: `status`, `setup-check`, `list_failed`, `reprocess path/to/summary.json`, `query transcript.txt`, `pipeline filename.wav`
+- Most relevant CLI commands for debugging: `status`, `setup-check`, `list-failed`, `reprocess path/to/summary.json`, `query transcript.txt -q "question"`, `process-streaming copy-of-recording.wav` (pass a copy under a new name: it deletes the audio file afterwards unless `keep_recordings` is on, and overwrites the transcript and note of a recording with the same name, even if the extension differs)
 - Ad-hoc Python lint: `ruff check .`
 - Lint and type-check setup requires Python 3.10+ (the application runtime remains Python 3.9+).
 - Enforced Python lint ratchet: `python -m pip install -r requirements-lint.txt && python scripts/ruff_ratchet.py`
@@ -74,11 +75,10 @@ scripts/download-ollama.sh
 pyinstaller stenoai.spec --noconfirm
 ```
 
-`stenoai.spec` bundles `bin/steno-diarize` only when it exists and only on
-macOS (`_IS_DARWIN`). A local development build may omit it and falls back
-to legacy channel-only "You"/"Others" labeling. A macOS release build must
-build it first and assert both `bin/steno-diarize` and the bundled copy are
-executable; the release workflows enforce those checks. A failed individual
+`stenoai.spec` bundles `bin/steno-diarize` only on macOS (`_IS_DARWIN`), and
+there it is required: `scripts/diarize_bundle_guard.py` fails the build when it
+is missing or not executable. The release workflow also checks the bundled
+copy. A failed individual
 diarization run still falls back without failing the meeting. Windows/Linux
 never get acoustic diarization;
 `_resolve_steno_diarize()` returns `None` immediately off-darwin.
@@ -172,11 +172,15 @@ overrides an agent's own test-level defaults.
   - **`@pipeline` (a T2 spec)**: the transcription→summarize smoke drives a synthetic
     WAV through the real pipeline and asserts HEARTBEAT + a summary written. The engine is
     env-selected (`STENOAI_E2E_ENGINE`): **parakeet** locally (the Mac-divergent path) but
-    **whisper** in CI — GitHub-hosted macOS runners have no Metal GPU, so parakeet-mlx can't
-    load there. Models aren't bundled (download on use), so it's tagged `@pipeline` and split
+    **whisper** in the macOS CI job — GitHub-hosted macOS runners have no Metal GPU, so
+    parakeet-mlx can't load there; Windows and Linux CI use parakeet. Models aren't bundled (download on use), so it's tagged `@pipeline` and split
     out: `--grep @pipeline` runs it (CI's `t2-pipeline-macos` job caches a whisper model),
     `--grep-invert @pipeline` keeps the other T2 specs model-free. A dev machine without the
-    active engine's model **skips** it (loudly) rather than failing.
+    active engine's model **skips** it (loudly) rather than failing. In CI the
+    `t2-pipeline-*` jobs set `STENOAI_E2E_FAIL_ON_ALL_SKIPPED=1`, and
+    `e2e/fixtures/skip-guard-reporter.js` then fails a run in which every selected test
+    skipped (other lanes are left alone); the whisper model name in `e2e/fixtures/engine.ts`
+    must be a key of `SUPPORTED_WHISPER_MODELS` (an unknown name throws, it does not skip).
   - **`@perf` (a T1 spec)**: `live-transcript-perf.t1` is a measurement harness, not a
     gate - it drives paced synthetic partials into the live transcript panel and reports
     per-tick script/style/layout cost (CDP `Performance.getMetrics`), retained heap after a
@@ -186,83 +190,17 @@ overrides an agent's own test-level defaults.
     `cd app && npm run test:e2e -- --project=t1 --grep @perf`. Pace matters - fired
     back-to-back the ticks get batched into one React render and the measurement silently
     collapses; the harness paces one per animation frame and counts DOM writes to prove it.
-  - **Current specs:** `org-lock.t1`, `shared-notes-policy.t1`, `mcp-actions.t1` / `mcp-actions.t2` (Suggested actions: Connect
-    section + action cards; custom bearer endpoint and the OAuth DCR flow against
-    `e2e/fixtures/mock-mcp-server.js`, suggestions via mock Ollama, approve/dismiss/audit), `cookbooks.t1`
-    (the Cookbooks gallery over note templates: sidebar Cook entry, Featured row + category
-    sections, search/filter, cards opening the existing template editor), `live-transcript-lanes.t1`
-    (the live panel's rendering contract: a partial is replaced in place per speaker, a
-    final retires it, a late final sorts into place, and the Resumed divider - driven
-    through the real `live-transcript-chunk` channel via `e2e/fixtures/live-transcript.ts`),
-    `org-lock-lifecycle.t2`,
-    `config-corruption.t2`, the core-loop trio `recording-lifecycle.t2` /
-    `meetings-crud.t2` / `folders-crud.t2`, the config trio `settings-roundtrip.t2` /
-    `ai-provider.t2` / `model-management.t2`, and the chat/org pair `chat-sessions.t2`
-    (local session persistence) / `org-crud.t2` (meeting CRUD + share/unshare + ai-chat
-    against the stateful `mock-adapter.js`), plus `summarize-contract.t2` (a
-    deterministic `@contract` driving `reprocess` through the capturing
-    `mock-ollama.js` to assert the summariser's prompt-build + response-parse — no
-    ASR, no real model), and the calendar/notifications pair `calendar-auth.t2`
-    (auth-status from a local token file + auto-detect-meetings toggle) /
-    `notifications.t2` (the notifications_enabled toggle gating the note-ready /
-    silence notifications via the `shown` signal), `auto-open-meetings.t2`
-    (the four `auto_open_*` keys round-trip, and the premeeting seam's
-    auto/ask/none decision with `shell.openExternal` spied), `auto-record.t2` (Auto-record
-    detected meetings: a detection played through `STENOAI_E2E_MIC_EVENTS`
-    starts a recording without asking or navigating, its toast belongs to that
-    recording, a second detection is refused, Stop ends it, a later manual
-    recording gets no toast, the call's release pauses a detected recording,
-    a stop by hand ends the detected meeting so the call's release sends no
-    pause or auto-stop later, and a browser counts only while a calendar event
-    is running, via `STENOAI_E2E_CALENDAR_EVENTS`: nothing without one or in the
-    minutes before it starts, a recording once it runs, and a browser that joined
-    just before its event is picked up when the event starts unless it released
-    the mic first, and a browser recording resumes after a short mic drop without
-    asking the calendar again while its event runs or ended less than 15 minutes
-    ago; macOS only),
-    `quit-stops-backend-jobs.t2` (quitting with a note rewrite still running
-    asks first - Cancel keeps app and job running, Quit anyway stops it: a
-    reprocess held on a summariser that never answers leaves no backend
-    process behind; macOS and Linux, it reads the process table),
-    `quit-dialog-setup.t1` (the quit confirmation shows on Setup, which has no
-    dialog host, and a quit confirmation hidden after main stops waiting does
-    not reappear on another screen),
-    `tray-indicator.t2` (the menu bar recording indicator through a stand-in tray,
-    `STENOAI_E2E_TRAY=1`: the tooltip on every platform, and on macOS only the
-    title too - red dot + timer while recording, pause mark and frozen time while
-    paused, idle and timer torn down on stop; skipped for packaged runs),
-    `diarization-engine.t2` (the Speaker detection setting: Sortformer default, a non-default engine refused
-    while its models are missing, IPC allowlist, and a pre-0.17 Sortformer
-    cache reading as missing on macOS; its UI half, the download-then-save
-    picker and the upgrade Download action, is `diarization-engine.t1`),
-    `caller-id.t2` (the Identify call participants setting and the iMCP status it
-    reports, against `e2e/fixtures/mock-imcp-server.js`; macOS only), and the onboarding spec
-    `setup-check.t2` (the setup-wizard allGood + checks contract), and the Steno MCP pair
-    `connect.t1` (Connect page: assistant cards, install sheets, scope controls via
-    the `connect` bridge) / `whisper-download-rejoin.t1` (a Whisper download
-    started in Settings outlives the page: it is rejoined on return and switched to
-    when done) / `steno-mcp.t2` (spawns the server the app advertises over
-    stdio and calls `search_meetings`/`get_note` on seeded notes; its settings
-    round-trip test needs the backend) (all model-free,
-    run in `t2-macos` /
-    `t2-windows`); `transcription-pipeline.t2` and `honest-failure.t2` (tagged
-    `@pipeline`, run in `t2-pipeline-macos` / `t2-pipeline-windows`), and
-    `speaker-diarization.t2` (also `@pipeline`, macOS-only — skips loudly off-darwin
-    and when macOS's `say` TTS is unavailable — synthesizes real speech via `say` so
-    Parakeet/whisper.cpp produce real ASR segments, points
-    `STENOAI_DIARIZE_SIDECAR_PATH` at a fixture script returning fixed 2-speaker JSON,
-    and asserts the saved transcript's per-channel "You"/"Speaker 2"/"Others" labeling
-    and cross-channel numbering; the real `steno-diarize`/Sortformer binary itself was
-    validated directly against real recordings rather than in CI). Engine selection
-    for `@pipeline` specs is shared via `e2e/fixtures/engine.ts`; model-free T2 setup
-    helpers (deterministic recording config + seeded meeting summaries) live in
-    `e2e/fixtures/user-config.ts`. The core-loop specs drive the preload IPC bridge and
-    assert backend state on disk — `recording-lifecycle` exercises the
-    start/pause/resume/stop state machine via the renderer-driven (no-device, no-model)
-    path and skips loudly where `isSystemAudioSupported()` is false. The config trio
-    asserts get/set round-trips persist to the right `config.json` keys (settings),
-    the provider matrix + encrypted cloud key (ai-provider), and the deterministic
-    model list/status/set surface (model-management) — pulls stay in `@pipeline`.
+  - **Finding a spec:** `ls e2e/specs/`. The file name says the feature and the tier, and
+    most specs open with a comment on what they cover, and where relevant the platforms
+    they run on and the `STENOAI_E2E_*` seams they use. Describe a new spec in that comment, not here.
+    Engine selection for `@pipeline` specs is shared via `e2e/fixtures/engine.ts`;
+    model-free T2 setup helpers (deterministic recording config + seeded meeting
+    summaries) live in `e2e/fixtures/user-config.ts`. Good templates: `recording-lifecycle.t2`
+    drives the start/pause/resume/stop state machine over the preload bridge without a
+    model, and skips where system audio is not supported; `settings-roundtrip.t2`,
+    `ai-provider.t2` and `model-management.t2` assert that settings persist to the right
+    `config.json` keys. Model-free specs pull only from the Ollama mock; real downloads
+    belong to the jobs that need a real model.
   - **Windows T2:** the same specs run on `windows-latest` via explicit per-OS jobs
     (`build-backend-windows` → `t2-windows` / `t2-pipeline-windows`). Differences from the
     macOS jobs: no exec-bit restore (Windows has no exec bit), `taskkill`/`Stop-Process`
@@ -270,14 +208,14 @@ overrides an agent's own test-level defaults.
     `STENOAI_E2E_ENGINE=parakeet` runs onnx-asr on CPU (no Metal needed), caching the
     `models--istupakov--parakeet-tdt-0.6b-v3-onnx` HF snapshot. org-lock T2 may **skip** on
     Windows (safeStorage/DPAPI on a headless runner), acceptable while non-blocking.
-  - **T3 — `*.t3.spec.ts` (nightly only):** the heavy `@long-meeting` chunking smoke. Drives a
+  - **T3 — `*.t3.spec.ts` (nightly, release gate or manual run, never per PR):** the heavy `@long-meeting` chunking smoke. Drives a
     multi-minute WAV (`STENOAI_E2E_LONG_WAV_SECONDS`, default 1200) through the real
     **parakeet** windowing path (`PARAKEET_CHUNK_DURATION_S` = 60 s, a hard constant) and
     asserts the pipeline completes. parakeet-only — whisper.cpp doesn't use that path; it
     `skip`s on whisper. Exercises the long-file chunking **plumbing**, NOT the MLX/Metal OOM
     (that needs a GPU runner — tracked follow-up). Too slow for per-PR: the job is defined
     in `e2e.yml` (`long-meeting-windows`) but gated on the `run_long_meeting` input, which
-    only the nightly and the release gate pass, so a PR run skips it.
+    only the nightly, the release gate or a manual run passes, so a PR run skips it.
 - **Isolation keystone:** every test sets `STENOAI_USER_DATA_DIR` to a temp dir, which
   both `getUserDataDir()` (main.js) and `get_user_data_dir()` (`src/config.py`) honor,
   so a test can never read/write the real `~/Library/Application Support/stenoai`. The
@@ -297,11 +235,12 @@ overrides an agent's own test-level defaults.
   Each shard uploads its own failure report (`e2e-<lane>-report-shard-<i>`).
   The PyInstaller backend bundles are **cached per OS** (`actions/cache`, key =
   `backend-bundle-<version>-<os>-<arch>-py311[-gpupruned]-img<runner image>-<hash of
-  simple_recorder.py, src/**, stenoai.spec, requirements.txt, scripts/**, and on macOS
+  simple_recorder.py, src/**, stenoai.spec, THIRD_PARTY_NOTICES.md,
+  requirements.txt, scripts/**, and on macOS
   diarize-sidecar/** + native-audio-helper/**>`); a hit skips the build and every T2 job
   restores from the cache, falling back to the uploaded artifact only on a miss. Bump
   `BACKEND_CACHE_VERSION` in `e2e.yml` to invalidate. The CI-only Linux bundle is built
-  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which drops Ollama's cuda/vulkan runners (~3.3 GB
+  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which drops Ollama's cuda/vulkan runners (~0.9 GB
   that a GPU-less runner can never use) and is verified with
   `scripts/verify_ollama_gpu_bundle.py --expect-pruned`; release builds
   (`build-linux.yml`) never set it.
@@ -331,8 +270,8 @@ elsewhere would land unseen.
   the DOM ones (`placeholder`, `title`, `alt`, `aria-label`) and this app's own component
   props (`label`, `description`, `hint`, `confirmLabel`, …), which carry ~170 sites of
   visible copy. It is a *separate* config from
-  `eslint.config.mjs` on purpose: a codebase with no i18n yet trips it hundreds of times,
-  and folding those 751 into the main lint run would make it permanently red - which this repo
+  `eslint.config.mjs` on purpose: the existing hardcoded copy still trips it hundreds of
+  times, and folding that into the main lint run would make it permanently red - which this repo
   has already seen end in four react-hooks rules downgraded to `warn`, where they are now
   write-only. Instead `app/scripts/i18n-lint-gate.mjs` compares per-file counts against
   `renderer/i18n-lint-baseline.json` and fails on any divergence, in both directions: a
@@ -343,8 +282,8 @@ elsewhere would land unseen.
   then stops at functions, callbacks, helpers, and other calls. That keeps the blocking
   rule precise; broader rendered-copy paths belong to the inventory ratchet below.
 - **The English copy inventory.** `app/scripts/i18n-copy-inventory.mjs` extracts every
-  English string the renderer shows into `docs/i18n/copy-inventory.json` (1220 `copy` +
-  1175 `uncertain`, repeated copy recorded per occurrence). Interpolations use stable
+  English string the renderer shows into `docs/i18n/copy-inventory.json` (split into
+  `copy` and `uncertain`, repeated copy recorded per occurrence). Interpolations use stable
   `{{…}}` placeholders so expression renames do not create copy churn. It blocks nothing; it
   witnesses. The review rule for an i18n migration is then one sentence: *the inventory
   diff must show strings moving, never changing.* Afterwards it keeps working as a copy
@@ -370,7 +309,7 @@ elsewhere would land unseen.
   `copy` — the contract a migration must hold — and `uncertain`, the recall safety net, so
   a styling PR that only moves `uncertain` lines is a quick read.
 
-**e2e selectors stay in English — that is a feature.** 25 specs match on English copy
+**e2e selectors stay in English — that is a feature.** Many specs match on English copy
 (`getByRole('button', { name: 'Delete' })` and friends). Do not convert them to
 `data-testid`: they are the runtime half of the baseline oracle, and they are what caught
 the rewrite above. `e2e/fixtures/electron.ts` pins `STENOAI_UI_LANGUAGE=en` for the whole
@@ -399,21 +338,21 @@ casts a wider net than the linter.
 
 
 ## Production Readiness
-This app ships as a signed DMG to real users. Before considering any change complete:
-- **Packaged app test**: Dev mode (`npm start`) is not sufficient. Always rebuild the DMG (`npm run build`) and test the installed app from `/Applications`.
-- **Cold start test**: Kill all background processes (`pkill -f ollama`) and launch the app fresh. The full pipeline (record, transcribe, summarize) must work with no pre-existing services running.
+This app ships as a signed DMG to real users.
+- **Packaged app test**: Dev mode (`npm start`) is not sufficient for a change that can behave differently once packaged: packaging or signing config, entitlements, `stenoai.spec`, bundled binaries, Python dependencies, how the backend is located or spawned, app startup, or code that branches on `app.isPackaged` or loads packaged resources (auto-update, launch at login, deep links, meeting detection, the Steno MCP server). Rebuild the DMG (`npm run build`) on a Mac and test the installed app from `/Applications`. A local build without a signing certificate still produces a DMG, so for signing or entitlement changes also check the signature with `codesign`. Say in the PR which of these tests is still open, for example because you have no Mac or no certificate.
+- **Cold start test**: For the same changes, and for changes to the Ollama lifecycle, kill all background processes (`pkill -f ollama`) and launch the app fresh. The full pipeline (record, transcribe, summarize) must work with no pre-existing services running.
 - **No shelling out to bundled binaries for operations that have an HTTP/library API**. macOS SIP + Electron hardened runtime strips `DYLD_LIBRARY_PATH` from child processes. Use the `ollama` Python package (HTTP API) for model operations, not `subprocess.run([ollama_path, ...])`. The only acceptable use of the Ollama binary is `ollama serve` (starting the server), which is covered by the `com.apple.security.cs.allow-dyld-environment-variables` entitlement.
 - **No bare `exit()` in Python code**. PyInstaller bundles don't have `exit` as a builtin. Always use `sys.exit()`.
 
-## Cross-Platform (macOS + Windows)
-The app ships on **macOS** (primary, signed + notarised DMG) **and Windows** (alpha, NSIS installer). **Any change to shared code must be considered for both platforms** — a fix for one can silently break or regress the other. The macOS build is the stable, signed one; never let a Windows fix change it.
+## Cross-Platform (macOS, Windows, Linux)
+The app ships on **macOS** (primary, signed + notarised DMG), **Windows** (alpha, NSIS installer) **and Linux** (alpha, AppImage and `.deb`). **Any change to shared code must be considered for all three platforms** — a fix for one can silently break or regress another. The macOS build is the stable, signed one; never let a Windows or Linux fix change it.
 
 - **Gate platform-specific code on `process.platform`** (JS) / `sys.platform` (Python). Don't apply a platform-only change globally. Examples of macOS-only things that must be gated: `titleBarStyle: 'hiddenInset'` + traffic-light insets (the 82px `sb-top` / toggle offset, behind `html.is-mac`), the `services`/`hide`/`unhide` menu roles, `forceCoreAudioTap`, `app.dock`/dock-icon APIs, `askForMediaAccess`. Windows-only: `windowsHide` on spawns, `setAppUserModelId`, `taskkill` tree-kill, the explicit `BrowserWindow` icon.
-- **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win` blocks, not top-level.
+- **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win`/`linux` blocks, or in the blocks electron-builder expects at the top level (`dmg`, `nsis`, `deb`, `toolsets`).
 - **Paths must be cross-platform.** Use `os.pathsep` (not `:`), `src.config.get_user_data_dir()` (Python) and `getUserDataDir()` (main.js) — never hardcode `~/Library/Application Support/...`. The `.exe` suffix + `shutil.which` for bundled binaries.
 - **Transcription backend dispatches by platform**: macOS uses `parakeet-mlx` (Apple Silicon GPU); Windows/Linux use `onnx-asr` (ONNX Runtime, CPU) — both behind `src/parakeet.py`. Call sites must not branch on engine. Windows is CPU-only today (slower; DirectML is a tracked follow-up).
 - **PyInstaller spec (`stenoai.spec`) is conditional per `sys.platform`** — MLX hidden-imports/dylibs on darwin, onnx-asr + `copy_metadata('onnx-asr')` + onnxruntime DLLs off-darwin; UPX off and Ollama GPU libs pruned on Windows. Keep new bundling additions gated so they don't bloat or break the other platform's bundle.
-- **Verify both.** Windows is built + smoke-tested in CI (`.github/workflows/build-windows.yml`, includes `onnx-selftest`); macOS via `build-release.yml`. When you can't test the other platform locally, at minimum confirm the change is correctly gated.
+- **Verify all three.** Windows is built + smoke-tested in CI (`.github/workflows/build-windows.yml`, includes `onnx-selftest`), Linux via `build-linux.yml`; macOS via `build-release.yml`. When you can't test another platform locally, at minimum confirm the change is correctly gated.
 
 ## Brand Colors
 Paper + ink — a cream page with deep ink text. The logo
@@ -441,7 +380,7 @@ Tokens live in `app/renderer/src/globals.css` under `:root` (light) and
 ## Git Workflow
 - Always create a branch for changes unless explicitly told otherwise
 - Never commit directly to `main`
-- Before creating a PR, run a self-review of the full branch diff (`git diff main...HEAD`):
+- Before creating a PR, run a self-review of the full branch diff (`git diff main...HEAD`), as deep as the change needs (see below):
   - Review backend code for security issues, error handling gaps, edge cases, and best practices
   - Review frontend code for layout bugs, CSS consistency, accessibility, and polish
   - Put UI changes through a design pass too, not just a correctness one
@@ -504,13 +443,13 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
      recording are not interrupted; Settings → About can reopen it. Run
      `npm run test:e2e -- --project=t1 whats-new.t1.spec.ts` from `app/`.
 5. **Commit and merge** the README + changelog + version bump to `main` (or push directly if explicitly authorised).
-6. **Draft release notes** as markdown — they become the GitHub Release body verbatim:
+6. **Draft release notes** as markdown — they become the main part of the GitHub Release body. The first paragraph becomes the tag subject, which appears in the Discord announcement but not in the release body (unless the tag has nothing but a subject):
    - One-line summary at the top.
    - Headline features grouped under `### Section` headers (e.g., "System audio", "UX polish", "Under the hood", "Fixes").
    - Migration/upgrade notes if anything changed paths, identifiers, defaults, or requires user action.
    - A `### Thanks to our contributors` section crediting everyone with a merged PR since the last tag — derive the list with `git shortlog -sne v<previous>..HEAD`, resolve each to their GitHub @handle (`gh pr list --state merged --json number,author,mergedAt`), and @-mention them so they're linked and notified in the release body. Credit the external contributors (the maintainer running the release need not self-credit).
    - Apply the same copy-review pass as step 3 — these notes are public-facing too.
-7. **Run the release gate (blocks the tag).** Push a `release/v<version>` branch — `git push origin main:refs/heads/release/v0.3.0` — to trigger `.github/workflows/e2e-release-gate.yml`, which runs the full e2e matrix (T1 + macOS/Windows T2 + `@pipeline` + the `@long-meeting` T3 smoke). **Do not create the tag until this run is green.** The gate runs on the branch, before the immutable tag exists, so a failure is fixed-and-re-pushed rather than leaving a half-released tag. (You can also dry-run it via `workflow_dispatch`.) `build-release.yml` additionally runs a fast T1 backstop smoke (`gate-smoke`) before signing, but that is defense-in-depth — the branch gate is the real signal.
+7. **Run the release gate (blocks the tag).** Push a `release/v<version>` branch — `git push origin main:refs/heads/release/v0.3.0` — to trigger `.github/workflows/e2e-release-gate.yml`, which runs the full e2e matrix (T1 + macOS/Windows/Linux T2 + `@pipeline` + the `@long-meeting` T3 smoke). **Do not create the tag until this run is green.** The gate runs on the branch, before the immutable tag exists, so a failure is fixed-and-re-pushed rather than leaving a half-released tag. (You can also dry-run it via `workflow_dispatch`.) `build-release.yml` additionally runs a fast T1 backstop smoke (`gate-smoke`) before signing, but that is defense-in-depth — the branch gate is the real signal.
    - **Check the default macOS engine by hand.** No CI job runs parakeet-mlx: GitHub's macOS runners have no Metal GPU, so the gate's macOS pipeline job uses Whisper and the Parakeet jobs on Windows and Linux use the ONNX backend (#516). Before tagging, build the backend on an Apple Silicon Mac from the commit being released (`source venv/bin/activate && PYTHON=python scripts/install-mlx-macos14.sh && scripts/download-ollama.sh && scripts/build-audio-helper.sh && scripts/build-diarize-sidecar.sh && pyinstaller stenoai.spec --noconfirm`) and run `dist/stenoai/stenoai spike-parakeet`. It must load the model and transcribe from inside the bundle. A failure here (for example a metallib that MLX cannot find, #515) blocks the tag just like a red gate.
 8. **Create an annotated tag** on `main` with the release notes as the tag message. **Always pass `--cleanup=whitespace`** — without it, `git tag -F` strips every line starting with `#`, which silently deletes Markdown `### Section` headers from the release body:
    ```
@@ -518,9 +457,9 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
    git push origin v0.3.0
    ```
    (If using `-m` instead of `-F`, pass `--cleanup=whitespace` anyway — the comment-stripping default applies to both.)
-9. The tag push triggers the workflow which:
+9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. An AppImage or `.deb` of 2 GiB or more (GitHub's asset limit) fails the build. `build-release.yml`:
    - Builds the signed + notarized macOS arm64 DMG and ZIP; the release workflow is Apple-Silicon-only
-   - Creates a GitHub Release with the tag message as the body
+   - Creates a GitHub Release with the tag message in the body (see step 6 for the subject)
    - Uploads the DMG, ZIP, stable download alias, and `latest-mac.yml` update manifest as release assets
    - Posts a release announcement to Discord (summary + a few headline features + the contributor thank-you), via the `Announce release on Discord` step (`scripts/discord-release-announce.mjs`). This is automatic and requires no manual Discord post. It no-ops unless the `DISCORD_WEBHOOK_URL` repo secret is set (an incoming webhook for the announcements channel), and is `continue-on-error` so a Discord hiccup never fails the release.
 10. Do NOT build DMGs locally for releases, do NOT use `gh release create` manually. Do NOT post the Discord release announcement by hand — the workflow does it.

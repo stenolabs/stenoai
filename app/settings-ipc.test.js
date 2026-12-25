@@ -21,8 +21,8 @@ function harness(overrides = {}) {
         handlers[ch] = fn;
       },
     },
-    runPythonScript: async (script, args, silent) => {
-      calls.py.push({ script, args, silent });
+    runPythonScript: async (script, args, silent, _env, _label, timeoutMs) => {
+      calls.py.push({ script, args, silent, timeoutMs });
       if (overrides.pyThrows) throw new Error(overrides.pyThrows);
       return overrides.pyResult ?? '{"success": true}';
     },
@@ -69,6 +69,12 @@ test('every spread getter reads its own subcommand silently and spreads the pars
     assert.strictEqual(calls.py[0].silent, true, `${ch} must read silently`);
     assert.deepStrictEqual(res, { success: true, value: 1 }, `${ch} spreads result`);
   }
+});
+
+test('get-system-audio is limited in time, because a recording start waits for it', async () => {
+  const { handlers, calls } = harness();
+  await handlers['get-system-audio']();
+  assert.strictEqual(calls.py[0].timeoutMs, 15_000);
 });
 
 test('set-keep-recordings / set-auto-summarize / set-auto-install-when-idle stringify the boolean into argv and wrap the result', async () => {

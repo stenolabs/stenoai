@@ -236,21 +236,30 @@ Known alpha limitations:
 
 Verified on Ubuntu 26.04 LTS (GNOME/Wayland, PipeWire), including system-audio loopback capture with `[You]`/`[Others]` diarisation.
 
-**Install (`.deb`, recommended):** download [`stenoAI-linux-amd64.deb`](https://github.com/stenolabs/stenoai/releases/latest/download/stenoAI-linux-amd64.deb) from the [latest release](https://github.com/stenolabs/stenoai/releases/latest) and install it with `sudo apt install ./stenoAI-linux-amd64.deb` — apt pulls in the required system libraries automatically.
-
-**AppImage:** download [`stenoAI-linux-x86_64.AppImage`](https://github.com/stenolabs/stenoai/releases/latest/download/stenoAI-linux-x86_64.AppImage), `chmod +x` it, and run it. An AppImage carries no package metadata, so **you must install PortAudio yourself** or the setup check fails with `OSError: PortAudio library not found`:
+**Install (AppImage):** download [`stenoAI-linux-x86_64.AppImage`](https://github.com/stenolabs/stenoai/releases/latest/download/stenoAI-linux-x86_64.AppImage) from the [latest release](https://github.com/stenolabs/stenoai/releases/latest). An AppImage does not install system libraries, so install these two first:
 
 ```bash
-sudo apt install libportaudio2
+sudo apt install libfuse2 libportaudio2
 ```
+
+Without `libfuse2`, the v0.9.1 AppImage does not start. Releases after v0.9.1 will not need it. Without `libportaudio2`, the setup check reports `PortAudio library not found`.
+
+Then make the file executable and run it:
+
+```bash
+chmod +x stenoAI-linux-x86_64.AppImage
+./stenoAI-linux-x86_64.AppImage
+```
+
+There is currently no `.deb` download: the package is larger than the 2 GiB GitHub allows per release file.
 
 Known alpha limitations:
 
 - **Unsigned**, same as the Windows alpha.
-- **GPU support for summaries** — Linux packages retain Ollama's CUDA and Vulkan backends; acceleration depends on your GPU and drivers. Transcription uses `onnx-asr` on CPU. A separately installed Ollama can also be used through Settings → AI → Private Server.
+- **GPU support for summaries** — the AppImage includes Ollama's CUDA and Vulkan backends; acceleration depends on your GPU and drivers. Transcription uses `onnx-asr` on CPU. A separately installed Ollama can also be used through Settings → AI → Private Server.
 - **System audio requires PipeWire** (Ubuntu's default since 22.10). The toggle reports unsupported on a PulseAudio-only or headless install, and recording falls back to mic-only.
 - **No speaker diarization sidecar** — per-channel `[You]`/`[Others]` labelling works, but the acoustic multi-speaker split is macOS-only.
-- **No auto-update.** `.deb` installs update by downloading a new package; AppImage self-update is a follow-up.
+- **No auto-update.** To update, download the new AppImage, replace the old file and make it executable again.
 
 Issues + feedback welcome on the GitHub issues tracker.
 
@@ -258,7 +267,7 @@ Issues + feedback welcome on the GitHub issues tracker.
 
 ### Prerequisites
 - Python 3.9+
-- Node.js 18+
+- Node.js 22.12+
 
 ### Setup
 ```bash
@@ -271,7 +280,9 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # Download bundled binaries (Ollama, ffmpeg)
-# On Apple Silicon macOS and x86_64 Linux this builds ffmpeg from source.
+# This builds ffmpeg from source. Windows needs MSYS2 (https://www.msys2.org) first.
+# In its UCRT64 shell, not in Git Bash, run `pacman -Syu` until nothing is left to
+# update, then `pacman -S --needed mingw-w64-ucrt-x86_64-gcc make diffutils`.
 # Linux needs `sudo apt install curl xz-utils zstd musl-tools binutils build-essential` first.
 ./scripts/download-ollama.sh
 

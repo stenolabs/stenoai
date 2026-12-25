@@ -22,8 +22,8 @@ export function useLiveMeeting() {
   React.useEffect(() => {
     if (!sessionName) return;
     const startedAtMs = Date.now() - recording.elapsed * 1000;
-    ensure(sessionName, { startedAtMs });
-  }, [sessionName, recording.elapsed, ensure]);
+    ensure(sessionName, { startedAtMs, recordingId: recording.recordingId });
+  }, [sessionName, recording.elapsed, recording.recordingId, ensure]);
 
   // Debounced notes save. Re-arm on every notes change; flush after 500 ms.
   const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);

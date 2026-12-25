@@ -31,7 +31,7 @@ import {
 const EMPTY_MESSAGES: ChatMessage[] = [];
 import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { AgentRecord, LiveAgentTrail } from '@/components/chat/ChatAgentTrail';
-import { setChatTurnSaveFailed, trackChatTurn, untrackChatTurn, useChatTurn } from '@/lib/chatTurns';
+import { chatTurnInMessages, setChatTurnSaveFailed, trackChatTurn, untrackChatTurn, useChatTurn } from '@/lib/chatTurns';
 import { useAiProvider } from '@/hooks/useAi';
 import { navigate } from '@/lib/router';
 import {
@@ -54,9 +54,12 @@ interface ChatConversationProps {
 
 export function ChatConversation({ sessionId }: ChatConversationProps) {
   const scopeOwnerRef = React.useRef(sessionId);
-  scopeOwnerRef.current = sessionId;
+  React.useLayoutEffect(() => {
+    scopeOwnerRef.current = sessionId;
+  });
   const allSessions = useAllChatSessions();
   const chat = useChatSessions(GLOBAL_SCOPE, null);
+  const { setActiveId } = chat;
   const streaming = useGlobalStreaming();
   const provider = useAiProvider();
 
@@ -86,8 +89,8 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
   // chat.activeSession / chat.appendMessage operate on the right record
   // instead of whichever one useChatSessions's auto-restore landed on.
   React.useEffect(() => {
-    chat.setActiveId(sessionId);
-  }, [sessionId, chat]);
+    setActiveId(sessionId);
+  }, [sessionId, setActiveId]);
 
   // Pick up an in-flight stream the entry page kicked off right before
   // navigating, so we don't lose its tokens during the route change.
@@ -158,10 +161,12 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
     () => session?.messages ?? EMPTY_MESSAGES,
     [session?.messages],
   );
-  // The live bubble stays while the turn is tracked: streaming, being saved,
-  // or (saveFailed) waiting for the user, so a finished answer whose save
-  // failed is still on screen rather than dropped.
-  const streamingContent = activeTurn !== null && activeStream
+  // The live bubble stays while the turn is tracked: streaming, or (saveFailed)
+  // waiting for the user, so a finished answer whose save failed is still on
+  // screen rather than dropped. While the save is in flight the saved message
+  // is already in `messages`, so the live bubble steps aside to avoid showing
+  // the answer twice; a failed save rolls it back and the live bubble returns.
+  const streamingContent = activeTurn !== null && activeStream && !chatTurnInMessages(activeTurn, messages)
     ? activeStream.text || ''
     : null;
   const totalItems = messages.length + (streamingContent !== null ? 1 : 0);

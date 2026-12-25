@@ -400,6 +400,12 @@ jobs:
         done
         ls -la
 
+    # LGPL-2.1 section 4: the corresponding source of the bundled FFmpeg is
+    # offered from the same place as the app. One archive covers macOS, Linux
+    # and Windows, which all build the same pinned release.
+    - name: Package FFmpeg corresponding source
+      run: bash scripts/package-ffmpeg-source.sh release
+
     - name: Create Release with Assets
       uses: softprops/action-gh-release@v1
       with:
@@ -414,6 +420,7 @@ jobs:
           - **Apple Silicon (M1-M5)**: [`stenoAI-macos-arm64.dmg`](https://github.com/${{ github.repository }}/releases/download/v${{ github.event.inputs.version || steps.package_version.outputs.version }}/stenoAI-macos-arm64.dmg)
 
           The `.zip` and `.yml` assets below are used by the in-app auto-updater - no need to download them manually.
+          The `steno-ffmpeg-*-source.tar` asset is the source of the bundled FFmpeg (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
 
           ### First Time Setup
           1. Download the DMG
@@ -435,6 +442,7 @@ jobs:
           release/*.zip
           release/*.yml
           release/*.yaml
+          release/steno-ffmpeg-*-source.tar
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

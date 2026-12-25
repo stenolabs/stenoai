@@ -27,6 +27,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { userNotesLine } = require('./note-sections');
 
 const SUMMARY_SUFFIX = '_summary.md';
 const STATE_VERSION = 1;
@@ -66,6 +67,13 @@ function retryTransient(fn, tries = 8) {
 function fileHash(p) {
   try { return sha256(fs.readFileSync(p)); }
   catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+}
+// Whether a vault copy is there with a change by the user, as far as it can be read.
+function isEdited(p, lastWrittenHash) {
+  try {
+    const hash = fileHash(p);
+    return hash !== null && hash !== lastWrittenHash;
+  } catch (_) { return false; }
 }
 // Delete a vault copy, but only while it still is what Steno wrote. That is
 // checked again before every attempt: waiting out a lock gives the user time to
@@ -115,11 +123,12 @@ function sectionText(body, heading) {
   const lines = body.split('\n');
   const out = [];
   let inside = false;
-  for (const line of lines) {
-    const m = line.match(/^##\s+(.+?)\s*$/);
+  const notesAt = userNotesLine(lines);
+  for (const [i, line] of lines.entries()) {
+    const m = (notesAt === -1 || i <= notesAt) && line.match(/^##\s+(.+?)\s*$/);
     if (m) {
       if (inside) break;
-      if (m[1] === heading) { inside = true; continue; }
+      if (m[1].toLowerCase() === heading.toLowerCase()) { inside = true; continue; }
     } else if (inside) {
       out.push(line);
     }
@@ -129,6 +138,7 @@ function sectionText(body, heading) {
 
 // Body with the named `## <heading>` section removed (heading + content, up to
 // the next `## ` or EOF). Used to strip `## Transcript` from the vault copy.
+// Every such section goes: a note can also hold one that a model wrote.
 function stripSection(body, heading) {
   const lines = body.split('\n');
   const out = [];
@@ -136,7 +146,7 @@ function stripSection(body, heading) {
   for (const line of lines) {
     const m = line.match(/^##\s+(.+?)\s*$/);
     if (m) {
-      dropping = m[1] === heading;
+      dropping = m[1].toLowerCase() === heading.toLowerCase();
       if (dropping) continue;
     }
     if (!dropping) out.push(line);
@@ -223,6 +233,7 @@ function registerObsidianSync({
   getAllowedBaseDirs,
   validateSafeFilePath,
   resolveFoldersJsonPath,
+  trashItem,
   sendDebugLog = () => {},
 } = {}) {
   let cached = { enabled: false, vaultPath: '' };
@@ -250,10 +261,11 @@ function registerObsidianSync({
     try {
       const d = JSON.parse(fs.readFileSync(statePath(), 'utf8'));
       if (d && typeof d === 'object') {
-        return {
+        return releaseSharedFiles({
           version: STATE_VERSION,
           notes: d.notes || {},
           conflicts: d.conflicts || {},
+          editedCopies: d.editedCopies || {},
           failureVaultPath: d.failureVaultPath || '',
           // Legacy failures without an identity cannot safely be attributed to
           // this vault. Retain the note index and its conflict/delete guards.
@@ -263,13 +275,77 @@ function registerObsidianSync({
           // neither the vault nor what Steno wrote there, so nothing on it can
           // be deleted safely: leaving a duplicate beats removing a user's file.
           pendingDeletes: Array.isArray(d.pendingDeletes) ? d.pendingDeletes : [],
-        };
+        });
       }
     } catch (_) { /* missing or corrupt → fresh */ }
     return {
-      version: STATE_VERSION, notes: {}, conflicts: {}, failures: {},
+      version: STATE_VERSION, notes: {}, conflicts: {}, editedCopies: {}, failures: {},
       failureVaultPath: currentVaultPath(), pendingDeletes: [],
     };
+  }
+
+  // Names that may be one file: macOS and Windows do not tell `One.md` from
+  // `one.md`, macOS not even `ß` from `ss`. Some that every drive keeps apart are
+  // among them too, so only `isOneFile` says what this vault does.
+  const folded = new Map();
+  function foldName(vaultRelPath) {
+    if (typeof vaultRelPath !== 'string') return null; // damaged state
+    if (!folded.has(vaultRelPath)) {
+      folded.set(vaultRelPath, path.normalize(vaultRelPath)
+        .normalize('NFKD').toLowerCase().toUpperCase().normalize('NFKD'));
+    }
+    return folded.get(vaultRelPath);
+  }
+  // True or false, or null when the drive does not tell: neither name is there,
+  // it has no file numbers (some network drives), or the file has hard links and
+  // so one number under several names. A symbolic link is a file of its own.
+  function isOneFile(a, b) {
+    if (a === b) return true;
+    if (foldName(a) !== foldName(b)) return false;
+    try {
+      const [one, two] = [a, b].map((rel) => fs.lstatSync(
+        path.join(currentVaultPath(), rel), { bigint: true, throwIfNoEntry: false },
+      ));
+      if (!one !== !two) return false;
+      if (one && (one.dev !== two.dev || one.ino !== two.ino)) return false;
+      return one && one.ino && one.nlink === 1n ? true : null;
+    } catch (_) { return null; }
+  }
+
+  // Older versions did not record the vault of a conflict.
+  const isInOtherVault = (conflict) =>
+    !!conflict && (conflict.vaultPath ?? currentVaultPath()) !== currentVaultPath();
+
+  // The state of an older version may name one file for two notes. Whose text it
+  // holds cannot be told, so it is neither's: it stays as it is, like any file of
+  // the user, and each note gets one of its own with the next sync. An entry that
+  // is kept for a conflict in another vault says nothing about the files in this one.
+  function releaseSharedFiles(idx) {
+    const byName = new Map();
+    const shared = new Set();
+    for (const [stem, entry] of Object.entries(idx.notes)) {
+      const name = foldName(entry?.vaultRelPath);
+      if (name === null || isInOtherVault(idx.conflicts[stem])) continue;
+      if (!byName.has(name)) { byName.set(name, [stem]); continue; }
+      for (const other of byName.get(name)) {
+        // A name alone proves nothing: in a vault that has neither file yet, or
+        // whose drive is not connected, a drive that tells them apart keeps both.
+        if (isOneFile(idx.notes[other].vaultRelPath, entry.vaultRelPath) !== false
+          && fs.existsSync(path.join(currentVaultPath(), entry.vaultRelPath))) {
+          shared.add(other).add(stem);
+        }
+      }
+      byName.get(name).push(stem);
+    }
+    for (const stem of shared) {
+      // A delete still queued for the file would take it away after all.
+      const { vaultRelPath } = idx.notes[stem];
+      idx.pendingDeletes = idx.pendingDeletes.filter((d) =>
+        d?.vaultPath !== currentVaultPath() || isOneFile(d.vaultRelPath, vaultRelPath) === false);
+      delete idx.notes[stem];
+      delete idx.conflicts[stem];
+    }
+    return idx;
   }
 
   const isQueuedFor = (d, vaultRelPath) =>
@@ -318,9 +394,11 @@ function registerObsidianSync({
   // `sourceDir` is where the note itself lies, see reconcileOnLaunch.
   function trackNote(idx, stem, vaultRelPath, lastWrittenHash, sourceDir) {
     idx.notes[stem] = {
-      vaultRelPath, lastWrittenHash, sourceDir, lastSyncedAt: new Date().toISOString(),
+      vaultPath: currentVaultPath(), vaultRelPath, lastWrittenHash, sourceDir,
+      lastSyncedAt: new Date().toISOString(),
     };
-    idx.pendingDeletes = idx.pendingDeletes.filter((d) => !isQueuedFor(d, vaultRelPath));
+    idx.pendingDeletes = idx.pendingDeletes.filter((d) =>
+      d?.vaultPath !== currentVaultPath() || isOneFile(d.vaultRelPath, vaultRelPath) === false);
   }
 
   // `stillExpected` is asked right before every attempt to put the file in
@@ -337,15 +415,16 @@ function registerObsidianSync({
         return true;
       });
     } finally {
-      try { fs.rmSync(tmp, { force: true }); } catch (_) { /* best effort */ }
+      try { retryTransient(() => fs.rmSync(tmp, { force: true })); } catch (_) { /* best effort */ }
     }
   }
 
+  function writeState(idx) {
+    idx.failureVaultPath = currentVaultPath();
+    atomicWriteFileSync(statePath(), JSON.stringify(idx, null, 2));
+  }
   function saveIndex(idx) {
-    try {
-      idx.failureVaultPath = currentVaultPath();
-      atomicWriteFileSync(statePath(), JSON.stringify(idx, null, 2));
-    }
+    try { writeState(idx); }
     catch (e) { log(`state write failed: ${e.code || e.message}`); }
   }
 
@@ -363,7 +442,9 @@ function registerObsidianSync({
   }
 
   function recordConflict(idx, stem, vaultRelPath, reason) {
-    idx.conflicts[stem] = { vaultRelPath, detectedAt: new Date().toISOString(), reason };
+    idx.conflicts[stem] = {
+      vaultPath: currentVaultPath(), vaultRelPath, detectedAt: new Date().toISOString(), reason,
+    };
     // The vault copy was read to find the conflict, so the vault is reachable
     // again: an earlier write failure of this note is no longer its state, and
     // no later sync would clear it while the conflict stands.
@@ -406,8 +487,168 @@ function registerObsidianSync({
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
+  // Whether the file of a conflict is a copy that Steno made. When the user moves to
+  // another vault, a file of their own may have the name there already, and only
+  // looks like an edited copy. Steno's names the note, unless the user took that out.
+  // A name without a file has nothing to lose, such as after a replacement that
+  // sent the copy to the trash and then could not write.
+  function isStenosCopy(entry, stem, vaultRelPath) {
+    try {
+      const file = path.join(currentVaultPath(), vaultRelPath);
+      if (!fs.lstatSync(file).isFile()) return false; // Steno makes no links
+      if (entry?.vaultPath === currentVaultPath() && !entry.unwritten
+        && isOneFile(entry.vaultRelPath, vaultRelPath)) return true;
+      const made = parseFrontmatter(fs.readFileSync(file, 'utf8')).fm.steno_stem;
+      return made === stem || made === `'${stem}'`; // other tools may change the quotes
+    } catch (err) { return err.code === 'ENOENT'; }
+  }
+
+  // The conflicts in this vault, each with the `path` of its file and whether that
+  // is `replaceable` by Steno's version. An entry that does not name a file inside
+  // the vault is left out: the state on disk may be damaged, and the user can send
+  // what is listed here to the trash. So is a file that is another note's, and a
+  // conflict from an older version, which does not name its vault, until the sync
+  // at launch has recorded it anew.
+  function listConflicts(idx, stems) {
+    const vault = currentVaultPath();
+    const listed = Object.create(null); // a stem may be any name, `toString` too
+    if (!vault) return listed;
+    idx = idx || loadIndex();
+    for (const stem of stems || Object.keys(idx.conflicts)) {
+      const conflict = Object.hasOwn(idx.conflicts, stem) && idx.conflicts[stem];
+      if (!conflict || typeof conflict.vaultRelPath !== 'string') continue;
+      if (conflict.vaultPath !== vault) continue;
+      if (Object.entries(idx.notes).some(([other, entry]) => other !== stem
+        && entry && !isInOtherVault(idx.conflicts[other])
+        && isOneFile(entry.vaultRelPath, conflict.vaultRelPath) !== false)) continue;
+      const abs = path.join(vault, conflict.vaultRelPath);
+      const rel = path.relative(vault, abs);
+      if (!rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
+      listed[stem] = {
+        ...conflict, path: abs,
+        replaceable: conflict.reason !== 'external-edit-on-delete'
+          && isStenosCopy(idx.notes[stem], stem, conflict.vaultRelPath),
+      };
+    }
+    return listed;
+  }
+
+  const mayRead = (summaryPath) => typeof validateSafeFilePath !== 'function'
+    || validateSafeFilePath(summaryPath, getAllowedBaseDirs());
+
+  // The text of a note's vault copy, and where that belongs as things are now.
+  function planCopy(idx, stem, raw) {
+    const { vaultBody, dateStr, title, folderName } =
+      transformNote(raw, { stem, resolveFolderName });
+    const sub = folderName ? sanitizeFilename(folderName, folderName) : '';
+    const entry = idx.notes[stem];
+    const takenBy = (name) => {
+      const rel = path.join(sub, name);
+      if (entry && isOneFile(entry.vaultRelPath, rel)) return false;
+      // Names that another note has are left to it even where they could be two
+      // files: the vault may be shared with a computer that keeps one for both.
+      if (Object.values(idx.notes).some((e) => e && foldName(e.vaultRelPath) === foldName(rel)
+        && e !== entry)) return true;
+      // A pre-existing, untracked file with this name is the user's own — never
+      // clobber it; disambiguate with the stem instead so the mirror lands on a
+      // free path and the user's file survives (H1).
+      return fs.existsSync(path.join(cached.vaultPath, rel));
+    };
+    return { vaultBody, vaultRelPath: path.join(sub, deriveFilename(dateStr, title, stem, takenBy)) };
+  }
+
+  const isInVault = (rel) =>
+    typeof rel === 'string' && fs.existsSync(path.join(currentVaultPath(), rel));
+  // Older versions did not record the vault of a copy.
+  const isFromThisVault = (entry) =>
+    !!entry && (entry.vaultPath ?? currentVaultPath()) === currentVaultPath();
+  const isStenosFile = (idx, vaultRelPath) => Object.values(idx.notes)
+    .some((e) => isFromThisVault(e) && isOneFile(e.vaultRelPath, vaultRelPath) !== false);
+  // Tells the vault folder from another one at the same path: an empty mount point,
+  // or one that was made anew while the vault was moved away. Null when there is
+  // none, or on a network drive that has neither file numbers nor creation times
+  // (Windows then gives a time before 1970).
+  function vaultFolderId() {
+    const stat = fs.statSync(currentVaultPath(), { bigint: true, throwIfNoEntry: false });
+    return stat && (stat.ino || stat.birthtimeNs > 0n) ? `${stat.ino}-${stat.birthtimeNs}` : null;
+  }
+
+  // A regenerated note is not held back by an edit in Obsidian (#602): the edited
+  // file becomes the user's own, and the next write finds a free name beside it.
+  // Once only. Until that file is gone (see `lookForEditedCopy`), an edit to the
+  // second copy stays a conflict, so that copies do not pile up. And only if Steno's
+  // last write went to this vault: after one to another vault, a file that differs
+  // from it need not have been edited.
+  function leaveCopyToUser(idx, stem, vaultRelPath) {
+    const vault = currentVaultPath();
+    if (!isFromThisVault(idx.notes[stem]) || idx.editedCopies[stem]?.[vault]) return false;
+    idx.editedCopies[stem] = {
+      ...idx.editedCopies[stem], [vault]: { vaultRelPath, vaultFolderId: vaultFolderId() },
+    };
+    delete idx.notes[stem];
+    delete idx.conflicts[stem]; // that file is the user's now, whatever comes next
+    return true;
+  }
+  // The edited copy in this vault that Steno left to the user, null while it is not
+  // there or Steno has a file of its own under that name.
+  function editedCopyOf(idx, stem) {
+    const rel = idx.editedCopies[stem]?.[currentVaultPath()]?.vaultRelPath;
+    return isInVault(rel) && !isStenosFile(idx, rel) ? rel : null;
+  }
+  // Once the user deleted or renamed the edited copy, the next edit may get a second
+  // copy again. Only the folder it was last seen in tells: if another one is at the
+  // path of the vault, the right one may come back, with the edited copy in it.
+  function lookForEditedCopy(idx, stem) {
+    const copies = idx.editedCopies[stem];
+    const copy = copies?.[currentVaultPath()];
+    if (typeof copy?.vaultRelPath !== 'string') return;
+    const abs = path.join(currentVaultPath(), copy.vaultRelPath);
+    try {
+      const isThere = !!fs.lstatSync(abs, { throwIfNoEntry: false });
+      const folderId = vaultFolderId();
+      if (!folderId) return;
+      if (isThere && !isStenosFile(idx, copy.vaultRelPath)) copy.vaultFolderId = folderId;
+      if (!isThere && copy.vaultFolderId === folderId) delete copies[currentVaultPath()];
+    } catch (_) { /* its folder cannot be read, which says nothing about it */ }
+  }
+  // Another note took the name of an edited copy, which is gone then.
+  function forgetEditedCopiesAt(idx, vaultRelPath, stem) {
+    const vault = currentVaultPath();
+    for (const [other, copies] of Object.entries(idx.editedCopies)) {
+      const copy = other !== stem && copies?.[vault];
+      if (copy?.vaultFolderId && copy.vaultFolderId === vaultFolderId()
+        && isOneFile(copy.vaultRelPath, vaultRelPath) === true) delete copies[vault];
+    }
+  }
+
+  // What the user should know about the vault copy of this note: why it is behind,
+  // or that they edited another one. Null when there is nothing to say.
+  function noteState(summaryPath) {
+    const stem = stemFromSummaryPath(String(summaryPath));
+    if (!isActive() || !stem) return null;
+    const idx = loadIndex();
+    const conflict = listConflicts(idx, [stem])[stem];
+    const editedCopy = editedCopyOf(idx, stem);
+    const failure = Object.hasOwn(idx.failures, stem) && idx.failures[stem];
+    const failed = failure && typeof failure.code === 'string' && { failureCode: failure.code };
+    if (conflict) {
+      // As long as the edit is there, it is what holds Steno back. Without it, the
+      // failure says why Steno's version did not get there instead.
+      const isBlocking = failed && !isEdited(conflict.path, idx.notes[stem]?.lastWrittenHash);
+      // After a visit to another vault both may be the same file.
+      const isOther = isOneFile(editedCopy, conflict.vaultRelPath) === false;
+      return { stem, conflict, editedCopy: isOther ? editedCopy : null, ...(isBlocking && failed) };
+    }
+    if (failed) return failed;
+    const entry = idx.notes[stem];
+    return editedCopy && isFromThisVault(entry) && isInVault(entry.vaultRelPath)
+      ? { editedCopy, vaultRelPath: entry.vaultRelPath } : null;
+  }
+
   // Core: reconcile the vault copy of one note from disk. Returns a status.
-  function syncNoteBySummaryPath(summaryPath, { idx } = {}) {
+  // `regenerated`: the text is new, so it goes beside a copy that was edited.
+  // `beside`: such a write, now that the edited copy was left to the user.
+  function syncNoteBySummaryPath(summaryPath, { idx, regenerated = false, beside = false } = {}) {
     if (!isActive()) return { status: 'disabled' };
     const ownIdx = !idx;
     idx = idx || loadIndex();
@@ -418,34 +659,36 @@ function registerObsidianSync({
       if (!summaryPath || !summaryPath.endsWith(SUMMARY_SUFFIX)) {
         return { status: 'skipped' };
       }
-      if (typeof validateSafeFilePath === 'function' &&
-          !validateSafeFilePath(summaryPath, getAllowedBaseDirs())) {
-        return { status: 'skipped' };
-      }
+      if (!mayRead(summaryPath)) return { status: 'skipped' };
       let raw;
       try { raw = fs.readFileSync(summaryPath, 'utf8'); }
       catch (_) { return { status: 'skipped' }; } // note gone → nothing to mirror
       const stem = stemFromSummaryPath(summaryPath);
-      const { vaultBody, dateStr, title, folderName } =
-        transformNote(raw, { stem, resolveFolderName });
-      const sub = folderName ? sanitizeFilename(folderName, folderName) : '';
+      lookForEditedCopy(idx, stem);
+      const { vaultBody, vaultRelPath } = planCopy(idx, stem, raw);
       const entry = idx.notes[stem];
-      const takenBy = (name) => {
-        const rel = path.join(sub, name);
-        if (Object.entries(idx.notes).some(([s, e]) => s !== stem && e.vaultRelPath === rel)) {
-          return true;
-        }
-        // A pre-existing, untracked file with this name is the user's own — never
-        // clobber it; disambiguate with the stem instead so the mirror lands on a
-        // free path and the user's file survives (H1).
-        const ownedByUs = entry && entry.vaultRelPath === rel;
-        return !ownedByUs && fs.existsSync(path.join(cached.vaultPath, rel));
-      };
-      const filename = deriveFilename(dateStr, title, stem, takenBy);
-      const vaultRelPath = path.join(sub, filename);
       const absDest = path.join(cached.vaultPath, vaultRelPath);
       const newHash = sha256(Buffer.from(vaultBody));
       const sourceDir = realDir(path.dirname(summaryPath));
+      // Only the spelling of the name changed, and the drive keeps one file for
+      // both: there is no older copy to remove.
+      const respelled = !!entry && entry.vaultRelPath !== vaultRelPath
+        && isOneFile(entry.vaultRelPath, vaultRelPath);
+      const synced = () => {
+        trackNote(idx, stem, vaultRelPath, newHash, sourceDir);
+        forgetEditedCopiesAt(idx, vaultRelPath, stem);
+        delete idx.conflicts[stem];
+        clearFailure(idx, stem);
+        if (ownIdx) saveIndex(idx);
+        return { status: 'synced' };
+      };
+      const conflictAt = (editedRelPath) => {
+        recordConflict(idx, stem, editedRelPath, 'external-edit');
+        const result = regenerated && leaveCopyToUser(idx, stem, editedRelPath)
+          ? syncNoteBySummaryPath(summaryPath, { idx, beside: true }) : { status: 'conflict' };
+        if (ownIdx) saveIndex(idx);
+        return result;
+      };
 
       // Rename: the note moved (title or folder changed) since we last wrote it.
       // Remove the old-name copy (unless the user edited it) — the normal write
@@ -453,15 +696,11 @@ function registerObsidianSync({
       // flaky on Windows (EPERM/EBUSY under the indexer/AV) and a partial rename
       // can orphan the old file; unlink-then-write is atomic-enough here because
       // the fresh content is about to be written regardless.
-      if (entry && entry.vaultRelPath !== vaultRelPath) {
+      if (entry && entry.vaultRelPath !== vaultRelPath && !respelled) {
         const absOld = path.join(cached.vaultPath, entry.vaultRelPath);
         // If a persistent Windows lock blocks the unlink, the old path is queued
         // so a later sync/reconcile removes it — never a permanent orphan.
-        if (deleteCopy(idx, entry) === 'edited') {
-          recordConflict(idx, stem, entry.vaultRelPath, 'external-edit');
-          if (ownIdx) saveIndex(idx);
-          return { status: 'conflict' };
-        }
+        if (deleteCopy(idx, entry) === 'edited') return conflictAt(entry.vaultRelPath);
         try { fs.rmdirSync(path.dirname(absOld)); } catch (_) { /* not empty / root */ }
       }
 
@@ -473,30 +712,32 @@ function registerObsidianSync({
       // churn for cloud-synced vaults — and heal the index if a prior crash left
       // it stale (M1). A first write lands on a free path (see takenBy), so this
       // never mistakes a pre-existing user file for our own.
-      if (destHash === newHash) {
+      if (destHash === newHash) return synced();
+
+      // Known before it is there. Otherwise, after a crash in between, or with a
+      // state that cannot be saved, the second copy would pass for a file of the
+      // user, and the next text would go into a third.
+      if (beside) {
         trackNote(idx, stem, vaultRelPath, newHash, sourceDir);
-        delete idx.conflicts[stem];
-        clearFailure(idx, stem);
-        if (ownIdx) saveIndex(idx);
-        return { status: 'synced' };
+        idx.notes[stem].unwritten = true;
+        writeState(idx);
       }
 
       // Conflict: an existing, tracked destination was edited in Obsidian since
       // our last write, or it changed while we were about to replace it.
       // (destHash === null means no file there — safe to create.)
-      const ours = destHash === null || (!!entry && entry.vaultRelPath === vaultRelPath
-        && entry.lastWrittenHash === destHash);
+      const ours = destHash === null || (!!entry
+        && (respelled || entry.vaultRelPath === vaultRelPath) && entry.lastWrittenHash === destHash);
+      if (ours && respelled) {
+        // For the name on the drive. The note is written below either way.
+        try { fs.renameSync(path.join(cached.vaultPath, entry.vaultRelPath), absDest); }
+        catch (_) { /* the old spelling stays */ }
+      }
       if (!ours || !atomicWriteFileSync(absDest, vaultBody, () => fileHash(absDest) === destHash)) {
-        recordConflict(idx, stem, vaultRelPath, 'external-edit');
-        if (ownIdx) saveIndex(idx);
-        return { status: 'conflict' };
+        return conflictAt(respelled ? entry.vaultRelPath : vaultRelPath);
       }
 
-      trackNote(idx, stem, vaultRelPath, newHash, sourceDir);
-      delete idx.conflicts[stem];
-      clearFailure(idx, stem);
-      if (ownIdx) saveIndex(idx);
-      return { status: 'synced' };
+      return synced();
     } catch (e) {
       log(`sync failed: ${e.code || e.message}`);
       recordFailure(idx, errStem, e);
@@ -517,7 +758,11 @@ function registerObsidianSync({
       const entry = idx.notes[stem];
       if (!entry) {
         // A note whose first export failed has a failure but no entry.
-        if (idx.failures && idx.failures[stem]) { clearFailure(idx, stem); saveIndex(idx); }
+        if (idx.failures[stem] || idx.editedCopies[stem]) {
+          clearFailure(idx, stem);
+          delete idx.editedCopies[stem];
+          saveIndex(idx);
+        }
         return { status: 'absent' };
       }
       const abs = path.join(cached.vaultPath, entry.vaultRelPath);
@@ -529,6 +774,7 @@ function registerObsidianSync({
       try { fs.rmdirSync(path.dirname(abs)); } catch (_) { /* not empty / root */ }
       delete idx.notes[stem];
       delete idx.conflicts[stem];
+      delete idx.editedCopies[stem];
       clearFailure(idx, stem);
       saveIndex(idx);
       return { status: 'removed' };
@@ -586,6 +832,42 @@ function registerObsidianSync({
     return { status: 'done', count: total };
   }
 
+  // The user prefers Steno's version over the copy they edited. That copy goes to
+  // the system trash rather than away for good, then the note is written afresh.
+  // `confirmedPath` is the file the user was asked about. It may be another one by
+  // now, after a rename or with another vault, and then nothing happens.
+  async function replaceEditedCopy(stem, confirmedPath) {
+    if (!isActive()) return { status: 'disabled' };
+    let trashed = false;
+    try {
+      const conflict = listConflicts()[stem];
+      // Two storage folders may each have a note with this stem. Steno shows the one in
+      // the folder the user chose, which comes last, and the launch syncs that one too.
+      const summaryPath = listSummaryFiles().files
+        .filter((p) => stemFromSummaryPath(p) === stem).pop();
+      if (!conflict?.replaceable || conflict.path !== confirmedPath
+        || !summaryPath || !mayRead(summaryPath)) return { status: 'skipped' };
+      fs.accessSync(currentVaultPath()); // writing would create it anew
+      if (fs.existsSync(conflict.path)) {
+        if (!fs.statSync(conflict.path).isFile()) return { status: 'skipped' };
+        // Writes all of the new text where it belongs, but does not put it in place.
+        // Throws for a note that cannot be written, or a vault that is full or
+        // read-only, before the copy is gone.
+        const { vaultBody, vaultRelPath } =
+          planCopy(loadIndex(), stem, fs.readFileSync(summaryPath, 'utf8'));
+        atomicWriteFileSync(path.join(currentVaultPath(), vaultRelPath), vaultBody, () => false);
+        await trashItem(conflict.path);
+        trashed = true;
+        if (!isActive() || currentVaultPath() !== conflict.vaultPath) return { status: 'trashed' };
+      }
+      const result = syncNoteBySummaryPath(summaryPath);
+      return trashed && result.status !== 'synced' ? { status: 'trashed' } : result;
+    } catch (e) {
+      log(`replacing the edited copy failed: ${e.code || e.message}`);
+      return { status: 'error' };
+    }
+  }
+
   // Repair index drift at launch (notes deleted while closed, crash windows).
   // Async + yielding so a large history never janks the launch critical path.
   async function reconcileOnLaunch() {
@@ -622,13 +904,24 @@ function registerObsidianSync({
         for (const stem of Object.keys(idx.notes)) {
           if (isGone(stem)) {
             const entry = idx.notes[stem];
+            // An edited copy in another vault is for the launch with that vault. A
+            // file of the same name in this one has nothing to do with it.
+            const conflict = idx.conflicts[stem];
+            if (isInOtherVault(conflict)) continue;
             const abs = path.join(cached.vaultPath, entry.vaultRelPath);
-            if (deleteCopy(idx, entry) === 'edited') {
+            const result = deleteCopy(idx, entry);
+            if (result === 'edited') {
               recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');
               continue; // keep the file + entry so the conflict stays visible
             }
+            // A conflict ends with its file. A locked file or a vault that is not
+            // connected does not tell. The entry then stays too, so that the next
+            // launch looks again.
+            if (conflict && (result === 'blocked' || !fs.existsSync(currentVaultPath()))) continue;
             try { fs.rmdirSync(path.dirname(abs)); } catch (_) {}
             delete idx.notes[stem];
+            delete idx.conflicts[stem];
+            delete idx.editedCopies[stem];
           }
         }
       }
@@ -655,9 +948,9 @@ function registerObsidianSync({
 
   return {
     setCachedConfig, getCachedConfig,
-    syncNoteBySummaryPath, removeNoteBySummaryPath,
+    syncNoteBySummaryPath, removeNoteBySummaryPath, replaceEditedCopy,
     backfillAll, reconcileOnLaunch,
-    loadIndex, saveIndex, listFailures,
+    loadIndex, saveIndex, listFailures, listConflicts, noteState,
     // exported for tests:
     transformNote, deriveFilename, sanitizeFilename, parseFrontmatter,
   };

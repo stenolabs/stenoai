@@ -5,15 +5,46 @@ import { ipc } from '@/lib/ipc';
 import { t } from '@/i18n';
 
 interface DialogState {
+  /** Which question this is; goes back to main with the answer. */
+  id: number;
   type: 'recording' | 'processing' | 'noteJobs';
   jobCount?: number;
   noteJobCount?: number;
+  /** Asked by the update's Restart button: the app comes back afterwards. */
+  restart?: boolean;
 }
+
+// What quitting says, and what restarting into an update says.
+const COPY = {
+  quit: {
+    recordingBody: () => t('quitDialog.recording.body'),
+    processingBody: (count: number) =>
+      count !== 1 ? t('quitDialog.processing.body.other', { count }) : t('quitDialog.processing.body.one', { count }),
+    noteJobsBody: (count: number) =>
+      count !== 1 ? t('quitDialog.noteJobs.body.other', { count }) : t('quitDialog.noteJobs.body.one', { count }),
+    confirmRecording: () => t('quitDialog.recording.confirm'),
+    confirm: () => t('quitDialog.processing.confirm'),
+  },
+  restart: {
+    recordingBody: () => t('quitDialog.restart.recording.body'),
+    processingBody: (count: number) =>
+      count !== 1
+        ? t('quitDialog.restart.processing.body.other', { count })
+        : t('quitDialog.restart.processing.body.one', { count }),
+    noteJobsBody: (count: number) =>
+      count !== 1
+        ? t('quitDialog.restart.noteJobs.body.other', { count })
+        : t('quitDialog.restart.noteJobs.body.one', { count }),
+    confirmRecording: () => t('quitDialog.restart.recording.confirm'),
+    confirm: () => t('quitDialog.restart.processing.confirm'),
+  },
+};
 
 export function QuitDialog() {
   const [mounted, setMounted] = React.useState(false);
   const [visible, setVisible] = React.useState(false);
-  const [state, setState] = React.useState<DialogState>({ type: 'recording' });
+  const [state, setState] = React.useState<DialogState>({ id: 0, type: 'recording' });
+  const answeredId = React.useRef<number | undefined>(undefined);
   const unmountTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const close = () => {
@@ -25,8 +56,17 @@ export function QuitDialog() {
   React.useEffect(() => {
     if (typeof window === 'undefined' || !window.stenoai) return;
     return ipc().on.showQuitDialog((payload) => {
+      // Another quit brings the open question back. If its answer is already on its
+      // way to main, nobody would wait for a second one.
+      if (payload.id === answeredId.current) return;
       clearTimeout(unmountTimer.current);
-      setState({ type: payload.type, jobCount: payload.jobCount, noteJobCount: payload.noteJobCount });
+      setState({
+        id: payload.id,
+        type: payload.type,
+        jobCount: payload.jobCount,
+        noteJobCount: payload.noteJobCount,
+        restart: payload.restart,
+      });
       setMounted(true);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => setVisible(true));
@@ -39,9 +79,18 @@ export function QuitDialog() {
     return ipc().on.hideQuitDialog(close);
   }, []);
 
+  // Each question sets a new state object, so a repeated one is reported too.
+  React.useEffect(() => {
+    if (mounted) ipc().dialog.quitShown(state.id);
+  }, [mounted, state]);
+
   const dismiss = (confirmed: boolean) => {
+    // A second click or key press on a question that is on its way out. By now the
+    // next one may be open, and this must not close it.
+    if (answeredId.current === state.id) return;
     close();
-    ipc().dialog.respondQuit(confirmed);
+    answeredId.current = state.id;
+    ipc().dialog.respondQuit(state.id, confirmed);
   };
 
   const handleCancel = () => dismiss(false);
@@ -54,7 +103,7 @@ export function QuitDialog() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [mounted]);
+  }, [mounted, state]);
 
   if (!mounted) return null;
 
@@ -67,26 +116,25 @@ export function QuitDialog() {
     : isNoteJobs
       ? t('quitDialog.noteJobs.title')
       : t('quitDialog.processing.title');
+  const copy = state.restart ? COPY.restart : COPY.quit;
   const count = state.jobCount ?? 1;
-  const noteJobsBody = (n: number) =>
-    n !== 1 ? t('quitDialog.noteJobs.body.other', { count: n }) : t('quitDialog.noteJobs.body.one', { count: n });
   const noteJobCount = state.noteJobCount ?? 0;
-  const processingBody = (n: number) =>
-    n !== 1 ? t('quitDialog.processing.body.other', { count: n }) : t('quitDialog.processing.body.one', { count: n });
   // Work running beside the recording or the queue is stopped as well, so
   // each kind gets its own sentence.
   const body = isNoteJobs
-    ? noteJobsBody(count)
+    ? copy.noteJobsBody(count)
     : [
-        isRecording ? t('quitDialog.recording.body') : processingBody(count),
-        isRecording && state.jobCount ? processingBody(state.jobCount) : null,
-        noteJobCount > 0 ? noteJobsBody(noteJobCount) : null,
+        isRecording ? copy.recordingBody() : copy.processingBody(count),
+        isRecording && state.jobCount ? copy.processingBody(state.jobCount) : null,
+        noteJobCount > 0 ? copy.noteJobsBody(noteJobCount) : null,
       ].filter(Boolean).join(' ');
-  const confirmLabel = isRecording ? t('quitDialog.recording.confirm') : t('quitDialog.processing.confirm');
+  const confirmLabel = isRecording ? copy.confirmRecording() : copy.confirm();
 
   return createPortal(
     <div
-      onClick={(e) => { if (e.target === e.currentTarget) handleCancel(); }}
+      data-modal-backdrop
+      // The second click of a double click on "Restart" lands here, not on the button.
+      onClick={(e) => { if (e.target === e.currentTarget && e.detail < 2) handleCancel(); }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -132,7 +180,9 @@ export function QuitDialog() {
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <CancelButton onClick={handleCancel} />
-          <ConfirmButton onClick={handleConfirm} label={confirmLabel} />
+          {/* A new button for each question, so that a key held down on one does not
+              go on to answer the next. */}
+          <ConfirmButton key={state.id} onClick={handleConfirm} label={confirmLabel} />
         </div>
       </div>
     </div>,
@@ -172,7 +222,8 @@ function ConfirmButton({ onClick, label }: { onClick: () => void; label: string 
   return (
     <button
       type="button"
-      onClick={onClick}
+      // The second click of a double click may already meet the next question.
+      onClick={(e) => { if (e.detail < 2) onClick(); }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       style={{

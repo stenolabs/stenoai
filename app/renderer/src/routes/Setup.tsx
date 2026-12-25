@@ -1,3 +1,4 @@
+import { TitleBarSpacer } from '@/components/TitleBarSpacer';
 import {
   parakeetProgressLabel,
   parakeetProgressPercent,
@@ -1052,6 +1053,8 @@ export function Setup() {
           <div style={{ height: 26 }} aria-hidden />
         </div>
       )}
+      {/* Windows: the same band, for the caption buttons drawn over the page. */}
+      <TitleBarSpacer />
       <div
         className="scrollbar-clean flex min-h-0 flex-1 flex-col overflow-y-auto"
         data-setup-stage={stage}

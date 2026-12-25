@@ -18,7 +18,14 @@
 // src/ollama_manager.py writes the same format and reads the start time from
 // the same OS source per platform, so the two strings compare equal.
 
+const { withoutBackendCredentials } = require('./backend-cli');
+
 const PID_FILE_NAME = 'ollama.pid';
+
+// ps and powershell.exe get the environment without the backend credentials.
+function probeEnv(extra = {}) {
+  return { ...withoutBackendCredentials(process.env), ...extra };
+}
 
 function ollamaPidFile(path, userDataDir) {
   return path.join(userDataDir, PID_FILE_NAME);
@@ -49,14 +56,14 @@ function processStartTime(pid, { platform, fs, execFileSync }) {
             '-Command',
             `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CreationDate.ToFileTimeUtc()`,
           ],
-          { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 },
+          { encoding: 'utf8', env: probeEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 },
         ),
       );
     }
     return readFirstLine(
       execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
         encoding: 'utf8',
-        env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+        env: probeEnv({ LC_ALL: 'C', TZ: 'UTC' }),
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 5000,
       }),
@@ -82,12 +89,13 @@ function processCommandLine(pid, { platform, fs, execFileSync }) {
           '-Command',
           `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
         ],
-        { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 },
+        { encoding: 'utf8', env: probeEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 },
       );
       return out.trim() || null;
     }
     const out = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
       encoding: 'utf8',
+      env: probeEnv(),
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 5000,
     });
@@ -160,7 +168,7 @@ function processIdentity(pid, probe) {
           `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
           'if ($p) { $p.CreationDate.ToFileTimeUtc(); $p.CommandLine }',
       ],
-      { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 },
+      { encoding: 'utf8', env: probeEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 },
     );
     const [startLine = '', ...rest] = out.split(/\r?\n/);
     return { commandLine: rest.join(' ').trim() || null, startTime: startLine.trim() };

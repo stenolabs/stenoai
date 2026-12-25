@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, MODEL_FREE_ASR } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
@@ -19,6 +19,8 @@ import path from 'path';
  *    made on the placeholder (`## User Notes`) over the older `--notes` draft —
  *    the edit-during-the-background-window must not be clobbered.
  * 3. The final note drops `processing` and gains the summary.
+ * 4. A title the user gave the placeholder while the pass ran survives the
+ *    rewrite, and no AI title is generated over it.
  *
  * Model-free (mirrors continue-recording.t2 / auto-summarize.t2): a silent
  * stereo wav skips the ASR model via the RMS gate and is rescued by
@@ -37,10 +39,10 @@ const FIXED_REPLY = ['## Summary', 'Onboarding shipped; release cut Friday.', ''
 
 // A placeholder note as main.js writes it at stop: processing:true, a live
 // transcript, and My notes the user has since edited.
-function placeholderNote(): string {
+function placeholderNote(title = 'Instant Note'): string {
   return [
     '---',
-    'title: "Instant Note"',
+    `title: "${title}"`,
     'date: "2026-07-12T10:00:00"',
     'is_diarised: false',
     'is_live_transcript: true',
@@ -66,7 +68,7 @@ test('placeholder processing flag parses; the rewrite preserves the edited My no
   test.skip(!existsSync(BACKEND), 'backend bundle not built');
 
   const realDirBefore = fileSig(realUserDataDir());
-  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true });
+  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true, ...MODEL_FREE_ASR });
 
   const recordingsDir = path.join(userDataDir, 'recordings');
   const outputDir = path.join(userDataDir, 'output');
@@ -133,4 +135,45 @@ test('placeholder processing flag parses; the rewrite preserves the edited My no
   expect(done.session_info.processing).toBeFalsy();
 
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+});
+
+test('a title the user gave the placeholder survives the rewrite; no AI title replaces it', async ({
+  userDataDir,
+}) => {
+  test.setTimeout(180_000);
+  test.skip(!existsSync(BACKEND), 'backend bundle not built');
+
+  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true, ...MODEL_FREE_ASR });
+  const recordingsDir = path.join(userDataDir, 'recordings');
+  const outputDir = path.join(userDataDir, 'output');
+  mkdirSync(recordingsDir, { recursive: true });
+  mkdirSync(outputDir, { recursive: true });
+  const wavPath = path.join(recordingsDir, 'renamed.wav');
+  makeWav(wavPath, { seconds: 4, amplitude: 0, channels: 2 });
+  const summaryPath = path.join(outputDir, 'renamed_summary.md');
+  // Main wrote the placeholder as "Note" (an auto name, so the pass would
+  // generate a title); the user has since renamed it, which update-meeting
+  // stores in the frontmatter `title`.
+  writeFileSync(summaryPath, placeholderNote('Q3 budget review'), 'utf-8');
+  const live = path.join(userDataDir, 'live.txt');
+  writeFileSync(live, LIVE_TRANSCRIPT, 'utf-8');
+
+  killOllama();
+  const ollama = await startMockOllama({ chatReplyQueue: [FIXED_REPLY, 'Generated Title'] });
+  try {
+    const res = await runBackend(
+      ['process-streaming', wavPath, '--name', 'Note', '--live-transcript', live],
+      userDataDir,
+    );
+    expect(res.code, `stderr:\n${res.stderr}`).toBe(0);
+    expect(res.stdout).not.toMatch(/^TITLE:/m);
+    // The title model was never asked: its queued reply is still there.
+    expect(ollama.remainingQueueLength()).toBe(1);
+    const md = readFileSync(summaryPath, 'utf8').replace(/\r\n/g, '\n');
+    expect(md).toContain('## Summary');
+    expect(md).toMatch(/^title: "Q3 budget review"$/m);
+    expect(md).not.toMatch(/^processing:/m);
+  } finally {
+    await ollama.close();
+  }
 });
