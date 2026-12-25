@@ -1480,11 +1480,14 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 
         # 2. Append to the Transcript section: insert before a trailing
-        #    "## User Notes" section if one follows the transcript, else at
-        #    the end of the file.
+        #    "## User Notes" section, else at the end of the file. A note whose
+        #    transcription failed has no such section yet; without it no reader
+        #    would find the words, and regenerating the note would drop them.
         lines = split.body.split('\n')
         notes_at = user_notes_line(lines)
-        if transcript_line(lines) != -1 and notes_at < len(lines):
+        if transcript_line(lines) == -1:
+            segment = f"\n\n## Transcript{segment}"
+        if notes_at < len(lines):
             content = '\n'.join(lines[:notes_at]) + segment + '\n\n' + '\n'.join(lines[notes_at:])
         else:
             content = split.body.rstrip('\n') + segment + '\n'
@@ -1496,6 +1499,9 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         with open(target, 'r', encoding='utf-8') as f:
             data = json.load(f)
         data['transcript'] = (data.get('transcript') or '').rstrip('\n') + segment
+        if data.get('diarised_text'):
+            # The text the app shows for a note with speakers.
+            data['diarised_text'] = data['diarised_text'].rstrip('\n') + segment
         _add_to_json_notes(data, notes_text)
         si = data.setdefault('session_info', {})
         si['notes_stale'] = True
@@ -1545,13 +1551,16 @@ def _read_note_edits(summary_path: Path) -> dict:
     My notes. A writer that rebuilds the note from its start-of-run snapshot
     would silently undo those, so it re-reads them right before the write.
 
-    Returns ``{}`` when there is no readable .md note at ``summary_path``;
+    Returns ``{}`` when there is no readable note at ``summary_path``;
     otherwise ``{'title', 'folders', 'user_notes'}`` as they are on disk now.
     """
     try:
-        if summary_path.suffix != '.md' or not summary_path.exists():
+        if not summary_path.exists():
             return {}
-        data = _parse_meeting_markdown(summary_path)
+        if summary_path.suffix == '.md':
+            data = _parse_meeting_markdown(summary_path)
+        else:
+            data = json.loads(summary_path.read_text(encoding='utf-8'))
     except Exception as e:
         logger.debug(f"Could not re-read the note's edits: {e}")
         return {}
@@ -1561,6 +1570,71 @@ def _read_note_edits(summary_path: Path) -> dict:
         'folders': [f for f in folders if isinstance(f, str) and f] if isinstance(folders, list) else [],
         'user_notes': data.get('user_notes'),
     }
+
+
+def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
+                                transcript_at_start: str, retranscribed: bool) -> bool:
+    """Bring transcript changes made on disk since a reprocess started into
+    ``existing_data``, right before the note is rewritten from it.
+
+    A continued recording may be appended while the summary streams. Its audio
+    is usually deleted right after, so writing back the start-of-run transcript
+    would lose that part of the meeting for good.
+
+    Returns True when the summary that is about to be written does not cover
+    the words the note then holds (a segment was appended, or another run
+    transcribed the recording again), so the note stays ``notes_stale``. A note
+    that exists but cannot be read raises, so the caller leaves it alone.
+    """
+    if not summary_path.exists():
+        return False
+    if summary_path.suffix == '.md':
+        current = _parse_meeting_markdown(summary_path)
+    else:
+        current = json.loads(summary_path.read_text(encoding='utf-8'))
+    # Read together with the transcript: a continuation adds its typed notes and
+    # its segment in one write, which may come after the edits were read.
+    existing_data['user_notes'] = current.get('user_notes')
+    now = current.get('transcript') or ''
+    separate_diarised = summary_path.suffix != '.md' and not retranscribed
+    if separate_diarised and 'diarised_text' in current:
+        # A .json note keeps its speaker text apart from the plain transcript;
+        # a speaker renamed meanwhile changed only this one.
+        existing_data['diarised_text'] = current['diarised_text']
+        existing_data['is_diarised'] = current.get('is_diarised', False)
+    if now.strip() == transcript_at_start.strip():
+        return False
+
+    known = len(_RESUMED_SEPARATOR_RE.findall(transcript_at_start))
+    separators = list(_RESUMED_SEPARATOR_RE.finditer(now))
+    appended = stale = len(separators) > known
+    if not retranscribed:
+        # Appended to, a speaker was renamed, or the recording was transcribed
+        # again: either way the newer text.
+        existing_data['transcript'] = now
+        existing_data['is_diarised'] = current.get('is_diarised', False)
+        stale = appended or _without_labels(now) != _without_labels(transcript_at_start)
+    elif appended:
+        # The fresh transcript replaces the recordings known at the start; the
+        # new segment was transcribed with the same settings moments ago.
+        existing_data['transcript'] = (
+            f"{existing_data['transcript'].rstrip()}\n\n{now[separators[known].start():]}"
+        )
+    if not separate_diarised:
+        existing_data['diarised_text'] = (
+            existing_data['transcript'] if existing_data.get('is_diarised') else None
+        )
+    if appended:
+        existing_data['continued_recordings'] = current.get('continued_recordings') or []
+        existing_data.setdefault('session_info', {})['duration_seconds'] = (
+            current.get('session_info', {}).get('duration_seconds')
+        )
+    return stale
+
+
+def _without_labels(transcript: str) -> str:
+    """The words of a transcript, without its ``[..]`` times and speakers."""
+    return ' '.join(re.sub(r'\[[^\]\n]*\]', ' ', transcript).split())
 
 
 def _stream_summary_markdown(summarizer, text, duration_minutes, output_language,
@@ -4206,6 +4280,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         else:
             with open(summary_path, 'r', encoding='utf-8') as f:
                 existing_data = json.load(f)
+        # What the note held as the run started, see _take_over_newer_transcript.
+        transcript_at_start = existing_data.get('transcript') or ''
 
         # The current summary is kept in the reports sidecar before the note is
         # rewritten (#249, below). When that file cannot be read there is no
@@ -4528,6 +4604,20 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         listed = _listed_participants(streamed_md) if summary_path.suffix == '.md' else parsed["participants"]
         people = _people_to_restore(summary_path.parent, _summary_stem(summary_path), listed)
 
+        # The note stayed readable while the summary streamed: re-read the
+        # title, folders and My notes right before the write (the same idea as
+        # process_streaming's _refresh_edited_notes) instead of rebuilding them
+        # from the start-of-run snapshot.
+        edits = _read_note_edits(summary_path)
+        if edits:
+            if edits.get('title') and edits['title'] != title_at_start:
+                # Renamed mid-run: the user's name wins over a generated one.
+                existing_data.setdefault('session_info', {})['name'] = edits['title']
+            existing_data['folders'] = edits.get('folders', [])
+        notes_stale = _take_over_newer_transcript(
+            existing_data, summary_path, transcript_at_start, retranscribe)
+        notes_text = existing_data.get('user_notes')
+
         # Save updated summary
         if summary_path.suffix == '.md':
             if people:
@@ -4537,20 +4627,10 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 streamed_md = '\n'.join(
                     _splice_participants(generated.split('\n') + [''], people)).rstrip('\n')
             session_name = existing_data.get('session_info', {}).get('name', 'Reprocessed')
-            # The note stayed readable while the summary streamed: re-read the
-            # title, folders and My notes right before the write (the same
-            # idea as process_streaming's _refresh_edited_notes) instead of
-            # rebuilding them from the start-of-run snapshot.
-            edits = _read_note_edits(summary_path)
-            if edits:
-                if edits.get('title') and edits['title'] != title_at_start:
-                    # Renamed mid-run: the user's name wins over a generated one.
-                    session_name = edits['title']
-                    existing_data['session_info']['name'] = session_name
-                existing_data['folders'] = edits.get('folders', [])
-                notes_text = edits.get('user_notes')
+            transcript = existing_data['transcript']
             md_lines = ['---']
-            # This rebuild intentionally omits notes_generated and notes_stale:
+            # This rebuild intentionally omits notes_generated and, unless the
+            # transcript changed meanwhile, notes_stale:
             # reprocessing generates a current summary, so the rewritten
             # frontmatter naturally flips the meeting out of both "no notes yet"
             # and "notes are stale" states.
@@ -4578,6 +4658,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # re-transcribe; only written for a continued note.
             if existing_data.get('continued_recordings'):
                 md_meta['continued_recordings'] = existing_data['continued_recordings']
+            if notes_stale:
+                md_meta['notes_stale'] = True
             for k, v in md_meta.items():
                 if v is None:
                     md_lines.append(f'{k}: null')
@@ -4616,12 +4698,15 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 "key_points": parsed.get("key_points", []) or [],
                 "action_items": parsed.get("action_items", []) or [],
             })
-            # The regenerated summary now covers the full transcript. Clear both
-            # cues that tell the UI to offer Generate notes; the .md branch does
-            # the same by omitting them from its rebuilt frontmatter.
+            # The regenerated summary covers the full transcript, unless that
+            # changed meanwhile. Clear both cues that tell the UI to
+            # offer Generate notes; the .md branch does the same by omitting
+            # them from its rebuilt frontmatter.
             session_info = existing_data.get("session_info", {})
             session_info.pop("notes_generated", None)
             session_info.pop("notes_stale", None)
+            if notes_stale:
+                session_info["notes_stale"] = True
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
             )
