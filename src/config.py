@@ -687,7 +687,7 @@ class Config:
         self._transaction_dirty = False
         self._transaction_lock = None
         self._migrate_cloud_model_map()
-        self._migrate_retired_anthropic_model()
+        self._migrate_retired_models()
         self._migrate_whisper_model()
         self._migrate_summary_model()
         self._migrate_transcription_engine()
@@ -956,19 +956,35 @@ class Config:
         self._config["cloud_models"] = {current_provider: legacy.strip()}
         self._save()
 
-    # Claude models Anthropic has switched off, mapped to the current model of
-    # the same family. Applies to the direct Anthropic API only: Bedrock and
-    # OpenRouter use other ids and have their own retirement dates. Opus moves
-    # to 5.5, not 5.6: 5.6 refuses organisations without 30-day data retention.
-    _RETIRED_ANTHROPIC_MODELS = {
-        "claude-sonnet-4-5-20250929": "claude-sonnet-5-6",
-        "claude-sonnet-4-5": "claude-sonnet-5-6",
-        "claude-opus-4-1-20250805": "claude-opus-5-5",
-        "claude-opus-4-1": "claude-opus-5-5",
+    # Models their provider has switched off, mapped to a current successor.
+    # Applies to the direct OpenAI and Anthropic APIs only: Bedrock, OpenRouter
+    # and custom endpoints use other ids and have their own retirement dates.
+    # Claude Opus moves to 5.5, not 5.6: 5.6 refuses organisations without
+    # 30-day data retention. OpenAI shut GPT-5, GPT-5 mini and nano down on
+    # 11 December 2026 and shuts GPT-4o, GPT-4o mini, GPT-4.1 and GPT-4.1 mini
+    # down on 14 January 2027.
+    _RETIRED_MODELS = {
+        "anthropic": {
+            "claude-sonnet-4-5-20250929": "claude-sonnet-5-6",
+            "claude-sonnet-4-5": "claude-sonnet-5-6",
+            "claude-opus-4-1-20250805": "claude-opus-5-5",
+            "claude-opus-4-1": "claude-opus-5-5",
+        },
+        "openai": {
+            "gpt-5": "gpt-6.1-terra",
+            "gpt-5-mini": "gpt-6.1-terra",
+            "gpt-5-nano": "gpt-6-luna",
+            "gpt-4o": "gpt-6-luna",
+            "gpt-4o-mini": "gpt-6-luna",
+            "gpt-4.1": "gpt-6-luna",
+            "gpt-4.1-mini": "gpt-6-luna",
+        },
     }
+    # OpenAI's dated snapshots (gpt-4o-mini-2024-07-18) retire with their alias.
+    _OPENAI_SNAPSHOT_DATE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
-    def _migrate_retired_anthropic_model(self) -> None:
-        """Move a saved Claude model that no longer answers to its successor.
+    def _migrate_retired_models(self) -> None:
+        """Move a saved cloud model that no longer answers to its successor.
 
         Without this the connection test still passes, because it only checks
         the key, and every request after it fails. Only the listed ids move;
@@ -976,19 +992,23 @@ class Config:
         """
         if self._load_failed:
             return  # never persist defaults over a corrupt-but-recoverable file
-        if self._retired_anthropic_successor(self._config) is None:
+        for provider in self._RETIRED_MODELS:
+            self._migrate_retired_model(provider)
+
+    def _migrate_retired_model(self, provider: str) -> None:
+        if self._retired_successor(self._config, provider) is None:
             return
-        on_disk = self._persist_retired_anthropic_migration()
+        on_disk = self._persist_retired_model_migration(provider)
         if on_disk is not None:
             # The file is authoritative: a choice saved since our load wins.
-            model = on_disk["cloud_models"].get("anthropic")
+            model = on_disk["cloud_models"].get(provider)
             mirror = on_disk.get("cloud_model")
         else:
             # Not saved (lock busy, file unreadable). Use the successor in this
             # process anyway; the next load tries to save it again.
-            model = self._retired_anthropic_successor(self._config)
+            model = self._retired_successor(self._config, provider)
             mirror = self._config.get("cloud_model")
-            if self.get_cloud_provider() == "anthropic":
+            if self.get_cloud_provider() == provider:
                 mirror = model
         for state in (self._config, self._snapshot):
             # Updating the snapshot too keeps an ordinary later _save() from
@@ -997,21 +1017,24 @@ class Config:
             if not isinstance(models, dict):
                 continue
             if model is None:
-                models.pop("anthropic", None)
+                models.pop(provider, None)
             else:
-                models["anthropic"] = model
+                models[provider] = model
             state["cloud_model"] = mirror
 
     @classmethod
-    def _retired_anthropic_successor(cls, config: Dict[str, Any]) -> Optional[str]:
-        """The successor of the Claude model saved in `config`, if it retired."""
+    def _retired_successor(cls, config: Dict[str, Any], provider: str) -> Optional[str]:
+        """The successor of the `provider` model saved in `config`, if it retired."""
         models = config.get("cloud_models")
-        current = models.get("anthropic") if isinstance(models, dict) else None
+        current = models.get(provider) if isinstance(models, dict) else None
         if not isinstance(current, str):
             return None
-        return cls._RETIRED_ANTHROPIC_MODELS.get(current.strip())
+        current = current.strip()
+        if provider == "openai":
+            current = cls._OPENAI_SNAPSHOT_DATE.sub("", current)
+        return cls._RETIRED_MODELS[provider].get(current)
 
-    def _persist_retired_anthropic_migration(self) -> Optional[Dict[str, Any]]:
+    def _persist_retired_model_migration(self, provider: str) -> Optional[Dict[str, Any]]:
         """Locked compare-and-set write. Returns the config now on disk, or
         None when nothing could be read or written."""
         lock_path = str(self.config_path) + ".lock"
@@ -1020,22 +1043,22 @@ class Config:
                 base = self._read_disk_for_merge()
                 if base is None or not isinstance(base.get("cloud_models"), dict):
                     return None
-                successor = self._retired_anthropic_successor(base)
+                successor = self._retired_successor(base, provider)
                 if successor is None:
                     return base  # another process changed the model first
-                base["cloud_models"]["anthropic"] = successor
+                base["cloud_models"][provider] = successor
                 # set_cloud_model mirrors the active provider's model here.
-                if base.get("cloud_provider") == "anthropic":
+                if base.get("cloud_provider") == provider:
                     base["cloud_model"] = successor
                 _atomic_write_json(self.config_path, base)
                 return base
         except filelock.Timeout:
             logger.warning(
-                "Timed out acquiring config lock for the retired Claude model "
+                f"Timed out acquiring config lock for the retired {provider} model "
                 "migration; will retry on next load"
             )
         except Exception as e:
-            logger.error(f"Error persisting retired Claude model migration: {e}")
+            logger.error(f"Error persisting retired {provider} model migration: {e}")
         return None
 
     def _load(self) -> Dict[str, Any]:
