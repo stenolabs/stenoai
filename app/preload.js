@@ -365,6 +365,7 @@ const stenoai = {
     showTranscriptReadyNotification: (payload) => invoke('show-transcript-ready-notification', payload),
     showSystemAudioMicOnlyNotification: (payload) => invoke('show-system-audio-mic-only-notification', payload),
     showSystemAudioOnlyNotification: () => invoke('show-system-audio-only-notification'),
+    showMicrophoneChangedNotification: (payload) => invoke('show-microphone-changed-notification', payload),
     // Design-for-test seam: the production fire path is the main-side scheduler
     // timer; this lets e2e drive the gate + suppression deterministically.
     showPremeetingNotification: (payload) => invoke('show-premeeting-notification', payload),
