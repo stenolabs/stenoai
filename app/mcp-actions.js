@@ -982,7 +982,8 @@ function createActionsService({
     // Keep the history (approved, failed, dismissed); replace open proposals.
     // Read again: the user may have approved or dismissed a card meanwhile.
     const current = readCards(summaryPath);
-    const history = (current.length ? current : existing).filter((c) => c.status !== 'proposed');
+    // One whose approval is still being checked is on disk as proposed.
+    const history = (current.length ? current : existing).filter((c) => c.status !== 'proposed' || running.has(c.id));
     writeCards(summaryPath, [...history, ...fresh]);
     const droppedTotal = Object.values(dropped).reduce((a, b) => a + b, 0);
     log(`[actions] suggested ${fresh.length} action(s) from ${proposals.length} proposal(s)`

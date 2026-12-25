@@ -638,6 +638,24 @@ test('an action approved while suggestions are being made keeps its card', async
   assert.deepEqual((await again).cards.map((c) => c.status), ['done', 'proposed']);
 });
 
+test('an approval that is still being checked when new suggestions arrive goes through', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const { cards } = await svc.suggest(summary);
+  let approval;
+  // Called when the answer of the model is read, right before the cards are written.
+  Object.defineProperty(state.proposals[0], 'reason', {
+    enumerable: true,
+    get: () => { approval ??= svc.approve(summary, cards[0].id, cards[0].arguments); return ''; },
+  });
+  const again = await svc.suggest(summary);
+  await approval;
+  assert.deepEqual(titles(), ['Prep release notes']);
+  assert.equal(again.cards.length, 2);
+});
+
 test('two approvals of one card at the same moment run it once', async () => {
   const { svc, state } = await trustedService();
   const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
