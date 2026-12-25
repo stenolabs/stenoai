@@ -139,6 +139,7 @@ const {
   withAddedNotes,
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
+const { createChatSessionsStore } = require('./chat-sessions-store');
 const { createNoteWriteDrain } = require('./note-write-drain');
 const { createQuitHold } = require('./quit-hold');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
@@ -4965,47 +4966,22 @@ function chatSessionsLegacyPath() {
   return path.join(app.getPath('userData'), CHAT_SESSIONS_LEGACY_FILENAME);
 }
 
-ipcMain.handle('save-chat-sessions', async (event, data) => {
-  const filePath = chatSessionsV2Path();
-  const tmpPath = `${filePath}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
-    fs.renameSync(tmpPath, filePath);
-    return { success: true };
-  } catch (err) {
-    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
-    return { success: false, error: err.message };
+// Load and save live in chat-sessions-store.js: a history that cannot be read
+// is reported as a failure and never replaced by the next save.
+let chatSessionsStore = null;
+function getChatSessionsStore() {
+  if (!chatSessionsStore) {
+    chatSessionsStore = createChatSessionsStore({
+      v2Path: chatSessionsV2Path(),
+      legacyPath: chatSessionsLegacyPath(),
+    });
   }
-});
+  return chatSessionsStore;
+}
 
-ipcMain.handle('load-chat-sessions', async () => {
-  const v2Path = chatSessionsV2Path();
-  // Prefer v2 file when present
-  if (fs.existsSync(v2Path)) {
-    try {
-      const raw = fs.readFileSync(v2Path, 'utf-8');
-      return { success: true, data: JSON.parse(raw) };
-    } catch (err) {
-      // Corrupt v2 file — quarantine it so we don't keep failing on every load,
-      // then fall through to legacy migration / empty state.
-      const corruptPath = `${v2Path}.corrupt-${Date.now()}`;
-      try { fs.renameSync(v2Path, corruptPath); } catch (_) {}
-      console.error(`[chat-sessions] v2 file unreadable, quarantined to ${corruptPath}:`, err.message);
-    }
-  }
-  // First run on the new renderer: try to migrate from the legacy file.
-  // Legacy file is read but never modified, so legacy renderer remains intact.
-  const legacyPath = chatSessionsLegacyPath();
-  if (fs.existsSync(legacyPath)) {
-    try {
-      const raw = fs.readFileSync(legacyPath, 'utf-8');
-      return { success: true, data: JSON.parse(raw), migratedFromLegacy: true };
-    } catch (err) {
-      console.error('[chat-sessions] legacy file unreadable:', err.message);
-    }
-  }
-  return { success: true, data: null };
-});
+ipcMain.handle('save-chat-sessions', async (event, data) => getChatSessionsStore().save(data));
+
+ipcMain.handle('load-chat-sessions', async () => getChatSessionsStore().load());
 
 ipcMain.handle('save-meeting-notes', async (event, sessionName, notes) => {
   try {
@@ -5781,7 +5757,10 @@ ipcMain.handle('update-meeting', noteWrites.track(async (event, summaryFilePath,
       }
 
       data.session_info.updated_at = new Date().toISOString();
-      fs.writeFileSync(realPath, JSON.stringify(data, null, 2), 'utf8');
+      // Atomic like the markdown branch above: a crash or a full disk in the
+      // middle of a plain write leaves a truncated file, and list-meetings
+      // then skips the note as unreadable.
+      writeFileAtomicSync(realPath, JSON.stringify(data, null, 2));
     }
 
     console.log(`Updated meeting: ${realPath}`);
@@ -5947,12 +5926,20 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
         path.join(outputDir, `${stem}_speakers.json`),
         path.join(path.dirname(outputDir), 'transcripts', `${stem}_transcript.txt`),
       ];
-      for (const source of backupSources) {
+      const copies = backupSources.map((source) => ({
+        source, tag: '.bak-', stamp: /^\d{14}(?:-[0-9a-f]{32})?$/,
+      }));
+      // A reports sidecar that would not parse is kept by src/report_store.py
+      // as `<file>.corrupt-<stamp>`, with the reports and earlier summaries in it.
+      copies.push({
+        source: path.join(outputDir, `${stem}_reports.json`), tag: '.corrupt-', stamp: /^\d{14}(?:-\d+)?$/,
+      });
+      for (const { source, tag, stamp } of copies) {
         const dir = path.dirname(source);
-        const prefix = `${path.basename(source)}.bak-`;
+        const prefix = `${path.basename(source)}${tag}`;
         try {
           for (const name of fs.readdirSync(dir)) {
-            if (name.startsWith(prefix) && /^\d{14}(?:-[0-9a-f]{32})?$/.test(name.slice(prefix.length))) {
+            if (name.startsWith(prefix) && stamp.test(name.slice(prefix.length))) {
               ancillaryCandidates.push(path.join(dir, name));
             }
           }

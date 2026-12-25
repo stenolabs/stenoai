@@ -146,3 +146,33 @@ test('a rename made on the note page before processing finishes is not overwritt
     { summaryFile: 'epsilon_summary.json', patch: { name: 'Final name' } },
   ]);
 });
+
+test('a title typed in a recording still processing survives the next New note', async ({ launchApp }) => {
+  const { app, page } = await launchApp({ mockIpc: true, fakeAudio: true });
+  const pill = page.getByTestId('transcription-pill');
+
+  // A: titled live, stopped, still processing.
+  const idA = await start(page);
+  await expect(pill).toBeVisible();
+  await page.evaluate(() => {
+    window.location.hash = '/recording';
+  });
+  await page.getByLabel('Note title').fill('Budget review');
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect(pill).toBeHidden();
+
+  // B: started from the toolbar under the same default name, which clears
+  // the 'Note' draft.
+  await page.evaluate(() => {
+    window.location.hash = '/';
+  });
+  await page.locator('.record-btn').click();
+  await expect(pill).toBeVisible();
+  await expect(page.getByLabel('Note title')).toHaveValue('Note');
+
+  // A finishes after B started and still gets its title.
+  await emit(app, 'processing-complete', completion(idA, '/mock/output/a_summary.md'));
+  await expect.poll(() => renameCalls(app)).toEqual([
+    { summaryFile: '/mock/output/a_summary.md', patch: { name: 'Budget review' } },
+  ]);
+});

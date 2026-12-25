@@ -27,7 +27,7 @@ test('local provider shows the Ollama model, not a stale cloud model', async ({ 
   await expect(page.getByRole('tooltip')).toContainText('May omit older notes');
   // Must NOT leak the stored cloud default (the #198 regression).
   await expect(label).not.toContainText('openai');
-  await expect(label).not.toContainText('gpt-4o');
+  await expect(label).not.toContainText('gpt-6-luna');
 });
 
 test('cloud provider shows "<provider> · <model>"', async ({ launchApp }) => {
@@ -44,9 +44,9 @@ test('cloud provider shows "<provider> · <model>"', async ({ launchApp }) => {
   });
 
   const label = page.locator(indicator).first();
-  await expect(label).toHaveText('gpt-4o');
+  await expect(label).toHaveText('gpt-6-luna');
   await label.hover();
-  await expect(page.getByRole('tooltip')).toContainText('openai · gpt-4o');
+  await expect(page.getByRole('tooltip')).toContainText('openai · gpt-6-luna');
 });
 
 test('remote provider shows "Remote Ollama · <model>"', async ({ launchApp }) => {
