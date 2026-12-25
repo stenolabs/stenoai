@@ -140,6 +140,8 @@ const {
 } = require('./note-sections');
 const { writeFileAtomicSync } = require('./atomic-write');
 const { createChatSessionsStore } = require('./chat-sessions-store');
+const { createNoteWriteDrain } = require('./note-write-drain');
+const { createQuitHold } = require('./quit-hold');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
 const { readSnapshot, captureSnapshot, markEdited, editedFieldNames } = require('./note-snapshot');
 const { updateReportInSidecar } = require('./report-body');
@@ -243,6 +245,12 @@ const IS_E2E = process.env.STENOAI_E2E === '1';
 // the dock, the scheduler and telemetry, and re-gating those on packaging would
 // be a far wider behavioural change than closing this hole.
 const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app.isPackaged;
+// Makes the real note write handlers as slow as a storage folder that takes its
+// time (note-save-on-quit.t2); no delay outside the suite.
+async function e2eNoteSaveDelay() {
+  const ms = ALLOW_E2E_PATH_SEAMS ? Number(process.env.STENOAI_E2E_NOTE_SAVE_DELAY_MS) || 0 : 0;
+  if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+}
 const IS_E2E_MOCK_IPC = !app.isPackaged && process.env.STENOAI_E2E_MOCK_IPC === '1';
 const IS_E2E_HEADLESS = IS_E2E && process.env.STENOAI_E2E_HEADLESS === '1';
 
@@ -314,8 +322,17 @@ function applyRecordHotkey(enabled, accel = recordHotkeyAccelFromDisk()) {
   }
   return false;
 }
+// Work that must be on disk before the app goes: will-quit holds the exit for it
+// (see quit-hold.js).
+const quitHold = createQuitHold({
+  quit: () => app.quit(),
+  log: (message) => processingLog.logLine('app', message),
+});
+// Note writes still running when the app is asked to go.
+const noteWrites = createNoteWriteDrain();
+quitHold.register('note writes', { hasWork: () => noteWrites.pending() > 0, finish: () => noteWrites.whenIdle() });
 if (IS_E2E_MOCK_IPC) {
-  require('./e2e-mock-ipc').install({ ipcMain, BrowserWindow });
+  require('./e2e-mock-ipc').install({ ipcMain, BrowserWindow, noteWrites });
 }
 
 // Give development runs a distinct dock, About menu, and Cmd+Tab name.
@@ -772,6 +789,8 @@ function ensureMainWindow() {
     sendDebugLog('Shortcut action received before app ready; deferring window creation');
     return false;
   }
+  // The app is on its way out and only waits for its last writes.
+  if (quitHold.isWaiting()) return false;
 
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
@@ -2723,6 +2742,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', async (event) => {
+    // An update's own quit goes through, as in will-quit.
+    if (!installingUpdate && quitHold.holdRepeatedQuit(event)) return;
     if (isQuitting) return;
     if (!quitFlowRunning && !workQuitWouldStop()) {
       isQuitting = true;
@@ -3153,7 +3174,13 @@ if (!gotSingleInstanceLock) {
     }
   }
 
-  app.on('will-quit', async () => {
+  app.on('will-quit', async (event) => {
+    // The note editor saves what was typed last as its window closes, and that
+    // write may still be running. Hold this exit for it, before any teardown:
+    // the app quits again once the work has settled, and only that pass runs
+    // the rest of this handler. Not on the way into an update, where a
+    // cancelled quit could lose the install.
+    if (!installingUpdate && quitHold.holdExit(event)) return;
     globalShortcut.unregisterAll();
     destroyTray();
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
@@ -3211,6 +3238,8 @@ if (!gotSingleInstanceLock) {
     // mirrors the same guard already used in the second-instance/open-url
     // handlers above.
     if (!app.isReady()) return;
+    // On the way out, waiting for the last writes: no new window for that.
+    if (quitHold.isWaiting()) return;
     rewarmParakeet('activate');
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -4119,11 +4148,12 @@ ipcMain.handle('delete-report', async (_e, summaryFile, reportId) => {
 // slow) and the edit is a pure string transform (app/report-body.js) that
 // keeps the report's frontmatter byte-for-byte and refuses a body that would
 // grow a new one. Only this report's `content` (+ `edited_at`) changes.
-ipcMain.handle('update-report', async (_e, summaryFile, reportId, frontmatter, body) => {
+ipcMain.handle('update-report', noteWrites.track(async (_e, summaryFile, reportId, frontmatter, body) => {
   try {
     const validated = await validateMeetingFilePath(summaryFile);
     if (validated.error) return { success: false, error: validated.error };
     const { realPath, allowedOutputDirs } = validated;
+    await e2eNoteSaveDelay();
     // Python appends to this same sidecar when a report generation or a
     // regenerate (#249 backup) finishes; a write here meanwhile would race it.
     if (isSummaryBusy(realPath)) {
@@ -4157,7 +4187,7 @@ ipcMain.handle('update-report', async (_e, summaryFile, reportId, frontmatter, b
   } catch (error) {
     return { success: false, error: error.message };
   }
-});
+}));
 
 ipcMain.handle('regen-meeting-title', async (event, summaryFile, sessionName) => {
   try {
@@ -5362,7 +5392,7 @@ function upsertUserNotesSection(body, notes) {
   return `${head}\n\n## User Notes\n\n${myNotesText(trimmed)}\n`;
 }
 
-ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
+ipcMain.handle('update-meeting', noteWrites.track(async (event, summaryFilePath, updates) => {
   // Which note content fields this call rewrote. Declared at handler scope, not
   // inside the markdown branch, so the single write site further down can record
   // the edit without guessing whether the variable exists. Only the markdown
@@ -5380,6 +5410,7 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
       return { success: false, error: validated.error };
     }
     const { realPath } = validated;
+    await e2eNoteSaveDelay();
 
     if (!updates || typeof updates !== 'object') {
       return { success: false, error: 'Invalid update payload' };
@@ -5746,7 +5777,7 @@ ipcMain.handle('update-meeting', async (event, summaryFilePath, updates) => {
     console.error('Update meeting error:', error);
     return { success: false, error: error.message };
   }
-});
+}));
 
 ipcMain.handle('reveal-meeting-folder', async (event, filePath) => {
   try {
