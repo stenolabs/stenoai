@@ -57,6 +57,56 @@ test('a history that cannot be read stays in place and is not replaced', (t) => 
   assert.deepEqual(store.save({ sessions: [] }), { success: true });
 });
 
+test('nothing is saved before a load, also over an intact history', (t) => {
+  const { store, v2Path } = setup(t);
+  fs.writeFileSync(v2Path, JSON.stringify(HISTORY));
+  assert.equal(store.save({ sessions: [] }).success, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(v2Path, 'utf-8')), HISTORY);
+
+  assert.deepEqual(store.load(), { success: true, data: HISTORY });
+  assert.deepEqual(store.save({ sessions: [] }), { success: true });
+});
+
+test('a legacy history that cannot be read is not taken for an empty one', (t) => {
+  const target = { fail: true };
+  const { store, v2Path, legacyPath } = setup(t, failingRead(target, 'EBUSY'));
+  target.path = legacyPath;
+  fs.writeFileSync(legacyPath, '[["Meeting", []]]');
+
+  assert.equal(store.load().success, false);
+  assert.equal(store.save(HISTORY).success, false);
+  assert.equal(fs.existsSync(v2Path), false);
+
+  target.fail = false;
+  assert.deepEqual(store.load(), { success: true, data: [['Meeting', []]], migratedFromLegacy: true });
+  assert.deepEqual(store.save(HISTORY), { success: true });
+});
+
+test('a load that fails after an earlier one refuses saves again', (t) => {
+  for (const file of ['v2Path', 'legacyPath']) {
+    const target = { fail: false };
+    const paths = setup(t, failingRead(target, 'EACCES'));
+    target.path = paths[file];
+    const text = file === 'v2Path' ? JSON.stringify(HISTORY) : '[["Meeting", []]]';
+    fs.writeFileSync(target.path, text);
+    assert.equal(paths.store.load().success, true);
+
+    target.fail = true;
+    assert.equal(paths.store.load().success, false, file);
+    assert.equal(paths.store.save({ sessions: [] }).success, false, file);
+    assert.equal(fs.readFileSync(target.path, 'utf-8'), text);
+    assert.equal(fs.existsSync(paths.v2Path), file === 'v2Path');
+  }
+});
+
+test('a legacy history that is not valid JSON does not block new chats', (t) => {
+  const { store, legacyPath } = setup(t);
+  fs.writeFileSync(legacyPath, 'not json');
+  assert.deepEqual(store.load(), { success: true, data: null });
+  assert.deepEqual(store.save(HISTORY), { success: true });
+  assert.equal(fs.readFileSync(legacyPath, 'utf-8'), 'not json');
+});
+
 test('a history that is not valid JSON is set aside, then the legacy file is used', (t) => {
   const { store, v2Path, legacyPath, dir } = setup(t);
   fs.writeFileSync(v2Path, '{"sessions": [');

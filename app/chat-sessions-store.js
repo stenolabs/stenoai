@@ -6,9 +6,10 @@ const { writeFileAtomicSync } = require('./atomic-write');
 // the first lets the renderer start from empty, the second must not, or its
 // next save would replace every earlier chat.
 function createChatSessionsStore({ v2Path, legacyPath, fsImpl = fs, now = Date.now, log = console.error }) {
-  // True while the file on disk is known to be there but unread. Saves are
-  // refused until a load has succeeded, whatever the renderer does.
-  let unread = false;
+  // True until a load has told what is on disk, and again after one that could
+  // not. Saves are refused meanwhile, whatever the renderer does. A load that
+  // finds no history at all counts as a success, so a first chat can be saved.
+  let unread = true;
 
   function readText(filePath) {
     try {
@@ -48,25 +49,30 @@ function createChatSessionsStore({ v2Path, legacyPath, fsImpl = fs, now = Date.n
         log(`[chat-sessions] v2 file is not valid, set aside as ${corruptPath}: ${err.message}`);
       }
     }
-    unread = false;
     // First run on the new renderer: try to migrate from the legacy file.
     // It is read but never modified, so the legacy renderer remains intact.
     const legacy = readText(legacyPath);
-    if (legacy.text !== undefined) {
+    if (legacy.error) {
+      // Not an empty history either: the first save would create the v2 file,
+      // and the legacy one would never be looked at again.
+      unread = true;
+      log(`[chat-sessions] legacy file could not be read: ${legacy.error.message}`);
+      return { success: false, error: `Chat history could not be read: ${legacy.error.message}` };
+    }
+    unread = false;
+    if (!legacy.missing) {
       try {
         return { success: true, data: JSON.parse(legacy.text), migratedFromLegacy: true };
       } catch (err) {
-        log(`[chat-sessions] legacy file unreadable: ${err.message}`);
+        log(`[chat-sessions] legacy file is not valid: ${err.message}`);
       }
-    } else if (legacy.error) {
-      log(`[chat-sessions] legacy file unreadable: ${legacy.error.message}`);
     }
     return { success: true, data: null };
   }
 
   function save(data) {
     if (unread) {
-      return { success: false, error: 'Chat history could not be read, so it was not replaced.' };
+      return { success: false, error: 'Chat history has not been loaded, so it was not replaced.' };
     }
     try {
       writeFileAtomicSync(v2Path, JSON.stringify(data));
