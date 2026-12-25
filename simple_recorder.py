@@ -5046,6 +5046,14 @@ def generate_report(summary_file, template_id):
             persisted_info, transcript, config.get_language()
         )
 
+    # The report goes into the sidecar. When that cannot be read it could not
+    # be saved: say so now, not after minutes of model work.
+    try:
+        report_store.check_sidecar_readable(summary_path)
+    except report_store.SidecarUnreadable as e:
+        print(f"STREAM_ERROR:The report could not be saved: {e}", flush=True)
+        sys.exit(1)
+
     if recorder.summarizer is None:
         from src.summarizer import OllamaSummarizer
         recorder.summarizer = OllamaSummarizer()
