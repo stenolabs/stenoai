@@ -49,7 +49,9 @@ test('the fixture teardown killed that orphan', async () => {
 });
 
 test('an app that crashes on its way out fails the test', async ({ launchApp }) => {
-  test.skip(process.platform === 'win32', 'Windows has no crash signals');
+  // Not on macOS: after a crash it may ask on a later launch whether to reopen the
+  // app's windows, and that launch, some other test's, waits for the answer.
+  test.skip(process.platform !== 'linux', 'Windows has no crash signals, macOS remembers the crash');
   const { app } = await launchApp({ mockIpc: true, releaseHighlightsSeen: true });
   const proc = app.process();
   const gone = new Promise((resolve) => proc.once('exit', resolve));
