@@ -163,6 +163,37 @@ test('a drive that does not answer for a moment is not taken for a replaced file
   }
 });
 
+test('nothing is removed for good while the drive does not say which file it is', async (t) => {
+  // The file is replaced during the last refusal and cannot be read after it:
+  // for one look, then for good.
+  for (const failures of [1, Infinity]) {
+    const { file } = tempFile(t);
+    let calls = 0;
+    let failed = 0;
+    const remover = createNoteRemover({
+      fs: {
+        ...fs,
+        lstatSync: (p, options) => {
+          if (calls === 2 && options?.bigint && failed < failures) {
+            failed += 1;
+            throw Object.assign(new Error('EIO'), { code: 'EIO' });
+          }
+          return fs.lstatSync(p, options);
+        },
+      },
+      trashItem: async () => {
+        calls += 1;
+        if (calls === 2) fs.writeFileSync(file, 'a newer version');
+        throw new Error('no trash');
+      },
+      setTimer: (fn) => fn(),
+    });
+    assert.equal(await remover.remove(file), false);
+    assert.ok(failed >= 1);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'a newer version');
+  }
+});
+
 test('a file that goes away after the last refusal counts as removed', async (t) => {
   const { file } = tempFile(t);
   const log = [];

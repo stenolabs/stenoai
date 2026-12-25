@@ -171,3 +171,21 @@ test('a hidden file that was replaced is not removed by a later try either', asy
   assert.equal(calls, 1);
   assert.equal(fs.readFileSync(entry.hiddenSummaryPath, 'utf8'), 'another file');
 });
+
+test('a hidden file that was replaced is put back, not removed, once its place is free', async (t) => {
+  let calls = 0;
+  const { entry, commit, seen } = setup(t, {
+    occupied: true,
+    trashItem: (p) => {
+      calls += 1;
+      if (calls === 1) fs.writeFileSync(p, 'another file');
+      locked();
+    },
+  });
+  assert.equal(await commit(entry), 'kept');
+  fs.rmSync(entry.originalSummaryPath);
+  assert.equal(await commit(entry), 'visible');
+  assert.deepEqual([calls, seen.gone, seen.done], [1, 0, 1]);
+  assert.equal(fs.readFileSync(entry.originalSummaryPath, 'utf8'), 'another file');
+  for (const p of entry.ancillaryPaths) assert.equal(fs.existsSync(p), true);
+});

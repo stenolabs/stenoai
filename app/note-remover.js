@@ -12,11 +12,17 @@ function createNoteRemover({
   fs, trashItem, attempts = 3, retryMs = 250, setTimer = setTimeout, log = () => {},
 }) {
   // True if the file is gone after this call (removed or already absent),
-  // false if it survived every attempt (e.g. a permanently locked file) or if
-  // `wasReplaced` says before one of them that another file is there now.
-  function unlinkBestEffort(p, wasReplaced = () => false) {
+  // false if it survived every attempt (e.g. a permanently locked file).
+  // `look` is asked before each of them: a file that was replaced stays, and
+  // while the drive does not say which file it is, nothing is removed.
+  function unlinkBestEffort(p, look = () => 'same') {
     for (let attempt = 0; attempt < attempts; attempt++) {
-      if (wasReplaced()) return replaced(p);
+      const now = look();
+      if (now === 'replaced') return replaced(p);
+      if (now === 'unknown') {
+        if (isGone(p)) return true;
+        continue;
+      }
       try {
         fs.unlinkSync(p);
         return true;
@@ -39,7 +45,7 @@ function createNoteRemover({
   }
 
   // Tells a file from a newer one saved under the same name. Null if the drive
-  // does not say just now, which is no sign of another file.
+  // does not say just now: no sign of another file, but none of ours either.
   function versionOf(p) {
     try {
       const { ino, size, mtimeNs } = fs.lstatSync(p, { bigint: true });
@@ -56,18 +62,19 @@ function createNoteRemover({
   // not take the other file for ours. Never rejects.
   async function remove(p, versions = new Map()) {
     if (isGone(p)) return true;
-    const wasReplaced = () => {
+    const look = () => {
       const now = versionOf(p);
-      if (now && !versions.has(p)) versions.set(p, now);
-      return now !== null && versions.get(p) !== now;
+      if (now === null) return 'unknown';
+      if (!versions.has(p)) versions.set(p, now);
+      return versions.get(p) === now ? 'same' : 'replaced';
     };
-    if (!trashItem) return unlinkBestEffort(p, wasReplaced);
-    if (wasReplaced()) return replaced(p);
+    if (!trashItem) return unlinkBestEffort(p, look);
+    if (look() === 'replaced') return replaced(p);
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (attempt > 1) {
         await new Promise((resolve) => setTimer(resolve, retryMs));
         if (isGone(p)) return true;
-        if (wasReplaced()) return replaced(p);
+        if (look() === 'replaced') return replaced(p);
       }
       try {
         await trashItem(p);
@@ -78,8 +85,9 @@ function createNoteRemover({
       }
     }
     if (isGone(p)) return true;
+    if (look() === 'replaced') return replaced(p);
     log(`delete: removing ${kindOf(p)} for good`);
-    return unlinkBestEffort(p, wasReplaced);
+    return unlinkBestEffort(p, look);
   }
 
   function replaced(p) {

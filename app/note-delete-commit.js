@@ -33,6 +33,9 @@ function createDeleteCommit({
         fs.renameSync(entry.hiddenSummaryPath, entry.originalSummaryPath);
         source = entry.originalSummaryPath;
         entry.movedBack = true;
+        // What an earlier try knew of the file moves along with it.
+        const known = entry.versions.get(entry.hiddenSummaryPath);
+        if (known) entry.versions.set(entry.originalSummaryPath, known);
       } catch (err) {
         log(`delete: note file not moved back before the trash: ${err?.code || 'error'}`);
       }
