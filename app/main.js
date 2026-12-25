@@ -7731,6 +7731,7 @@ function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptF
     sessionName, appendTo: appendTo || null, notesText, queued: true,
   });
   processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null });
+  updateOrgBackupDue(appendTo, summaryFile || summaryFileForAudio(audioFile));
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
   return marked;
@@ -15084,11 +15085,14 @@ function hasOrgEverBeenSignedIn() {
   }
 }
 
-// Tracks which summary files we've already auto-backed-up so an unshare
-// sticks: once a note has been shared (manually or automatically), we never
-// re-upload it. The state lives outside the meeting JSON so the meeting
-// files stay byte-stable and the share/unshare cycle leaves no residue in
-// the user's notes.
+// What the org backup knows about each summary file:
+//   attempts  the note is shared; auto-backup never uploads a second copy
+//   failures  the last upload failed (shown on the note, with a retry)
+//   pending   a new recording that is due for auto-backup, and to which org
+// Auto-backup only takes pending notes. Unsharing removes a note from all
+// three, so it stays unshared until the user shares it again. The state lives
+// outside the meeting JSON so the meeting files stay byte-stable and the
+// share/unshare cycle leaves no residue in the user's notes.
 function getOrgBackupStatePath() {
   return path.join(getUserDataDir(), '.org-backup-state.json');
 }
@@ -15134,13 +15138,50 @@ function recordOrgBackupAttempt(summaryFile, meetingId) {
   if (state.failures && state.failures[summaryFile]) {
     delete state.failures[summaryFile];
   }
+  deletePending(state, summaryFile);
   return saveOrgBackupState(state);
 }
 
+function recordPendingOrgBackup(summaryFile, session) {
+  const state = loadOrgBackupState();
+  if (!state.pending) state.pending = {};
+  state.pending[summaryFile] = { since: new Date().toISOString(), ...orgOf(session) };
+  return saveOrgBackupState(state);
+}
+
+const orgOf = (session) => ({ adapter_url: session.adapterUrl, org_id: session.orgId || null });
+
+// Whether the user is signed in to the org a note became due for.
+function isDueForOrg(pending, session) {
+  const org = session && orgOf(session);
+  return Boolean(pending && org && pending.adapter_url === org.adapter_url && pending.org_id === org.org_id);
+}
+
+// The mark carries the path the processing job used, which can be spelled
+// differently from the one the notes list has (a storage folder behind a link).
+const pendingKey = (state, summaryFile) =>
+  Object.keys(state.pending || {}).find((file) => isSameNoteFile(file, summaryFile));
+
+function deletePending(state, summaryFile) {
+  const key = pendingKey(state, summaryFile);
+  if (key) delete state.pending[key];
+  return Boolean(key);
+}
+
+function getPendingOrgBackup(summaryFile) {
+  const state = loadOrgBackupState();
+  return state.pending?.[pendingKey(state, summaryFile)] || null;
+}
+
+function dropPendingOrgBackup(summaryFile) {
+  const state = loadOrgBackupState();
+  if (deletePending(state, summaryFile)) saveOrgBackupState(state);
+}
+
 // Record an upload failure WITHOUT marking the note as attempted — kept in a
-// separate map so isOrgBackupAttempted() (and thus the auto-backup
-// dedup/retry gate) stays driven by successes only, leaving the door open
-// for a retry. Surfaced per-note via getOrgBackupEntry (the note-detail "Not
+// separate map so isOrgBackupAttempted() stays driven by successes only. A note
+// auto-backup was uploading stays pending, so the next run that writes its
+// notes tries again. Surfaced per-note via getOrgBackupEntry (the note-detail "Not
 // backed up" status chip) AND written to the persistent diagnostic log so a
 // failure is discoverable by support/IT even though the user-facing signal is
 // deliberately quiet (an end user can't fix e.g. a corporate-proxy failure).
@@ -15167,7 +15208,8 @@ function clearOrgBackupAttempt(summaryFile) {
   const state = loadOrgBackupState();
   const hadAttempt = Boolean(state.attempts[summaryFile]);
   const hadFailure = Boolean(state.failures && state.failures[summaryFile]);
-  if (!hadAttempt && !hadFailure) return true;
+  const wasPending = deletePending(state, summaryFile);
+  if (!hadAttempt && !hadFailure && !wasPending) return true;
   delete state.attempts[summaryFile];
   if (state.failures) delete state.failures[summaryFile];
   return saveOrgBackupState(state);
@@ -15764,9 +15806,8 @@ ipcMain.handle('org-share-meeting', async (_event, payload) => {
     if (typeof body !== 'string') return { success: false, error: 'body is required' };
 
     const { meeting, s3_key } = await uploadMeetingToOrg({ title, body, transcript, visibility });
-    // Mark this note as having been attempted so a later auto-backup
-    // trigger (e.g. a reprocess that re-fires processing-complete)
-    // doesn't push a second copy into the org.
+    // Mark this note as shared so a later auto-backup trigger doesn't push a
+    // second copy into the org.
     if (summaryFile) recordOrgBackupAttempt(summaryFile, meeting?.id);
     return { success: true, meeting, s3_key };
   } catch (e) {
@@ -15834,14 +15875,104 @@ async function seedOrgAutoBackupDefault() {
   }
 }
 
+// The auto-backup toggle: true or false as stored, null when it could not be
+// read or was never materialised. Callers treat null as off.
+async function readOrgAutoBackupEnabled() {
+  // Read the stored preference first. get-org-auto-backup reports whether a
+  // preference actually exists (org_auto_backup_preference_set), which lets
+  // us skip the /policy fetch + seed subprocess entirely once one does —
+  // steady-state backups only need the stored value (issue #192).
+  //
+  // Fail closed: any error / unparseable output treats the toggle as
+  // disabled. A privacy + sharing setting should never default ON via a
+  // transient read failure — if the user enabled it, they can do so again
+  // explicitly. The regex match guards against stray Python stderr/stdout
+  // noise around the JSON payload.
+  const readAutoBackup = async () => {
+    const cfg = await runPythonScript('simple_recorder.py', ['get-org-auto-backup']);
+    const jsonMatch = cfg.match(/\{.*\}/s);
+    const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
+    return {
+      enabled: parsed ? parsed.org_auto_backup_enabled !== false : false,
+      isSet: parsed ? parsed.org_auto_backup_preference_set === true : false,
+    };
+  };
+
+  let enabled = false;
+  let isSet = false;
+  try {
+    ({ enabled, isSet } = await readAutoBackup());
+  } catch (_) {
+    sendDebugLog('org-auto-backup: failed to read auto-backup pref, treating as disabled');
+    return null;
+  }
+
+  // Only when the preference is genuinely unset do we close the sign-in
+  // seeding race (cubic P1): the sign-in handler seeds the auto-backup
+  // default fire-and-forget, so a recording that finishes right after
+  // sign-in could reach this gate before the org's auto_share_default has
+  // been written — and an unset pref reads as enabled (!== false), which
+  // would auto-share against an org policy of auto_share_default=false.
+  // seedOrgAutoBackupDefault is idempotent (writes only when no pref exists,
+  // swallows its own errors), so awaiting it here deterministically
+  // materialises the policy default before we re-read and decide. The
+  // adapter is necessarily reachable on the path that actually uploads, so
+  // this fetch is the same reachability the share itself needs. Once a
+  // preference exists we skip this entirely.
+  if (!isSet) {
+    await seedOrgAutoBackupDefault();
+    try {
+      ({ enabled, isSet } = await readAutoBackup());
+    } catch (_) {
+      sendDebugLog('org-auto-backup: failed to read auto-backup pref, treating as disabled');
+      return null;
+    }
+    // If the seed didn't actually materialise a preference — adapter
+    // unreachable, seed subprocess failure, or a failed config write —
+    // the pref is still unset and `enabled` is only the historical default
+    // (true). Fail closed rather than auto-share against an org policy of
+    // auto_share_default=false that we couldn't read/persist. The user can
+    // re-enable explicitly, and the next recording re-attempts the seed.
+    if (!isSet) return null;
+  }
+  return enabled;
+}
+
+// A new recording is due for backup from the moment it is queued, if the user is
+// signed in and auto-backup is not off. The mark outlives the job: when that ends
+// without notes (summary failed, "Automatically generate notes" off, the app
+// quit), the run that writes them later uploads the note. Everything is read and
+// written at once, so a quit, another sign-in or the toggle cannot come between.
+// A toggle not stored yet is settled by the upload (readOrgAutoBackupEnabled).
+//
+// A continued note is an existing one and does not become due. It stops being
+// due when the part added to it was recorded while auto-backup is off.
+function updateOrgBackupDue(appendTo, summaryFile) {
+  if (appendTo) {
+    if (isOrgAutoBackupOff()) dropPendingOrgBackup(appendTo);
+    return;
+  }
+  const session = loadOrgSession();
+  if (!session || isOrgAutoBackupOff() || isOrgBackupAttempted(summaryFile)) return;
+  recordPendingOrgBackup(summaryFile, session);
+}
+
+// The toggle as stored right now. Off as well when the config cannot be read.
+function isOrgAutoBackupOff() {
+  const config = readConfigFile(configJsonPath());
+  return !config || config.org_auto_backup_enabled === false;
+}
+
 // Single-shot auto-backup gateway. The renderer fires this once per
-// processing-complete event; main does all the gating (signed in + toggle
-// on + not previously attempted) so the renderer doesn't have to chain
-// three IPC calls. Records the attempt only on a successful upload so a
-// transient failure can self-heal next time. After a successful upload we
-// mark the summary as attempted *permanently* — that's what makes unshare
-// stick (the user pressed unshare, we won't re-push it without an explicit
-// manual Share).
+// processing-complete event; main does all the gating (due + signed in + toggle
+// on + not already shared) so the renderer doesn't have to chain several IPC
+// calls.
+//
+// Only new recordings are due (updateOrgBackupDue). processing-complete also
+// fires when an existing note is regenerated, retranscribed or continued; it
+// may predate the sign-in or have been unshared, and is left alone. A due note
+// stays due until it is uploaded, unshared, or no longer wanted: the user has
+// turned auto-backup off or signed out, or signed in to another organisation.
 ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
   try {
     const { summaryFile, title, body, transcript, visibility = 'org' } = payload || {};
@@ -15849,75 +15980,39 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
     if (!title) return { attempted: false, reason: 'missing-title' };
     if (typeof body !== 'string') return { attempted: false, reason: 'missing-body' };
 
-    const session = loadOrgSession();
-    if (!session) return { attempted: false, reason: 'not-signed-in' };
+    const { session, exists } = loadOrgSessionEx();
+    if (!session) {
+      if (!exists) dropPendingOrgBackup(summaryFile);
+      return { attempted: false, reason: 'not-signed-in' };
+    }
 
-    // Read the stored preference first. get-org-auto-backup reports whether a
-    // preference actually exists (org_auto_backup_preference_set), which lets
-    // us skip the /policy fetch + seed subprocess entirely once one does —
-    // steady-state backups only need the stored value (issue #192).
-    //
-    // Fail closed: any error / unparseable output treats the toggle as
-    // disabled. A privacy + sharing setting should never default ON via a
-    // transient read failure — if the user enabled it, they can do so again
-    // explicitly. The regex match guards against stray Python stderr/stdout
-    // noise around the JSON payload.
-    const readAutoBackup = async () => {
-      const cfg = await runPythonScript('simple_recorder.py', ['get-org-auto-backup']);
-      const jsonMatch = cfg.match(/\{.*\}/s);
-      const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
-      return {
-        enabled: parsed ? parsed.org_auto_backup_enabled !== false : false,
-        isSet: parsed ? parsed.org_auto_backup_preference_set === true : false,
-      };
-    };
+    const pending = getPendingOrgBackup(summaryFile);
+    if (pending && !isDueForOrg(pending, session)) {
+      dropPendingOrgBackup(summaryFile);
+      return { attempted: false, reason: 'not-due' };
+    }
+    if (!pending) {
+      return { attempted: false, reason: isOrgBackupAttempted(summaryFile) ? 'already-attempted' : 'not-due' };
+    }
 
-    let enabled = false;
-    let isSet = false;
-    try {
-      ({ enabled, isSet } = await readAutoBackup());
-    } catch (_) {
-      sendDebugLog('org-try-auto-backup: failed to read auto-backup pref, treating as disabled');
+    const enabled = await readOrgAutoBackupEnabled();
+    if (!enabled) {
+      // Turned off by the user, not just unreadable: no longer due either.
+      if (enabled === false) dropPendingOrgBackup(summaryFile);
       return { attempted: false, reason: 'disabled' };
     }
-
-    // Only when the preference is genuinely unset do we close the sign-in
-    // seeding race (cubic P1): the sign-in handler seeds the auto-backup
-    // default fire-and-forget, so a recording that finishes right after
-    // sign-in could reach this gate before the org's auto_share_default has
-    // been written — and an unset pref reads as enabled (!== false), which
-    // would auto-share against an org policy of auto_share_default=false.
-    // seedOrgAutoBackupDefault is idempotent (writes only when no pref exists,
-    // swallows its own errors), so awaiting it here deterministically
-    // materialises the policy default before we re-read and decide. The
-    // adapter is necessarily reachable on the path that actually uploads, so
-    // this fetch is the same reachability the share itself needs. Once a
-    // preference exists we skip this entirely.
-    if (!isSet) {
-      await seedOrgAutoBackupDefault();
-      try {
-        ({ enabled, isSet } = await readAutoBackup());
-      } catch (_) {
-        sendDebugLog('org-try-auto-backup: failed to read auto-backup pref, treating as disabled');
-        return { attempted: false, reason: 'disabled' };
-      }
-      // If the seed didn't actually materialise a preference — adapter
-      // unreachable, seed subprocess failure, or a failed config write —
-      // the pref is still unset and `enabled` is only the historical default
-      // (true). Fail closed rather than auto-share against an org policy of
-      // auto_share_default=false that we couldn't read/persist. The user can
-      // re-enable explicitly, and the next recording re-attempts the seed.
-      if (!isSet) return { attempted: false, reason: 'disabled' };
-    }
-    if (!enabled) return { attempted: false, reason: 'disabled' };
 
     if (isOrgBackupAttempted(summaryFile)) {
       return { attempted: false, reason: 'already-attempted' };
     }
+    // Switched off, unshared, or signed in elsewhere, while the toggle was read.
+    if (isOrgAutoBackupOff()) return { attempted: false, reason: 'disabled' };
+    if (!isDueForOrg(getPendingOrgBackup(summaryFile), loadOrgSession())) {
+      return { attempted: false, reason: 'not-due' };
+    }
 
-    // Reuse the proven manual-share path verbatim. On failure we do NOT
-    // record the attempt — leaves the door open for a retry next time
-    // something pokes this path.
+    // Reuse the proven manual-share path verbatim. On failure the note stays
+    // due, so the next run that writes its notes tries again.
     try {
       const { meeting, s3_key } = await uploadMeetingToOrg({ title, body, transcript, visibility });
       recordOrgBackupAttempt(summaryFile, meeting?.id);

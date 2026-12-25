@@ -601,7 +601,7 @@ export function useRecordingProcessingEffects() {
         });
 
         // Fire-and-forget auto-backup. Main does all the gating
-        // (signed-in, toggle on, not-already-attempted), so the renderer
+        // (a new recording, signed-in, toggle on, not-already-attempted), so the renderer
         // just hands it the formatted artifact and forgets. Failures are
         // silent — the manual Share button is the user-visible recovery
         // path. We invalidate the org meetings list on success so the
@@ -628,7 +628,9 @@ export function useRecordingProcessingEffects() {
             })
             .catch(() => {});
         }
-        if (body && !isFailedNote) {
+        // Nor notes that miss a part recorded since: the run that brings them up
+        // to date uploads the note.
+        if (body && !isFailedNote && !newMeeting.session_info.notes_stale) {
           ipc()
             .org.tryAutoBackup({
               summaryFile: newSummaryFile,
