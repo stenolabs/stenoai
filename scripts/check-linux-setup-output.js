@@ -21,10 +21,16 @@ try {
 const failed = payload.checks.filter((c) => c.status === 'fail').map((c) => c.name);
 console.log('setup-check parsed: allGood=' + payload.allGood + ', failing=' + (failed.join(',') || 'none'));
 
-// A model not being downloaded is expected here; a bundled native library that
-// does not load is not.
-const whisper = payload.checks.find((c) => c.name === 'whisper');
-if (!whisper || whisper.status !== 'pass') {
-  console.error('::error::whisper check failed — the bundled speech recognition does not load');
+// Everything but the models comes with the package. ffmpeg and Ollama have to be
+// its own: setup-check also accepts the ones of the system.
+const needed = ['Python', 'Ollama', 'ffmpeg', 'whisper', 'ollama-python'];
+const passed = (name) => payload.checks.some((c) => c.name === name && c.status === 'pass'
+  && (!['Ollama', 'ffmpeg'].includes(name) || c.detail === 'bundled'));
+const broken = new Set([
+  ...failed.filter((name) => name !== 'llm-model'),
+  ...needed.filter((name) => !passed(name)),
+]);
+if (broken.size > 0) {
+  console.error('::error::setup-check failed in the installed package: ' + [...broken].join(', '));
   process.exit(1);
 }
