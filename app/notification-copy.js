@@ -123,9 +123,33 @@ function buildMicOnlyBody({ permissionDenied = false, platform = process.platfor
     : 'System audio could not be captured. Continuing with the microphone only.';
 }
 
+/**
+ * The microphone disappeared during a recording. `label` is the one the
+ * recording goes on with, null when none could be opened. `systemAudio` says
+ * whether anything is still being recorded without it. The toast shows one line
+ * of about 35 characters, so the microphone's name stands alone.
+ */
+function buildMicrophoneChangedNotificationOptions({ label = null, systemAudio = false } = {}) {
+  if (typeof label === 'string') {
+    // Chromium labels the system default "Default - <name>".
+    const name = label.replace(/^Default - /, '').trim();
+    return {
+      title: 'Microphone switched',
+      body: name || 'Recording with another microphone',
+    };
+  }
+  return {
+    title: 'Microphone disconnected',
+    body: systemAudio
+      ? 'Connect a mic to record your voice'
+      : 'Connect a mic to keep recording',
+  };
+}
+
 module.exports = {
   buildNoteReadyNotificationOptions,
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
   buildMicOnlyBody,
+  buildMicrophoneChangedNotificationOptions,
 };

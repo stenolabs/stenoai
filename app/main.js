@@ -155,6 +155,7 @@ const {
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
   buildMicOnlyBody,
+  buildMicrophoneChangedNotificationOptions,
 } = require('./notification-copy');
 const { makeLineReader, lastJsonResultLine } = require('./backend-stream');
 const { createWhisperPullRegistry } = require('./whisper-pull-registry');
@@ -11078,6 +11079,32 @@ ipcMain.handle('show-system-audio-only-notification', async () => {
     return { success: true, shown: true };
   } catch (e) {
     sendDebugLog(`Failed to show system-audio-only notification: ${e.message}`);
+    return { success: false, error: e.message };
+  }
+});
+
+// The microphone was unplugged or switched off during a recording. Same
+// notifications_enabled gate and Settings click-through as the two above.
+ipcMain.handle('show-microphone-changed-notification', async (_event, payload) => {
+  try {
+    if (!(await notificationsEnabled())) return { success: true, shown: false };
+    const notif = new Notification({
+      ...buildMicrophoneChangedNotificationOptions(payload || {}),
+      iconType: 'alert',
+      // Only the latest state counts.
+      tag: 'microphone-changed',
+    });
+    notif.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        exposeMainWindow();
+        mainWindow.webContents.send('tray-open-settings');
+      }
+    });
+    trackNotificationLifecycle(notif, 'microphone_changed');
+    notif.show();
+    return { success: true, shown: true };
+  } catch (e) {
+    sendDebugLog(`Failed to show microphone notification: ${e.message}`);
     return { success: false, error: e.message };
   }
 });

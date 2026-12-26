@@ -1771,6 +1771,12 @@ export interface StenoaiBridge {
     /** Fired when a recording starts with no audio input device and continues
      *  on system audio alone (#517). */
     showSystemAudioOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
+    /** Fired when the microphone disappears during a recording. `label` names
+     *  the one it goes on with, null when there is none. */
+    showMicrophoneChangedNotification: RequestFn<
+      [payload: { label: string | null; systemAudio: boolean }],
+      Result<Record<string, never>>
+    >;
     showNoteReadyNotification: RequestFn<
       [
         payload: {
