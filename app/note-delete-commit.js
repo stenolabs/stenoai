@@ -55,11 +55,15 @@ function createDeleteCommit({
 
   // A note that was kept is hidden and out of the person's reach: it is no
   // longer offered for Undo, and it holds its name and the storage location. So
-  // try again on our own for a while; after that a quit does, or the next launch
-  // shows the note again.
+  // try again on our own for a while; after that (`entry.gaveUp`) it lets go of
+  // the storage location, and a quit tries once more. What is left then is shown
+  // again by the next launch that uses that location.
   function retryLater(entry) {
     entry.retries = (entry.retries || 0) + 1;
-    if (entry.retries > maxRetries) return;
+    if (entry.retries > maxRetries) {
+      entry.gaveUp = true;
+      return;
+    }
     entry.timer = setTimer(() => { void commit(entry); }, retryMs);
     entry.timer?.unref?.();
   }

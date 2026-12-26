@@ -10,6 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { safeSessionStem, userNotesFilePath } = require('./notes-file');
+const { createStorageGate } = require('./storage-gate');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -37,10 +38,11 @@ function load({ fsImpl = fs } = {}) {
     fs: fsImpl, safeSessionStem, userNotesFilePath,
     getOutputDir: () => dir,
     ipcMain: { handle: (_name, fn) => { handler = fn; } },
-    recordingRequestVersion: 0,
+    recordingRequestVersion: 0, pendingRecordingStarts: 0,
     recordingStartCount: 0,
     autoStarts: { recordingStarted() {}, startFailed() {} },
     pendingCaptureStop: null,
+    storageGate: createStorageGate(),
     currentRecordingProcess: null,
     systemAudioRecordingActive: false,
     // The handler's later steps are not stubbed: it fails there, after the

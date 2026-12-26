@@ -6,6 +6,7 @@ const path = require('node:path');
 const { sameAudioSource, sameFileIdentity } = require('./meeting-transfer-audio');
 const { readPackage, writePackage } = require('./meeting-transfer-codec');
 const { importIntoLibrary, makeExportContent, importedAudioSources } = require('./meeting-transfer-store');
+const { STORAGE_CHANGING_ERROR } = require('./storage-gate');
 
 const COPY = {
   invalid_package: 'This Steno package is damaged or invalid.',
@@ -19,6 +20,7 @@ const COPY = {
   transfer_conflict: 'A different version of this meeting has already been imported. The existing meeting was kept.',
   unsafe_storage: 'Steno could not safely access the meeting storage.',
   empty_package: 'This meeting has no notes, transcript, or selected audio to export.',
+  storage_changing: STORAGE_CHANGING_ERROR,
   busy: 'Wait until recording and processing have finished, then try again.',
   unsupported_platform: 'Steno package sharing is currently available on macOS.',
   transfer_failed: 'The Steno package could not be transferred. Check available disk space and try again.',
@@ -31,7 +33,7 @@ function safeFailure(error) {
 
 function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, exposeMainWindow,
   isBusy, getOutputDir, getUserDataDir, readMeeting, findAudioSource, prepareAudio,
-  makeShareMenu, platform = process.platform }) {
+  makeShareMenu, enterStorage = async () => () => {}, platform = process.platform }) {
   const pendingFiles = [];
   let readyContents = null;
   const observedContents = new WeakSet();
@@ -75,8 +77,13 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         buttons: ['Import', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
       });
       if (selection.response !== 0) return { success: true, cancelled: true };
-      guard();
-      const result = await importIntoLibrary(pkg, getOutputDir());
+      const leaveStorage = await enterStorage();
+      if (!leaveStorage) throw { code: 'storage_changing' };
+      let result;
+      try {
+        guard();
+        result = await importIntoLibrary(pkg, getOutputDir());
+      } finally { leaveStorage(); }
       currentWindow().webContents.send('meeting-transfer-imported', result);
       return { success: true, ...result };
     } catch (error) { return safeFailure(error); }
