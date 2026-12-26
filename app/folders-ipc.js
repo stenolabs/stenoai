@@ -29,8 +29,8 @@ const STORAGE_IN_USE_ERROR =
   'The storage location cannot be changed while Steno is recording, importing or working on a note, or while a deleted note can still be restored. Try again afterwards.';
 
 // The backend creates the folders of the new location first, which can hang on a
-// network drive that does not answer. New recordings wait for the change, so it
-// must end.
+// network drive that does not answer. Recordings are refused until the change
+// ends, so it must.
 const STORAGE_CHANGE_TIMEOUT_MS = 30_000;
 
 function registerFoldersIpc({
