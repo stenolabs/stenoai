@@ -116,7 +116,8 @@ test('isBrowserApp marks browsers, whose mic use needs a calendar event (#262)',
 test('isMeetingApp accepts Linux meeting apps by executable name or Flatpak app ID', () => {
   for (const app_id of ['zoom', 'teams-for-linux', 'firefox', 'chrome', 'chromium', 'brave', 'msedge',
     'us.zoom.Zoom', 'com.slack.Slack', 'com.discordapp.Discord', 'org.mozilla.firefox',
-    'com.google.Chrome', 'org.chromium.Chromium', 'com.brave.Browser', 'com.microsoft.Edge']) {
+    'com.google.Chrome', 'org.chromium.Chromium', 'com.brave.Browser', 'com.microsoft.Edge',
+    'com.github.IsmaelMartinez.teams_for_linux', 'webex', 'CiscoCollabHost', 'skypeforlinux']) {
     assert.strictEqual(isMeetingApp({ source: 'pipewire', app_id }), true, app_id);
   }
 });

@@ -12,7 +12,7 @@ const DESCRIPTION_ID = 'auto-record-description';
  * Take Notes tap. Off by default, because it records without asking, and turned
  * on only after the user acknowledges that recording a call may need everyone's
  * consent. It acts on what meeting detection detects, so it is unavailable, and
- * shown off, while Auto-detected meetings is off or unsupported on this Mac.
+ * shown off, while Auto-detected meetings is off or unsupported here.
  */
 export function AutoRecordRow({
   detectionSupported,

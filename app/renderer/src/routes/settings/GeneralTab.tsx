@@ -91,11 +91,10 @@ export function GeneralTab() {
   })();
   const autoDetect = useAutoDetectMeetingsSetting();
   const setAutoDetect = useSetAutoDetectMeetings();
-  // Auto-detect is a macOS-14+ feature (the mic-monitor binary is macOS-only and
-  // only has a reliable per-app signal on 14+ — see #116). Mirror main's
+  // Auto-detect needs macOS 14+ (the mic-monitor binary only has a reliable
+  // per-app signal there — see #116) or PipeWire on Linux. Mirror main's
   // isAutoDetectSupported() exactly so the toggle isn't a no-op-but-enabled
-  // control: non-darwin is unsupported (main never spawns the watcher there), and
-  // darwin < 14 is unsupported. While the probe is loading (data undefined) we
+  // control: Windows, darwin < 14 and Linux without PipeWire are unsupported. While the probe is loading (data undefined) we
   // don't disable (matching the other rows); a darwin osVersion that won't parse
   // stays permissive (a real 14+ user must never lose the feature over a hiccup).
   const autoDetectSupported = (() => {
