@@ -25,6 +25,7 @@ test.each([
   ['url_scheme', undefined], ['auto_record', undefined], ['notification_click', undefined],
 ] as const)('%s (continued note: %s): a refused start is reported and no longer shown as a recording', async (trigger, appendTo) => {
   h.report.mockClear();
+  h.start.mockClear();
   let answer: (response: unknown) => void = () => {};
   h.start.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -38,6 +39,7 @@ test.each([
     started = result.current.startRecording('Call', trigger, appendTo).catch(() => {});
   });
   await waitFor(() => expect(result.current.status).toBe('recording'));
+  expect(h.start.mock.calls).toEqual([['Call', trigger, appendTo]]);
   await act(async () => {
     answer({ success: false, error: REFUSED });
     await started;

@@ -8,12 +8,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { createStorageGate, STORAGE_CHANGING_ERROR } = require('./storage-gate');
+const { registerFoldersIpc } = require('./folders-ipc');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-const start = file.statements.find((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
-  && s.expression.expression.getText(file) === 'ipcMain.handle'
-  && s.expression.arguments[0].text === 'start-recording-ui');
+const call = (name, matches = () => true) => file.statements.find((s) => ts.isExpressionStatement(s)
+  && ts.isCallExpression(s.expression) && s.expression.expression.getText(file) === name
+  && matches(s.expression.arguments[0]));
+const start = call('ipcMain.handle', (channel) => channel.text === 'start-recording-ui');
 
 function load() {
   let handler;
@@ -81,6 +83,32 @@ test('a start holds the next change off until it is through', async () => {
   assert.equal(t.seen.begun, 1);
   assert.equal(t.seen.busyThen, true);
   assert.equal(t.gate.busy(), false);
+});
+
+test('a change asked for while a start is under way is refused, and works after it', async () => {
+  const t = load();
+  await t.finish();
+  const handlers = {};
+  const saved = [];
+  let goOn;
+  Object.assign(t.sandbox, {
+    registerFoldersIpc, ipcMain: { handle: (name, f) => { handlers[name] = f; } },
+    runPythonScript: async (_script, args) => { saved.push(args[1]); return '{"success": true}'; },
+    dialog: {}, getUserDataDir: () => '/a', configJsonPath: () => '/a/config.json',
+    readConfigFileAtLaunch: () => ({}), _cachedCustomStoragePath: null,
+    // Nothing else that would refuse the change.
+    workQuitWouldStop: () => false, sysAudioHandoff: null, pendingDeletes: new Map(),
+    validateMeetingFilePath: () => new Promise((_resolve, reject) => { goOn = reject; }),
+  });
+  // main.js's own wiring of the change.
+  vm.runInNewContext(call('registerFoldersIpc').getText(file), t.sandbox);
+  const started = t.start('manual');
+  assert.equal((await handlers['set-storage-path']({}, '/b')).in_use, true);
+  assert.deepEqual(saved, []);
+  goOn(new Error('far enough'));
+  await started;
+  assert.equal((await handlers['set-storage-path']({}, '/b')).success, true);
+  assert.deepEqual(saved, ['/b']);
 });
 
 test('a start during a running recording is refused as before, and its meeting stays', async () => {
