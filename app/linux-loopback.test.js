@@ -120,6 +120,44 @@ test('the capture follows the default output instead of pinning one device', () 
   assert.strictEqual(args.at(-1), '-', 'PCM goes to stdout');
 });
 
+// A real capture is checked by the linux-loopback-pipewire job in e2e.yml.
+test('pw-record is told to write raw samples when it knows the option', async (t) => {
+  const childProcess = require('node:child_process');
+  const { EventEmitter } = require('node:events');
+  const { startLoopbackCapture } = require('./linux-loopback');
+  const dump = JSON.stringify([{
+    type: 'PipeWire:Interface:Metadata',
+    props: { 'metadata.name': 'default' },
+    metadata: [{ key: 'default.audio.sink', value: { name: 'sink' } }],
+  }]);
+  let help;
+  let recordArgs;
+  t.mock.method(childProcess, 'spawnSync', (bin, args) => {
+    if (bin === 'pw-dump') return { status: 0, stdout: Buffer.from(dump) };
+    assert.deepStrictEqual([bin, ...args], ['pw-record', '--help']);
+    return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), ...help };
+  });
+  t.mock.method(childProcess, 'spawn', (bin, args) => {
+    recordArgs = args;
+    const proc = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    queueMicrotask(() => proc.emit('spawn'));
+    return proc;
+  });
+  const usesRaw = async (output) => {
+    help = output;
+    await startLoopbackCapture();
+    return recordArgs.includes('--raw');
+  };
+  const newer = Buffer.from('  -a, --raw                             RAW mode\n');
+  assert.strictEqual(await usesRaw({ stdout: newer }), true);
+  assert.strictEqual(await usesRaw({ stderr: newer }), true);
+  assert.strictEqual(await usesRaw({ stdout: Buffer.from('  -h, --help   Show this help\n') }), false);
+  // Not knowing must not pass for "no such option": that would record noise.
+  await assert.rejects(async () => usesRaw({ error: new Error('ETIMEDOUT'), status: null }), /ETIMEDOUT/);
+  await assert.rejects(async () => usesRaw({ status: 1 }), /exit 1/);
+});
+
 test('PipeWire helpers run without the backend credentials', async (t) => {
   const childProcess = require('node:child_process');
   const { EventEmitter } = require('node:events');
@@ -164,7 +202,7 @@ test('PipeWire helpers run without the backend credentials', async (t) => {
   });
   assert.strictEqual(loopback.isLinuxLoopbackSupported(), true);
   await loopback.startLoopbackCapture();
-  assert.strictEqual(envs.length, 4); // two --version probes, pw-dump, pw-record
+  assert.strictEqual(envs.length, 5); // two --version probes, pw-dump, pw-record --help, pw-record
   for (const env of envs) {
     assert.ok(env);
     for (const name of credentials) assert.ok(!(name in env), `${name} must not reach a helper`);

@@ -1123,15 +1123,27 @@ jobs:
   # contributor's desktop. #502's own final commit records that the
   # frame-alignment fix was never confirmed against real audio.
   #
-  # PipeWire runs headless here under dbus-run-session with a null sink, and a
-  # known two-tone signal is played into it. That makes "captured only silence"
-  # a failure rather than the normal state, which is what the developer-machine
-  # script could never guarantee. This check is intentionally advisory while
-  # its stability on hosted runners is established; promoting it to a required
-  # branch-protection context is a separate maintainer decision.
+  # scripts/linux-loopback-session-check.sh runs PipeWire headless under
+  # dbus-run-session with a null sink, and plays a known two-tone signal into
+  # it. That makes "captured only silence" a failure rather than the normal
+  # state, which is what the developer-machine script could never guarantee.
+  # This check is intentionally advisory while its stability on hosted runners
+  # is established; promoting it to a required branch-protection context is a
+  # separate maintainer decision.
   linux-loopback-pipewire:
-    name: Linux loopback (real PipeWire)
+    name: Linux loopback (real PipeWire, ${{ matrix.distro }})
     runs-on: ubuntu-latest
+    # Fedora ships newer PipeWire releases than Ubuntu, and pw-record has
+    # changed what it writes between them.
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Ubuntu
+            container: ''
+          - distro: Fedora
+            container: registry.fedoraproject.org/fedora:latest
 
     steps:
       - name: Checkout
@@ -1150,137 +1162,16 @@ jobs:
       # assigns nodes (without it, pw-dump reports no default sink).
       - name: Install PipeWire
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pipewire pipewire-pulse wireplumber pulseaudio-utils dbus-x11
+          if [ "${{ matrix.distro }}" = Fedora ]; then
+            dnf install -y pipewire pipewire-utils pipewire-pulseaudio wireplumber pulseaudio-utils dbus-daemon
+          else
+            sudo apt-get update
+            sudo apt-get install -y pipewire pipewire-pulse wireplumber pulseaudio-utils dbus-x11
+          fi
 
       - name: Capture real audio through the loopback module
         timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          sudo mkdir -p "$XDG_RUNTIME_DIR"
-          sudo chown "$(id -u):$(id -g)" "$XDG_RUNTIME_DIR"
-          chmod 700 "$XDG_RUNTIME_DIR"
-
-          node scripts/make-test-tone.js /tmp/tone.wav 20
-
-          # One dbus session for the whole thing: pipewire, the playback and the
-          # capture must share it or they see different graphs.
-          dbus-run-session -- bash -euo pipefail -c '
-            # Start in dependency order and WAIT between each. Launching all
-            # three at once races: wireplumber connects before pipewire has its
-            # socket, dies with "disconnected from pipewire", and without a
-            # session manager there is no default-sink metadata — which then
-            # surfaces confusingly as `pactl set-default-sink` returning
-            # "Failure: Not supported".
-            pipewire &
-            for i in $(seq 1 30); do
-              if pw-cli info 0 > /dev/null 2>&1; then echo "pipewire up after ${i}s"; break; fi
-              if [ "$i" = 30 ]; then echo "::error::pipewire did not start"; exit 1; fi
-              sleep 1
-            done
-
-            wireplumber &
-            pipewire-pulse &
-            for i in $(seq 1 30); do
-              if pactl info > /dev/null 2>&1; then echo "pulse layer up after ${i}s"; break; fi
-              if [ "$i" = 30 ]; then echo "::error::pipewire-pulse did not start"; exit 1; fi
-              sleep 1
-            done
-
-            # A null sink stands in for a real output device. Its monitor is
-            # what the app captures, so anything played to it is what we should
-            # get back.
-            pactl load-module module-null-sink sink_name=steno_test \
-              sink_properties=device.description=StenoTest
-            # Pulse can answer before WirePlumber accepts a default sink.
-            # Retry the setter and check the active metadata via the same
-            # getDefaultSinkName() reader used by the capture below.
-            bash scripts/wait-pipewire-sink.sh steno_test
-            echo "--- pipewire default metadata ---"
-            pw-metadata -n default || true
-            echo "--- sinks ---"
-            pactl list short sinks
-
-            # Loop so the tone outlasts the capture window regardless of timing.
-            ( while true; do paplay --device=steno_test /tmp/tone.wav || true; done ) &
-            PLAY_PID=$!
-            trap "kill $PLAY_PID 2>/dev/null || true" EXIT
-            sleep 2
-
-            # The real module: resolves the default sink by name via pw-dump,
-            # spawns pw-record against its monitor, and fails on a silent or
-            # empty capture.
-            node scripts/linux-loopback-poc-demo.js /tmp/captured.pcm
-
-            # Switching the output mid-recording (plugging in a headset) must
-            # not silence the capture. Needs a player that follows the default
-            # output, so the one pinned to steno_test above is replaced.
-            kill $PLAY_PID
-            wait $PLAY_PID 2>/dev/null || true
-            pkill -x paplay || true
-            ( while true; do paplay /tmp/tone.wav || true; done ) &
-            PLAY_PID=$!
-            trap "kill $PLAY_PID 2>/dev/null || true; pkill -x paplay || true" EXIT
-            node scripts/linux-loopback-switch-check.js steno_test
-          '
-
-      - name: Confirm the capture carries both channels
-        run: |
-          set -euo pipefail
-          # The demo script proves "not silence". This proves the STEREO frame
-          # layout survived: the tone is 440Hz left / 880Hz right, so a channel
-          # that is silent, or two channels that are identical, means the frame
-          # alignment or the channel mapping is wrong — the exact failure #502's
-          # createFrameAligner exists to prevent, and which no test has ever
-          # observed against real audio.
-          node -e "
-            const fs = require('fs');
-            const { measurePeakRms } = require('./scripts/measure-pcm');
-            const buf = fs.readFileSync('/tmp/captured.pcm');
-            if (buf.length < 48000 * 4) throw new Error('capture too short: ' + buf.length + ' bytes');
-            if (buf.length % 4 !== 0) throw new Error('capture is not a whole number of stereo frames: ' + buf.length);
-            const frames = buf.length / 4;
-            const left = Buffer.alloc(frames * 2);
-            const right = Buffer.alloc(frames * 2);
-            for (let i = 0; i < frames; i++) {
-              left.writeInt16LE(buf.readInt16LE(i * 4), i * 2);
-              right.writeInt16LE(buf.readInt16LE(i * 4 + 2), i * 2);
-            }
-            const L = measurePeakRms(left);
-            const R = measurePeakRms(right);
-            console.log('left  peak=' + L.peak + ' rms=' + L.rms.toFixed(1));
-            console.log('right peak=' + R.peak + ' rms=' + R.rms.toFixed(1));
-            if (L.peak === 0) throw new Error('left channel is silent');
-            if (R.peak === 0) throw new Error('right channel is silent');
-            if (left.equals(right)) throw new Error('channels are identical — stereo layout collapsed');
-
-            // Which channel is which. Two sines at equal amplitude have equal
-            // peak and near-equal RMS, so the checks above pass just as happily
-            // on a SWAPPED pair. Counting zero crossings identifies the
-            // frequency: the 880Hz channel must cross about twice as often as
-            // the 440Hz one. Cheap, and robust on a clean tone.
-            const crossings = (b) => {
-              let n = 0;
-              for (let i = 1; i < b.length / 2; i++) {
-                const prev = b.readInt16LE((i - 1) * 2);
-                const cur = b.readInt16LE(i * 2);
-                if ((prev < 0 && cur >= 0) || (prev >= 0 && cur < 0)) n++;
-              }
-              return n;
-            };
-            const cl = crossings(left);
-            const cr = crossings(right);
-            const ratio = cr / cl;
-            console.log('zero crossings: left=' + cl + ' right=' + cr + ' ratio=' + ratio.toFixed(2));
-            if (!(ratio > 1.6 && ratio < 2.4)) {
-              throw new Error(
-                'expected right (880Hz) to cross ~2x as often as left (440Hz), got ratio ' +
-                ratio.toFixed(2) + ' — channels are swapped or misaligned'
-              );
-            }
-            console.log('PASS: real PipeWire capture, both channels present, distinct, and correctly ordered.');
-          "
+        run: bash scripts/linux-loopback-session-check.sh
 
   # ---------------------------------------------------------------------------
   # Linux backend bundle. Built with STENOAI_PRUNE_OLLAMA_GPU=1: hosted runners
