@@ -82,18 +82,23 @@ const NODE = 'PipeWire:Interface:Node';
 const CLIENT = 'PipeWire:Interface:Client';
 
 /**
+ * Lives as long as detection is on, across pw-dump restarts: a new pw-dump
+ * first lists everything that exists, and only what differs from before is
+ * reported (see beginSnapshot).
+ *
  * @param {Object} o
- * @param {(evt: {event: 'start'|'stop', app_id: string, app_name: string, pid: number|null, ts: number}) => void} o.onEvent
+ * @param {(evt: {event: 'start'|'stop', source: 'pipewire', app_id: string, app_name: string, ts: number}) => void} o.onEvent
+ *   No pid: one event stands for all processes of an app, and a sandboxed app
+ *   reports a pid that means nothing outside its sandbox.
  * @param {(app: {appId: string, binary: string, pid: number|null, portalAppId: string}) => boolean} [o.isOwn]
  *   true for Steno's own streams (its microphone capture, its pw-record)
- * @param {boolean} [o.insideSandbox] true when Steno itself runs in a Flatpak
- *   and so cannot see any other app's process
  * @param {() => number} [o.now] seconds, for the event's ts
  */
-function createLinuxMicTracker({ onEvent, isOwn = () => false, insideSandbox = false, now = () => Date.now() / 1000 }) {
+function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.now() / 1000 }) {
   const clients = new Map(); // client id -> props
-  const streams = new Map(); // node id -> app
-  const active = new Map(); // appId -> { count, app }
+  const nodes = new Map(); // capture node id -> { props, state, app }
+  let active = new Map(); // appId -> app
+  let awaitingSnapshot = false;
 
   function appForNode(props) {
     const client = clients.get(props['client.id']) || {};
@@ -102,109 +107,88 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, insideSandbox = f
     // Chromium names its capture streams "Google Chrome input" and the like.
     const name = String(props['application.name'] || client['application.name'] || binary || portalAppId)
       .replace(/ input$/i, '');
-    const rawPid = props['application.process.id'] ?? client['application.process.id'];
-    // A sandboxed app reports its pid inside the sandbox. Out here that number
-    // belongs to no process or to another one, and mic-activity.js would take
-    // the app for dead, so leave it out.
-    const pid = !portalAppId && Number.isInteger(Number(rawPid)) && Number(rawPid) > 0 && !insideSandbox
-      ? Number(rawPid) : null;
-    const appId = portalAppId || binary;
-    return { appId, binary, name, pid, portalAppId };
+    const rawPid = Number(props['application.process.id'] ?? client['application.process.id']);
+    const pid = !portalAppId && Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
+    const app = { appId: portalAppId || binary, binary, name, pid, portalAppId };
+    return app.appId && !isOwn(app) ? app : null;
   }
 
-  function emit(event, app) {
-    onEvent({ event, app_id: app.appId, app_name: app.name, pid: app.pid, ts: now() });
+  // An input stream that records what an output plays (stream.capture.sink) or
+  // only measures a level (stream.monitor, volume meters) is not a call.
+  function isMicrophoneStream(props) {
+    return props['media.class'] === 'Stream/Input/Audio'
+      && String(props['stream.capture.sink']) !== 'true'
+      && String(props['stream.monitor']) !== 'true';
   }
 
-  function addStream(id, app) {
-    streams.set(id, app);
-    const entry = active.get(app.appId);
-    if (entry) {
-      entry.count++;
-      return;
+  // An app is active while one of its streams runs. A stream it parks (corks)
+  // goes idle, and stays idle rather than suspended while someone else, such
+  // as Steno's own recording, keeps the microphone awake. A muted call keeps
+  // running (apps mute in software), like macOS's "running input" signal.
+  function report() {
+    const next = new Map();
+    for (const n of nodes.values()) {
+      if (n.app && n.state === 'running' && !next.has(n.app.appId)) {
+        next.set(n.app.appId, active.get(n.app.appId) || n.app);
+      }
     }
-    active.set(app.appId, { count: 1, app });
-    emit('start', app);
-  }
-
-  function removeStream(id) {
-    const app = streams.get(id);
-    if (!app) return;
-    streams.delete(id);
-    const entry = active.get(app.appId);
-    if (!entry) return;
-    entry.count--;
-    if (entry.count <= 0) {
-      active.delete(app.appId);
-      emit('stop', entry.app);
-    }
-  }
-
-  // A node counts while PipeWire is not suspending it: a stream starts
-  // suspended until the session manager links it to a microphone, and one
-  // the app parks (corks) is suspended again after a few idle seconds. A
-  // muted call keeps running (apps mute in software), like macOS's
-  // "running input" signal.
-  const nodes = new Map(); // node id -> { app, state }
-  const INACTIVE_STATES = new Set(['suspended', 'error', 'creating']);
-
-  function sync(id) {
-    const n = nodes.get(id);
-    const shouldCount = Boolean(n && n.app && !INACTIVE_STATES.has(n.state));
-    if (shouldCount && !streams.has(id)) addStream(id, n.app);
-    else if (!shouldCount && streams.has(id)) removeStream(id);
+    const previous = active;
+    active = next;
+    const emit = (event, app) => onEvent({ event, source: 'pipewire', app_id: app.appId, app_name: app.name, ts: now() });
+    for (const [appId, app] of previous) if (!next.has(appId)) emit('stop', app);
+    for (const [appId, app] of next) if (!previous.has(appId)) emit('start', app);
   }
 
   function apply(objects) {
-    // Clients first: a batch can carry a client and its new node together.
-    for (const o of objects) {
-      if (!o || typeof o.id !== 'number') continue;
-      if (o.info === null) continue;
-      if (o.type === CLIENT && o.info?.props) clients.set(o.id, o.info.props);
+    if (awaitingSnapshot) {
+      awaitingSnapshot = false;
+      clients.clear();
+      nodes.clear();
     }
+    const changedClients = new Set();
     for (const o of objects) {
       if (!o || typeof o.id !== 'number') continue;
       if (o.info === null) {
-        removeStream(o.id);
         nodes.delete(o.id);
         clients.delete(o.id);
-        continue;
-      }
-      if (o.type !== NODE || !o.info) continue;
-      let n = nodes.get(o.id);
-      const props = o.info.props;
-      if (props) {
-        // stream.capture.sink records what an output plays, not a microphone.
-        if (props['media.class'] !== 'Stream/Input/Audio' || String(props['stream.capture.sink']) === 'true') {
+      } else if (o.type === CLIENT && o.info?.props) {
+        clients.set(o.id, o.info.props);
+        changedClients.add(o.id);
+      } else if (o.type === NODE && o.info) {
+        const { props, state } = o.info;
+        if (props && !isMicrophoneStream(props)) {
           nodes.delete(o.id);
-          removeStream(o.id);
           continue;
         }
-        if (!n) {
-          const app = appForNode(props);
-          n = { app: app.appId && !isOwn(app) ? app : null, state: undefined };
-          nodes.set(o.id, n);
+        // An update without props is for a stream only if it is known as one.
+        if (!props && !nodes.has(o.id)) continue;
+        const n = nodes.get(o.id) || {};
+        nodes.set(o.id, n);
+        if (typeof state === 'string') n.state = state;
+        if (props) {
+          n.props = props;
+          n.stale = true;
         }
       }
-      if (!n) continue; // an update for a node that is not a capture stream
-      if (typeof o.info.state === 'string') n.state = o.info.state;
-      sync(o.id);
     }
-  }
-
-  // pw-dump exited: whatever it reported is no longer watched. Report every
-  // active app stopped, so an auto-started recording is not left waiting for
-  // a stop that never comes; a new pw-dump reports what is still running.
-  function reset() {
-    for (const id of [...streams.keys()]) removeStream(id);
-    nodes.clear();
-    clients.clear();
+    // Identified last: a client can be listed, or change, after its stream.
+    for (const n of nodes.values()) {
+      if (!n.stale && !changedClients.has(n.props['client.id'])) continue;
+      n.app = appForNode(n.props);
+      n.stale = false;
+    }
+    report();
   }
 
   return {
-    feed: createJsonArraySplitter(apply),
+    // For the output of one pw-dump process. What it lists first replaces what
+    // the process before it reported: an app that is still active is not
+    // started again, and one that went away in between is stopped.
+    beginSnapshot() {
+      awaitingSnapshot = true;
+      return createJsonArraySplitter(apply);
+    },
     apply,
-    reset,
     activeApps: () => [...active.keys()],
   };
 }

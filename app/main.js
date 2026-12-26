@@ -8959,6 +8959,9 @@ const MEETING_END_AUTOSTOP_GRACE_MS = 10_000;
 // After the monitor exits, how long its stdout may take to close.
 const MIC_MONITOR_CLOSE_WAIT_MS = 3000;
 let micMonitorProc = null;
+// Linux: what pw-dump reported so far. Kept while pw-dump restarts, dropped when
+// detection stops.
+let linuxMicTracker = null;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9010,17 +9013,16 @@ function startMicMonitor() {
   sendDebugLog(`[auto-detect] spawning ${binPath}`);
   const proc = spawn(binPath, linux ? PW_DUMP_MONITOR_ARGS : [], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: withoutBackendCredentials(process.env),
+    ...(linux && { env: withoutBackendCredentials(process.env) }),
   });
   micMonitorProc = proc;
-  const linuxTracker = linux
-    ? createLinuxMicTracker({
-        // A monitor that was stopped or replaced no longer speaks for the mic.
-        onEvent: (evt) => { if (micMonitorProc === proc) handleMicEvent(JSON.stringify(evt)); },
-        isOwn: isOwnLinuxAudioStream,
-        insideSandbox: Boolean(process.env.FLATPAK_ID),
-      })
-    : null;
+  if (linux && !linuxMicTracker) {
+    linuxMicTracker = createLinuxMicTracker({
+      onEvent: (evt) => handleMicEvent(JSON.stringify(evt)),
+      isOwn: isOwnLinuxAudioStream,
+    });
+  }
+  const feedLinuxTracker = linux ? linuxMicTracker.beginSnapshot() : null;
 
   // Reset backoff once the process has stayed alive for a while.
   const healthyTimer = setTimeout(() => {
@@ -9030,8 +9032,9 @@ function startMicMonitor() {
   let buf = '';
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => {
-    if (linuxTracker) {
-      linuxTracker.feed(chunk);
+    if (feedLinuxTracker) {
+      // A monitor that was stopped or replaced no longer speaks for the mic.
+      if (micMonitorProc === proc) feedLinuxTracker(chunk);
       return;
     }
     buf += chunk;
@@ -9068,14 +9071,13 @@ function startMicMonitor() {
     // An old monitor exiting must not touch its successor's state;
     // stopMicMonitor already reset it when it let this one go.
     if (micMonitorProc === proc) {
-      // Linux: report what pw-dump was tracking as stopped. A successor lists
-      // only what is open by then, so a call that ended in between would leave
-      // an auto-started recording running.
-      linuxTracker?.reset();
-      // Its open mics are unknown now: every waiting start is void.
-      micActiveApps.clear();
-      pendingMicStarts.reset();
-      clearBrowserRechecks();
+      if (!linux) {
+        // Its open mics are unknown now: every waiting start is void. On Linux
+        // the next pw-dump tells what closed in the meantime.
+        micActiveApps.clear();
+        pendingMicStarts.reset();
+        clearBrowserRechecks();
+      }
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -9097,7 +9099,7 @@ function startMicMonitor() {
 // service runs as the Steno executable) and its system-audio pw-record. In a
 // Flatpak, every client of this sandbox carries our app ID.
 function isOwnLinuxAudioStream(stream) {
-  if (process.env.FLATPAK_ID && stream.portalAppId === process.env.FLATPAK_ID) return true;
+  if (process.env.FLATPAK_ID) return stream.portalAppId === process.env.FLATPAK_ID;
   if (stream.binary && stream.binary === path.basename(process.execPath)) return true;
   if (stream.pid === null) return false;
   if (stream.pid === activeLinuxLoopback?.proc?.pid) return true;
@@ -9119,6 +9121,7 @@ function stopMicMonitor() {
     micMonitorProc = null;
     try { proc.kill(); } catch (_) {}
   }
+  linuxMicTracker = null;
   pendingMicStarts.reset();
   clearBrowserRechecks();
   lastNotifiedAt.clear();
@@ -9387,7 +9390,7 @@ function handleMicStop(evt) {
     clearAutoStartedSession();
     return;
   }
-  // A Linux app in a sandbox has no usable pid (linux-mic-monitor.js).
+  // Linux reports no pid (linux-mic-monitor.js).
   const matches = (evt.pid && evt.pid === autoStartedSession.pid) || evt.app_id === autoStartedSession.app_id;
   if (!matches) return;
 

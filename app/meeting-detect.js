@@ -17,13 +17,6 @@ const MEETING_APP_ALLOWLIST = [
   /^co\.pop\.desktop/,                 // Pop
   /^com\.google\.meetings/,            // Google Meet (standalone PWA)
   /^com\.apple\.VoiceMemos/,           // Apple Voice Memos
-  // Linux (linux-mic-monitor.js): a Flatpak app by its app ID, anything else
-  // by its executable name.
-  /^us\.zoom\.Zoom$/,                  // Zoom (Flatpak)
-  /^com\.slack\.Slack$/,               // Slack (Flatpak)
-  /^com\.discordapp\.Discord$/,        // Discord (Flatpak)
-  /^com\.github\.IsmaelMartinez\.teams_for_linux$/, // Teams for Linux (Flatpak)
-  /^(zoom|ZoomWebviewHost|teams-for-linux|slack|discord|Discord|webex|CiscoCollabHost|skypeforlinux)$/,
 ];
 
 // Browsers: most web meetings (Meet, Teams web, Whereby) capture the mic
@@ -39,16 +32,35 @@ const BROWSER_ALLOWLIST = [
   /^company\.thebrowser\./i,           // Arc (app: …thebrowser.Browser, helpers: …thebrowser.browser.helper)
   /^com\.brave\.Browser/,              // Brave
   /^org\.mozilla\./,                   // Firefox
-  // Linux, named as in MEETING_APP_ALLOWLIST. The Flatpak IDs of Firefox,
-  // Chrome, Chromium and Brave already match the entries above.
+];
+
+// The same two lists for Linux (linux-mic-monitor.js), where a Flatpak app is
+// named by its app ID and anything else by its executable. Kept apart, because
+// macOS bundle ids and Flatpak app IDs look alike.
+const LINUX_MEETING_APP_ALLOWLIST = [
+  /^us\.zoom\.Zoom$/,                  // Zoom (Flatpak)
+  /^com\.slack\.Slack$/,               // Slack (Flatpak)
+  /^com\.discordapp\.Discord$/,        // Discord (Flatpak)
+  /^com\.github\.IsmaelMartinez\.teams_for_linux$/, // Teams for Linux (Flatpak)
+  /^(zoom|ZoomWebviewHost|teams-for-linux|slack|discord|Discord|webex|CiscoCollabHost|skypeforlinux)$/,
+];
+const LINUX_BROWSER_ALLOWLIST = [
+  /^org\.mozilla\.firefox$/,           // Firefox (Flatpak)
+  /^com\.google\.Chrome$/,             // Chrome (Flatpak)
+  /^org\.chromium\.Chromium$/,         // Chromium (Flatpak)
+  /^com\.brave\.Browser$/,             // Brave (Flatpak)
   /^com\.microsoft\.Edge$/,            // Edge (Flatpak)
   /^com\.vivaldi\.Vivaldi$/,           // Vivaldi (Flatpak)
   /^io\.gitlab\.librewolf-community$/, // LibreWolf (Flatpak)
   /^(firefox|firefox-bin|firefox-esr|librewolf|chrome|chromium|chromium-browser|google-chrome|brave|msedge|vivaldi-bin|opera)$/,
 ];
 
+const matches = (list, evt) => list.some((re) => re.test(evt.app_id));
+const isLinuxEvent = (evt) => evt.source === 'pipewire';
+
 function isBrowserApp(evt) {
-  return Boolean(evt && evt.app_id) && BROWSER_ALLOWLIST.some((re) => re.test(evt.app_id));
+  if (!evt || !evt.app_id) return false;
+  return matches(isLinuxEvent(evt) ? LINUX_BROWSER_ALLOWLIST : BROWSER_ALLOWLIST, evt);
 }
 
 // Decide whether an app_id-less ("device-level") mic event should still be
@@ -85,7 +97,7 @@ function isMacos14Plus(platform, systemVersion) {
 function isMeetingApp(evt, { allowDeviceLevelFallback = false } = {}) {
   if (!evt) return false;
   if (!evt.app_id) return allowDeviceLevelFallback;
-  return MEETING_APP_ALLOWLIST.some((re) => re.test(evt.app_id)) || isBrowserApp(evt);
+  return matches(isLinuxEvent(evt) ? LINUX_MEETING_APP_ALLOWLIST : MEETING_APP_ALLOWLIST, evt) || isBrowserApp(evt);
 }
 
 module.exports = {

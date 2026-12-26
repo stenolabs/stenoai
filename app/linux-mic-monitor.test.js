@@ -78,19 +78,20 @@ test('brackets and quotes inside strings do not confuse the splitter', () => {
 
 test('real output: a stream never linked to a microphone stays suspended and is not a call', () => {
   const { t, events } = tracker();
-  t.feed(REAL);
+  t.beginSnapshot()(REAL);
   assert.deepEqual(events, []);
   assert.deepEqual(t.activeApps(), []);
 });
 
 test('real output: once linked (running) it starts, and its removal stops it', () => {
   const { t, events } = tracker();
-  t.feed(REAL.slice(0, REAL.indexOf(']\n[') + 2));
+  const feed = t.beginSnapshot();
+  feed(REAL.slice(0, REAL.indexOf(']\n[') + 2));
   t.apply([{ id: 34, type: 'PipeWire:Interface:Node', info: { state: 'running', 'change-mask': ['state'] } }]);
-  t.feed(REAL.slice(REAL.indexOf(']\n[') + 2));
+  feed(REAL.slice(REAL.indexOf(']\n[') + 2));
   assert.deepEqual(events, [
-    { event: 'start', app_id: 'zoom', app_name: 'ZOOM VoiceEngine', pid: 5125, ts: 1 },
-    { event: 'stop', app_id: 'zoom', app_name: 'ZOOM VoiceEngine', pid: 5125, ts: 1 },
+    { event: 'start', source: 'pipewire', app_id: 'zoom', app_name: 'ZOOM VoiceEngine', ts: 1 },
+    { event: 'stop', source: 'pipewire', app_id: 'zoom', app_name: 'ZOOM VoiceEngine', ts: 1 },
   ]);
 });
 
@@ -103,7 +104,7 @@ test('a Flatpak app is known by its portal app ID, several streams are one app',
   t.apply([client(5, { 'application.name': 'Firefox', 'application.process.binary': 'firefox', 'pipewire.access.portal.app_id': 'org.mozilla.firefox' })]);
   t.apply([node(10, { 'client.id': 5, 'media.class': 'Stream/Input/Audio' })]);
   t.apply([node(11, { 'client.id': 5, 'media.class': 'Stream/Input/Audio' })]);
-  // A props-less update (state change) changes nothing.
+  // One of them parked: the app still has the other.
   t.apply([{ id: 10, type: 'PipeWire:Interface:Node', info: { state: 'idle' } }]);
   t.apply([gone(10)]);
   assert.deepEqual(events.map((e) => [e.event, e.app_id, e.app_name]), [['start', 'org.mozilla.firefox', 'Firefox']]);
@@ -126,10 +127,12 @@ test('playback, devices and Steno\'s own streams are ignored', () => {
   assert.deepEqual(events, []);
 });
 
-test('a stream the app parks is suspended and stops; resuming starts it again', () => {
+test('a stream the app parks goes idle and stops; resuming starts it again', () => {
   const { t, events } = tracker();
   t.apply([node(40, { 'application.process.binary': 'chrome', 'application.name': 'Google Chrome input', 'media.class': 'Stream/Input/Audio' })]);
+  // Idle, not suspended, for as long as Steno's recording keeps the mic awake.
   t.apply([{ id: 40, type: 'PipeWire:Interface:Node', info: { state: 'idle' } }]);
+  assert.deepEqual(t.activeApps(), []);
   t.apply([{ id: 40, type: 'PipeWire:Interface:Node', info: { state: 'suspended' } }]);
   t.apply([{ id: 40, type: 'PipeWire:Interface:Node', info: { state: 'running' } }]);
   assert.deepEqual(events.map((e) => [e.event, e.app_name]), [
@@ -137,12 +140,24 @@ test('a stream the app parks is suspended and stops; resuming starts it again', 
   ]);
 });
 
-test('reset reports every active app stopped (pw-dump went away)', () => {
+test('a restarted pw-dump reports only what changed while it was gone', () => {
   const { t, events } = tracker();
-  t.apply([node(50, { 'application.process.binary': 'zoom', 'media.class': 'Stream/Input/Audio' })]);
-  t.reset();
-  assert.deepEqual(events.map((e) => e.event), ['start', 'stop']);
-  assert.deepEqual(t.activeApps(), []);
+  const dump = (...objects) => t.beginSnapshot()(JSON.stringify(objects));
+  const stream = (id, binary) => node(id, { 'application.process.binary': binary, 'media.class': 'Stream/Input/Audio' });
+  dump(stream(50, 'zoom'), stream(51, 'slack'));
+  events.length = 0;
+  // PipeWire may have restarted too, so the ids are new.
+  dump(stream(70, 'zoom'), stream(71, 'discord'));
+  assert.deepEqual(events.map((e) => [e.event, e.app_id]), [['stop', 'slack'], ['start', 'discord']]);
+  assert.deepEqual(t.activeApps(), ['zoom', 'discord']);
+});
+
+test('a stream that arrives before its client is identified once the client is known', () => {
+  const { t, events } = tracker();
+  t.apply([node(80, { 'client.id': 8, 'media.class': 'Stream/Input/Audio' })]);
+  assert.deepEqual(events, []);
+  t.apply([client(8, { 'application.name': 'Zoom', 'pipewire.access.portal.app_id': 'us.zoom.Zoom' })]);
+  assert.deepEqual(events.map((e) => [e.event, e.app_id]), [['start', 'us.zoom.Zoom']]);
 });
 
 test('a stray quote outside any document does not swallow later output', () => {
@@ -159,18 +174,17 @@ test('a node that stops being a capture stream ends it', () => {
   assert.deepEqual(events.map((e) => [e.event, e.app_id]), [['start', 'chrome'], ['stop', 'chrome']]);
 });
 
-test('the pid of a sandboxed app is left out, and so is every pid from inside a sandbox', () => {
+test('the pid of a sandboxed app is not compared with Steno\'s own', () => {
+  const seen = [];
+  const { t } = tracker({ isOwn: (app) => { seen.push([app.appId, app.pid]); return false; } });
   const zoom = { 'application.process.binary': 'zoom', 'application.process.id': 7, 'media.class': 'Stream/Input/Audio' };
-  const outside = tracker();
-  outside.t.apply([client(1, { 'pipewire.access.portal.app_id': 'us.zoom.Zoom' }), node(2, { ...zoom, 'client.id': 1 }), node(3, zoom)]);
-  assert.deepEqual(outside.events.map((e) => [e.app_id, e.pid]), [['us.zoom.Zoom', null], ['zoom', 7]]);
-  const inside = tracker({ insideSandbox: true });
-  inside.t.apply([node(3, zoom)]);
-  assert.deepEqual(inside.events.map((e) => [e.app_id, e.pid]), [['zoom', null]]);
+  t.apply([client(1, { 'pipewire.access.portal.app_id': 'us.zoom.Zoom' }), node(2, { ...zoom, 'client.id': 1 }), node(3, zoom)]);
+  assert.deepEqual(seen, [['us.zoom.Zoom', null], ['zoom', 7]]);
 });
 
-test('recording what an output plays is not using the microphone', () => {
+test('recording what an output plays, or metering a level, is not a call', () => {
   const { t, events } = tracker();
   t.apply([node(60, { 'application.process.binary': 'chrome', 'media.class': 'Stream/Input/Audio', 'stream.capture.sink': true })]);
+  t.apply([node(61, { 'application.process.binary': 'chrome', 'media.class': 'Stream/Input/Audio', 'stream.monitor': true })]);
   assert.deepEqual(events, []);
 });
