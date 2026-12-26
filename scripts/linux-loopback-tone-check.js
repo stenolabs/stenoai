@@ -33,8 +33,7 @@ if (left.equals(right)) throw new Error('channels are identical — stereo layou
 // Which channel is which. Two sines at equal amplitude have equal
 // peak and near-equal RMS, so the checks above pass just as happily
 // on a SWAPPED pair. Counting zero crossings identifies the
-// frequency: the 880Hz channel must cross about twice as often as
-// the 440Hz one. Cheap, and robust on a clean tone.
+// frequency. Cheap, and robust on a clean tone.
 const crossings = (b) => {
   let n = 0;
   for (let i = 1; i < b.length / 2; i++) {
@@ -46,12 +45,16 @@ const crossings = (b) => {
 };
 const cl = crossings(left);
 const cr = crossings(right);
-const ratio = cr / cl;
-console.log('zero crossings: left=' + cl + ' right=' + cr + ' ratio=' + ratio.toFixed(2));
-if (!(ratio > 1.6 && ratio < 2.4)) {
-  throw new Error(
-    'expected right (880Hz) to cross ~2x as often as left (440Hz), got ratio ' +
-    ratio.toFixed(2) + ' — channels are swapped or misaligned'
-  );
+console.log('zero crossings: left=' + cl + ' right=' + cr + ' frames=' + frames);
+// Two per period. Counted against the length of the capture, so a wrong sample
+// rate or speed fails too, although it leaves the two channels in proportion.
+for (const [name, hz, count] of [['left', 440, cl], ['right', 880, cr]]) {
+  const measured = count * 48000 / frames / 2;
+  if (Math.abs(measured - hz) > hz * 0.05) {
+    throw new Error(
+      name + ' channel: expected a ' + hz + ' Hz tone, got about ' + measured.toFixed(0) +
+      ' Hz — channels swapped, frames misaligned or the wrong sample rate'
+    );
+  }
 }
 console.log('PASS: real PipeWire capture, both channels present, distinct, and correctly ordered.');
