@@ -1992,9 +1992,11 @@ export interface StenoaiBridge {
     trayStopRecording: Subscribe<void>;
     autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean; meetingId?: number }>;
     openLiveNote: Subscribe<void>;
-    autoPauseRequested: Subscribe<void>;
+    /** Main paused or resumed the recording (sleep, the meeting ended or came
+     *  back, Resume in the tray or on a notification). */
+    autoPaused: Subscribe<void>;
+    autoResumed: Subscribe<void>;
     recordingStopRequested: Subscribe<{ recordingId: string }>;
-    autoResumeRequested: Subscribe<void>;
     autoSummariseRequested: Subscribe<void>;
     /** Main asks the renderer to generate notes for a transcript-only note in
      *  the background (from the "Generate notes" action on the transcript-ready

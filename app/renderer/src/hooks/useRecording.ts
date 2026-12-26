@@ -435,17 +435,19 @@ export function useRecordingEvents() {
   // Neither the status nor the commands need the full queue object, so the
   // App-level host of these listeners does not re-render on every poll.
   const { status } = useRecordingShellState();
-  const { startRecording, stopRecording, pauseRecording, resumeRecording } = useRecordingActions();
+  const { startRecording, stopRecording } = useRecordingActions();
+  const qc = useQueryClient();
   const statusRef = React.useRef(status);
-  const actionsRef = React.useRef({ startRecording, stopRecording, pauseRecording, resumeRecording });
+  const actionsRef = React.useRef({ startRecording, stopRecording });
 
   React.useLayoutEffect(() => {
     statusRef.current = status;
-    actionsRef.current = { startRecording, stopRecording, pauseRecording, resumeRecording };
+    actionsRef.current = { startRecording, stopRecording };
   });
 
   React.useEffect(() => {
     const bridge = ipc();
+    const refreshQueue = () => void qc.invalidateQueries({ queryKey: queueKey });
     const toggle = () => {
       // 'processing' is the post-stop, pre-summary state. Treat it like
       // idle for start purposes — the previous note keeps summarising in
@@ -502,23 +504,9 @@ export function useRecordingEvents() {
         // The "Recording started" toast was tapped (auto-record).
         navigate('/recording');
       }),
-      bridge.on.autoPauseRequested(() => {
-        // Mic stopped on the meeting app — pause so we don't keep recording
-        // ambient silence while waiting for user to confirm summarise.
-        // No status guard: `status` is polled and can lag the main-side state
-        // machine by up to a poll interval. If pause then resume fire back-to-
-        // back, a stale 'recording' read here would skip the resume on the
-        // companion handler below. Trust main (it already gates on its own
-        // autoStartedSession state) and let pauseRecording's IPC validate.
-        void actionsRef.current.pauseRecording();
-      }),
-      bridge.on.autoResumeRequested(() => {
-        // Meeting came back before user clicked Summarise — keep capturing.
-        // Same stale-status reason as autoPauseRequested above: don't gate
-        // on the polled status, just trust that main only fires this when
-        // its own state says we're paused.
-        void actionsRef.current.resumeRecording();
-      }),
+      // Main has already changed the state; read it, so capture follows at once.
+      bridge.on.autoPaused(refreshQueue),
+      bridge.on.autoResumed(refreshQueue),
       bridge.on.autoSummariseRequested(() => {
         // Auto-stop of an ended auto-detected meeting — stop the (auto-paused)
         // recording so the shared post-stop pipeline runs, exactly like a manual
@@ -562,7 +550,7 @@ export function useRecordingEvents() {
     ];
     bridge.shortcuts.rendererReady();
     return () => offs.forEach((off) => off());
-  }, []);
+  }, [qc]);
 }
 
 /**
