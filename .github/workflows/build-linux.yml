@@ -223,7 +223,8 @@ jobs:
           DEPENDS=$(dpkg-deb -f "$DEB" Depends)
           echo "Depends: $DEPENDS"
           for dep in libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
-                     libatspi2.0-0 libuuid1 libsecret-1-0 libvulkan1; do
+                     libatspi2.0-0 libuuid1 libsecret-1-0 libvulkan1 \
+                     "libasound2t64|libasound2" libgbm1; do
             # ,name, for a plain dep and ,name( for a versioned one. A bare
             # prefix match would let libnss3-tools satisfy a check for libnss3.
             case ",${DEPENDS// /}," in
@@ -232,7 +233,20 @@ jobs:
             esac
           done
 
-          # 2. That the chain actually RESOLVES.
+          # 2. That it pulls in every library Electron links against. The runner
+          # has most of them already, so ask an empty Ubuntu.
+          docker run --rm -v "$PWD/app/dist:/packages:ro" ubuntu:24.04 bash -euo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends "/packages/$1" > /dev/null
+            LIBS=$(ldd /opt/Steno/stenoai)
+            if grep "not found" <<< "$LIBS"; then
+              echo "::error::The .deb does not pull in every library Electron needs"
+              exit 1
+            fi
+          ' bash "$(basename "$DEB")"
+
+          # 3. That the chain actually RESOLVES.
           echo "Installing $DEB"
           # `apt-get install ./file.deb` (not `dpkg -i`) so declared
           # dependencies are actually RESOLVED — dpkg would happily leave the

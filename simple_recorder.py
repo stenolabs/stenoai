@@ -6127,7 +6127,8 @@ def setup_check(as_json):
     # Check for whisper backend (prefer pywhispercpp, fallback to openai-whisper)
     whisper_found = False
     try:
-        import pywhispercpp
+        # The package alone imports without its native library; the model does not.
+        from pywhispercpp.model import Model  # noqa: F401
         checks.append(("✅ whisper", "pywhispercpp (fast)"))
         whisper_found = True
     except ImportError:

@@ -275,7 +275,9 @@
         "libatspi2.0-0",
         "libuuid1",
         "libsecret-1-0",
-        "libvulkan1"
+        "libvulkan1",
+        "libasound2t64 | libasound2",
+        "libgbm1"
       ]
     },
     "nsis": {

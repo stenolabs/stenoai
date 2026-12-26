@@ -135,6 +135,20 @@ class SetupCheckAudioLibraryTests(unittest.TestCase):
         self.assertNotIn("PortAudio", res.output)
         self.assertNotIn("sounddevice", res.output)
 
+    def test_unloadable_whisper_library_fails_the_check(self):
+        """pywhispercpp itself imports without its native library."""
+        import types
+
+        package = types.ModuleType("pywhispercpp")
+        package.__path__ = []
+        with patch.dict(
+            "sys.modules",
+            {"pywhispercpp": package, "pywhispercpp.model": None, "whisper": None},
+        ):
+            res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])
+        checks = {c["name"]: c for c in _only_json(res.output)["checks"]}
+        self.assertEqual(checks["whisper"]["status"], "fail")
+
 
 if __name__ == "__main__":
     unittest.main()
