@@ -838,6 +838,10 @@ Summary output language: {config.get_language_name(output_language)}
                 transcript_result.get("window_coverage")
                 if isinstance(transcript_result, dict) else None
             ),
+            # A cloud provider returned no text for audio that is not silent.
+            "unheard_audio": bool(
+                isinstance(transcript_result, dict) and transcript_result.get("unheard_audio")
+            ),
         }
 
     def _handle_transcription_failure(
@@ -1341,10 +1345,14 @@ def _batch_has_gaps(transcript_data: Optional[dict]) -> bool:
     re-transcribe action.
 
     None (a backend that does no windowing of its own) is "unknown", never a
-    gap.
+    gap. ``unheard_audio`` is one, though nobody may have spoken there: the
+    cloud provider returned no text for part of the audio, or for a whole
+    channel, that is not silent.
     """
     if not isinstance(transcript_data, dict):
         return False
+    if transcript_data.get("unheard_audio"):
+        return True
     coverage = transcript_data.get("window_coverage")
     if coverage is None:
         return False
