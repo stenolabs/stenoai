@@ -31,7 +31,7 @@ function load() {
     autoStarts: {
       pendingId: () => 7, startFailed() {}, startRefused: (id) => { if (id === 7) seen.refused += 1; },
     },
-    autoStartedSession: { recording: false },
+    autoStartedSession: { id: 3, recording: false },
     clearAutoStartedSession: () => { seen.sessionCleared += 1; },
     STORAGE_CHANGING_NOTICE: ['body', 'title'],
     showRecordingFailedNotification: (...text) => seen.notified.push(text),
@@ -44,13 +44,14 @@ function load() {
     resetRecordingRuntimeState() {}, updateTrayIcon() {}, trackEvent() {}, sendDebugLog() {},
     classifyErrorReason: () => 'x', console: { error() {} },
   };
-  sandbox.waitingMeeting = () => (sandbox.autoStartedSession.recording ? null : sandbox.autoStartedSession);
   vm.runInNewContext(start.getText(file), sandbox);
   const change = gate.change(() => new Promise((resolve) => { finishChange = resolve; }));
   return {
     sandbox, seen, gate,
     start: (trigger, sender = mainWindow.webContents) =>
-      handler({ sender }, 'Call', trigger, '/a/output/x_summary.md'),
+      handler({ sender }, 'Call', trigger, '/a/output/x_summary.md',
+        // As the main window passes it on; the calendar toast has none.
+        sender === mainWindow.webContents && ['auto_record', 'notification_click'].includes(trigger) ? 3 : undefined),
     finish: async () => { finishChange(); await change; },
   };
 }

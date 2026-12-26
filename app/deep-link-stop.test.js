@@ -21,7 +21,7 @@ const NOTE = '/a/output/x_summary.md';
 
 function load({ closing = false } = {}) {
   let handler;
-  const seen = { told: [], sent: [], validated: 0, refused: 0 };
+  const seen = { told: [], sent: [], validated: 0 };
   const t = { seen };
   const sandbox = {
     recordingRequestVersion: 0, pendingRecordingStarts: 0, launchedByShortcut: false,
@@ -29,8 +29,7 @@ function load({ closing = false } = {}) {
     currentRecordingSessionName: null, linuxMicTracker: null,
     ipcMain: { handle: (_name, f) => { handler = f; } },
     storageGate: { tryEnter: () => () => {} },
-    clearAutoStartedSession() {}, autoStarts: { startFailed() {}, pendingId: () => 7, startRefused: (id) => { if (id === 7) seen.refused += 1; } },
-    autoStartedSession: null, mainWindow: { webContents: {} },
+    clearAutoStartedSession() {}, autoStarts: { startFailed() {}, startRefused() {} },
     parseShortcutUrl, sanitizeShortcutUrlForLogs: () => '', sendDebugLog() {},
     isBackendRecording: async () => false, ensureMainWindow: () => true,
     showShortcutNotification: async (text) => { seen.told.push(text); },
@@ -55,7 +54,7 @@ function load({ closing = false } = {}) {
   }
   vm.runInNewContext([fn('handleShortcutUrl'), fn('stopRecordingUi'), start].join('\n'), sandbox);
   t.sandbox = sandbox;
-  t.start = (trigger = 'manual') => handler({ sender: sandbox.mainWindow.webContents }, 'Call', trigger, NOTE);
+  t.start = () => handler({}, 'Call', 'manual', NOTE);
   t.open = (url) => sandbox.handleShortcutUrl(url);
   return t;
 }
@@ -64,7 +63,7 @@ test('it cancels a start that waits for the previous recording to close', async 
   const t = load({ closing: true });
   const started = t.start();
   await t.open(STOP);
-  assert.deepEqual(t.seen, { told: ['Stop recording requested'], sent: ['stop'], validated: 0, refused: 0 });
+  assert.deepEqual(t.seen, { told: ['Stop recording requested'], sent: ['stop'], validated: 0 });
   t.close();
   assert.equal((await started).cancelled, true);
   assert.equal(t.seen.validated, 0);
@@ -75,20 +74,11 @@ test('it cancels a start that is still checking the note to continue', async () 
   const t = load();
   const started = t.start();
   await t.open(STOP);
-  assert.deepEqual(t.seen, { told: ['Stop recording requested'], sent: ['stop'], validated: 1, refused: 0 });
+  assert.deepEqual(t.seen, { told: ['Stop recording requested'], sent: ['stop'], validated: 1 });
   t.validate();
   assert.equal((await started).cancelled, true);
   assert.equal(t.seen.validated, 1);
   assert.equal(t.sandbox.pendingRecordingStarts, 0);
-});
-
-test('a detected meeting whose start is cancelled does not hold back the next one', async () => {
-  const t = load({ closing: true });
-  const started = t.start('auto_record');
-  await t.open(STOP);
-  t.close();
-  assert.equal((await started).cancelled, true);
-  assert.equal(t.seen.refused, 1);
 });
 
 test('a start by deep link after that Stop is still passed on', async () => {
@@ -104,5 +94,5 @@ test('a start by deep link after that Stop is still passed on', async () => {
 test('with nothing recording and no start under way it only says so', async () => {
   const t = load();
   await t.open(STOP);
-  assert.deepEqual(t.seen, { told: ['Recording already stopped'], sent: [], validated: 0, refused: 0 });
+  assert.deepEqual(t.seen, { told: ['Recording already stopped'], sent: [], validated: 0 });
 });

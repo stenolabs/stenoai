@@ -133,8 +133,8 @@ const stenoai = {
   },
 
   recording: {
-    start: (name, trigger, appendTo) =>
-      invoke('start-recording-ui', name, trigger, appendTo),
+    start: (name, trigger, appendTo, meetingId) =>
+      invoke('start-recording-ui', name, trigger, appendTo, meetingId),
     stop: (options) => invoke('stop-recording-ui', options),
     pause: () => invoke('pause-recording-ui'),
     resume: () => invoke('resume-recording-ui'),

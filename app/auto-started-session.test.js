@@ -26,8 +26,12 @@ const OTHER = { app_id: 'com.example.dictation', pid: 22 };
 function load() {
   let handler;
   const sent = [];
+  let meetingId;
   const clock = { now: 1000 };
-  const mainWindow = { isDestroyed: () => false, webContents: { send: (channel) => sent.push(channel) } };
+  const mainWindow = { isDestroyed: () => false, webContents: { send: (channel, data) => {
+    sent.push(channel);
+    if (channel === 'auto-record-requested') meetingId = data.meetingId;
+  } } };
   const autoStarts = createAutoStarts();
   const noop = () => {};
   const sandbox = {
@@ -36,7 +40,7 @@ function load() {
     storageGate: { tryEnter: () => noop },
     recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null, recordingStartCount: 0,
     currentRecordingProcess: null, currentRecordingSessionName: null, systemAudioRecordingActive: false,
-    autoStartedSession: null, liveTranscriptState: {}, startedDraftStems: new Set(),
+    autoStartedSession: null, detectedMeetingCount: 0, liveTranscriptState: {}, startedDraftStems: new Set(),
     recordingRuntimeState: { startedAtMs: 1 }, RECORDING_TRIGGERS: new Set(),
     safeSessionStem: String, userNotesFilePath: () => '', getOutputDir: () => '', fs: { existsSync: () => false },
     pendingRecordings: { settleDraft: noop }, resolveRecordingsDir: noop, summaryFileForAudio: noop, isRecordingInUse: noop,
@@ -53,11 +57,12 @@ function load() {
   return {
     sandbox, sent, autoStarts, clock,
     detect(evt, { focus = false } = {}) {
-      if (!focus) autoStarts.begin({ appName: evt.app_id });
+      if (!focus) assert.notEqual(autoStarts.begin({ appName: evt.app_id }), null);
       assert.equal(sandbox.requestAutoRecord(evt.app_id, evt, null, { focus }), true);
       sent.length = 0;
     },
-    start: (trigger) => handler({ sender: mainWindow.webContents }, 'Call', trigger),
+    lastMeetingId: () => meetingId,
+    start: (trigger, id = trigger === 'manual' ? undefined : meetingId) => handler({}, 'Call', trigger, undefined, id),
     micStop: (evt) => sandbox.handleMicStop({ event: 'stop', ...evt }),
   };
 }
@@ -151,3 +156,27 @@ for (const [trigger, focus] of [['auto_record', false], ['notification_click', t
     assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
   });
 }
+
+test('a start that arrives after a newer meeting does not take that one over', async () => {
+  const t = load();
+  t.detect(ZOOM, { focus: true });
+  const late = t.lastMeetingId();
+  t.clock.now += 10_000;
+  t.detect(OTHER, { focus: true });
+  assert.equal((await t.start('notification_click', late)).success, true);
+  assert.deepEqual(endsWith(t, OTHER), []);
+});
+
+test('a cancelled start frees the next detection', async () => {
+  const t = load();
+  let closed;
+  t.sandbox.pendingCaptureStop = { promise: new Promise((resolve) => { closed = resolve; }) };
+  t.detect(ZOOM);
+  const started = t.start('auto_record');
+  // Stop, as stopRecordingUi cancels a waiting start.
+  t.sandbox.recordingRequestVersion += 1;
+  closed();
+  assert.equal((await started).cancelled, true);
+  t.detect(OTHER);
+  assert.equal(t.sandbox.ownMeeting().app_id, OTHER.app_id);
+});

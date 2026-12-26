@@ -41,7 +41,6 @@ function load({ fsImpl = fs } = {}) {
     recordingRequestVersion: 0, pendingRecordingStarts: 0,
     recordingStartCount: 0,
     autoStarts: { recordingStarted() {}, startFailed() {} },
-    mainWindow: null,
     pendingCaptureStop: null,
     storageGate: createStorageGate(),
     currentRecordingProcess: null,

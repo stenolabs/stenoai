@@ -7926,15 +7926,14 @@ function abandonCaptureForRenderer(webContents) {
 // renderer arg can't smuggle an arbitrary string into PostHog.
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
-ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo) => {
+ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
   const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
-  // The detected meeting this start is for. The calendar toast uses the same
-  // trigger, but is a window of its own.
-  const fromMainWindow = event.sender === mainWindow?.webContents;
-  const meeting = fromMainWindow && (trigger === 'auto_record' || trigger === 'notification_click')
-    && !autoStartedSession?.recording ? autoStartedSession : null;
-  const autoStartId = fromMainWindow && trigger === 'auto_record' ? autoStarts.pendingId() : null;
+  // The detected meeting this start was requested for (requestAutoRecord),
+  // unless another one has taken its place since.
+  const meeting = meetingId && autoStartedSession?.id === meetingId && !autoStartedSession.recording
+    ? autoStartedSession : null;
+  const autoStartId = trigger === 'auto_record' ? autoStarts.pendingId() : null;
   // A start that is turned down takes its own detection with it, so that
   // neither the next detection is held back nor a later recording stopped when
   // that meeting ends. Whatever is recording keeps its own.
@@ -9050,10 +9049,11 @@ const browserRechecks = new Map();
 // A browser meeting that runs past its scheduled end may still resume after a
 // brief mic drop (a device switch) for this long.
 const BROWSER_RESUME_OVERRUN_MS = 15 * 60 * 1000;
+let detectedMeetingCount = 0;
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
-let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, requestedAt, recording, paused, pauseTimer, autoStopTimer }
+let autoStartedSession = null; // { id, pid, app_id, appName, calendarEndMs, requestedAt, recording, paused, pauseTimer, autoStopTimer }
 // Auto-record's unattended starts, each with an id, so a "Recording started"
 // toast belongs to exactly one recording and its Stop to that recording only.
 const autoStarts = createAutoStarts();
@@ -9598,6 +9598,9 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   // Track the originating app so we can pair its mic-stop with this recording
   // and auto-stop when the meeting ends.
   autoStartedSession = {
+    // Comes back with the start, so that a late one cannot take over a newer
+    // meeting.
+    id: ++detectedMeetingCount,
     pid: originatingEvt?.pid ?? null,
     app_id: originatingEvt?.app_id ?? null,
     appName,
@@ -9619,7 +9622,9 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   if (focus) exposeMainWindow();
   // `unattended` makes the renderer start it as trigger 'auto_record', which
   // is what binds it to its pending start (see createAutoStarts).
-  mainWindow.webContents.send('auto-record-requested', { sessionName, appName, unattended: !focus });
+  mainWindow.webContents.send('auto-record-requested', {
+    sessionName, appName, unattended: !focus, meetingId: autoStartedSession.id,
+  });
   return true;
 }
 
