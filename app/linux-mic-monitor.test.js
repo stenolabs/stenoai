@@ -1,6 +1,13 @@
 const test = require('node:test');
+const { mock } = test;
 const assert = require('node:assert/strict');
-const { createJsonArraySplitter, createLinuxMicTracker, PW_DUMP_MONITOR_ARGS } = require('./linux-mic-monitor');
+const {
+  createJsonArraySplitter, createLinuxMicTracker, OUTAGE_LIMIT_MS, PW_DUMP_MONITOR_ARGS, STOP_DELAY_MS,
+} = require('./linux-mic-monitor');
+
+test.beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
+test.afterEach(() => mock.timers.reset());
+const waitForStop = () => mock.timers.tick(STOP_DELAY_MS);
 
 // Trimmed from real `pw-dump --monitor --no-colors` output (PipeWire 1.0.5):
 // pw-record started with Zoom's identity, then stopped.
@@ -89,6 +96,7 @@ test('real output: once linked (running) it starts, and its removal stops it', (
   feed(REAL.slice(0, REAL.indexOf(']\n[') + 2));
   t.apply([{ id: 34, type: 'PipeWire:Interface:Node', info: { state: 'running', 'change-mask': ['state'] } }]);
   feed(REAL.slice(REAL.indexOf(']\n[') + 2));
+  waitForStop();
   assert.deepEqual(events, [
     { event: 'start', source: 'pipewire', app_id: 'zoom', app_name: 'ZOOM VoiceEngine', ts: 1 },
     { event: 'stop', source: 'pipewire', app_id: 'zoom', app_name: 'ZOOM VoiceEngine', ts: 1 },
@@ -107,8 +115,10 @@ test('a Flatpak app is known by its portal app ID, several streams are one app',
   // One of them parked: the app still has the other.
   t.apply([{ id: 10, type: 'PipeWire:Interface:Node', info: { state: 'idle' } }]);
   t.apply([gone(10)]);
+  waitForStop();
   assert.deepEqual(events.map((e) => [e.event, e.app_id, e.app_name]), [['start', 'org.mozilla.firefox', 'Firefox']]);
   t.apply([gone(11)]);
+  waitForStop();
   assert.deepEqual(events.map((e) => e.event), ['start', 'stop']);
 });
 
@@ -132,6 +142,7 @@ test('a stream the app parks goes idle and stops; resuming starts it again', () 
   t.apply([node(40, { 'application.process.binary': 'chrome', 'application.name': 'Google Chrome input', 'media.class': 'Stream/Input/Audio' })]);
   // Idle, not suspended, for as long as Steno's recording keeps the mic awake.
   t.apply([{ id: 40, type: 'PipeWire:Interface:Node', info: { state: 'idle' } }]);
+  waitForStop();
   assert.deepEqual(t.activeApps(), []);
   t.apply([{ id: 40, type: 'PipeWire:Interface:Node', info: { state: 'suspended' } }]);
   t.apply([{ id: 40, type: 'PipeWire:Interface:Node', info: { state: 'running' } }]);
@@ -147,14 +158,59 @@ test('a restarted pw-dump reports only what changed while it was gone', () => {
   dump(stream(50, 'zoom'), stream(51, 'slack'));
   events.length = 0;
   // PipeWire may have restarted too, so the ids are new.
+  t.interrupted();
   dump(stream(70, 'zoom'), stream(71, 'discord'));
-  assert.deepEqual(events.map((e) => [e.event, e.app_id]), [['stop', 'slack'], ['start', 'discord']]);
+  waitForStop();
+  assert.deepEqual(events.map((e) => [e.event, e.app_id]), [['start', 'discord'], ['stop', 'slack']]);
   assert.deepEqual(t.activeApps(), ['zoom', 'discord']);
+});
+
+const zoomStream = { 'application.process.binary': 'zoom', 'media.class': 'Stream/Input/Audio' };
+const state = (id, value) => ({ id, type: 'PipeWire:Interface:Node', info: { state: value } });
+
+test('changing the microphone during a call neither ends it nor starts a new one', () => {
+  const { t, events } = tracker();
+  t.apply([node(90, zoomStream)]);
+  t.apply([state(90, 'suspended')]);
+  mock.timers.tick(STOP_DELAY_MS - 1);
+  t.apply([state(90, 'running')]);
+  mock.timers.tick(STOP_DELAY_MS * 2);
+  assert.deepEqual(events.map((e) => e.event), ['start']);
+});
+
+test('an app whose start was undecided when pw-dump went away is reported again', () => {
+  const { t, events } = tracker();
+  t.apply([node(91, zoomStream)]);
+  t.interrupted(['zoom']);
+  assert.deepEqual(t.activeApps(), []);
+  t.beginSnapshot()(JSON.stringify([node(91, zoomStream)]));
+  assert.deepEqual(events.map((e) => e.event), ['start', 'start']);
+});
+
+test('if pw-dump does not come back, every active app is reported stopped', () => {
+  const { t, events } = tracker();
+  t.apply([node(92, zoomStream)]);
+  t.interrupted();
+  mock.timers.tick(OUTAGE_LIMIT_MS / 2);
+  t.beginSnapshot(); // a new pw-dump that exits without listing anything
+  t.interrupted();
+  mock.timers.tick(OUTAGE_LIMIT_MS / 2);
+  assert.deepEqual(events.map((e) => e.event), ['start', 'stop']);
+});
+
+test('nothing is reported after dispose', () => {
+  const { t, events } = tracker();
+  t.apply([node(93, zoomStream)]);
+  t.apply([gone(93)]);
+  t.interrupted();
+  t.dispose();
+  mock.timers.tick(OUTAGE_LIMIT_MS);
+  assert.deepEqual(events.map((e) => e.event), ['start']);
 });
 
 test('a stream that arrives before its client is identified once the client is known', () => {
   const { t, events } = tracker();
-  t.apply([node(80, { 'client.id': 8, 'media.class': 'Stream/Input/Audio' })]);
+  t.apply([node(80, { ...zoomStream, 'client.id': 8 })]);
   assert.deepEqual(events, []);
   t.apply([client(8, { 'application.name': 'Zoom', 'pipewire.access.portal.app_id': 'us.zoom.Zoom' })]);
   assert.deepEqual(events.map((e) => [e.event, e.app_id]), [['start', 'us.zoom.Zoom']]);
@@ -171,6 +227,7 @@ test('a node that stops being a capture stream ends it', () => {
   const { t, events } = tracker();
   t.apply([node(30, { 'application.process.binary': 'chrome', 'application.name': 'Google Chrome', 'media.class': 'Stream/Input/Audio' })]);
   t.apply([node(30, { 'application.process.binary': 'chrome', 'media.class': 'Stream/Output/Audio' })]);
+  waitForStop();
   assert.deepEqual(events.map((e) => [e.event, e.app_id]), [['start', 'chrome'], ['stop', 'chrome']]);
 });
 

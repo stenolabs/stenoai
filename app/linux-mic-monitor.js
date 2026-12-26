@@ -81,10 +81,16 @@ function createJsonArraySplitter(onArray, onError = () => {}) {
 const NODE = 'PipeWire:Interface:Node';
 const CLIENT = 'PipeWire:Interface:Client';
 
+// A stream stops running for a moment when its microphone changes, for longer
+// with a Bluetooth headset. That is neither the end of a call nor a new one.
+const STOP_DELAY_MS = 3000;
+// How long the apps last reported count as active while pw-dump is away.
+const OUTAGE_LIMIT_MS = 60_000;
+
 /**
  * Lives as long as detection is on, across pw-dump restarts: a new pw-dump
  * first lists everything that exists, and only what differs from before is
- * reported (see beginSnapshot).
+ * reported (see beginSnapshot and interrupted).
  *
  * @param {Object} o
  * @param {(evt: {event: 'start'|'stop', source: 'pipewire', app_id: string, app_name: string, ts: number}) => void} o.onEvent
@@ -97,10 +103,13 @@ const CLIENT = 'PipeWire:Interface:Client';
 function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.now() / 1000 }) {
   const clients = new Map(); // client id -> props
   const nodes = new Map(); // capture node id -> { props, state, app }
-  let active = new Map(); // appId -> app
+  const active = new Map(); // appId -> { app, stopTimer }
   let awaitingSnapshot = false;
+  let outageTimer = null;
 
   function appForNode(props) {
+    // Its client may be listed later, and names a Flatpak app differently.
+    if (props['client.id'] !== undefined && !clients.has(props['client.id'])) return null;
     const client = clients.get(props['client.id']) || {};
     const portalAppId = String(client['pipewire.access.portal.app_id'] || props['pipewire.access.portal.app_id'] || '');
     const binary = String(props['application.process.binary'] || client['application.process.binary'] || '');
@@ -126,22 +135,46 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
   // as Steno's own recording, keeps the microphone awake. A muted call keeps
   // running (apps mute in software), like macOS's "running input" signal.
   function report() {
-    const next = new Map();
+    const running = new Map();
     for (const n of nodes.values()) {
-      if (n.app && n.state === 'running' && !next.has(n.app.appId)) {
-        next.set(n.app.appId, active.get(n.app.appId) || n.app);
+      if (n.app && n.state === 'running' && !running.has(n.app.appId)) running.set(n.app.appId, n.app);
+    }
+    for (const [appId, entry] of active) {
+      if (running.has(appId)) {
+        clearTimeout(entry.stopTimer);
+        entry.stopTimer = null;
+      } else {
+        entry.stopTimer ??= setTimeout(() => stop(appId), STOP_DELAY_MS);
       }
     }
-    const previous = active;
-    active = next;
-    const emit = (event, app) => onEvent({ event, source: 'pipewire', app_id: app.appId, app_name: app.name, ts: now() });
-    for (const [appId, app] of previous) if (!next.has(appId)) emit('stop', app);
-    for (const [appId, app] of next) if (!previous.has(appId)) emit('start', app);
+    for (const [appId, app] of running) {
+      if (active.has(appId)) continue;
+      active.set(appId, { app, stopTimer: null });
+      emit('start', app);
+    }
+  }
+
+  function emit(event, app) {
+    onEvent({ event, source: 'pipewire', app_id: app.appId, app_name: app.name, ts: now() });
+  }
+
+  function forget(appId) {
+    const entry = active.get(appId);
+    clearTimeout(entry?.stopTimer);
+    active.delete(appId);
+    return entry;
+  }
+
+  function stop(appId) {
+    const entry = forget(appId);
+    if (entry) emit('stop', entry.app);
   }
 
   function apply(objects) {
     if (awaitingSnapshot) {
       awaitingSnapshot = false;
+      clearTimeout(outageTimer);
+      outageTimer = null;
       clients.clear();
       nodes.clear();
     }
@@ -188,12 +221,27 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
       awaitingSnapshot = true;
       return createJsonArraySplitter(apply);
     },
+    // pw-dump went away. The apps in `undecided` had a start that was not acted
+    // on yet: they are reported again if they are still active afterwards.
+    interrupted(undecided = []) {
+      for (const appId of undecided) forget(appId);
+      // Counted from the first exit, not from each failed restart.
+      outageTimer ??= setTimeout(() => {
+        for (const appId of [...active.keys()]) stop(appId);
+      }, OUTAGE_LIMIT_MS);
+    },
+    dispose() {
+      clearTimeout(outageTimer);
+      for (const appId of [...active.keys()]) forget(appId);
+    },
     apply,
     activeApps: () => [...active.keys()],
   };
 }
 
 module.exports = {
+  OUTAGE_LIMIT_MS,
+  STOP_DELAY_MS,
   PW_DUMP_MONITOR_ARGS,
   createJsonArraySplitter,
   createLinuxMicTracker,

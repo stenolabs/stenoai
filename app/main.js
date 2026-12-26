@@ -9071,13 +9071,21 @@ function startMicMonitor() {
     // An old monitor exiting must not touch its successor's state;
     // stopMicMonitor already reset it when it let this one go.
     if (micMonitorProc === proc) {
-      if (!linux) {
-        // Its open mics are unknown now: every waiting start is void. On Linux
-        // the next pw-dump tells what closed in the meantime.
+      // Its open mics are unknown now: every waiting start is void.
+      if (linux) {
+        // The next pw-dump tells what closed in the meantime, and reports the
+        // apps with a waiting start again if they are still active.
+        const undecided = [
+          ...pendingMicStarts.pendingAppIds(),
+          ...[...browserRechecks.keys()].map((key) => key.slice(0, key.lastIndexOf('|'))),
+        ];
+        for (const appId of undecided) micActiveApps.delete(appId);
+        linuxMicTracker.interrupted(undecided);
+      } else {
         micActiveApps.clear();
-        pendingMicStarts.reset();
-        clearBrowserRechecks();
       }
+      pendingMicStarts.reset();
+      clearBrowserRechecks();
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -9099,7 +9107,7 @@ function startMicMonitor() {
 // service runs as the Steno executable) and its system-audio pw-record. In a
 // Flatpak, every client of this sandbox carries our app ID.
 function isOwnLinuxAudioStream(stream) {
-  if (process.env.FLATPAK_ID) return stream.portalAppId === process.env.FLATPAK_ID;
+  if (isFlatpakInstall()) return stream.portalAppId === process.env.FLATPAK_ID;
   if (stream.binary && stream.binary === path.basename(process.execPath)) return true;
   if (stream.pid === null) return false;
   if (stream.pid === activeLinuxLoopback?.proc?.pid) return true;
@@ -9121,6 +9129,7 @@ function stopMicMonitor() {
     micMonitorProc = null;
     try { proc.kill(); } catch (_) {}
   }
+  linuxMicTracker?.dispose();
   linuxMicTracker = null;
   pendingMicStarts.reset();
   clearBrowserRechecks();

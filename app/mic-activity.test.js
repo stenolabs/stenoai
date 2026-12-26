@@ -77,3 +77,10 @@ test('reset voids everything and done releases a token', () => {
   assert.strictEqual(mic.isCurrent(again), false);
   assert.strictEqual(mic.isOpen(micSourceKey(ZOOM)), false);
 });
+
+test('pendingAppIds names the apps whose start still waits', () => {
+  const mics = createMicActivity({ isAlive: () => true });
+  mics.done(mics.begin({ app_id: 'zoom' }));
+  mics.begin({ app_id: 'firefox' });
+  assert.deepEqual(mics.pendingAppIds(), ['firefox']);
+});
