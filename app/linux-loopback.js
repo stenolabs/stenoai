@@ -81,6 +81,23 @@ function getDefaultSinkName() {
   return name;
 }
 
+// From PipeWire 1.4 on, pw-record writes an audio file to stdout unless told
+// --raw: a header first, and from 1.6.4 on also the samples in that file
+// format's byte order, which turns the whole capture into noise. Older versions
+// (Ubuntu 24.04 has 1.0) reject the option and need none. Asked at every start,
+// because PipeWire can be updated while Steno runs.
+function needsRawFlag() {
+  const help = childProcess.spawnSync('pw-record', ['--help'], {
+    env: helperEnv(),
+    timeout: 5000,
+    killSignal: 'SIGKILL',
+  });
+  // Guessing here could record noise without anyone noticing, so fail instead.
+  if (help.error) throw new Error(`pw-record --help could not run: ${help.error.message}`);
+  if (help.status !== 0) throw new Error(`pw-record --help failed: exit ${help.status}`);
+  return /\s--raw\s/.test(`${help.stdout}${help.stderr}`);
+}
+
 // pw-record arguments. Deliberately no --target. Naming an output there pins the
 // capture to it, so switching to a headset mid-meeting records only silence from
 // then on, and with a microphone present the session manager links such a capture
@@ -96,8 +113,9 @@ function getDefaultSinkName() {
 // (WirePlumber 0.4 does keep a mute the user set on Steno's own capture).
 // --media-role has to be a flag of its own: older pw-record versions overwrite
 // a role given in --properties.
-function loopbackArgs({ sampleRate, channels }) {
+function loopbackArgs({ sampleRate, channels, raw = false }) {
   return [
+    ...(raw ? ['--raw'] : []),
     '--properties={ stream.capture.sink = true, state.restore-props = false, state.restore-target = false, target.object = -1 }',
     '--media-role=StenoSystemAudio',
     '--format=s16',
@@ -115,7 +133,7 @@ function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError } = {}
   // Only the output at the start, for the log. Still read up front: without a
   // default output pw-record would run but never deliver audio, so fail here.
   const target = getDefaultSinkName();
-  const proc = childProcess.spawn('pw-record', loopbackArgs({ sampleRate, channels }), { env: helperEnv() });
+  const proc = childProcess.spawn('pw-record', loopbackArgs({ sampleRate, channels, raw: needsRawFlag() }), { env: helperEnv() });
   proc.stderr.on('data', () => {}); // pw-record logs progress to stderr; not an error signal
   const stop = () =>
     new Promise((resolve) => {
