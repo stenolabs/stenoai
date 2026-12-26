@@ -88,6 +88,26 @@ const RELEASE_MS = 3000;
 // How long the apps last reported count as active while pw-dump is away.
 const OUTAGE_LIMIT_MS = 60_000;
 
+// The app a stream belongs to, from the properties of its node and its client.
+function identifyApp(props, client) {
+  const portalAppId = String(client['pipewire.access.portal.app_id'] || props['pipewire.access.portal.app_id'] || '');
+  const binary = String(props['application.process.binary'] || client['application.process.binary'] || '');
+  // Chromium names its capture streams "Google Chrome input" and the like.
+  const name = String(props['application.name'] || client['application.name'] || binary || portalAppId)
+    .replace(/ input$/i, '');
+  const rawPid = Number(props['application.process.id'] ?? client['application.process.id']);
+  const pid = !portalAppId && Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
+  return { appId: portalAppId || binary, binary, name, pid, portalAppId };
+}
+
+// An input stream that records what an output plays (stream.capture.sink) or
+// only measures a level (stream.monitor, volume meters) is not a call.
+function isMicrophoneStream(props) {
+  return props['media.class'] === 'Stream/Input/Audio'
+    && String(props['stream.capture.sink']) !== 'true'
+    && String(props['stream.monitor']) !== 'true';
+}
+
 /**
  * Lives as long as detection is on, across pw-dump restarts: a new pw-dump
  * first lists everything that exists, and only what differs from before is
@@ -114,24 +134,8 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
   function appForNode(props) {
     // Its client may be listed later, and names a Flatpak app differently.
     if (props['client.id'] !== undefined && !clients.has(props['client.id'])) return undefined;
-    const client = clients.get(props['client.id']) || {};
-    const portalAppId = String(client['pipewire.access.portal.app_id'] || props['pipewire.access.portal.app_id'] || '');
-    const binary = String(props['application.process.binary'] || client['application.process.binary'] || '');
-    // Chromium names its capture streams "Google Chrome input" and the like.
-    const name = String(props['application.name'] || client['application.name'] || binary || portalAppId)
-      .replace(/ input$/i, '');
-    const rawPid = Number(props['application.process.id'] ?? client['application.process.id']);
-    const pid = !portalAppId && Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
-    const app = { appId: portalAppId || binary, binary, name, pid, portalAppId };
+    const app = identifyApp(props, clients.get(props['client.id']) || {});
     return app.appId && !isOwn(app) ? app : null;
-  }
-
-  // An input stream that records what an output plays (stream.capture.sink) or
-  // only measures a level (stream.monitor, volume meters) is not a call.
-  function isMicrophoneStream(props) {
-    return props['media.class'] === 'Stream/Input/Audio'
-      && String(props['stream.capture.sink']) !== 'true'
-      && String(props['stream.monitor']) !== 'true';
   }
 
   // An app is active while one of its streams runs. A stream it parks (corks)
@@ -262,4 +266,6 @@ module.exports = {
   PW_DUMP_MONITOR_ARGS,
   createJsonArraySplitter,
   createLinuxMicTracker,
+  identifyApp,
+  isMicrophoneStream,
 };

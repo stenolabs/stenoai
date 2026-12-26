@@ -13,6 +13,8 @@
 
 const childProcess = require('child_process');
 const { withoutBackendCredentials } = require('./backend-cli');
+const { createMixer } = require('./linux-loopback-mixer');
+const { followCallOutputs } = require('./linux-loopback-outputs');
 
 // PipeWire's tools need the session env (XDG_RUNTIME_DIR), not Steno's credentials.
 const helperEnv = () => withoutBackendCredentials(process.env);
@@ -43,19 +45,6 @@ function createSerialQueue() {
     const run = tail.then(fn, fn);
     tail = run.then(() => {}, () => {});
     return run;
-  };
-}
-
-// Emits only whole frames, carrying a partial trailing frame into the next
-// call — the renderer floors away any remainder it receives, which swaps L/R
-// for the rest of the recording. Returns null when no complete frame is ready.
-function createFrameAligner(frameBytes) {
-  let pending = null;
-  return (chunk) => {
-    const buf = pending ? Buffer.concat([pending, chunk]) : chunk;
-    const whole = buf.length - (buf.length % frameBytes);
-    pending = whole < buf.length ? buf.subarray(whole) : null;
-    return whole > 0 ? buf.subarray(0, whole) : null;
   };
 }
 
@@ -113,10 +102,17 @@ function needsRawFlag() {
 // (WirePlumber 0.4 does keep a mute the user set on Steno's own capture).
 // --media-role has to be a flag of its own: older pw-record versions overwrite
 // a role given in --properties.
-function loopbackArgs({ sampleRate, channels, raw = false }) {
+//
+// With `output`, a device's node name, the capture records that device and no
+// other: once it goes away the capture ends instead of moving to the default
+// output or the microphone.
+function loopbackArgs({ sampleRate, channels, raw = false, output }) {
+  const target = output
+    ? `${JSON.stringify(output)}, node.dont-reconnect = true, node.dont-fallback = true`
+    : '-1';
   return [
     ...(raw ? ['--raw'] : []),
-    '--properties={ stream.capture.sink = true, state.restore-props = false, state.restore-target = false, target.object = -1 }',
+    `--properties={ stream.capture.sink = true, state.restore-props = false, state.restore-target = false, target.object = ${target} }`,
     '--media-role=StenoSystemAudio',
     '--format=s16',
     `--rate=${sampleRate}`,
@@ -125,18 +121,26 @@ function loopbackArgs({ sampleRate, channels, raw = false }) {
   ];
 }
 
-// Captures the default output's monitor as raw interleaved PCM on stdout.
+// Captures what the default output plays, and calls that play on another one
+// (see linux-loopback-outputs.js), as raw interleaved PCM in whole frames on
+// stdout.
 // Resolves only once pw-record has actually spawned — otherwise a spawn error
 // surfaces after the IPC handler already reported success, leaving the
 // recording with a dead system channel. stop() SIGTERMs and awaits exit.
-function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError } = {}) {
+function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError, onLog, isOwn } = {}) {
   // Only the output at the start, for the log. Still read up front: without a
   // default output pw-record would run but never deliver audio, so fail here.
   const target = getDefaultSinkName();
-  const proc = childProcess.spawn('pw-record', loopbackArgs({ sampleRate, channels, raw: needsRawFlag() }), { env: helperEnv() });
+  const raw = needsRawFlag();
+  const env = helperEnv();
+  const record = (output) => childProcess.spawn('pw-record', loopbackArgs({ sampleRate, channels, raw, output }), { env });
+  const proc = record();
   proc.stderr.on('data', () => {}); // pw-record logs progress to stderr; not an error signal
+  let others = null;
+  proc.once('exit', () => others?.stop());
   const stop = () =>
     new Promise((resolve) => {
+      others?.stop();
       if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
       proc.once('exit', () => resolve());
       proc.kill('SIGTERM');
@@ -146,7 +150,9 @@ function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError } = {}
       // Past startup: further errors are a live-capture problem for the
       // caller's onError, not a failed start.
       proc.on('error', (err) => onError?.(err));
-      resolve({ proc, stdout: proc.stdout, stop, target, sampleRate, channels });
+      const mixer = createMixer({ sampleRate, channels });
+      others = followCallOutputs({ pid: proc.pid, env, record, addSource: mixer.addSource, isOwn, onLog });
+      resolve({ proc, stdout: proc.stdout.pipe(mixer.stream), stop, target, sampleRate, channels });
     });
     proc.once('error', reject);
   });
@@ -157,6 +163,5 @@ module.exports = {
   getDefaultSinkName,
   loopbackArgs,
   startLoopbackCapture,
-  createFrameAligner,
   createSerialQueue,
 };

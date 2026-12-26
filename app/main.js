@@ -120,7 +120,7 @@ const {
 } = require('./auto-record');
 const { buildTrayRecordingTitle, buildTrayTooltip } = require('./tray-indicator');
 const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
-const { isLinuxLoopbackSupported, startLoopbackCapture, createFrameAligner, createSerialQueue } = require('./linux-loopback');
+const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = require('./linux-loopback');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
@@ -8992,8 +8992,14 @@ const APP_NAME_OVERRIDES = [
   { match: /^company\.thebrowser\.Browser/, name: 'Arc' },
   { match: /^com\.brave\.Browser/, name: 'Brave' },
   { match: /^org\.mozilla\./, name: 'Firefox' },
-  // Linux: PipeWire reports Zoom's audio engine, not the app.
+  // Linux: PipeWire reports the audio engine ("ZOOM VoiceEngine", "WEBRTC
+  // VoiceEngine", "Chromium"), not the app.
   { match: /^(zoom|ZoomWebviewHost|us\.zoom\.Zoom)$/, name: 'Zoom' },
+  { match: /^(discord|Discord|com\.discordapp\.Discord)$/, name: 'Discord' },
+  { match: /^(slack|com\.slack\.Slack)$/, name: 'Slack' },
+  { match: /^(teams-for-linux|com\.github\.IsmaelMartinez\.teams_for_linux)$/, name: 'Microsoft Teams' },
+  { match: /^(webex|CiscoCollabHost)$/, name: 'Webex' },
+  { match: /^skypeforlinux$/, name: 'Skype' },
 ];
 
 // Allowlist of bundle-id patterns we treat as "meeting apps". Anything not
@@ -12864,12 +12870,11 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
     }
     const capture = await startLoopbackCapture({
       onError: (err) => sendDebugLog(`[linux-loopback] capture error: ${err.message}`),
+      onLog: (text) => sendDebugLog(`[linux-loopback] ${text}`),
+      isOwn: isOwnLinuxAudioStream,
     });
-    const align = createFrameAligner(2 * capture.channels); // s16 = 2 bytes/sample
-    capture.stdout.on('data', (chunk) => {
-      const whole = align(chunk);
-      if (whole) mainWindow?.webContents.send('linux-loopback-chunk', whole);
-    });
+    // Whole frames: the renderer would swap left and right after a partial one.
+    capture.stdout.on('data', (chunk) => mainWindow?.webContents.send('linux-loopback-chunk', chunk));
     capture.proc.on('exit', (code, signal) => {
       // stop() clears the ref before killing, so reaching here still-referenced
       // means pw-record died on its own. Tell the renderer — otherwise the
