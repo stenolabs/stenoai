@@ -1,0 +1,92 @@
+'use strict';
+// A recording asked for while the storage location changes is refused at once
+// (main.js). Runs main.js's own handler, extracted from the source.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+const { createStorageGate, STORAGE_CHANGING_ERROR } = require('./storage-gate');
+
+const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const start = file.statements.find((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
+  && s.expression.expression.getText(file) === 'ipcMain.handle'
+  && s.expression.arguments[0].text === 'start-recording-ui');
+
+function load() {
+  let handler;
+  let finishChange;
+  const seen = { startFailed: 0, sessionCleared: 0, begun: 0, busyThen: null, notified: [] };
+  const gate = createStorageGate();
+  const mainWindow = { webContents: {} };
+  const sandbox = {
+    storageGate: gate, STORAGE_CHANGING_ERROR, mainWindow,
+    ipcMain: { handle: (_name, f) => { handler = f; } },
+    recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null,
+    currentRecordingProcess: null, systemAudioRecordingActive: false,
+    autoStarts: { startFailed: () => { seen.startFailed += 1; } },
+    clearAutoStartedSession: () => { seen.sessionCleared += 1; },
+    STORAGE_CHANGING_NOTICE: ['body', 'title'],
+    showRecordingFailedNotification: (...text) => seen.notified.push(text),
+    // The first step after the check: reaching it means the recording begins.
+    validateMeetingFilePath: async () => {
+      seen.begun += 1;
+      seen.busyThen = gate.busy();
+      throw new Error('far enough');
+    },
+    resetRecordingRuntimeState() {}, updateTrayIcon() {}, trackEvent() {}, sendDebugLog() {},
+    classifyErrorReason: () => 'x', console: { error() {} },
+  };
+  vm.runInNewContext(start.getText(file), sandbox);
+  const change = gate.change(() => new Promise((resolve) => { finishChange = resolve; }));
+  return {
+    sandbox, seen, gate,
+    start: (trigger, sender = mainWindow.webContents) =>
+      handler({ sender }, 'Call', trigger, '/a/output/x_summary.md'),
+    finish: async () => { finishChange(); await change; },
+  };
+}
+
+const REFUSED = { success: false, error: STORAGE_CHANGING_ERROR };
+const answer = async (started) => ({ ...(await started) });
+
+for (const [trigger, startFailed, sessionCleared] of [
+  ['manual', 0, 0], ['hotkey', 0, 0], ['tray', 0, 0], ['url_scheme', 0, 0],
+  ['auto_record', 1, 1], ['notification_click', 0, 1],
+]) {
+  test(`${trigger}: refused during the change, and nothing is left behind`, async () => {
+    const t = load();
+    assert.deepEqual(await answer(t.start(trigger)), REFUSED);
+    assert.equal(t.sandbox.pendingRecordingStarts, 0);
+    assert.equal(t.gate.busy(), false);
+    await t.finish();
+    assert.deepEqual(t.seen, { startFailed, sessionCleared, begun: 0, busyThen: null, notified: [] });
+  });
+}
+
+test('the calendar toast does not wait for the answer, so main says it, and a detected meeting stays', async () => {
+  const t = load();
+  assert.deepEqual(await answer(t.start('notification_click', {})), REFUSED);
+  assert.deepEqual(t.seen.notified, [['body', 'title']]);
+  assert.equal(t.seen.sessionCleared, 0);
+  await t.finish();
+});
+
+test('a start holds the next change off until it is through', async () => {
+  const t = load();
+  await t.finish();
+  await t.start('manual');
+  assert.equal(t.seen.begun, 1);
+  assert.equal(t.seen.busyThen, true);
+  assert.equal(t.gate.busy(), false);
+});
+
+test('a start during a running recording is refused as before, and its meeting stays', async () => {
+  const t = load();
+  t.sandbox.systemAudioRecordingActive = true;
+  assert.equal((await t.start('notification_click')).error, 'Recording already in progress');
+  assert.equal(t.seen.sessionCleared, 0);
+  await t.finish();
+});

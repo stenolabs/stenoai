@@ -765,6 +765,9 @@ function registerObsidianSync({
         }
         return { status: 'absent' };
       }
+      // The copy of a note of the same name in another storage location stays.
+      const dir = path.isAbsolute(target) ? realDir(path.dirname(target)) : null;
+      if (dir && entry.sourceDir && entry.sourceDir !== dir) return { status: 'absent' };
       const abs = path.join(cached.vaultPath, entry.vaultRelPath);
       if (deleteCopy(idx, entry) === 'edited') {
         recordConflict(idx, stem, entry.vaultRelPath, 'external-edit-on-delete');

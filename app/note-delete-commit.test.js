@@ -130,11 +130,14 @@ test('a marker that cannot be removed stops the delete before the note file move
   for (let i = 0; i < 2; i += 1) {
     assert.equal(seen.retries.length, i + 1);
     assert.equal(seen.retries[i].ms, 30_000);
+    assert.ok(!entry.gaveUp, 'still being tried');
     seen.retries[i].fn();
     assert.ok(entry.commit, 'the timer started the next try');
     assert.equal(await entry.commit, 'kept');
   }
   assert.equal(seen.retries.length, 2);
+  // From here on it does not hold the storage location any more (main.js).
+  assert.equal(entry.gaveUp, true);
 });
 
 test('a note file that cannot be moved back goes to the trash from where it is', async (t) => {
