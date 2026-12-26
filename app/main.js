@@ -7933,7 +7933,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
   // trigger, but is a window of its own.
   const fromMainWindow = event.sender === mainWindow?.webContents;
   const meeting = fromMainWindow && (trigger === 'auto_record' || trigger === 'notification_click')
-    ? waitingMeeting() : null;
+    && !autoStartedSession?.recording ? autoStartedSession : null;
   const autoStartId = fromMainWindow && trigger === 'auto_record' ? autoStarts.pendingId() : null;
   // A start that is turned down takes its own detection with it, so that
   // neither the next detection is held back nor a later recording stopped when

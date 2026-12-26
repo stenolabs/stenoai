@@ -30,7 +30,7 @@ function load({ closing = false } = {}) {
     ipcMain: { handle: (_name, f) => { handler = f; } },
     storageGate: { tryEnter: () => () => {} },
     clearAutoStartedSession() {}, autoStarts: { startFailed() {}, pendingId: () => 7, startRefused: (id) => { if (id === 7) seen.refused += 1; } },
-    waitingMeeting: () => null, mainWindow: { webContents: {} },
+    autoStartedSession: null, mainWindow: { webContents: {} },
     parseShortcutUrl, sanitizeShortcutUrlForLogs: () => '', sendDebugLog() {},
     isBackendRecording: async () => false, ensureMainWindow: () => true,
     showShortcutNotification: async (text) => { seen.told.push(text); },

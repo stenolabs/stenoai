@@ -141,3 +141,13 @@ test('without a window no meeting is kept', () => {
   assert.equal(t.sandbox.requestAutoRecord('Zoom', ZOOM, null, { focus: false }), false);
   assert.equal(t.sandbox.autoStartedSession, null);
 });
+
+for (const [trigger, focus] of [['auto_record', false], ['notification_click', true]]) {
+  test(`${trigger}: a start that arrives late still ends with its meeting`, async () => {
+    const t = load();
+    t.detect(ZOOM, { focus });
+    t.clock.now += 12_000;
+    assert.equal((await t.start(trigger)).success, true);
+    assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
+  });
+}
