@@ -17,9 +17,12 @@ const DESCRIPTION_ID = 'auto-record-description';
 export function AutoRecordRow({
   detectionSupported,
   detectionOn,
+  linux = false,
 }: {
   detectionSupported: boolean;
   detectionOn: boolean;
+  /** Linux detects meetings through PipeWire rather than macOS 14. */
+  linux?: boolean;
 }) {
   const autoRecord = useAutoRecordMeetingsSetting();
   const setAutoRecord = useSetAutoRecordMeetings();
@@ -27,7 +30,9 @@ export function AutoRecordRow({
 
   const description = t('settings.general.autoRecord.description');
   const reason = !detectionSupported
-    ? t('settings.general.autoRecord.requiresMacos14')
+    ? linux
+      ? t('settings.general.autoRecord.requiresPipewire')
+      : t('settings.general.autoRecord.requiresMacos14')
     : !detectionOn
       ? t('settings.general.autoRecord.needsDetection')
       : null;

@@ -17,6 +17,13 @@ const MEETING_APP_ALLOWLIST = [
   /^co\.pop\.desktop/,                 // Pop
   /^com\.google\.meetings/,            // Google Meet (standalone PWA)
   /^com\.apple\.VoiceMemos/,           // Apple Voice Memos
+  // Linux (linux-mic-monitor.js): a Flatpak app by its app ID, anything else
+  // by its executable name.
+  /^us\.zoom\.Zoom$/,                  // Zoom (Flatpak)
+  /^com\.slack\.Slack$/,               // Slack (Flatpak)
+  /^com\.discordapp\.Discord$/,        // Discord (Flatpak)
+  /^com\.github\.IsmaelMartinez\.teams_for_linux$/, // Teams for Linux (Flatpak)
+  /^(zoom|ZoomWebviewHost|teams-for-linux|slack|discord|Discord|webex|CiscoCollabHost|skypeforlinux)$/,
 ];
 
 // Browsers: most web meetings (Meet, Teams web, Whereby) capture the mic
@@ -32,6 +39,12 @@ const BROWSER_ALLOWLIST = [
   /^company\.thebrowser\./i,           // Arc (app: …thebrowser.Browser, helpers: …thebrowser.browser.helper)
   /^com\.brave\.Browser/,              // Brave
   /^org\.mozilla\./,                   // Firefox
+  // Linux, named as in MEETING_APP_ALLOWLIST. The Flatpak IDs of Firefox,
+  // Chrome, Chromium and Brave already match the entries above.
+  /^com\.microsoft\.Edge$/,            // Edge (Flatpak)
+  /^com\.vivaldi\.Vivaldi$/,           // Vivaldi (Flatpak)
+  /^io\.gitlab\.librewolf-community$/, // LibreWolf (Flatpak)
+  /^(firefox|firefox-bin|firefox-esr|librewolf|chrome|chromium|chromium-browser|google-chrome|brave|msedge|vivaldi-bin|opera)$/,
 ];
 
 function isBrowserApp(evt) {
@@ -54,7 +67,8 @@ function allowsDeviceLevelFallback(platform, systemVersion) {
 // only has a reliable per-app signal on macOS 14+; on macOS 12/13 it falls back
 // to a coarse device-level ("an app") signal that misfires (see #116, #262), so
 // we gate the whole feature to macOS 14+ and never spawn the watcher below it.
-// Non-darwin returns false — auto-detect is a macOS-only feature.
+// Non-darwin returns false here; Linux has its own watcher (PipeWire, see
+// linux-mic-monitor.js) and main.js checks it separately.
 //
 // Parse direction on failure is PERMISSIVE: an unparseable version returns true.
 // Auto-detect is opt-in and the <14 device-level path is exactly what we're

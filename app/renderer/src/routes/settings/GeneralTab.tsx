@@ -101,7 +101,9 @@ export function GeneralTab() {
   const autoDetectSupported = (() => {
     const data = systemAudioSupport.data;
     if (!data) return true; // probe still loading — don't disable prematurely
-    if (data.platform !== 'darwin') return false; // macOS-only feature
+    // Linux watches PipeWire, the same requirement as system audio.
+    if (data.platform === 'linux') return data.supported === true;
+    if (data.platform !== 'darwin') return false; // macOS and Linux only
     const major = parseInt(String(data.osVersion).split('.')[0], 10);
     if (!Number.isFinite(major)) return true; // permissive on parse failure
     return major >= 14;
@@ -595,11 +597,13 @@ export function GeneralTab() {
         description={
           autoDetectSupported
             ? t('settings.general.autoDetect.description')
-            : systemAudioSupport.data?.osVersion
-              ? t('settings.general.autoDetect.requiresMacosWithVersion', {
-                  osVersion: systemAudioSupport.data.osVersion,
-                })
-              : t('settings.general.autoDetect.requiresMacos')
+            : systemAudioSupport.data?.platform === 'linux'
+              ? t('settings.general.autoDetect.requiresPipewire')
+              : systemAudioSupport.data?.osVersion
+                ? t('settings.general.autoDetect.requiresMacosWithVersion', {
+                    osVersion: systemAudioSupport.data.osVersion,
+                  })
+                : t('settings.general.autoDetect.requiresMacos')
         }
       >
         <Switch
@@ -614,6 +618,7 @@ export function GeneralTab() {
         <AutoRecordRow
           detectionSupported={autoDetectSupported}
           detectionOn={autoDetectSupported && autoDetect.data === true}
+          linux={systemAudioSupport.data?.platform === 'linux'}
         />
         <CallerIdRow />
       </SubSettings>

@@ -484,6 +484,24 @@ describe('GeneralTab Record system audio', () => {
     ).toBeTruthy();
   });
 
+  test('auto-detect: Linux follows PipeWire support', () => {
+    // Linux watches PipeWire with pw-dump, the same requirement as system audio.
+    h.systemAudioSupport.data = { supported: true, osVersion: '6.17', platform: 'linux' };
+    const { unmount } = render(<GeneralTab />);
+    expect(screen.queryByText(/Requires PipeWire/)).toBeNull();
+    const row = screen.getByText('Auto-detected meetings').parentElement?.parentElement;
+    expect((row?.querySelector('[role="switch"]') as HTMLButtonElement | null)?.disabled).toBe(false);
+    unmount();
+
+    h.systemAudioSupport.data = { supported: false, osVersion: '6.17', platform: 'linux' };
+    render(<GeneralTab />);
+    expect(screen.getByText(/notify you when a call starts\. Requires PipeWire \(pw-dump\)\./)).toBeTruthy();
+    expect(screen.getByText(/participants when necessary\. Requires PipeWire \(pw-dump\)\./)).toBeTruthy();
+    expect(screen.queryByText(/Requires macOS 14/)).toBeNull();
+    const row2 = screen.getByText('Auto-detected meetings').parentElement?.parentElement;
+    expect((row2?.querySelector('[role="switch"]') as HTMLButtonElement | null)?.disabled).toBe(true);
+  });
+
   test('auto-detect: no macOS-14 note on macOS 14+', () => {
     h.systemAudioSupport.data = {
       supported: true,

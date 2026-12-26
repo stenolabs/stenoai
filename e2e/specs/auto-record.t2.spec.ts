@@ -21,7 +21,7 @@ import { settleSetupGate } from '../fixtures/setup-gate';
  *    work local and model-free.
  */
 
-test.skip(process.platform !== 'darwin', 'meeting detection is macOS-only');
+test.skip(process.platform === 'win32', 'meeting detection needs macOS or Linux');
 
 const CALL = { event: 'start', app_id: 'com.apple.avconferenced', app_name: 'avconferenced', pid: 4242 };
 const FACETIME = { event: 'start', app_id: 'com.apple.FaceTime', app_name: 'FaceTime', pid: 5151 };
@@ -119,7 +119,11 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   expect(await hasRecording(page)).toBe(true);
   expect(await page.evaluate(async () => (await window.stenoai.recording.getQueue()).sessionName)).toBe(sessionName);
 
-  await (await startedToasts(app))[0].getByRole('button', { name: 'Stop' }).click();
+  // Stop closes the toast, on Linux before Playwright has finished the click.
+  const [stopToast] = await startedToasts(app);
+  await stopToast.getByRole('button', { name: 'Stop' }).click().catch((err) => {
+    if (!stopToast.isClosed()) throw err;
+  });
   await expect.poll(() => hasRecording(page)).toBe(false);
 
   // Wait for the stopped capture to finish shutting down (its last state
