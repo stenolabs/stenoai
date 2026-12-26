@@ -52,7 +52,7 @@ function startMockProxy() {
         url: `http://127.0.0.1:${port}`,
         port,
         requests: () => seen.slice(),
-        close: () => new Promise((r) => server.close(() => r())),
+        close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
       });
     });
   });

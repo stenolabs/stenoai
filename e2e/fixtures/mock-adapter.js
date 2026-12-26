@@ -152,7 +152,7 @@ function startMockAdapter(opts = {}) {
       baseUrl = `http://127.0.0.1:${port}`;
       resolve({
         url: baseUrl,
-        close: () => new Promise((r) => server.close(() => r())),
+        close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
         s3Puts: () => s3PutCount,
         policyFetches: () => policyFetchCount,
         setFailS3Put: (v) => {

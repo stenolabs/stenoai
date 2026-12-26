@@ -203,7 +203,7 @@ function startMockOllama(opts = {}) {
     server.listen(opts.port ?? OLLAMA_PORT, '127.0.0.1', () => {
       resolve({
         url: `http://127.0.0.1:${server.address().port}`,
-        close: () => new Promise((r) => server.close(() => r())),
+        close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
         lastChatPrompt: () => lastChatPrompt,
         chatCalls: () => chatCalls,
         chatRequests: () => chatRequests.slice(),
