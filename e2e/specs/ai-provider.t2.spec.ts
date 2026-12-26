@@ -285,3 +285,98 @@ test('a saved Claude model that Anthropic retired moves to its successor', async
     cloud_models: { anthropic: 'claude-opus-5-5' },
   });
 });
+
+// OpenAI switched GPT-5 and GPT-5 mini off on 11 December 2026 and switches
+// GPT-4o mini off on 14 January 2027. A config saved before then still names
+// them; when the backend loads it, the OpenAI entry moves to its successor,
+// dated snapshots included. The cloud_model mirror follows only when OpenAI is
+// the active provider, and any other model stays as saved: a fine-tune of a
+// retired base, or the same id under a custom endpoint, which has its own
+// models.
+const SONNET = 'claude-sonnet-5-6';
+const retiredOpenAiCases: {
+  name: string;
+  seed: Record<string, unknown>;
+  model: string;
+  models: Record<string, string>;
+}[] = [
+  {
+    name: 'gpt-4o-mini moves to gpt-6-luna',
+    seed: {
+      cloud_provider: 'openai',
+      cloud_model: 'gpt-4o-mini',
+      cloud_models: { openai: 'gpt-4o-mini', anthropic: SONNET },
+    },
+    model: 'gpt-6-luna',
+    models: { openai: 'gpt-6-luna', anthropic: SONNET },
+  },
+  {
+    name: 'a dated gpt-5-mini snapshot moves to gpt-6.1-terra',
+    seed: {
+      cloud_provider: 'openai',
+      cloud_model: 'gpt-5-mini-2025-08-07',
+      cloud_models: { openai: 'gpt-5-mini-2025-08-07' },
+    },
+    model: 'gpt-6.1-terra',
+    models: { openai: 'gpt-6.1-terra' },
+  },
+  {
+    name: 'a config from before per-provider models moves too',
+    seed: { cloud_model: 'gpt-4o-mini' },
+    model: 'gpt-6-luna',
+    models: { openai: 'gpt-6-luna' },
+  },
+  {
+    name: 'with Anthropic active only the OpenAI entry moves',
+    seed: {
+      cloud_provider: 'anthropic',
+      cloud_model: SONNET,
+      cloud_models: { anthropic: SONNET, openai: 'gpt-5-mini' },
+    },
+    model: SONNET,
+    models: { anthropic: SONNET, openai: 'gpt-6.1-terra' },
+  },
+  {
+    name: 'a fine-tune of a retired model stays',
+    seed: {
+      cloud_provider: 'openai',
+      cloud_model: 'ft:gpt-4o-mini-2024-07-18:acme::e2e',
+      cloud_models: { openai: 'ft:gpt-4o-mini-2024-07-18:acme::e2e' },
+    },
+    model: 'ft:gpt-4o-mini-2024-07-18:acme::e2e',
+    models: { openai: 'ft:gpt-4o-mini-2024-07-18:acme::e2e' },
+  },
+  {
+    name: 'gpt-4o-mini on a custom endpoint stays',
+    seed: {
+      cloud_provider: 'custom',
+      cloud_model: 'gpt-4o-mini',
+      cloud_models: { custom: 'gpt-4o-mini' },
+    },
+    model: 'gpt-4o-mini',
+    models: { custom: 'gpt-4o-mini' },
+  },
+];
+for (const { name, seed, model, models } of retiredOpenAiCases) {
+  test(`retired OpenAI model: ${name}`, async ({ launchApp, userDataDir }) => {
+    writeFileSync(
+      path.join(userDataDir, 'config.json'),
+      JSON.stringify({ ai_provider: 'cloud', ...seed })
+    );
+    const { page } = await launchApp();
+
+    expect((await getProvider(page)).cloud_model).toBe(model);
+    // On disk the map and its mirror agree. Polled, since other backend calls
+    // at startup rewrite config.json too (on Windows a read can hit a replace).
+    await expect
+      .poll(() => {
+        const cfg = readUserConfig(userDataDir);
+        return {
+          cloud_provider: cfg.cloud_provider,
+          cloud_model: cfg.cloud_model,
+          cloud_models: cfg.cloud_models,
+        };
+      })
+      .toEqual({ cloud_provider: seed.cloud_provider, cloud_model: model, cloud_models: models });
+  });
+}
