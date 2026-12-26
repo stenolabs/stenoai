@@ -280,7 +280,8 @@
         "libsecret-1-0",
         "libvulkan1",
         "libasound2t64 | libasound2",
-        "libgbm1"
+        "libgbm1",
+        "libgomp1"
       ]
     },
     "rpm": {
