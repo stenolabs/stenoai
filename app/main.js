@@ -2415,9 +2415,16 @@ function getTrayIconPath(recording) {
 // indicator extension, still loading that one, then keeps the old icon.
 let trayShowsRecordingIcon = false;
 
+// macOS shows the recording state as a small red dot + timer in the tray title
+// (see syncTrayRecordingIndicator), so the icon stays the plain dragonfly
+// there. Windows and Linux have no tray title and use the dotted icon.
+function wantsRecordingIcon(recording) {
+  return recording && process.platform !== 'darwin';
+}
+
 function createTray() {
-  trayShowsRecordingIcon = false;
-  const icon = nativeImage.createFromPath(getTrayIconPath(false));
+  trayShowsRecordingIcon = wantsRecordingIcon(currentRecordingProcess !== null || systemAudioRecordingActive);
+  const icon = nativeImage.createFromPath(getTrayIconPath(trayShowsRecordingIcon));
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
@@ -2430,10 +2437,7 @@ function updateTrayIcon(recording) {
     syncTrayRecordingIndicator();
     return;
   }
-  // macOS shows the recording state as a small red dot + timer in the tray title
-  // (see syncTrayRecordingIndicator), so the icon stays the plain dragonfly
-  // there. Windows has no tray title and keeps the dotted recording icon.
-  const showRecordingIcon = recording && process.platform !== 'darwin';
+  const showRecordingIcon = wantsRecordingIcon(recording);
   if (showRecordingIcon !== trayShowsRecordingIcon) {
     trayShowsRecordingIcon = showRecordingIcon;
     const icon = nativeImage.createFromPath(getTrayIconPath(showRecordingIcon));
