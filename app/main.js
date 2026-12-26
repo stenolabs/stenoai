@@ -3350,6 +3350,10 @@ ipcMain.on('shortcut-renderer-ready', () => {
   interfaceLoadedOnce = true;
   rendererShortcutReady = true;
   flushShortcutQueue();
+  if (micMonitorAwaitsRenderer) {
+    micMonitorAwaitsRenderer = false;
+    startMicMonitor();
+  }
 });
 
 // Microphone permission handlers.
@@ -8206,12 +8210,13 @@ const QUIT_RECORDING_STOP_TIMEOUT_MS = 10_000;
 // the renderer finalises its WebM, flushes the typed notes and hands the file
 // to the queue, and this resolves once it reported that (bounded at 8 s by the
 // capture-stop waiter below). `sender` is the fallback owner of that waiter.
-async function stopRecordingUi(sender) {
+// `meetingEnded` marks the automatic stop of a meeting that ended.
+async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Every stop ends the detected meeting it belonged to, so its pause and
   // auto-stop timers cannot act on a recording that no longer exists.
   clearAutoStartedSession();
-  // Unless the meeting had ended: another call may have begun since.
-  if (endedMeetingRecording !== recordingStartCount) {
+  // Not once the meeting has ended: another call may have begun since.
+  if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
   }
   // Also cancels a start waiting for the previous capture or append validation.
@@ -8339,7 +8344,8 @@ async function stopRecordingUi(sender) {
   }
 }
 
-ipcMain.handle('stop-recording-ui', (event) => stopRecordingUi(event.sender));
+ipcMain.handle('stop-recording-ui', (event, options) =>
+  stopRecordingUi(event.sender, { meetingEnded: options?.meetingEnded === true }));
 
 // Setup IPC handlers
 
@@ -8966,8 +8972,9 @@ let micMonitorProc = null;
 // Linux: what pw-dump reported so far. Kept while pw-dump restarts, dropped when
 // detection stops.
 let linuxMicTracker = null;
-// The recording (recordingStartCount) that is being stopped because its meeting ended.
-let endedMeetingRecording = null;
+// Linux: set until the renderer listens. A call that is already on when Steno
+// starts is reported at once, and its recording request would be lost before that.
+let micMonitorAwaitsRenderer = false;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9129,6 +9136,7 @@ function isOwnLinuxAudioStream(stream) {
 }
 
 function stopMicMonitor() {
+  micMonitorAwaitsRenderer = false;
   if (micMonitorRespawnTimer) {
     clearTimeout(micMonitorRespawnTimer);
     micMonitorRespawnTimer = null;
@@ -9583,7 +9591,6 @@ function showAutoRecordStartedNotification({ id, ...details }) {
 // channel (whose renderer handler just stops the recording); the channel name
 // predates the auto-stop rework and is kept to avoid 4-file churn.
 function autoStopEndedMeeting() {
-  endedMeetingRecording = recordingStartCount;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('auto-summarise-requested', {});
   }
@@ -9665,7 +9672,8 @@ function setupAutoMeetingDetector() {
     sendDebugLog(`[auto-detect] unsupported here (${process.platform === 'linux' ? 'needs PipeWire pw-dump' : 'requires macOS 14 (Sonoma) or later'}); not starting`);
     return;
   }
-  startMicMonitor();
+  if (process.platform !== 'linux' || rendererShortcutReady) startMicMonitor();
+  else micMonitorAwaitsRenderer = true;
 }
 
 app.on('before-quit', () => {

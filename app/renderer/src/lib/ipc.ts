@@ -1483,7 +1483,8 @@ export interface StenoaiBridge {
       [name?: string, trigger?: RecordingTrigger, appendTo?: string],
       StartRecordingResponse
     >;
-    stop: RequestFn<[], StopRecordingResponse>;
+    /** meetingEnded: the automatic stop of a detected meeting that ended. */
+    stop: RequestFn<[options?: { meetingEnded: boolean }], StopRecordingResponse>;
     pause: RequestFn<[], PauseRecordingResponse>;
     resume: RequestFn<[], ResumeRecordingResponse>;
     reportSystemAudioState: SendFn<[active: boolean, recordingId?: string]>;
