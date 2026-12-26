@@ -144,6 +144,11 @@ class SetupCheckAudioLibraryTests(unittest.TestCase):
         with patch.dict(
             "sys.modules",
             {"pywhispercpp": package, "pywhispercpp.model": None, "whisper": None},
+        ), patch("src.ollama_manager.get_ollama_binary", return_value=None), patch(
+            "subprocess.run"
+        ), patch(
+            "simple_recorder._run_speaker_model_command",
+            return_value={"success": False, "ready": False},
         ):
             res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])
         checks = {c["name"]: c for c in _only_json(res.output)["checks"]}
