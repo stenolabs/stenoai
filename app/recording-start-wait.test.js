@@ -1,0 +1,94 @@
+'use strict';
+// A recording start that waits for a change of the storage location (main.js):
+// what ends the wait without a recording, and what is left behind then. Runs
+// main.js's own handlers, extracted from the source.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+const { createStorageGate, STORAGE_CHANGING_ERROR } = require('./storage-gate');
+
+const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const start = file.statements.find((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
+  && s.expression.expression.getText(file) === 'ipcMain.handle'
+  && s.expression.arguments[0].text === 'start-recording-ui');
+const fn = (name) => file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === name);
+
+const MEETING = { pid: 7, app_id: 'us.zoom.xos' };
+
+function load() {
+  let handler;
+  let timeUp;
+  let finishChange;
+  const seen = { startFailed: 0, begun: 0 };
+  const gate = createStorageGate({ setTimer: (f) => { timeUp = f; }, clearTimer() {} });
+  const sandbox = {
+    storageGate: gate, STORAGE_CHANGING_ERROR,
+    ipcMain: { handle: (_name, f) => { handler = f; } },
+    recordingRequestVersion: 0, pendingRecordingStarts: 0, recordingStartCount: 0,
+    pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
+    autoStartedSession: { ...MEETING, appName: 'Zoom' },
+    autoStarts: { startFailed: () => { seen.startFailed += 1; } },
+    // The first step after the wait: reaching it means the recording begins.
+    validateMeetingFilePath: async () => { seen.begun += 1; throw new Error('far enough'); },
+    resetRecordingRuntimeState() {}, updateTrayIcon() {}, trackEvent() {}, sendDebugLog() {},
+    classifyErrorReason: () => 'x', console: { error() {} }, clearTimeout,
+  };
+  vm.runInNewContext(['handleMicStop', 'clearAutoStartedSession'].map((n) => fn(n).getText(file)).join('\n')
+    + `\n${start.getText(file)}`, sandbox);
+  const change = gate.change(() => new Promise((resolve) => { finishChange = resolve; }));
+  return {
+    sandbox, seen, gate,
+    start: () => handler({}, 'Call', 'auto_record', '/a/output/x_summary.md'),
+    finish: async () => { finishChange(); await change; },
+    timeUp: () => timeUp(),
+  };
+}
+
+test('a start waits for the change and then goes on', async () => {
+  const t = load();
+  const started = t.start();
+  assert.equal(t.sandbox.pendingRecordingStarts, 1);
+  assert.equal(t.seen.begun, 0);
+  await t.finish();
+  await started;
+  assert.equal(t.seen.begun, 1);
+  assert.equal(t.sandbox.pendingRecordingStarts, 0);
+  assert.equal(t.gate.busy(), false);
+});
+
+test('a detected meeting that ends during the wait is not recorded', async () => {
+  const t = load();
+  const started = t.start();
+  t.sandbox.handleMicStop(MEETING);
+  await t.finish();
+  assert.equal((await started).cancelled, true);
+  assert.deepEqual(t.seen, { startFailed: 1, begun: 0 });
+  assert.equal(t.sandbox.autoStartedSession, null);
+  assert.equal(t.gate.busy(), false);
+});
+
+test('another app that lets go of the microphone does not cancel the start', async () => {
+  const t = load();
+  const started = t.start();
+  t.sandbox.handleMicStop({ pid: 8, app_id: 'com.apple.VoiceMemos' });
+  assert.ok(t.sandbox.autoStartedSession);
+  await t.finish();
+  await started;
+  assert.equal(t.seen.begun, 1);
+});
+
+test('a start refused because the change hangs leaves nothing that blocks the next detection', async () => {
+  const t = load();
+  const started = t.start();
+  t.timeUp();
+  const res = await started;
+  assert.equal(res.success, false);
+  assert.equal(res.error, STORAGE_CHANGING_ERROR);
+  assert.deepEqual(t.seen, { startFailed: 1, begun: 0 });
+  assert.equal(t.sandbox.autoStartedSession, null);
+  await t.finish();
+});

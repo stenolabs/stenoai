@@ -877,6 +877,19 @@ test('a sync error is recorded with a short reason and timestamp, then cleared b
   fs.rmSync(h.root, { recursive: true, force: true });
 });
 
+test('a delete in one storage location leaves the copy of a same-named note in another', () => {
+  const h = harness();
+  h.writeNote('n1', NOTE);
+  const p = path.join(h.output, 'n1_summary.md');
+  h.eng.syncNoteBySummaryPath(p);
+  const elsewhere = path.join(h.root, 'elsewhere', 'output');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  assert.equal(h.eng.removeNoteBySummaryPath(path.join(elsewhere, 'n1_summary.md')).status, 'absent');
+  assert.ok(h.eng.loadIndex().notes.n1);
+  assert.equal(h.eng.removeNoteBySummaryPath(p).status, 'removed');
+  fs.rmSync(h.root, { recursive: true, force: true });
+});
+
 test('a successful remove clears the recorded failure of that note', () => {
   const h = harness();
   h.writeNote('n1', NOTE);

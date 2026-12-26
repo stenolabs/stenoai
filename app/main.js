@@ -968,7 +968,8 @@ async function handleShortcutUrl(incomingUrl) {
   }
 
   const backendRecording = await isBackendRecording();
-  const recording = backendRecording || systemAudioRecordingActive;
+  // A start that still waits can be stopped as well.
+  const recording = backendRecording || systemAudioRecordingActive || pendingRecordingStarts > 0;
 
   if (parsedAction.type === 'start') {
     if (recording) {
@@ -7919,10 +7920,24 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
       }
     }
     // After a change of the storage location, so that the whole recording goes
-    // to the new one. A Stop during the wait is noticed below.
-    leaveStorage = await storageGate.enter();
-    if (!leaveStorage && requestVersion === recordingRequestVersion) {
-      return { success: false, error: STORAGE_CHANGING_ERROR };
+    // to the new one.
+    pendingRecordingStarts++;
+    try {
+      leaveStorage = await storageGate.enter();
+    } finally {
+      pendingRecordingStarts--;
+    }
+    const cancelled = requestVersion !== recordingRequestVersion;
+    if (!leaveStorage || cancelled) {
+      // Nothing records while the location changes, so what a detected meeting
+      // left for this start is dropped, or its next detection would be ignored.
+      if (!currentRecordingProcess && !systemAudioRecordingActive) {
+        autoStarts.startFailed();
+        clearAutoStartedSession();
+      }
+      return cancelled
+        ? { success: false, cancelled: true, error: 'Recording start cancelled' }
+        : { success: false, error: STORAGE_CHANGING_ERROR };
     }
     if (currentRecordingProcess) {
       return { success: false, error: 'Recording already in progress' };
@@ -9353,11 +9368,17 @@ function handleMicStop(evt) {
   // without it the mic-stop event would schedule a phantom pause +
   // auto-stop for a recording that's already gone. Drop the session here so
   // the next start is clean.
+  const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
   if (!currentRecordingProcess && !systemAudioRecordingActive) {
+    // Its recording may not have begun yet (see start-recording-ui); the
+    // meeting is over, so it must not begin any more.
+    if (pendingRecordingStarts > 0) {
+      if (!matches) return;
+      recordingRequestVersion++;
+    }
     clearAutoStartedSession();
     return;
   }
-  const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
   if (!matches) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
@@ -12780,7 +12801,9 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     autoStarts.startFailed();
     if (!currentRecordingProcess) currentRecordingSessionName = null;
   }
-  showRecordingFailedNotification(buildCaptureErrorBody({ name, phase }));
+  // The one refusal whose cause the person can act on: wait and try again.
+  showRecordingFailedNotification(phase === 'request' && message === STORAGE_CHANGING_ERROR
+    ? message : buildCaptureErrorBody({ name, phase }));
 });
 
 // Persisted, unlike sendDebugLog's lines: a recording that lost system audio is

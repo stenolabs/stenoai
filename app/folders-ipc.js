@@ -76,30 +76,32 @@ function registerFoldersIpc({
   });
 
   ipcMain.handle('set-storage-path', (event, storagePath) => changeStorage(async () => {
+    const wanted = String(storagePath || '').trim();
+    let before;
     try {
       // Work in progress resolves its folders per step: moved now, it would
       // write one part of a note to the old location and the rest to the new.
       if (storageInUse()) {
         return { success: false, error: STORAGE_IN_USE_ERROR, in_use: true };
       }
+      before = readStoredStoragePath();
       const args = ['set-storage-path'];
-      if (storagePath) {
-        args.push(storagePath);
+      if (wanted) {
+        args.push(wanted);
       }
       const result = await runPythonScript(
         'simple_recorder.py', args, false, {}, null, STORAGE_CHANGE_TIMEOUT_MS,
       );
       const jsonMatch = result.match(/\{.*\}/s);
-      const answer = jsonMatch ? JSON.parse(jsonMatch[0]) : { success: true, storage_path: storagePath };
+      const answer = jsonMatch ? JSON.parse(jsonMatch[0]) : { success: true, storage_path: wanted };
       // The cached path that file validation uses. The backend reports a folder
       // it cannot use with success: false and stays with the one it had.
-      if (answer.success !== false) setCachedCustomStoragePath(storagePath || null);
+      if (answer.success !== false) setCachedCustomStoragePath(wanted || null);
       return answer;
     } catch (error) {
       // The backend can fail after it saved the new location, and then uses it.
-      const wanted = String(storagePath || '').trim();
       const stored = readStoredStoragePath();
-      if (typeof stored === 'string' && stored === wanted) {
+      if (typeof stored === 'string' && stored !== before && stored === wanted) {
         setCachedCustomStoragePath(stored || null);
         return { success: true, storage_path: stored };
       }

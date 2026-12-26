@@ -35,7 +35,9 @@ function harness(overrides = {}) {
     setCachedCustomStoragePath: (v) => { calls.setCache.push(v); },
     ...(overrides.storageInUse ? { storageInUse: overrides.storageInUse } : {}),
     ...(overrides.changeStorage ? { changeStorage: overrides.changeStorage } : {}),
-    ...('stored' in overrides ? { readStoredStoragePath: () => overrides.stored } : {}),
+    ...('stored' in overrides ? {
+      readStoredStoragePath: () => (calls.py.length ? overrides.stored : overrides.before),
+    } : {}),
   };
   registerFoldersIpc(deps);
   return { handlers, calls };
@@ -175,20 +177,20 @@ test('set-storage-path is refused before any backend call while the storage is i
 });
 
 test('set-storage-path follows a backend that failed after it saved the new location', async () => {
-  const saved = harness({ pyThrows: 'did not answer', stored: '/vault' });
+  const saved = harness({ pyThrows: 'did not answer', before: '', stored: '/vault' });
   assert.deepStrictEqual(await saved.handlers['set-storage-path']({}, '/vault'), {
     success: true, storage_path: '/vault',
   });
   assert.deepStrictEqual(saved.calls.setCache, ['/vault']);
   assert.ok(saved.calls.timeoutMs > 0, 'a hanging backend must not hold the gate for ever');
 
-  const reset = harness({ pyThrows: 'did not answer', stored: '' });
+  const reset = harness({ pyThrows: 'did not answer', before: '/old', stored: '' });
   assert.strictEqual((await reset.handlers['set-storage-path']({}, '')).success, true);
   assert.deepStrictEqual(reset.calls.setCache, [null]);
 
-  // Not saved, or not known: nothing changes.
-  for (const stored of ['/old', undefined]) {
-    const h = harness({ pyThrows: 'did not answer', stored });
+  // Not saved, not known, or chosen again although it cannot be reached.
+  for (const [before, stored] of [['/old', '/old'], ['/old', undefined], ['/vault', '/vault']]) {
+    const h = harness({ pyThrows: 'did not answer', before, stored });
     assert.deepStrictEqual(await h.handlers['set-storage-path']({}, '/vault'), {
       success: false, error: 'did not answer',
     });

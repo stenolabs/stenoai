@@ -8,7 +8,7 @@ const { EventEmitter } = require('node:events');
 const { writePackage, readPackage } = require('./meeting-transfer-codec');
 const { registerMeetingTransferIpc } = require('./meeting-transfer-ipc');
 const ID = '11111111-2222-4333-8444-555555555555';
-async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint } = {}) {
+async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, enterStorage } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'steno-transfer-ipc-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const handlers = {};
@@ -35,6 +35,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
       showSaveDialog: async () => { if (onSave) await onSave(); return { canceled: false, filePath: destination }; },
     },
     getMainWindow: () => win, exposeMainWindow() {}, isBusy: () => busy,
+    ...(enterStorage ? { enterStorage } : {}),
     getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root,
     readMeeting: async () => ({ realPath: path.join(root, 'output', 'original_summary.json'), fingerprint: fingerprint ? fingerprint() : 'same',
       meeting }),
@@ -215,4 +216,14 @@ test('copy rechecks the opened file against the pre-dialog identity', async t =>
   await fs.rename(source + '.new', source);
   await assert.rejects(copyRegularFile(source, target, identity), { code: 'source_changed' });
   await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+});
+
+test('an import holds the storage location while it writes, and says so when a change hangs', async t => {
+  const order = [];
+  const ctx = await setup(t, { enterStorage: async () => { order.push('enter'); return () => order.push('leave'); } });
+  assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).success, true);
+  assert.deepEqual(order, ['enter', 'leave']);
+  const hanging = await setup(t, { enterStorage: async () => null });
+  assert.equal((await hanging.invoke('import-meeting-package', hanging.file)).error_code, 'storage_changing');
+  await assert.rejects(fs.readdir(path.join(hanging.root, 'output')));
 });

@@ -43,6 +43,7 @@ function load({ fsImpl = fs } = {}) {
     autoStarts: { recordingStarted() {}, startFailed() {} },
     pendingCaptureStop: null,
     storageGate: createStorageGate(),
+    pendingRecordingStarts: 0,
     currentRecordingProcess: null,
     systemAudioRecordingActive: false,
     // The handler's later steps are not stubbed: it fails there, after the
