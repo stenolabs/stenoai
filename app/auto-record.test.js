@@ -79,6 +79,16 @@ test('a failed start is dropped, and a manual recording after it gets no toast',
   assert.notEqual(starts.begin({ appName: 'Zoom' }), null, 'the next detection can start again');
 });
 
+test('a refused start frees the next detection and leaves the running recording its toast', () => {
+  const starts = createAutoStarts({ now: () => 1000 });
+  const id = starts.begin({ appName: 'Zoom' });
+  starts.recordingStarted('auto_record');
+  starts.begin({ appName: 'FaceTime' });
+  starts.startRefused();
+  assert.equal(starts.isPending(), false);
+  assert.equal(starts.isCurrent(id), true);
+});
+
 test('a manual start while an auto-start is pending takes its place', () => {
   const starts = createAutoStarts({ now: () => 1000 });
   starts.begin({ appName: 'Zoom' });

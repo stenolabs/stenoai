@@ -7929,6 +7929,12 @@ const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record
 ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo) => {
   const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
+  // A detected meeting's start that is turned down must not hold back the next
+  // detection until it expires.
+  const refuse = (answer) => {
+    if (trigger === 'auto_record') autoStarts.startRefused();
+    return { success: false, ...answer };
+  };
   // Until this start is answered, so that a Stop by deep link does not take it
   // for "nothing is recording".
   pendingRecordingStarts++;
@@ -7936,17 +7942,17 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     if (pendingCaptureStop) {
       await pendingCaptureStop.promise;
       if (requestVersion !== recordingRequestVersion) {
-        return { success: false, cancelled: true, error: 'Recording start cancelled' };
+        return refuse({ cancelled: true, error: 'Recording start cancelled' });
       }
       if (pendingCaptureStop) {
-        return { success: false, error: 'Previous recording is still closing' };
+        return refuse({ error: 'Previous recording is still closing' });
       }
     }
     if (currentRecordingProcess) {
-      return { success: false, error: 'Recording already in progress' };
+      return refuse({ error: 'Recording already in progress' });
     }
     if (systemAudioRecordingActive) {
-      return { success: false, error: 'Recording already in progress' };
+      return refuse({ error: 'Recording already in progress' });
     }
     // Not while the storage location changes: the recording would be split
     // between the old one and the new one. Refused instead of kept waiting, so
@@ -7985,12 +7991,12 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
       }
     }
     if (requestVersion !== recordingRequestVersion) {
-      return { success: false, cancelled: true, error: 'Recording start cancelled' };
+      return refuse({ cancelled: true, error: 'Recording start cancelled' });
     }
     // A second start can pass the first guard while the append-path check is
     // awaiting I/O. Recheck ownership before mutating the live session.
     if (currentRecordingProcess || systemAudioRecordingActive) {
-      return { success: false, error: 'Recording already in progress' };
+      return refuse({ error: 'Recording already in progress' });
     }
     currentRecordingAppendTarget = validatedAppendTarget;
 
