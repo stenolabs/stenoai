@@ -18,8 +18,8 @@ test('work counts as busy from its first step until it ends, also when it fails'
   const gate = createStorageGate();
   let end;
   const running = gate.work(() => new Promise((resolve) => { end = resolve; }))();
-  await tick();
   assert.equal(gate.busy(), true);
+  await tick();
   end('done');
   assert.equal(await running, 'done');
   assert.equal(gate.busy(), false);

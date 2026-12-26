@@ -884,9 +884,14 @@ test('a delete in one storage location leaves the copy of a same-named note in a
   h.eng.syncNoteBySummaryPath(p);
   const elsewhere = path.join(h.root, 'elsewhere', 'output');
   fs.mkdirSync(elsewhere, { recursive: true });
-  assert.equal(h.eng.removeNoteBySummaryPath(path.join(elsewhere, 'n1_summary.md')).status, 'absent');
+  const other = path.join(elsewhere, 'n1_summary.md');
+  fs.writeFileSync(other, NOTE);
+  const copy = path.join(h.vault, h.eng.loadIndex().notes.n1.vaultRelPath);
+  assert.equal(h.eng.removeNoteBySummaryPath(other).status, 'absent');
+  assert.ok(fs.existsSync(copy));
   assert.ok(h.eng.loadIndex().notes.n1);
   assert.equal(h.eng.removeNoteBySummaryPath(p).status, 'removed');
+  assert.equal(fs.existsSync(copy), false);
   fs.rmSync(h.root, { recursive: true, force: true });
 });
 

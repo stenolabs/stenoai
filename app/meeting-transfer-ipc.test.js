@@ -219,10 +219,12 @@ test('copy rechecks the opened file against the pre-dialog identity', async t =>
 });
 
 test('an import holds the storage location while it writes, and says so when a change hangs', async t => {
-  const order = [];
-  const ctx = await setup(t, { enterStorage: async () => { order.push('enter'); return () => order.push('leave'); } });
+  const notes = () => require('node:fs').readdirSync(path.join(ctx.root, 'output'), { recursive: true })
+    .filter((name) => String(name).endsWith('_summary.json')).length;
+  const seen = [];
+  const ctx = await setup(t, { enterStorage: async () => () => seen.push(notes()) });
   assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).success, true);
-  assert.deepEqual(order, ['enter', 'leave']);
+  assert.deepEqual(seen, [1], 'let go once, with the note in place');
   const hanging = await setup(t, { enterStorage: async () => null });
   assert.equal((await hanging.invoke('import-meeting-package', hanging.file)).error_code, 'storage_changing');
   await assert.rejects(fs.readdir(path.join(hanging.root, 'output')));

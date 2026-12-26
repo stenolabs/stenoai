@@ -9,6 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { createStorageGate, STORAGE_CHANGING_ERROR } = require('./storage-gate');
+const { createWaitingStarts } = require('./waiting-starts');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -26,7 +27,7 @@ function load() {
   const seen = { startFailed: 0, begun: 0 };
   const gate = createStorageGate({ setTimer: (f) => { timeUp = f; }, clearTimer() {} });
   const sandbox = {
-    storageGate: gate, STORAGE_CHANGING_ERROR,
+    storageGate: gate, STORAGE_CHANGING_ERROR, waitingStarts: createWaitingStarts(),
     ipcMain: { handle: (_name, f) => { handler = f; } },
     recordingRequestVersion: 0, pendingRecordingStarts: 0, recordingStartCount: 0,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
@@ -127,4 +128,31 @@ test('a meeting that ends while the previous recording still closes is not recor
   closed();
   assert.equal((await started).cancelled, true);
   assert.deepEqual(t.seen, { startFailed: 1, begun: 0 });
+});
+
+test('a meeting detected while the start of an ended one still waits is recorded instead of it', async () => {
+  const t = load();
+  const first = t.start();
+  t.sandbox.handleMicStop(MEETING);
+  // Answered before the change is through, so the renderer is free for the next.
+  assert.equal((await first).cancelled, true);
+  assert.equal(t.sandbox.pendingRecordingStarts, 0);
+  const next = { pid: 9, app_id: 'com.microsoft.teams2', appName: 'Teams' };
+  t.sandbox.autoStartedSession = next;
+  const second = t.start();
+  await t.finish();
+  await second;
+  assert.equal(t.seen.begun, 1, 'only the second one');
+  assert.equal(t.sandbox.autoStartedSession, next);
+  assert.equal(t.gate.busy(), false, 'the first one let go of the storage location');
+});
+
+test('an ended meeting stays cancelled when the next one is detected before its start goes on', async () => {
+  const t = load();
+  const first = t.start();
+  t.sandbox.handleMicStop(MEETING);
+  t.sandbox.autoStartedSession = { pid: 9, app_id: 'com.microsoft.teams2' };
+  await t.finish();
+  assert.equal((await first).cancelled, true);
+  assert.equal(t.seen.begun, 0);
 });

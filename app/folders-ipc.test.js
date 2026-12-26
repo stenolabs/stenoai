@@ -182,7 +182,8 @@ test('set-storage-path follows a backend that failed after it saved the new loca
     success: true, storage_path: '/vault',
   });
   assert.deepStrictEqual(saved.calls.setCache, ['/vault']);
-  assert.ok(saved.calls.timeoutMs > 0, 'a hanging backend must not hold the gate for ever');
+  // A hanging backend must not hold the gate for ever.
+  assert.strictEqual(saved.calls.timeoutMs, 30_000);
 
   const reset = harness({ pyThrows: 'did not answer', before: '/old', stored: '' });
   assert.strictEqual((await reset.handlers['set-storage-path']({}, '')).success, true);

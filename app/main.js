@@ -143,6 +143,7 @@ const { createChatSessionsStore } = require('./chat-sessions-store');
 const { createNoteWriteDrain } = require('./note-write-drain');
 const { createQuitHold } = require('./quit-hold');
 const { createStorageGate, STORAGE_CHANGING_ERROR } = require('./storage-gate');
+const { createWaitingStarts } = require('./waiting-starts');
 const { createCloudKeyStore, createEarlierKeyRecord, readCloudTarget } = require('./cloud-key-store');
 const { createSecretStore } = require('./mcp-secret-store');
 const { createNoteRemover } = require('./note-remover');
@@ -338,6 +339,7 @@ const quitHold = createQuitHold({
 // Keeps new work out while the storage location changes, and a change out while
 // such work begins (see storage-gate.js).
 const storageGate = createStorageGate();
+const waitingStarts = createWaitingStarts();
 // Note writes still running when the app is asked to go.
 const noteWrites = createNoteWriteDrain();
 quitHold.register('note writes', { hasWork: () => noteWrites.pending() > 0, finish: () => noteWrites.whenIdle() });
@@ -7906,13 +7908,18 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
   // The detected meeting this start is for, if any. It must not begin once the
   // meeting is over (handleMicStop) or was stopped (stopRecordingUi).
   const meeting = trigger === 'auto_record' || trigger === 'notification_click' ? autoStartedSession : null;
-  const isCancelled = () => requestVersion !== recordingRequestVersion || Boolean(meeting && !autoStartedSession);
+  let cancelled = false;
+  const isCancelled = () => {
+    // Stays so: the session of the next meeting does not bring it back.
+    cancelled ||= requestVersion !== recordingRequestVersion || Boolean(meeting && !autoStartedSession);
+    return cancelled;
+  };
   let leaveStorage = null;
   try {
     if (pendingCaptureStop) {
       pendingRecordingStarts++;
       try {
-        await pendingCaptureStop.promise;
+        await waitingStarts.wait(pendingCaptureStop.promise, isCancelled);
       } finally {
         pendingRecordingStarts--;
       }
@@ -7927,7 +7934,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     // to the new one.
     pendingRecordingStarts++;
     try {
-      leaveStorage = await storageGate.enter();
+      leaveStorage = await waitingStarts.wait(storageGate.enter(), isCancelled, (leave) => leave?.());
     } finally {
       pendingRecordingStarts--;
     }
@@ -8239,6 +8246,7 @@ async function stopRecordingUi(sender) {
   clearAutoStartedSession();
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
+  waitingStarts.recheck();
   try {
     if (!systemAudioRecordingActive && !currentRecordingProcess) {
       // Capture may already have reported inactive (e.g. it failed to start).
@@ -9382,6 +9390,7 @@ function handleMicStop(evt) {
       autoStarts.startFailed();
     }
     clearAutoStartedSession();
+    waitingStarts.recheck();
     return;
   }
   if (!matches) return;
