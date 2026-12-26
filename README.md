@@ -242,7 +242,7 @@ Verified on Ubuntu 26.04 LTS (GNOME/Wayland, PipeWire), including system-audio l
 sudo apt install libfuse2 libportaudio2
 ```
 
-Without `libfuse2`, the v0.9.1 AppImage does not start. Releases after v0.9.1 will not need it. Without `libportaudio2`, the setup check reports `PortAudio library not found`.
+Without `libfuse2`, the v0.9.1 AppImage does not start. Without `libportaudio2`, its setup check reports `PortAudio library not found`. Releases after v0.9.1 will need neither.
 
 Then make the file executable and run it:
 

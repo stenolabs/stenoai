@@ -68,8 +68,8 @@ hiddenimports = [
     # HuggingFace hub (both ASR backends pull weights through this)
     'huggingface_hub',
 
-    # Audio processing
-    'sounddevice',
+    # Audio processing. sounddevice is only for `spike-parakeet` on macOS.
+    *(['sounddevice'] if _IS_DARWIN else []),
     'soundfile',
 
     # Ollama client
