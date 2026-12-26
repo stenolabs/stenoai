@@ -2399,9 +2399,9 @@ function createWindow(options = {}) {
 }
 
 function getTrayIconPath(recording) {
-  // macOS recolours the black template icon for the menu bar; Linux panels
-  // (GNOME's top bar, most others) are dark and show it as is, so Linux gets a
-  // light copy. Windows keeps the template icon.
+  // macOS recolours the black template icon for the menu bar; Linux panels show
+  // it as is, and most are dark (GNOME's top bar), so Linux gets a light copy
+  // with a dark outline for the light ones. Windows keeps the template icon.
   const variant = process.platform === 'linux' ? 'Linux' : 'Template';
   const iconName = recording ? `trayIconRecording${variant}` : `trayIcon${variant}`;
   if (app.isPackaged) {
@@ -2410,7 +2410,13 @@ function getTrayIconPath(recording) {
   return path.join(__dirname, 'assets', `${iconName}.png`);
 }
 
+// Which icon the tray shows. Setting it again is not harmless on Linux:
+// Electron writes a new file each time and deletes the one before, and GNOME's
+// indicator extension, still loading that one, then keeps the old icon.
+let trayShowsRecordingIcon = false;
+
 function createTray() {
+  trayShowsRecordingIcon = false;
   const icon = nativeImage.createFromPath(getTrayIconPath(false));
   icon.setTemplateImage(true);
   tray = new Tray(icon);
@@ -2428,9 +2434,12 @@ function updateTrayIcon(recording) {
   // (see syncTrayRecordingIndicator), so the icon stays the plain dragonfly
   // there. Windows has no tray title and keeps the dotted recording icon.
   const showRecordingIcon = recording && process.platform !== 'darwin';
-  const icon = nativeImage.createFromPath(getTrayIconPath(showRecordingIcon));
-  icon.setTemplateImage(true);
-  tray.setImage(icon);
+  if (showRecordingIcon !== trayShowsRecordingIcon) {
+    trayShowsRecordingIcon = showRecordingIcon;
+    const icon = nativeImage.createFromPath(getTrayIconPath(showRecordingIcon));
+    icon.setTemplateImage(true);
+    tray.setImage(icon);
+  }
   updateTrayMenu();
 }
 
