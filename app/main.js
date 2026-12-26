@@ -145,6 +145,7 @@ const { createQuitHold } = require('./quit-hold');
 const { createCloudKeyStore, createEarlierKeyRecord, readCloudTarget } = require('./cloud-key-store');
 const { createSecretStore } = require('./mcp-secret-store');
 const { createToastScheduler, toastLayering } = require('./toast-scheduler');
+const { createWindowBuilds } = require('./window-builds');
 const { readSnapshot, captureSnapshot, markEdited, editedFieldNames } = require('./note-snapshot');
 const { updateReportInSidecar } = require('./report-body');
 const {
@@ -472,6 +473,8 @@ function getOutputDir() {
 
 let mainWindow;
 let notificationWindow;
+// Every BrowserWindow is constructed through this, so a quit can wait for it.
+const windowBuilds = createWindowBuilds();
 
 // ── Custom notification toast ────────────────────────────────────────────────
 // Drop-in replacement for Electron's `Notification` that renders our OWN
@@ -556,7 +559,7 @@ class Notification extends EventEmitter {
     // module-level var inside those closures was the original closure bug: a
     // fast-following toast reassigned it, and the earlier toast's timers/handlers
     // then acted on the wrong window (closing the new toast, leaking the old).
-    const win = new BrowserWindow({
+    const win = windowBuilds.build(() => new BrowserWindow({
       width: 400,
       height: 70,
       x: x + width - 425,
@@ -588,7 +591,7 @@ class Notification extends EventEmitter {
         sandbox: true,
         preload: path.join(__dirname, 'preload.js'),
       },
-    });
+    }));
     notificationWindow = win;
     // Deny window.open + block foreign navigation on the toast window too, so the
     // security guards cover EVERY BrowserWindow (#377). allowExternalLinks lets a
@@ -673,7 +676,15 @@ class Notification extends EventEmitter {
 }
 
 const toastScheduler = createToastScheduler({
-  present: (notif) => notif._present(),
+  present: (notif) => {
+    // The app is closing its windows. One opened now is not among them and
+    // would keep the app from quitting, so this toast is dropped unseen.
+    if (isQuitting) {
+      if (toastScheduler.windowClosed(notif)) notif.emit('close');
+      return;
+    }
+    notif._present();
+  },
   dismissWindow: (notif) => {
     if (notif._window && !notif._window.isDestroyed()) notif._window.close();
   },
@@ -2259,7 +2270,7 @@ function createWindow(options = {}) {
     Object.assign(windowOpts, options.bounds);
   }
 
-  mainWindow = new BrowserWindow(windowOpts);
+  mainWindow = windowBuilds.build(() => new BrowserWindow(windowOpts));
   hardenWindow(mainWindow, { allowExternalLinks: true });
   if (process.platform === 'win32') windowsMenuKey.attach(mainWindow);
   const recordingWebContents = mainWindow.webContents;
@@ -2696,6 +2707,11 @@ async function confirmQuit({ restart = false } = {}) {
   }
 }
 
+// One function, so quits that arrive during one window's construction ask once.
+function quitAgain() {
+  app.quit();
+}
+
 // Linux and Windows: closing the window quits the app (window-all-closed), and
 // once the window is gone there is nowhere left to ask. So while there is
 // something to ask about, or a recording is still being saved, turn the close
@@ -2744,6 +2760,12 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', async (event) => {
+    // Also for a quit that was already confirmed: see window-builds.js.
+    if (windowBuilds.busy) {
+      event.preventDefault();
+      windowBuilds.whenIdle(quitAgain);
+      return;
+    }
     // An update's own quit goes through, as in will-quit.
     if (!installingUpdate && quitHold.holdRepeatedQuit(event)) return;
     if (isQuitting) return;
@@ -5101,7 +5123,7 @@ function getHardenedPdfSession() {
 }
 
 async function renderHtmlToPdf(html) {
-  const win = new BrowserWindow({
+  const win = windowBuilds.build(() => new BrowserWindow({
     show: false,
     webPreferences: {
       nodeIntegration: false,
@@ -5111,7 +5133,7 @@ async function renderHtmlToPdf(html) {
       // No preload / IPC surface: this window only ever renders a static,
       // renderer-supplied document to PDF.
     },
-  });
+  }));
   // Background render of renderer-supplied HTML: deny any popup and block any
   // navigation the document might attempt (no openExternal — this is not an
   // interactive window and must never spawn a browser tab on its own).
@@ -8419,12 +8441,16 @@ let updateHoldsQueue = false;
 // quitAndInstall can also throw (Squirrel on macOS: no update to install). That
 // is a failed install too, and goes the way of the updater's 'error' event, which
 // keeps the app open and gives the queue back.
+// On macOS it closes the windows without a before-quit, so it waits here for a
+// window that is still being constructed.
 function installUpdateNow(isSilent, isForceRunAfter) {
-  try {
-    autoUpdater.quitAndInstall(isSilent, isForceRunAfter);
-  } catch (err) {
-    autoUpdater.emit('error', err);
-  }
+  windowBuilds.whenIdle(() => {
+    try {
+      autoUpdater.quitAndInstall(isSilent, isForceRunAfter);
+    } catch (err) {
+      autoUpdater.emit('error', err);
+    }
+  });
 }
 
 // ── Idle auto-install ──
@@ -8503,7 +8529,8 @@ async function maybeAutoInstallWhenIdle() {
   // (a recording, a queued/reprocess job, a chat stream). If it's no longer
   // safe, ABORT rather than kill live work — reset the one-shot latch and
   // re-arm the checker so a later idle window can retry.
-  if (!isSafeToAutoInstall(gatherIdleInstallState())) {
+  // A window under construction would put the install off, past this check.
+  if (windowBuilds.busy || !isSafeToAutoInstall(gatherIdleInstallState())) {
     sendDebugLog('Auto-updater: work started during settle — aborting auto-install, will retry later.');
     autoInstallFired = false;
     startIdleAutoInstallChecker();

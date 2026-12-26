@@ -13,6 +13,7 @@ const ts = require('typescript');
 const { createQuitHold } = require('./quit-hold');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
+const { createWindowBuilds } = require('./window-builds');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -85,7 +86,7 @@ async function quitWhileRecording(confirmed) {
     }),
   });
   const sandbox = {
-    app, quitConfirmation, coversWork,
+    app, quitConfirmation, coversWork, windowBuilds: createWindowBuilds(),
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
     isQuitting: false, installingUpdate: false, quitHold: createQuitHold({ quit() {} }),
     systemAudioRecordingActive: true, pendingCaptureStop: null,
@@ -174,7 +175,7 @@ async function stopDuringQuestion({ secondQuestion }) {
   });
   const spawned = [];
   const sandbox = {
-    app, quitConfirmation, coversWork,
+    app, quitConfirmation, coversWork, windowBuilds: createWindowBuilds(),
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
     isQuitting: false, installingUpdate: false, quitHold: createQuitHold({ quit() {} }),
     systemAudioRecordingActive: true, pendingCaptureStop: null,
