@@ -18,12 +18,20 @@
  *   - validateMeetingFilePath  symlink-safe containment check for meeting paths
  *   - setCachedCustomStoragePath  updates main.js's storage-path cache that the
  *                              file-validation readers consult
- *   - storageInUse             whether a recording, a note job or a pending
- *                              delete still works in the current location
+ *   - storageInUse             whether a recording, an import, a note job or a
+ *                              pending delete still works in the current location
+ *   - readStoredStoragePath()  the location config.json names, without a backend
+ *   - changeStorage            runs the change while no new work can begin in
+ *                              either location (storage-gate.js)
  */
 
 const STORAGE_IN_USE_ERROR =
-  'The storage location cannot be changed while Steno is recording or working on a note, or while a deleted note can still be restored. Try again afterwards.';
+  'The storage location cannot be changed while Steno is recording, importing or working on a note, or while a deleted note can still be restored. Try again afterwards.';
+
+// The backend creates the folders of the new location first, which can hang on a
+// network drive that does not answer. New recordings wait for the change, so it
+// must end.
+const STORAGE_CHANGE_TIMEOUT_MS = 30_000;
 
 function registerFoldersIpc({
   ipcMain,
@@ -34,6 +42,8 @@ function registerFoldersIpc({
   validateMeetingFilePath,
   setCachedCustomStoragePath,
   storageInUse = () => false,
+  changeStorage = (run) => run(),
+  readStoredStoragePath = () => undefined,
   // Optional (#413): notified with the canonical summary path after a note's
   // folder membership changes, so a downstream mirror (Obsidian sync) can react.
   onNoteFoldersChanged = () => {},
@@ -65,7 +75,7 @@ function registerFoldersIpc({
     }
   });
 
-  ipcMain.handle('set-storage-path', async (event, storagePath) => {
+  ipcMain.handle('set-storage-path', (event, storagePath) => changeStorage(async () => {
     try {
       // Work in progress resolves its folders per step: moved now, it would
       // write one part of a note to the old location and the rest to the new.
@@ -76,7 +86,9 @@ function registerFoldersIpc({
       if (storagePath) {
         args.push(storagePath);
       }
-      const result = await runPythonScript('simple_recorder.py', args);
+      const result = await runPythonScript(
+        'simple_recorder.py', args, false, {}, null, STORAGE_CHANGE_TIMEOUT_MS,
+      );
       const jsonMatch = result.match(/\{.*\}/s);
       const answer = jsonMatch ? JSON.parse(jsonMatch[0]) : { success: true, storage_path: storagePath };
       // The cached path that file validation uses. The backend reports a folder
@@ -84,9 +96,16 @@ function registerFoldersIpc({
       if (answer.success !== false) setCachedCustomStoragePath(storagePath || null);
       return answer;
     } catch (error) {
+      // The backend can fail after it saved the new location, and then uses it.
+      const wanted = String(storagePath || '').trim();
+      const stored = readStoredStoragePath();
+      if (typeof stored === 'string' && stored === wanted) {
+        setCachedCustomStoragePath(stored || null);
+        return { success: true, storage_path: stored };
+      }
       return { success: false, error: error.message };
     }
-  });
+  }));
 
   ipcMain.handle('select-storage-folder', async () => {
     try {

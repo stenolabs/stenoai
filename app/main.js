@@ -142,6 +142,7 @@ const { writeFileAtomicSync } = require('./atomic-write');
 const { createChatSessionsStore } = require('./chat-sessions-store');
 const { createNoteWriteDrain } = require('./note-write-drain');
 const { createQuitHold } = require('./quit-hold');
+const { createStorageGate, STORAGE_CHANGING_ERROR } = require('./storage-gate');
 const { createCloudKeyStore, createEarlierKeyRecord, readCloudTarget } = require('./cloud-key-store');
 const { createSecretStore } = require('./mcp-secret-store');
 const { createNoteRemover } = require('./note-remover');
@@ -334,6 +335,9 @@ const quitHold = createQuitHold({
   quit: () => app.quit(),
   log: (message) => processingLog.logLine('app', message),
 });
+// Keeps new work out while the storage location changes, and a change out while
+// such work begins (see storage-gate.js).
+const storageGate = createStorageGate();
 // Note writes still running when the app is asked to go.
 const noteWrites = createNoteWriteDrain();
 quitHold.register('note writes', { hasWork: () => noteWrites.pending() > 0, finish: () => noteWrites.whenIdle() });
@@ -2752,7 +2756,7 @@ if (!gotSingleInstanceLock) {
 } else {
   const meetingTransfer = registerMeetingTransferIpc({
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
-    getOutputDir, getUserDataDir,
+    getOutputDir, getUserDataDir, enterStorage: storageGate.enter,
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
     findAudioSource: findMeetingTransferAudio,
@@ -3475,7 +3479,7 @@ async function handleGetPremeetingNotifications() {
 
 ipcMain.handle('get-status', handleGetStatus);
 
-ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
+ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, sessionName) => {
   try {
     // Route imported files through the same processing queue a stopped
     // recording uses, instead of a blocking synchronous run. The import then
@@ -3553,7 +3557,7 @@ ipcMain.handle('process-recording', async (event, audioFile, sessionName) => {
     trackEvent('error_occurred', { error_type: 'process_recording', reason: classifyErrorReason(error) });
     return { success: false, error: error.message };
   }
-});
+}));
 
 ipcMain.handle('test-system', async () => {
   try {
@@ -3798,7 +3802,7 @@ ipcMain.handle('clear-state', async () => {
   }
 });
 
-ipcMain.handle('reprocess-meeting', async (event, summaryFile, regenerateTitle, sessionName, retranscribe) => {
+ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, regenerateTitle, sessionName, retranscribe) => {
   let errorCode = 'generation_failed';
   const rememberError = (error) => {
     const classified = classifyReprocessError(error);
@@ -3992,7 +3996,7 @@ ipcMain.handle('reprocess-meeting', async (event, summaryFile, regenerateTitle, 
   } finally {
     activeReprocessJobs.delete(summaryFile);
   }
-});
+}));
 
 // Re-transcribe availability (#266): report whether the source recording for a
 // note still exists on disk, so the renderer can offer "Re-transcribe" only when
@@ -4034,7 +4038,7 @@ ipcMain.handle('recording-available', async (event, summaryFile) => {
   }
 });
 
-ipcMain.handle('generate-report-meeting', async (event, summaryFile, templateId) => {
+ipcMain.handle('generate-report-meeting', storageGate.work(async (event, summaryFile, templateId) => {
   // Security: symlink-safe containment-check the renderer-supplied summary path
   // before ANY use of it — including the sessionName read below, which opens the
   // file directly — and use the canonical realPath downstream. Event/map keys
@@ -4174,7 +4178,7 @@ ipcMain.handle('generate-report-meeting', async (event, summaryFile, templateId)
   } finally {
     activeReprocessJobs.delete(summaryFile);
   }
-});
+}));
 
 ipcMain.handle('set-active-report', async (_e, summaryFile, reportId) => {
   try {
@@ -4251,7 +4255,7 @@ ipcMain.handle('update-report', noteWrites.track(async (_e, summaryFile, reportI
   }
 }));
 
-ipcMain.handle('regen-meeting-title', async (event, summaryFile, sessionName) => {
+ipcMain.handle('regen-meeting-title', storageGate.work(async (event, summaryFile, sessionName) => {
   try {
     // Security: symlink-safe containment-check the renderer-supplied summary path
     // and pass the canonical realPath to the backend CLI, not the raw string.
@@ -4308,7 +4312,7 @@ ipcMain.handle('regen-meeting-title', async (event, summaryFile, sessionName) =>
   } finally {
     activeReprocessJobs.delete(summaryFile);
   }
-});
+}));
 
 ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
   try {
@@ -5861,7 +5865,7 @@ ipcMain.handle('reveal-meeting-folder', async (event, filePath) => {
 // its transcript / recording / sidecars stay in place. Returns an id so the
 // renderer can offer Undo; MAIN owns an 8 s timer that COMMITS (moves
 // everything to the trash) when it fires. Nothing is destroyed here.
-ipcMain.handle('delete-meeting', async (event, meetingData) => {
+ipcMain.handle('delete-meeting', storageGate.work(async (event, meetingData) => {
   try {
     const meeting = meetingData;
     const projectRoot = path.join(__dirname, '..');
@@ -6197,7 +6201,7 @@ ipcMain.handle('delete-meeting', async (event, meetingData) => {
     console.error('Delete meeting error:', error);
     return { success: false, error: error.message };
   }
-});
+}));
 
 // Undo a soft-delete (#234): rename the hidden summary back to its original path
 // so the note reappears in every backend scan. Near-infallible (one same-
@@ -7898,6 +7902,7 @@ const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record
 
 ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) => {
   const requestVersion = recordingRequestVersion;
+  let leaveStorage = null;
   try {
     if (pendingCaptureStop) {
       pendingRecordingStarts++;
@@ -7912,6 +7917,12 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
       if (pendingCaptureStop) {
         return { success: false, error: 'Previous recording is still closing' };
       }
+    }
+    // After a change of the storage location, so that the whole recording goes
+    // to the new one. A Stop during the wait is noticed below.
+    leaveStorage = await storageGate.enter();
+    if (!leaveStorage && requestVersion === recordingRequestVersion) {
+      return { success: false, error: STORAGE_CHANGING_ERROR };
     }
     if (currentRecordingProcess) {
       return { success: false, error: 'Recording already in progress' };
@@ -8073,6 +8084,8 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     updateTrayIcon(false);
     trackEvent('error_occurred', { error_type: 'start_recording_ui', reason: classifyErrorReason(error) });
     return { success: false, error: error.message };
+  } finally {
+    leaveStorage?.();
   }
 });
 
@@ -10191,8 +10204,13 @@ registerFoldersIpc({
   getUserDataDir,
   validateMeetingFilePath,
   setCachedCustomStoragePath: (v) => { _cachedCustomStoragePath = v; },
+  readStoredStoragePath: () => readConfigFileAtLaunch(configJsonPath())?.storage_path,
+  changeStorage: storageGate.change,
+  // A deleted note whose files could not be removed for minutes no longer
+  // counts: nothing works on it until the app quits.
   storageInUse: () => Boolean(
-    workQuitWouldStop() || pendingCaptureStop || sysAudioHandoff || pendingDeletes.size > 0,
+    storageGate.busy() || workQuitWouldStop() || pendingCaptureStop || sysAudioHandoff
+    || [...pendingDeletes.values()].some((entry) => !entry.gaveUp),
   ),
   // A folder add/remove rewrites the note's `folders:` frontmatter but fires no
   // processing-complete — mirror it so the vault subfolder tracks (#413).
