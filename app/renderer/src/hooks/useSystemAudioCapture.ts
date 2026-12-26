@@ -12,6 +12,7 @@ import {
   type LoopbackResult,
 } from '@/lib/displayLoopback';
 import { startLinuxLoopbackStream, type LinuxLoopbackStream } from '@/lib/linuxLoopbackStream';
+import { isNoInputDevice, keepMicrophoneAlive, openMicrophone } from '@/lib/microphone';
 import { flushNotesThenProcess } from '@/lib/notesFlush';
 import { unwrap } from '@/lib/result';
 import { draftNotesFor } from './liveDraftStore';
@@ -113,6 +114,7 @@ export function useSystemAudioCapture() {
 
   const recorderRef = React.useRef<MediaRecorder | null>(null);
   const micStreamRef = React.useRef<MediaStream | null>(null);
+  const stopMicWatchRef = React.useRef<(() => void) | null>(null);
   const sysStreamRef = React.useRef<MediaStream | null>(null);
   const audioCtxRef = React.useRef<AudioContext | null>(null);
   const mixedStreamRef = React.useRef<MediaStream | null>(null);
@@ -188,6 +190,8 @@ export function useSystemAudioCapture() {
 
     const teardownStreams = () => {
       teardownSilenceDetector();
+      stopMicWatchRef.current?.();
+      stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
       sysStreamRef.current?.getTracks().forEach((t) => t.stop());
       mixedStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -297,54 +301,16 @@ export function useSystemAudioCapture() {
         // denied permission is something the user can fix, and silently
         // recording without their voice would hide it.
         let noInputDeviceErr: DOMException | null = null;
-        const isNoInputDevice = (e: unknown): e is DOMException =>
-          e instanceof DOMException && e.name === 'NotFoundError';
         // Linux only: lets the pw-record onEnded handler tell "the only source
         // died mid-recording" (stop it) from "died while still starting" (fail
         // the start).
         let recorderStarted = false;
         let onlySourceEndedEarly = false;
         try {
-          micStream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: false,
-              autoGainControl: false,
-              ...(pinnedDeviceId ? { deviceId: { exact: pinnedDeviceId } } : {}),
-            },
-          });
+          micStream = await openMicrophone(pinnedDeviceId);
         } catch (micErr) {
-          // Only fall back to the system default when the pinned device
-          // itself is the problem — genuinely gone (OverconstrainedError: the
-          // exact deviceId constraint couldn't be satisfied) or removed from
-          // the device list entirely (NotFoundError). Anything else — the
-          // mic is busy in another app (NotReadableError), permission was
-          // revoked (NotAllowedError), etc. — must propagate rather than
-          // silently switching to a DIFFERENT physical microphone the user
-          // never chose. That silent swap is exactly the surprise pinning a
-          // device is meant to prevent in the first place.
-          const isMissingDeviceError =
-            micErr instanceof DOMException &&
-            (micErr.name === 'OverconstrainedError' || micErr.name === 'NotFoundError');
-          if (!pinnedDeviceId && isNoInputDevice(micErr)) {
-            noInputDeviceErr = micErr;
-          } else {
-            if (!pinnedDeviceId || !isMissingDeviceError) throw micErr;
-            console.warn('[systemAudioCapture] pinned microphone unavailable, falling back to system default', micErr);
-            try {
-              micStream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                  echoCancellation: true,
-                  noiseSuppression: false,
-                  autoGainControl: false,
-                },
-              });
-            } catch (fallbackErr) {
-              // The pin is gone AND there is no default device either.
-              if (!isNoInputDevice(fallbackErr)) throw fallbackErr;
-              noInputDeviceErr = fallbackErr;
-            }
-          }
+          if (!isNoInputDevice(micErr)) throw micErr;
+          noInputDeviceErr = micErr;
         }
         if (cancelled()) { stopAcquired(); return; }
         micStreamRef.current = micStream;
@@ -397,7 +363,8 @@ export function useSystemAudioCapture() {
               onEnded: ({ code, signal }) => {
                 appendDebugLog(`[linux-loopback] capture ended (code=${code}, signal=${signal})`);
                 if (cancelled()) return;
-                if (!noInputDeviceErr) {
+                // A microphone may have been connected since the start.
+                if (!noInputDeviceErr || micStreamRef.current) {
                   // Still starting: the start can fail yet, so report it once
                   // the recorder runs.
                   if (!recorderStarted) {
@@ -529,7 +496,7 @@ export function useSystemAudioCapture() {
         // No mic source on a system-audio-only recording: micGain then has no
         // input and feeds silence into L, the mirror image of the mic-only
         // case's silent R. The backend's per-channel energy gate skips it.
-        const micSource = micStream ? ctx.createMediaStreamSource(micStream) : null;
+        let micSource = micStream ? ctx.createMediaStreamSource(micStream) : null;
         const micGain = ctx.createGain();
         micGain.channelCount = 1;
         micGain.channelCountMode = 'explicit';
@@ -935,6 +902,37 @@ export function useSystemAudioCapture() {
 
         if (micOnlyReason) warnMicOnly(micOnlyReason);
 
+        // A microphone that is unplugged or switched off ends its track and
+        // would leave the user's side silent to the end of the recording. Go
+        // on with the next one, and say so. Without one at the start, take the
+        // first that appears.
+        stopMicWatchRef.current = keepMicrophoneAlive({
+          stream: micStream,
+          open: () => openMicrophone(pinnedDeviceId, { replacing: true }),
+          isActive: () => !cancelled() && activeRef.current,
+          attach: (stream) => {
+            micSource?.disconnect();
+            micSource = stream ? ctx.createMediaStreamSource(stream) : null;
+            micSource?.connect(micGain);
+            micSource?.connect(micAnalyser);
+            micStreamRef.current = stream;
+          },
+          onChange: (change) => {
+            const switched = change.kind === 'switched';
+            appendDebugLog(
+              switched
+                ? '[microphone] disconnected; recording continues with another one'
+                : `[microphone] disconnected and none available (${describeError(change.error)})`,
+            );
+            void bridge.settings.showMicrophoneChangedNotification({
+              label: switched ? change.label : null,
+              systemAudio: Boolean(
+                sysStreamRef.current?.getAudioTracks().some((t) => t.readyState !== 'ended'),
+              ),
+            });
+          },
+        });
+
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now.
         if (lateLoopback) {
@@ -1194,6 +1192,8 @@ export function useSystemAudioCapture() {
         // without overwriting its onstop flush+close handoff.
         try { recorder.stop(); } catch { /* already stopping */ }
       }
+      stopMicWatchRef.current?.();
+      stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
       sysStreamRef.current?.getTracks().forEach((t) => t.stop());
       mixedStreamRef.current?.getTracks().forEach((t) => t.stop());

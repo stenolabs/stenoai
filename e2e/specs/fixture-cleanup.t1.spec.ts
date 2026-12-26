@@ -47,3 +47,17 @@ test('the fixture teardown killed that orphan', async () => {
 
   await expect.poll(() => isAlive(orphanPid), { timeout: 5_000 }).toBe(false);
 });
+
+test('an app that crashes on its way out fails the test', async ({ launchApp }) => {
+  // Not on macOS: after a crash it may ask on a later launch whether to reopen the
+  // app's windows, and that launch, some other test's, waits for the answer.
+  test.skip(process.platform !== 'linux', 'Windows has no crash signals, macOS remembers the crash');
+  const { app } = await launchApp({ mockIpc: true, releaseHighlightsSeen: true });
+  const proc = app.process();
+  const gone = new Promise((resolve) => proc.once('exit', resolve));
+  proc.kill('SIGSEGV');
+  await gone;
+  expect(proc.signalCode).toBe('SIGSEGV');
+  // Only from here on: a failed launch is still a failure.
+  test.fail(true, 'the fixture teardown must report the crash');
+});

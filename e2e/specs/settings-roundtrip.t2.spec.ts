@@ -285,6 +285,7 @@ test('Advanced-tab Reset button clears the custom storage path (#304); real dir 
 
   // The click under test: fixed handler sends '' (reset), not the default path.
   await resetButton.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Change location' }).click();
 
   // Backend truth: the custom override is cleared to the empty sentinel — NOT
   // rewritten as the default path string (the exact shape of the #304 bug).

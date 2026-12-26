@@ -53,7 +53,11 @@ permissions:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    # The oldest Ubuntu the packages support, not ubuntu-latest: PyInstaller
+    # bundles this runner's system libraries, and they need its glibc or newer.
+    # Built on 26.04, the bundled libasound did not load on Ubuntu 24.04 and
+    # Debian 13, and the setup check there reported PortAudio as missing.
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.package_version.outputs.version }}
 

@@ -5,7 +5,7 @@ import { test, expect } from '../fixtures/electron';
 import { BACKEND, runBackend } from '../fixtures/backend';
 import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { enableDeterministicRecording, writeUserConfig, MODEL_FREE_ASR } from '../fixtures/user-config';
+import { enableDeterministicRecording, writeUserConfig, MODEL_FREE_ASR, CLOSED_PORT_ASR } from '../fixtures/user-config';
 
 /**
  * T2 - notes typed while a recording is continued into an existing note. They
@@ -72,7 +72,7 @@ function read(note: string): { transcript: string; notes: string } {
  *  audio, so point the job at a closed local port: an on-device engine would
  *  download its model for it. */
 async function stopWithoutModel(userDataDir: string, page: Page) {
-  writeUserConfig(userDataDir, { transcription_engine: 'openai-asr', openai_asr_api_url: 'http://127.0.0.1:9/v1' });
+  writeUserConfig(userDataDir, CLOSED_PORT_ASR);
   await page.evaluate(() => (window as StenoWindow).stenoai.recording.stop());
 }
 

@@ -1218,6 +1218,17 @@ jobs:
             # spawns pw-record against its monitor, and fails on a silent or
             # empty capture.
             node scripts/linux-loopback-poc-demo.js /tmp/captured.pcm
+
+            # Switching the output mid-recording (plugging in a headset) must
+            # not silence the capture. Needs a player that follows the default
+            # output, so the one pinned to steno_test above is replaced.
+            kill $PLAY_PID
+            wait $PLAY_PID 2>/dev/null || true
+            pkill -x paplay || true
+            ( while true; do paplay /tmp/tone.wav || true; done ) &
+            PLAY_PID=$!
+            trap "kill $PLAY_PID 2>/dev/null || true; pkill -x paplay || true" EXIT
+            node scripts/linux-loopback-switch-check.js steno_test
           '
 
       - name: Confirm the capture carries both channels

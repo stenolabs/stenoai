@@ -47,6 +47,7 @@ async function handOff() {
     activeSysAudioSummaryFile: null,
     processingQueue: queue,
     processNextInQueue() {},
+    updateOrgBackupDue() {},
     sendDebugLog() {},
     trackEvent() {},
     classifyErrorReason: () => 'x',
