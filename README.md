@@ -301,6 +301,7 @@ Note: Ollama and ffmpeg are bundled - no system installation needed. The setup w
 ### Build
 ```bash
 cd app
+# On Linux, the .rpm needs `sudo apt install rpm` first.
 npm run build
 ```
 

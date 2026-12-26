@@ -297,6 +297,7 @@
         "alsa-lib",
         "mesa-libgbm",
         "vulkan-loader",
+        "libgomp",
         "pipewire-utils"
       ],
       "afterRemove": "build/rpm-after-remove.tpl",

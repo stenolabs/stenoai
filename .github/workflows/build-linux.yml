@@ -302,13 +302,20 @@ jobs:
             registry.fedoraproject.org/fedora:latest bash -euo pipefail -c '
               cat /etc/fedora-release
               dnf install -y "/packages/$1"
-              rpm -V stenoai
+              # Without user namespaces (as in this container) the install script
+              # makes the sandbox helper setuid. Nothing else may differ.
+              CHANGED=$(rpm -V stenoai | grep -v "^[.]M[.]* */opt/Steno/chrome-sandbox$" || true)
+              if [ -n "$CHANGED" ]; then
+                echo "::error::Installed files differ from the package: $CHANGED"
+                exit 1
+              fi
               test -x /opt/Steno/stenoai
               test -x "$(readlink -f /usr/bin/stenoai)"
               test -f /usr/share/applications/stenoai.desktop
               test -f /usr/share/icons/hicolor/512x512/apps/stenoai.png
               # A missing shared library stops the app before it can say so.
-              if ldd /opt/Steno/stenoai | grep "not found"; then
+              LIBS=$(ldd /opt/Steno/stenoai)
+              if grep "not found" <<< "$LIBS"; then
                 echo "::error::The .rpm does not pull in every library Electron needs"
                 exit 1
               fi
