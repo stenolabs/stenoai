@@ -52,8 +52,10 @@ function buildAutoRecordStartedOptions({ appName, calendarTitle } = {}) {
  *                         recording; any other start drops it, so a recording
  *                         the user started never inherits the meeting's toast
  *   startFailed()         the renderer reported a failed start: drop it
- *   startRefused()        main turned the pending start down before it became a
- *                         recording: drop it, whatever is recording stays bound
+ *   pendingId()           the start still pending, or null
+ *   startRefused(id)      that start was turned down before it became a
+ *                         recording: drop it, but neither a later one nor
+ *                         whatever is recording
  *   captureConfirmed()    capture is running; returns the bound start's
  *                         details and id once, else null
  *   isCurrent(id)         is that start's recording still the one running?
@@ -85,8 +87,11 @@ function createAutoStarts({ now = Date.now, windowMs = ANNOUNCE_WINDOW_MS } = {}
       pending = null;
       bound = null;
     },
-    startRefused() {
-      pending = null;
+    pendingId() {
+      return isPending() ? pending.id : null;
+    },
+    startRefused(id) {
+      if (pending?.id === id) pending = null;
     },
     captureConfirmed() {
       if (!bound || bound.announced) return null;

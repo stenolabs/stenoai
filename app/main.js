@@ -7929,10 +7929,17 @@ const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record
 ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo) => {
   const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
-  // A detected meeting's start that is turned down must not hold back the next
-  // detection until it expires.
+  // The detected meeting this start is for. The calendar toast uses the same
+  // trigger, but is a window of its own.
+  const meeting = (trigger === 'auto_record' || trigger === 'notification_click')
+    && event.sender === mainWindow?.webContents ? autoStartedSession : null;
+  const autoStartId = trigger === 'auto_record' ? autoStarts.pendingId() : null;
+  // A start that is turned down takes its own detection with it, so that
+  // neither the next detection is held back nor a later recording stopped when
+  // that meeting ends. Whatever is recording keeps its own.
   const refuse = (answer) => {
-    if (trigger === 'auto_record') autoStarts.startRefused();
+    autoStarts.startRefused(autoStartId);
+    if (meeting && meeting === autoStartedSession && !meeting.recording) clearAutoStartedSession();
     return { success: false, ...answer };
   };
   // Until this start is answered, so that a Stop by deep link does not take it
@@ -7964,13 +7971,8 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
         // The calendar toast, which closes without waiting for the answer. The
         // main window reports a refusal itself (recording-capture-error).
         showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
-      } else if (trigger === 'auto_record' || trigger === 'notification_click') {
-        // The detected meeting gets no recording: a later one must not be
-        // paused and stopped with it, nor the next detection be ignored.
-        if (trigger === 'auto_record') autoStarts.startFailed();
-        clearAutoStartedSession();
       }
-      return { success: false, error: STORAGE_CHANGING_ERROR };
+      return refuse({ error: STORAGE_CHANGING_ERROR });
     }
 
     // Validate the append target up front: it must be an existing, canonical
@@ -8040,6 +8042,10 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     recordingStartCount += 1;
     startedDraftStems.add(safeSessionStem(actualSessionName));
     autoStarts.recordingStarted(trigger);
+    // The meeting belongs to the recording started for it. Any other start,
+    // say by hand while the meeting's own was waiting, must not end with it.
+    if (meeting && meeting === autoStartedSession) meeting.recording = true;
+    else clearAutoStartedSession();
     activeSysAudioSummaryFile = null;
     startRecordingRuntimeState();
     captureClaimedRecordingId = null;
@@ -9045,7 +9051,7 @@ const BROWSER_RESUME_OVERRUN_MS = 15 * 60 * 1000;
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
-let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, paused, pauseTimer, autoStopTimer }
+let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, recording, paused, pauseTimer, autoStopTimer }
 // Auto-record's unattended starts, each with an id, so a "Recording started"
 // toast belongs to exactly one recording and its Stop to that recording only.
 const autoStarts = createAutoStarts();
@@ -9446,12 +9452,13 @@ async function evaluateMicStart(evt) {
   if (loadAutoRecordMeetingsEnabled(configJsonPath()) && (!browser || freshLookup)) {
     // One unattended start at a time: a second detection before the first
     // recording has started would otherwise re-point auto-stop and the toast.
-    if (autoStarts.begin({ appName, calendarTitle: calEvent?.title }) === null) {
+    const autoStartId = autoStarts.begin({ appName, calendarTitle: calEvent?.title });
+    if (autoStartId === null) {
       sendDebugLog('[auto-detect] auto-record start already pending; ignoring this detection');
       return;
     }
     sendDebugLog('[auto-detect] auto-record on; starting without asking');
-    if (!requestAutoRecord(appName, evt, calEvent, { focus: false })) autoStarts.startFailed();
+    if (!requestAutoRecord(appName, evt, calEvent, { focus: false })) autoStarts.startRefused(autoStartId);
     return;
   }
   showMeetingDetectedNotification(appName, evt, calEvent);
@@ -9466,6 +9473,11 @@ if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
 
 function handleMicStop(evt) {
   if (!autoStartedSession) return;
+  // Linux reports no pid (linux-mic-monitor.js).
+  const matches = (evt.pid && evt.pid === autoStartedSession.pid) || evt.app_id === autoStartedSession.app_id;
+  // Its recording has not begun yet (it waits for the previous one to close):
+  // only its own app can end it.
+  if (!autoStartedSession.recording && !matches) return;
   // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
   // stop-recording-ui, which already cleared the session (#652). This guard
   // covers a recording that ended any other way (say, its recorder exited):
@@ -9476,8 +9488,6 @@ function handleMicStop(evt) {
     clearAutoStartedSession();
     return;
   }
-  // Linux reports no pid (linux-mic-monitor.js).
-  const matches = (evt.pid && evt.pid === autoStartedSession.pid) || evt.app_id === autoStartedSession.app_id;
   if (!matches) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
@@ -9587,6 +9597,8 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
     appName,
     // End of the calendar event it was detected in, when there was one.
     calendarEndMs: calEvent && typeof calEvent.end === 'string' ? new Date(calEvent.end).getTime() : NaN,
+    // Set once main has accepted the recording started for this meeting.
+    recording: false,
     paused: false,
     pauseTimer: null,
     autoStopTimer: null,

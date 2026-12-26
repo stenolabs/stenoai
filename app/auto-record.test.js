@@ -84,9 +84,19 @@ test('a refused start frees the next detection and leaves the running recording 
   const id = starts.begin({ appName: 'Zoom' });
   starts.recordingStarted('auto_record');
   starts.begin({ appName: 'FaceTime' });
-  starts.startRefused();
+  starts.startRefused(starts.pendingId());
   assert.equal(starts.isPending(), false);
   assert.equal(starts.isCurrent(id), true);
+});
+
+test('a refusal that arrives late does not take a newer start with it', () => {
+  let t = 0;
+  const starts = createAutoStarts({ now: () => t });
+  const old = starts.begin({ appName: 'Zoom' });
+  t = ANNOUNCE_WINDOW_MS + 1;
+  const newer = starts.begin({ appName: 'FaceTime' });
+  starts.startRefused(old);
+  assert.equal(starts.pendingId(), newer);
 });
 
 test('a manual start while an auto-start is pending takes its place', () => {
