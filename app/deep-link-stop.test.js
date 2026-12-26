@@ -30,7 +30,7 @@ function load({ closing = false } = {}) {
     ipcMain: { handle: (_name, f) => { handler = f; } },
     storageGate: { tryEnter: () => () => {} },
     clearAutoStartedSession() {}, autoStarts: { startFailed() {}, pendingId: () => 7, startRefused: (id) => { if (id === 7) seen.refused += 1; } },
-    autoStartedSession: null, mainWindow: { webContents: {} },
+    waitingMeeting: () => null, mainWindow: { webContents: {} },
     parseShortcutUrl, sanitizeShortcutUrlForLogs: () => '', sendDebugLog() {},
     isBackendRecording: async () => false, ensureMainWindow: () => true,
     showShortcutNotification: async (text) => { seen.told.push(text); },
@@ -55,7 +55,7 @@ function load({ closing = false } = {}) {
   }
   vm.runInNewContext([fn('handleShortcutUrl'), fn('stopRecordingUi'), start].join('\n'), sandbox);
   t.sandbox = sandbox;
-  t.start = (trigger = 'manual') => handler({}, 'Call', trigger, NOTE);
+  t.start = (trigger = 'manual') => handler({ sender: sandbox.mainWindow.webContents }, 'Call', trigger, NOTE);
   t.open = (url) => sandbox.handleShortcutUrl(url);
   return t;
 }

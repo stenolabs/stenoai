@@ -7931,9 +7931,10 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
   let leaveStorage = null;
   // The detected meeting this start is for. The calendar toast uses the same
   // trigger, but is a window of its own.
-  const meeting = (trigger === 'auto_record' || trigger === 'notification_click')
-    && event.sender === mainWindow?.webContents ? autoStartedSession : null;
-  const autoStartId = trigger === 'auto_record' ? autoStarts.pendingId() : null;
+  const fromMainWindow = event.sender === mainWindow?.webContents;
+  const meeting = fromMainWindow && (trigger === 'auto_record' || trigger === 'notification_click')
+    ? waitingMeeting() : null;
+  const autoStartId = fromMainWindow && trigger === 'auto_record' ? autoStarts.pendingId() : null;
   // A start that is turned down takes its own detection with it, so that
   // neither the next detection is held back nor a later recording stopped when
   // that meeting ends. Whatever is recording keeps its own.
@@ -8127,6 +8128,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     systemAudioRecordingActive = false;
     currentRecordingSessionName = null;
     autoStarts.startFailed();
+    if (meeting && meeting === autoStartedSession) clearAutoStartedSession();
     currentRecordingAppendTarget = null;
     resetRecordingRuntimeState();
     updateTrayIcon(false);
@@ -9051,7 +9053,7 @@ const BROWSER_RESUME_OVERRUN_MS = 15 * 60 * 1000;
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
-let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, recording, paused, pauseTimer, autoStopTimer }
+let autoStartedSession = null; // { pid, app_id, appName, calendarEndMs, requestedAt, recording, paused, pauseTimer, autoStopTimer }
 // Auto-record's unattended starts, each with an id, so a "Recording started"
 // toast belongs to exactly one recording and its Stop to that recording only.
 const autoStarts = createAutoStarts();
@@ -9143,10 +9145,11 @@ function startMicMonitor() {
         // The next pw-dump tells what closed in the meantime, and reports the
         // apps with a waiting start again if they are still active. The app of
         // a recording under way keeps its state: its stop still arrives.
-        if (autoStartedSession) clearBrowserRecheck(micSourceKey({ app_id: autoStartedSession.app_id }));
+        const ownAppId = ownMeeting()?.app_id;
+        if (ownAppId) clearBrowserRecheck(micSourceKey({ app_id: ownAppId }));
         const undecided = [...pendingMicStarts.pendingAppIds(), ...[...browserRechecks.keys()]
           .map((key) => key.slice(0, key.lastIndexOf('|')))]
-          .filter((appId) => appId !== autoStartedSession?.app_id);
+          .filter((appId) => appId !== ownAppId);
         for (const appId of undecided) {
           micActiveApps.delete(appId);
           voidWaitingMicStart(appId);
@@ -9239,7 +9242,7 @@ function scheduleBrowserRecheck(evt, waitMs) {
     sendDebugLog(`[auto-detect] calendar event started; checking the open browser mic again: ${humanizeAppName(evt)}`);
     // Its own recording's app is a resume (the next meeting in the same
     // browser while the recording is still paused), not a new meeting.
-    if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
+    if (ownMeeting() && evt.app_id === autoStartedSession.app_id) {
       resumeAutoStartedSession(evt);
       return;
     }
@@ -9366,7 +9369,7 @@ async function handleMicEvent(line) {
   if (evt.event !== 'start') return;
   pendingMicStarts.start(evt);
 
-  if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
+  if (ownMeeting() && evt.app_id === autoStartedSession.app_id) {
     await resumeAutoStartedSession(evt);
     return;
   }
@@ -9579,11 +9582,14 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   // started must not re-point auto-stop at another app's meeting.
   // currentRecordingSessionName also covers a brief capture flap, during which
   // systemAudioRecordingActive reads false while the recording is still live.
-  if (currentRecordingProcess || systemAudioRecordingActive || currentRecordingSessionName) {
-    sendDebugLog('[auto-detect] record request ignored: a recording is already running');
+  // A start still on its way counts as well: replacing its meeting would let
+  // the wrong one end the recording.
+  if (currentRecordingProcess || systemAudioRecordingActive || currentRecordingSessionName || waitingMeeting()) {
+    sendDebugLog('[auto-detect] record request ignored: a recording is already running or starting');
     if (focus) exposeMainWindow();
     return false;
   }
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
   sendDebugLog(
     `[auto-detect] ${focus ? 'user requested record' : 'auto-record starting'} ` +
     `(calendar-titled: ${calEvent?.title ? 'yes' : 'no'})`
@@ -9597,6 +9603,7 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
     appName,
     // End of the calendar event it was detected in, when there was one.
     calendarEndMs: calEvent && typeof calEvent.end === 'string' ? new Date(calEvent.end).getTime() : NaN,
+    requestedAt: Date.now(),
     // Set once main has accepted the recording started for this meeting.
     recording: false,
     paused: false,
@@ -9609,14 +9616,11 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   // (The notification itself is passive and never steals focus; only this
   // explicit tap does.) The renderer's auto-record handler then starts the
   // recording and opens the live-note editor.
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (focus) exposeMainWindow();
-    // `unattended` makes the renderer start it as trigger 'auto_record', which
-    // is what binds it to its pending start (see createAutoStarts).
-    mainWindow.webContents.send('auto-record-requested', { sessionName, appName, unattended: !focus });
-    return true;
-  }
-  return false;
+  if (focus) exposeMainWindow();
+  // `unattended` makes the renderer start it as trigger 'auto_record', which
+  // is what binds it to its pending start (see createAutoStarts).
+  mainWindow.webContents.send('auto-record-requested', { sessionName, appName, unattended: !focus });
+  return true;
 }
 
 // Auto-record's toast, once capture has confirmed the unattended start: passive
@@ -9655,6 +9659,20 @@ function autoStopEndedMeeting() {
     mainWindow.webContents.send('auto-summarise-requested', {});
   }
   clearAutoStartedSession();
+}
+
+// The detected meeting whose recording was requested but not accepted yet. The
+// renderer asks at once, and main answers after at most 8 s (a previous
+// recording closing), so an older request was lost on the way.
+const MEETING_START_WAIT_MS = 10_000;
+function waitingMeeting() {
+  return autoStartedSession && !autoStartedSession.recording
+    && Date.now() - autoStartedSession.requestedAt < MEETING_START_WAIT_MS ? autoStartedSession : null;
+}
+
+// The detected meeting that is being recorded or about to be.
+function ownMeeting() {
+  return autoStartedSession?.recording ? autoStartedSession : waitingMeeting();
 }
 
 function clearAutoStartedSession() {

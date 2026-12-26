@@ -26,11 +26,12 @@ const OTHER = { app_id: 'com.example.dictation', pid: 22 };
 function load() {
   let handler;
   const sent = [];
+  const clock = { now: 1000 };
   const mainWindow = { isDestroyed: () => false, webContents: { send: (channel) => sent.push(channel) } };
   const autoStarts = createAutoStarts();
   const noop = () => {};
   const sandbox = {
-    mainWindow, autoStarts, setTimeout, clearTimeout, console,
+    mainWindow, autoStarts, Date: { now: () => clock.now }, setTimeout, clearTimeout, console,
     ipcMain: { handle: (_name, f) => { handler = f; } },
     storageGate: { tryEnter: () => noop },
     recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null, recordingStartCount: 0,
@@ -46,10 +47,11 @@ function load() {
   };
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),
-    fn('requestAutoRecord'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'), start,
+    fn('requestAutoRecord'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
+    constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'), start,
   ].join('\n'), sandbox);
   return {
-    sandbox, sent, autoStarts,
+    sandbox, sent, autoStarts, clock,
     detect(evt, { focus = false } = {}) {
       if (!focus) autoStarts.begin({ appName: evt.app_id });
       assert.equal(sandbox.requestAutoRecord(evt.app_id, evt, null, { focus }), true);
@@ -113,4 +115,29 @@ test('a refused start leaves the running recording its own meeting', async () =>
   await t.start('auto_record');
   assert.equal((await t.start('auto_record')).success, false);
   assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
+});
+
+test('a second meeting does not take over a start that is still on its way', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  assert.equal(t.sandbox.requestAutoRecord('FaceTime', OTHER, null, { focus: true }), false);
+  await t.start('auto_record');
+  assert.deepEqual(endsWith(t, OTHER), []);
+  assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
+});
+
+test('a start that never arrived does not hold back the next meeting', () => {
+  const t = load();
+  t.detect(ZOOM, { focus: true });
+  t.clock.now += 10_000;
+  assert.equal(t.sandbox.ownMeeting(), null);
+  t.detect(OTHER, { focus: true });
+  assert.equal(t.sandbox.ownMeeting().app_id, OTHER.app_id);
+});
+
+test('without a window no meeting is kept', () => {
+  const t = load();
+  t.sandbox.mainWindow = null;
+  assert.equal(t.sandbox.requestAutoRecord('Zoom', ZOOM, null, { focus: false }), false);
+  assert.equal(t.sandbox.autoStartedSession, null);
 });

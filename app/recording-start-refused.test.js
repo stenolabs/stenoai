@@ -44,6 +44,7 @@ function load() {
     resetRecordingRuntimeState() {}, updateTrayIcon() {}, trackEvent() {}, sendDebugLog() {},
     classifyErrorReason: () => 'x', console: { error() {} },
   };
+  sandbox.waitingMeeting = () => (sandbox.autoStartedSession.recording ? null : sandbox.autoStartedSession);
   vm.runInNewContext(start.getText(file), sandbox);
   const change = gate.change(() => new Promise((resolve) => { finishChange = resolve; }));
   return {
