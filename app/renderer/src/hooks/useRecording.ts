@@ -37,6 +37,10 @@ let recordingStopVersion = 0;
 // not restore its snapshot over it.
 let recordingStartVersion = 0;
 
+// The start main has not answered yet. The queue shows it as a recording, but
+// main can still cancel it.
+let unansweredStart: Promise<unknown> | null = null;
+
 // ── Shared window-visibility subscription ───────────────────────────────
 //
 // `useRecording` is consumed by 12+ components. If each consumer manages
@@ -138,7 +142,7 @@ export function useRecordingShellState() {
 export function useRecordingActions() {
   const qc = useQueryClient();
 
-  const startRecording = React.useCallback(
+  const requestStart = React.useCallback(
     async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string) => {
       const requestStopVersion = recordingStopVersion;
       const requestStartVersion = ++recordingStartVersion;
@@ -212,7 +216,10 @@ export function useRecordingActions() {
             restoreDraft(optimisticName, priorDraft);
           }
           if (requestStopVersion !== recordingStopVersion) return;
-          qc.setQueryData(queueKey, priorQueue);
+          // Without a queue from before, at least no longer as a recording.
+          qc.setQueryData<QueueStatus>(queueKey, (current) =>
+            priorQueue ?? (current && { ...current, hasRecording: false, sessionName: null })
+          );
           qc.invalidateQueries({ queryKey: queueKey });
           return;
         }
@@ -255,6 +262,19 @@ export function useRecordingActions() {
       }
     },
     [qc]
+  );
+
+  const startRecording = React.useCallback(
+    (...args: Parameters<typeof requestStart>) => {
+      const start = requestStart(...args);
+      const answered = () => {
+        if (unansweredStart === start) unansweredStart = null;
+      };
+      unansweredStart = start;
+      start.then(answered, answered);
+      return start;
+    },
+    [requestStart]
   );
 
   const stopRecording = React.useCallback(async ({ navigateToNote = true }: { navigateToNote?: boolean } = {}) => {
@@ -430,6 +450,7 @@ export function useRecording() {
  * flushed.
  */
 export function useRecordingEvents() {
+  const qc = useQueryClient();
   // Neither the status nor the commands need the full queue object, so the
   // App-level host of these listeners does not re-render on every poll.
   const { status } = useRecordingShellState();
@@ -480,11 +501,18 @@ export function useRecordingEvents() {
         // background queue handles the previous summary fine. Only skip if
         // an active recording (recording/paused) is already in progress —
         // user already manually started or is mid-meeting.
-        if (statusRef.current === 'recording' || statusRef.current === 'paused') return;
-        void actionsRef.current.startRecording(
-          sessionName ?? undefined,
-          unattended ? 'auto_record' : 'notification_click'
-        );
+        // From the cache, which a cancelled start has reset by the time it is
+        // answered; the rendered status follows later.
+        const start = () => {
+          if (qc.getQueryData<QueueStatus>(queueKey)?.hasRecording) return;
+          void actionsRef.current.startRecording(
+            sessionName ?? undefined,
+            unattended ? 'auto_record' : 'notification_click'
+          );
+        };
+        // Main may just have cancelled a start for a meeting that ended.
+        if (unansweredStart) unansweredStart.then(start, start);
+        else start();
         // "Take Notes" is an explicit intent to write notes, so open the
         // live-note editor (main already brought the window forward). Mirrors
         // the toolbar New-note button. An unattended start does not: it would
@@ -557,7 +585,7 @@ export function useRecordingEvents() {
     ];
     bridge.shortcuts.rendererReady();
     return () => offs.forEach((off) => off());
-  }, []);
+  }, [qc]);
 }
 
 /**

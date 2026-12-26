@@ -969,9 +969,10 @@ async function handleShortcutUrl(incomingUrl) {
     return;
   }
 
-  // A start that still waits can be stopped as well, and at once: by the time the
-  // backend answers, it may have begun.
-  const recording = systemAudioRecordingActive || pendingRecordingStarts > 0 || await isBackendRecording();
+  // A start that still waits can be stopped as well, and at once. Looked at again
+  // after the backend answered: a recording can have begun meanwhile.
+  const isRecording = () => systemAudioRecordingActive || pendingRecordingStarts > 0;
+  const recording = isRecording() || await isBackendRecording() || isRecording();
 
   if (parsedAction.type === 'start') {
     if (recording) {
@@ -7908,7 +7909,9 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
   // The detected meeting this start is for, if any. It must not begin once the
   // meeting is over (handleMicStop) or was stopped (stopRecordingUi).
   const meeting = trigger === 'auto_record' || trigger === 'notification_click' ? autoStartedSession : null;
-  let cancelled = false;
+  // An unattended start always has one; without it the meeting ended before this
+  // request arrived.
+  let cancelled = trigger === 'auto_record' && !meeting;
   const isCancelled = () => {
     // Stays so: the session of the next meeting does not bring it back.
     cancelled ||= requestVersion !== recordingRequestVersion || Boolean(meeting && !autoStartedSession);
@@ -9385,7 +9388,7 @@ function handleMicStop(evt) {
   if (!currentRecordingProcess && !systemAudioRecordingActive) {
     // Its recording may not have begun yet: start-recording-ui sees that the
     // session is gone and leaves it.
-    if (pendingRecordingStarts > 0) {
+    if (pendingRecordingStarts > 0 || autoStarts.isPending()) {
       if (!matches) return;
       autoStarts.startFailed();
     }
@@ -9484,8 +9487,10 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   // started must not re-point auto-stop at another app's meeting.
   // currentRecordingSessionName also covers a brief capture flap, during which
   // systemAudioRecordingActive reads false while the recording is still live.
-  if (currentRecordingProcess || systemAudioRecordingActive || currentRecordingSessionName) {
-    sendDebugLog('[auto-detect] record request ignored: a recording is already running');
+  // So must one that still waits to begin (start-recording-ui).
+  if (currentRecordingProcess || systemAudioRecordingActive || currentRecordingSessionName
+    || waitingStarts.pending() > 0) {
+    sendDebugLog('[auto-detect] record request ignored: a recording is already running or about to');
     if (focus) exposeMainWindow();
     return false;
   }

@@ -32,7 +32,7 @@ function load() {
     recordingRequestVersion: 0, pendingRecordingStarts: 0, recordingStartCount: 0,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     autoStartedSession: { ...MEETING, appName: 'Zoom' },
-    autoStarts: { startFailed: () => { seen.startFailed += 1; } },
+    autoStarts: { startFailed: () => { seen.startFailed += 1; }, isPending: () => false },
     // The first step after the wait: reaching it means the recording begins.
     validateMeetingFilePath: async () => { seen.begun += 1; throw new Error('far enough'); },
     resetRecordingRuntimeState() {}, updateTrayIcon() {}, trackEvent() {}, sendDebugLog() {},
@@ -155,4 +155,31 @@ test('an ended meeting stays cancelled when the next one is detected before its 
   await t.finish();
   assert.equal((await first).cancelled, true);
   assert.equal(t.seen.begun, 0);
+});
+
+test('a detected meeting that ended before its start arrived is not recorded', async () => {
+  const t = load();
+  t.sandbox.autoStartedSession = null;
+  await t.finish();
+  assert.equal((await t.start()).cancelled, true);
+  assert.equal(t.seen.begun, 0);
+});
+
+test('a Stop by URL sees a recording that began while the backend was asked', async () => {
+  let answer;
+  const stops = [];
+  const sandbox = {
+    systemAudioRecordingActive: false, pendingRecordingStarts: 0, launchedByShortcut: false,
+    isBackendRecording: () => new Promise((resolve) => { answer = resolve; }),
+    parseShortcutUrl: () => ({ type: 'stop' }), ensureMainWindow: () => true,
+    enqueueShortcutAction: (action) => stops.push(action.type),
+    sanitizeShortcutUrlForLogs: () => '', showShortcutNotification: async () => {}, sendDebugLog() {},
+  };
+  vm.runInNewContext(fn('handleShortcutUrl').getText(file), sandbox);
+  const handled = sandbox.handleShortcutUrl('stenoai://record/stop');
+  await new Promise((resolve) => setImmediate(resolve));
+  sandbox.systemAudioRecordingActive = true;
+  answer(false);
+  await handled;
+  assert.deepEqual(stops, ['stop']);
 });
