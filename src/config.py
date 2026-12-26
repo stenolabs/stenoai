@@ -988,53 +988,62 @@ class Config:
 
         Without this the connection test still passes, because it only checks
         the key, and every request after it fails. Only the listed ids move;
-        any other saved model is left alone.
+        any other saved model is left alone. Both providers are handled in one
+        locked pass so the cloud_model mirror always matches the map.
         """
         if self._load_failed:
             return  # never persist defaults over a corrupt-but-recoverable file
-        for provider in self._RETIRED_MODELS:
-            self._migrate_retired_model(provider)
-
-    def _migrate_retired_model(self, provider: str) -> None:
-        if self._retired_successor(self._config, provider) is None:
+        if not self._retired_successors(self._config):
             return
-        on_disk = self._persist_retired_model_migration(provider)
+        on_disk = self._persist_retired_model_migration()
         if on_disk is not None:
             # The file is authoritative: a choice saved since our load wins.
-            model = on_disk["cloud_models"].get(provider)
+            disk_models = on_disk["cloud_models"]
+            models = {p: disk_models.get(p) for p in self._RETIRED_MODELS}
             mirror = on_disk.get("cloud_model")
         else:
-            # Not saved (lock busy, file unreadable). Use the successor in this
-            # process anyway; the next load tries to save it again.
-            model = self._retired_successor(self._config, provider)
+            # Not saved (lock busy, file unreadable). Use the successors in
+            # this process anyway; the next load tries to save them again.
+            current = self._config.get("cloud_models")
+            current = current if isinstance(current, dict) else {}
+            models = {p: current.get(p) for p in self._RETIRED_MODELS}
+            models.update(self._retired_successors(self._config))
             mirror = self._config.get("cloud_model")
-            if self.get_cloud_provider() == provider:
-                mirror = model
+            active = self.get_cloud_provider()
+            if active in models:
+                mirror = models[active]
         for state in (self._config, self._snapshot):
             # Updating the snapshot too keeps an ordinary later _save() from
             # writing these values without the check made under the lock.
-            models = state.get("cloud_models")
-            if not isinstance(models, dict):
+            state_models = state.get("cloud_models")
+            if not isinstance(state_models, dict):
                 continue
-            if model is None:
-                models.pop(provider, None)
-            else:
-                models[provider] = model
+            for provider, model in models.items():
+                if model is None:
+                    state_models.pop(provider, None)
+                else:
+                    state_models[provider] = model
             state["cloud_model"] = mirror
 
     @classmethod
-    def _retired_successor(cls, config: Dict[str, Any], provider: str) -> Optional[str]:
-        """The successor of the `provider` model saved in `config`, if it retired."""
+    def _retired_successors(cls, config: Dict[str, Any]) -> Dict[str, str]:
+        """Provider -> successor, for each saved model in `config` that retired."""
         models = config.get("cloud_models")
-        current = models.get(provider) if isinstance(models, dict) else None
-        if not isinstance(current, str):
-            return None
-        current = current.strip()
-        if provider == "openai":
-            current = cls._OPENAI_SNAPSHOT_DATE.sub("", current)
-        return cls._RETIRED_MODELS[provider].get(current)
+        if not isinstance(models, dict):
+            return {}
+        successors = {}
+        for provider, retired in cls._RETIRED_MODELS.items():
+            current = models.get(provider)
+            if not isinstance(current, str):
+                continue
+            current = current.strip()
+            if provider == "openai":
+                current = cls._OPENAI_SNAPSHOT_DATE.sub("", current)
+            if current in retired:
+                successors[provider] = retired[current]
+        return successors
 
-    def _persist_retired_model_migration(self, provider: str) -> Optional[Dict[str, Any]]:
+    def _persist_retired_model_migration(self) -> Optional[Dict[str, Any]]:
         """Locked compare-and-set write. Returns the config now on disk, or
         None when nothing could be read or written."""
         lock_path = str(self.config_path) + ".lock"
@@ -1043,22 +1052,26 @@ class Config:
                 base = self._read_disk_for_merge()
                 if base is None or not isinstance(base.get("cloud_models"), dict):
                     return None
-                successor = self._retired_successor(base, provider)
-                if successor is None:
-                    return base  # another process changed the model first
-                base["cloud_models"][provider] = successor
-                # set_cloud_model mirrors the active provider's model here.
-                if base.get("cloud_provider") == provider:
-                    base["cloud_model"] = successor
+                successors = self._retired_successors(base)
+                if not successors:
+                    return base  # another process changed the models first
+                base["cloud_models"].update(successors)
+                # set_cloud_model mirrors the active provider's model here. A
+                # config without cloud_provider is OpenAI (see get_cloud_provider).
+                active = base.get("cloud_provider") or "openai"
+                if active not in self.VALID_CLOUD_PROVIDERS:
+                    active = "openai"
+                if active in successors:
+                    base["cloud_model"] = successors[active]
                 _atomic_write_json(self.config_path, base)
                 return base
         except filelock.Timeout:
             logger.warning(
-                f"Timed out acquiring config lock for the retired {provider} model "
+                "Timed out acquiring config lock for the retired model "
                 "migration; will retry on next load"
             )
         except Exception as e:
-            logger.error(f"Error persisting retired {provider} model migration: {e}")
+            logger.error(f"Error persisting retired model migration: {e}")
         return None
 
     def _load(self) -> Dict[str, Any]:

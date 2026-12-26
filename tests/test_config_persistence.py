@@ -138,15 +138,15 @@ class MigrationStillRunsOnHealthyLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "config.json"
             path.write_text(json.dumps({
-                "cloud_model": "gpt-6-luna",
+                "cloud_model": "gpt-6.2-sol",
                 "cloud_provider": "openai",
             }))
 
             config = Config(config_path=path)
 
-            self.assertEqual(config._config["cloud_models"], {"openai": "gpt-6-luna"})
+            self.assertEqual(config._config["cloud_models"], {"openai": "gpt-6.2-sol"})
             on_disk = json.loads(path.read_text())
-            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-6-luna"})
+            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-6.2-sol"})
 
 
 class RetiredAnthropicModelTests(unittest.TestCase):
@@ -222,10 +222,10 @@ class RetiredAnthropicModelTests(unittest.TestCase):
         """Load while `change` runs between our read and our locked write."""
         persist = Config._persist_retired_model_migration
 
-        def racing(config, provider):
+        def racing(config):
             with patch.object(Config, "_persist_retired_model_migration", persist):
                 change()
-            return persist(config, provider)
+            return persist(config)
 
         with patch.object(Config, "_persist_retired_model_migration", racing):
             return Config(config_path=path)
@@ -321,8 +321,19 @@ class RetiredOpenAIModelTests(unittest.TestCase):
 
     def test_legacy_single_model_field_is_covered(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
-            config, _ = self._load(tmp_dir, {"cloud_provider": "openai", "cloud_model": "gpt-4o-mini"})
+            config, path = self._load(tmp_dir, {"cloud_provider": "openai", "cloud_model": "gpt-5-mini"})
+            self.assertEqual(config.get_cloud_model(), "gpt-6.1-terra")
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "gpt-6.1-terra")
+            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-6.1-terra"})
+
+    def test_config_without_provider_mirrors_the_openai_successor(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config, path = self._load(tmp_dir, {"cloud_model": "gpt-4o-mini"})
             self.assertEqual(config.get_cloud_model(), "gpt-6-luna")
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "gpt-6-luna")
+            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-6-luna"})
 
     def test_inactive_provider_moves_without_touching_the_active_model(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -364,6 +375,21 @@ class RetiredOpenAIModelTests(unittest.TestCase):
             on_disk = json.loads(path.read_text())
             self.assertEqual(on_disk["cloud_models"], models)
             self.assertEqual(on_disk["cloud_model"], "gpt-4o-mini")
+
+    def test_busy_lock_keeps_mirror_and_map_in_step(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            path.write_text(json.dumps({
+                "cloud_provider": "anthropic",
+                "cloud_model": "claude-opus-4-1",
+                "cloud_models": {"anthropic": "claude-opus-4-1", "openai": "gpt-4o"},
+            }))
+            with filelock.FileLock(str(path) + ".lock"), \
+                    patch.object(Config, "_SAVE_LOCK_TIMEOUT", 0.05):
+                config = Config(config_path=path)
+            self.assertEqual(config._config["cloud_models"],
+                             {"anthropic": "claude-opus-5-5", "openai": "gpt-6-luna"})
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
 
     def test_fine_tuned_and_unknown_ids_stay(self):
         for kept in ("ft:gpt-4o-mini-2024-07-18:acme::abc123", "gpt-4o-audio-preview", "gpt-4o-2024"):
