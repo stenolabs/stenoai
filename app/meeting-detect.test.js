@@ -112,3 +112,35 @@ test('isBrowserApp marks browsers, whose mic use needs a calendar event (#262)',
   assert.strictEqual(isBrowserApp({ event: 'start' }), false);
   assert.strictEqual(isBrowserApp(null), false);
 });
+
+test('isMeetingApp accepts Linux meeting apps by executable name or Flatpak app ID', () => {
+  for (const app_id of ['zoom', 'teams-for-linux', 'firefox', 'chrome', 'chromium', 'brave', 'msedge',
+    'us.zoom.Zoom', 'com.slack.Slack', 'com.discordapp.Discord', 'org.mozilla.firefox',
+    'com.google.Chrome', 'org.chromium.Chromium', 'com.brave.Browser', 'com.microsoft.Edge',
+    'com.github.IsmaelMartinez.teams_for_linux', 'webex', 'CiscoCollabHost', 'skypeforlinux']) {
+    assert.strictEqual(isMeetingApp({ source: 'pipewire', app_id }), true, app_id);
+  }
+});
+
+test('on Linux only browsers wait for a calendar event', () => {
+  for (const app_id of ['firefox', 'chrome', 'chromium', 'brave', 'msedge', 'org.mozilla.firefox',
+    'com.google.Chrome', 'com.microsoft.Edge', 'com.vivaldi.Vivaldi', 'io.gitlab.librewolf-community']) {
+    assert.strictEqual(isBrowserApp({ source: 'pipewire', app_id }), true, app_id);
+  }
+  for (const app_id of ['zoom', 'slack', 'Discord', 'teams-for-linux', 'us.zoom.Zoom', 'com.slack.Slack']) {
+    assert.strictEqual(isBrowserApp({ source: 'pipewire', app_id }), false, app_id);
+  }
+});
+
+test('isMeetingApp rejects Linux dictation, recorders and look-alike names', () => {
+  for (const app_id of ['gnome-sound-recorder', 'org.gnome.SoundRecorder', 'pw-record', 'audacity',
+    'zoomer', 'my-chrome-tool', 'firefox-sync-helper', 'stenoai', 'io.github.stenolabs.StenoAI']) {
+    assert.strictEqual(isMeetingApp({ source: 'pipewire', app_id }), false, app_id);
+  }
+});
+
+test('Linux app IDs mean nothing on macOS', () => {
+  for (const app_id of ['com.vivaldi.Vivaldi', 'us.zoom.Zoom', 'zoom', 'chrome']) {
+    assert.strictEqual(isMeetingApp({ app_id }), false, app_id);
+  }
+});

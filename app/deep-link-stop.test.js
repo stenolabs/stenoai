@@ -26,7 +26,7 @@ function load({ closing = false } = {}) {
   const sandbox = {
     recordingRequestVersion: 0, pendingRecordingStarts: 0, launchedByShortcut: false,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
-    currentRecordingSessionName: null,
+    currentRecordingSessionName: null, linuxMicTracker: null,
     ipcMain: { handle: (_name, f) => { handler = f; } },
     storageGate: { tryEnter: () => () => {} },
     clearAutoStartedSession() {}, autoStarts: { startFailed() {} },

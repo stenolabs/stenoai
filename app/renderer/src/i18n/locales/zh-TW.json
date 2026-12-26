@@ -542,6 +542,7 @@
   "settings.general.calendar.connectedTo": "已連結至 {{account}}",
   "settings.general.autoDetect.requiresMacosWithVersion": "偵測其他應用程式使用麥克風，在通話開始時通知您。需要 macOS 14（Sonoma）以上版本，您的系統為 {{osVersion}}。",
   "settings.general.autoDetect.requiresMacos": "偵測其他應用程式使用麥克風，在通話開始時通知您。需要 macOS 14（Sonoma）以上版本。",
+  "settings.general.autoDetect.requiresPipewire": "偵測其他應用程式使用麥克風，在通話開始時通知您。需要 PipeWire（pw-dump 與 pw-record）。",
   "settings.general.microphoneNumber": "麥克風 {{number}}",
   "settings.ai.transcription.heading": "語音轉錄",
   "settings.ai.summarisation.heading": "摘要與對話",

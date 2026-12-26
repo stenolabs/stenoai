@@ -135,7 +135,7 @@ const stenoai = {
   recording: {
     start: (name, trigger, appendTo) =>
       invoke('start-recording-ui', name, trigger, appendTo),
-    stop: () => invoke('stop-recording-ui'),
+    stop: (options) => invoke('stop-recording-ui', options),
     pause: () => invoke('pause-recording-ui'),
     resume: () => invoke('resume-recording-ui'),
     reportSystemAudioState: (active, recordingId) => send('system-audio-recording-state', active, recordingId),

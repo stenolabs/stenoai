@@ -257,7 +257,9 @@ export function useRecordingActions() {
     [qc]
   );
 
-  const stopRecording = React.useCallback(async ({ navigateToNote = true }: { navigateToNote?: boolean } = {}) => {
+  const stopRecording = React.useCallback(async (
+    { navigateToNote = true, meetingEnded = false }: { navigateToNote?: boolean; meetingEnded?: boolean } = {},
+  ) => {
     recordingStopVersion++;
     // Optimistic: flip the queue cache to processing so the UI can swap the
     // pill for the processing dock instantly, before the backend SIGTERM
@@ -274,7 +276,7 @@ export function useRecordingActions() {
       sessionName: prev?.sessionName ?? null,
     }));
     try {
-      const data = unwrap(await ipc().recording.stop());
+      const data = unwrap(await ipc().recording.stop({ meetingEnded }));
       // Instant stop: main wrote the note from the live transcript (or it's a
       // continued note) and returns its path — land the user ON it, with the
       // batch transcribe/summarise upgrading it in the background. Whisper/
@@ -529,7 +531,7 @@ export function useRecordingEvents() {
           // navigate — so without this the meeting would silently fail to
           // finalize with no user-visible signal. Route it through the same
           // capture-error notification the start path uses.
-          void actionsRef.current.stopRecording({ navigateToNote: false }).catch((err) => {
+          void actionsRef.current.stopRecording({ navigateToNote: false, meetingEnded: true }).catch((err) => {
             ipc().recording.reportCaptureError(
               err instanceof Error ? err.message : 'Recording could not stop',
               undefined,

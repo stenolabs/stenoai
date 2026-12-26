@@ -83,6 +83,10 @@ function createMicActivity({ isAlive = defaultIsAlive } = {}) {
     isOpen(key) {
       return open.has(key);
     },
+    // App ids whose start still waits on its lookup.
+    pendingAppIds() {
+      return [...pending.keys()].map((key) => key.slice(0, key.lastIndexOf('|')));
+    },
     get pendingCount() {
       return pending.size;
     },

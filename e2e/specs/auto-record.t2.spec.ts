@@ -21,7 +21,7 @@ import { settleSetupGate } from '../fixtures/setup-gate';
  *    work local and model-free.
  */
 
-test.skip(process.platform !== 'darwin', 'meeting detection is macOS-only');
+test.skip(process.platform === 'win32', 'meeting detection needs macOS or Linux');
 
 const CALL = { event: 'start', app_id: 'com.apple.avconferenced', app_name: 'avconferenced', pid: 4242 };
 const FACETIME = { event: 'start', app_id: 'com.apple.FaceTime', app_name: 'FaceTime', pid: 5151 };
@@ -87,6 +87,21 @@ test('a detected call records without asking, leaves the view alone, and its toa
   await expect.poll(() => hasRecording(page)).toBe(false);
 });
 
+test('a Linux call that goes on after a stop by hand does not record again', async ({ launchApp, userDataDir }) => {
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  // As linux-mic-monitor.js reports it: `held` until the app leaves the mic.
+  const zoom = { event: 'start', source: 'pipewire', app_id: 'zoom', app_name: 'ZOOM VoiceEngine' };
+  await detect(app, { ...zoom, held: true });
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+
+  await detect(app, zoom);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+});
+
 test("a refused second start leaves the recording alone, the toast's Stop ends it, and a later recording by hand gets no toast", async ({
   launchApp,
   userDataDir,
@@ -119,7 +134,11 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   expect(await hasRecording(page)).toBe(true);
   expect(await page.evaluate(async () => (await window.stenoai.recording.getQueue()).sessionName)).toBe(sessionName);
 
-  await (await startedToasts(app))[0].getByRole('button', { name: 'Stop' }).click();
+  // Stop closes the toast, on Linux before Playwright has finished the click.
+  const [stopToast] = await startedToasts(app);
+  await stopToast.getByRole('button', { name: 'Stop' }).click().catch((err) => {
+    if (!stopToast.isClosed()) throw err;
+  });
   await expect.poll(() => hasRecording(page)).toBe(false);
 
   // Wait for the stopped capture to finish shutting down (its last state

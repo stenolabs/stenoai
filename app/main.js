@@ -102,6 +102,7 @@ const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } 
 const linuxAutostart = require('./linux-autostart');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { PW_DUMP_MONITOR_ARGS, createLinuxMicTracker } = require('./linux-mic-monitor');
 const { recordingStartFromStem } = require('./meeting-start');
 const {
   createCalendarEventsSource,
@@ -412,6 +413,9 @@ function isCoreAudioTapSupported() {
 // on macOS 12/13 it falls back to a coarse device-level signal that misfires
 // (see #116). Pure version logic lives in ./meeting-detect (unit-tested).
 function isAutoDetectSupported() {
+  // Linux watches PipeWire (linux-mic-monitor.js) with pw-dump, which system
+  // audio already needs.
+  if (process.platform === 'linux') return isLinuxLoopbackSupported();
   try {
     return isMacos14Plus(process.platform, process.getSystemVersion());
   } catch (_) {
@@ -3368,6 +3372,10 @@ ipcMain.on('shortcut-renderer-ready', () => {
   interfaceLoadedOnce = true;
   rendererShortcutReady = true;
   flushShortcutQueue();
+  if (micMonitorAwaitsRenderer) {
+    micMonitorAwaitsRenderer = false;
+    startMicMonitor();
+  }
 });
 
 // Microphone permission handlers.
@@ -8244,10 +8252,15 @@ const QUIT_RECORDING_STOP_TIMEOUT_MS = 10_000;
 // the renderer finalises its WebM, flushes the typed notes and hands the file
 // to the queue, and this resolves once it reported that (bounded at 8 s by the
 // capture-stop waiter below). `sender` is the fallback owner of that waiter.
-async function stopRecordingUi(sender) {
+// `meetingEnded` marks the automatic stop of a meeting that ended.
+async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Every stop ends the detected meeting it belonged to, so its pause and
   // auto-stop timers cannot act on a recording that no longer exists.
   clearAutoStartedSession();
+  // Not once the meeting has ended: another call may have begun since.
+  if (!meetingEnded) {
+    for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
+  }
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
   try {
@@ -8373,7 +8386,8 @@ async function stopRecordingUi(sender) {
   }
 }
 
-ipcMain.handle('stop-recording-ui', (event) => stopRecordingUi(event.sender));
+ipcMain.handle('stop-recording-ui', (event, options) =>
+  stopRecordingUi(event.sender, { meetingEnded: options?.meetingEnded === true }));
 
 // Setup IPC handlers
 
@@ -8955,6 +8969,8 @@ const APP_NAME_OVERRIDES = [
   { match: /^company\.thebrowser\.Browser/, name: 'Arc' },
   { match: /^com\.brave\.Browser/, name: 'Brave' },
   { match: /^org\.mozilla\./, name: 'Firefox' },
+  // Linux: PipeWire reports Zoom's audio engine, not the app.
+  { match: /^(zoom|ZoomWebviewHost|us\.zoom\.Zoom)$/, name: 'Zoom' },
 ];
 
 // Allowlist of bundle-id patterns we treat as "meeting apps". Anything not
@@ -8995,6 +9011,12 @@ const MEETING_END_AUTOSTOP_GRACE_MS = 10_000;
 // After the monitor exits, how long its stdout may take to close.
 const MIC_MONITOR_CLOSE_WAIT_MS = 3000;
 let micMonitorProc = null;
+// Linux: what pw-dump reported so far. Kept while pw-dump restarts, dropped when
+// detection stops.
+let linuxMicTracker = null;
+// Linux: set until the renderer listens. A call that is already on when Steno
+// starts is reported at once, and its recording request would be lost before that.
+let micMonitorAwaitsRenderer = false;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9035,14 +9057,27 @@ function startMicMonitor() {
     clearTimeout(micMonitorRespawnTimer);
     micMonitorRespawnTimer = null;
   }
-  const binPath = getMicMonitorPath();
-  if (!fs.existsSync(binPath)) {
+  // Linux: pw-dump --monitor, turned into the same JSON events by
+  // linux-mic-monitor.js. Elsewhere: the bundled mic-monitor helper.
+  const linux = process.platform === 'linux';
+  const binPath = linux ? 'pw-dump' : getMicMonitorPath();
+  if (!linux && !fs.existsSync(binPath)) {
     sendDebugLog(`[auto-detect] mic-monitor missing at ${binPath}; auto-detect disabled`);
     return;
   }
   sendDebugLog(`[auto-detect] spawning ${binPath}`);
-  const proc = spawn(binPath, [], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(binPath, linux ? PW_DUMP_MONITOR_ARGS : [], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    ...(linux && { env: withoutBackendCredentials(process.env) }),
+  });
   micMonitorProc = proc;
+  if (linux && !linuxMicTracker) {
+    linuxMicTracker = createLinuxMicTracker({
+      onEvent: (evt) => handleMicEvent(JSON.stringify(evt)),
+      isOwn: isOwnLinuxAudioStream,
+    });
+  }
+  const feedLinuxTracker = linux ? linuxMicTracker.beginSnapshot() : null;
 
   // Reset backoff once the process has stayed alive for a while.
   const healthyTimer = setTimeout(() => {
@@ -9052,6 +9087,11 @@ function startMicMonitor() {
   let buf = '';
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => {
+    if (feedLinuxTracker) {
+      // A monitor that was stopped or replaced no longer speaks for the mic.
+      if (micMonitorProc === proc) feedLinuxTracker(chunk);
+      return;
+    }
     buf += chunk;
     let nl;
     while ((nl = buf.indexOf('\n')) >= 0) {
@@ -9086,10 +9126,25 @@ function startMicMonitor() {
     // An old monitor exiting must not touch its successor's state;
     // stopMicMonitor already reset it when it let this one go.
     if (micMonitorProc === proc) {
-      // Its open mics are unknown now: every waiting start is void.
-      micActiveApps.clear();
-      pendingMicStarts.reset();
-      clearBrowserRechecks();
+      // Its open mics are unknown now: a waiting start is void.
+      if (linux) {
+        // The next pw-dump tells what closed in the meantime, and reports the
+        // apps with a waiting start again if they are still active. The app of
+        // a recording under way keeps its state: its stop still arrives.
+        if (autoStartedSession) clearBrowserRecheck(micSourceKey({ app_id: autoStartedSession.app_id }));
+        const undecided = [...pendingMicStarts.pendingAppIds(), ...[...browserRechecks.keys()]
+          .map((key) => key.slice(0, key.lastIndexOf('|')))]
+          .filter((appId) => appId !== autoStartedSession?.app_id);
+        for (const appId of undecided) {
+          micActiveApps.delete(appId);
+          voidWaitingMicStart(appId);
+        }
+        linuxMicTracker.interrupted(undecided);
+      } else {
+        micActiveApps.clear();
+        pendingMicStarts.reset();
+        clearBrowserRechecks();
+      }
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -9107,7 +9162,23 @@ function startMicMonitor() {
   });
 }
 
+// Steno's own capture streams on Linux: its microphone (Chromium's audio
+// service runs as the Steno executable) and its system-audio pw-record. In a
+// Flatpak, every client of this sandbox carries our app ID.
+function isOwnLinuxAudioStream(stream) {
+  if (isFlatpakInstall()) return stream.portalAppId === process.env.FLATPAK_ID;
+  if (stream.binary && stream.binary === path.basename(process.execPath)) return true;
+  if (stream.pid === null) return false;
+  if (stream.pid === activeLinuxLoopback?.proc?.pid) return true;
+  try {
+    return stream.pid === process.pid || app.getAppMetrics().some((m) => m.pid === stream.pid);
+  } catch (_) {
+    return false;
+  }
+}
+
 function stopMicMonitor() {
+  micMonitorAwaitsRenderer = false;
   if (micMonitorRespawnTimer) {
     clearTimeout(micMonitorRespawnTimer);
     micMonitorRespawnTimer = null;
@@ -9118,6 +9189,8 @@ function stopMicMonitor() {
     micMonitorProc = null;
     try { proc.kill(); } catch (_) {}
   }
+  linuxMicTracker?.dispose();
+  linuxMicTracker = null;
   pendingMicStarts.reset();
   clearBrowserRechecks();
   lastNotifiedAt.clear();
@@ -9129,6 +9202,12 @@ function clearBrowserRecheck(key) {
   const timer = browserRechecks.get(key);
   if (timer) clearTimeout(timer);
   browserRechecks.delete(key);
+}
+
+// Linux, where an app is one source (no pid).
+function voidWaitingMicStart(appId) {
+  pendingMicStarts.stop({ app_id: appId });
+  clearBrowserRecheck(micSourceKey({ app_id: appId }));
 }
 
 function clearBrowserRechecks() {
@@ -9280,6 +9359,11 @@ async function handleMicEvent(line) {
     return;
   }
 
+  if (evt.held) {
+    sendDebugLog(`[auto-detect] ignoring start (${humanizeAppName(evt)}): its recording was stopped by hand`);
+    return;
+  }
+
   if (!isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK })) {
     sendDebugLog(`[auto-detect] ignoring non-meeting app: ${evt.app_name || evt.app_id || 'device-level (no app_id)'}`);
     return;
@@ -9386,7 +9470,8 @@ function handleMicStop(evt) {
     clearAutoStartedSession();
     return;
   }
-  const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
+  // Linux reports no pid (linux-mic-monitor.js).
+  const matches = (evt.pid && evt.pid === autoStartedSession.pid) || evt.app_id === autoStartedSession.app_id;
   if (!matches) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
@@ -9626,10 +9711,11 @@ function setupAutoMeetingDetector() {
     return;
   }
   if (!isAutoDetectSupported()) {
-    sendDebugLog('[auto-detect] requires macOS 14 (Sonoma) or later; not starting');
+    sendDebugLog(`[auto-detect] unsupported here (${process.platform === 'linux' ? 'needs PipeWire pw-dump' : 'requires macOS 14 (Sonoma) or later'}); not starting`);
     return;
   }
-  startMicMonitor();
+  if (process.platform !== 'linux' || rendererShortcutReady) startMicMonitor();
+  else micMonitorAwaitsRenderer = true;
 }
 
 app.on('before-quit', () => {
@@ -11575,7 +11661,7 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         } else if (!app.isPackaged && !process.env[AUTO_DETECT_ENV]) {
           sendDebugLog(`[auto-detect] dev mode without ${AUTO_DETECT_ENV}=1; setting saved but watcher not started`);
         } else if (!isAutoDetectSupported()) {
-          sendDebugLog('[auto-detect] requires macOS 14 (Sonoma) or later; setting saved but watcher not started');
+          sendDebugLog(`[auto-detect] unsupported here (${process.platform === 'linux' ? 'needs PipeWire pw-dump' : 'requires macOS 14 (Sonoma) or later'}); setting saved but watcher not started`);
         } else {
           startMicMonitor();
         }
