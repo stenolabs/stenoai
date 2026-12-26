@@ -181,7 +181,7 @@
   "quitDialog.cancel": "取消",
   "undoDelete.title": "筆記已刪除",
   "undoDelete.undo": "復原",
-  "undoDelete.dismissAria": "關閉並永久刪除",
+  "undoDelete.dismissAria": "關閉並立即刪除",
   "chat.presets.composerLabel": "詢問您的筆記",
   "chat.presets.recentTodos.label": "列出近期的待辦事項",
   "chat.presets.recentTodos.prompt": "請列出我上週所有的行動清單與待辦事項。",
