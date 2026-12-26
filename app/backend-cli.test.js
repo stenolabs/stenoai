@@ -401,8 +401,24 @@ test('runPythonScript ends a command that does not answer within its limit', asy
   mock.timers.tick(14_999);
   assert.deepStrictEqual(signals, []);
   mock.timers.tick(1);
-  await assert.rejects(result, /did not answer within 15000 ms/);
   assert.deepStrictEqual(signals, ['SIGKILL']);
+  // The caller goes on once the process is gone, not before.
+  let settled = false;
+  result.catch(() => { settled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(settled, false);
+  stubChild.emit('proc', 'close', null);
+  await assert.rejects(result, /did not answer within 15000 ms/);
+});
+
+test('runPythonScript does not wait for ever for a killed command that does not go', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubChild = Object.assign(fakeChild(), { kill() {} });
+  const { run } = recordingDeps();
+  const result = run('x', [], true, {}, null, 15_000);
+  mock.timers.tick(15_000);
+  mock.timers.tick(2_000);
+  await assert.rejects(result, /did not answer within 15000 ms/);
 });
 
 test('runPythonScript leaves a command alone that answered in time', async () => {
