@@ -28,7 +28,8 @@ function load() {
     currentRecordingProcess: null, systemAudioRecordingActive: false,
     autoStarts: { startFailed: () => { seen.startFailed += 1; } },
     clearAutoStartedSession: () => { seen.sessionCleared += 1; },
-    showRecordingFailedNotification: (body) => seen.notified.push(body),
+    STORAGE_CHANGING_NOTICE: ['body', 'title'],
+    showRecordingFailedNotification: (...text) => seen.notified.push(text),
     // The first step after the check: reaching it means the recording begins.
     validateMeetingFilePath: async () => {
       seen.begun += 1;
@@ -68,7 +69,7 @@ for (const [trigger, startFailed, sessionCleared] of [
 test('the calendar toast does not wait for the answer, so main says it, and a detected meeting stays', async () => {
   const t = load();
   assert.deepEqual(await answer(t.start('notification_click', {})), REFUSED);
-  assert.deepEqual(t.seen.notified, [STORAGE_CHANGING_ERROR]);
+  assert.deepEqual(t.seen.notified, [['body', 'title']]);
   assert.equal(t.seen.sessionCleared, 0);
   await t.finish();
 });

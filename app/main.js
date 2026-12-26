@@ -7933,7 +7933,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
       if (event.sender !== mainWindow?.webContents) {
         // The calendar toast, which closes without waiting for the answer. The
         // main window reports a refusal itself (recording-capture-error).
-        showRecordingFailedNotification(STORAGE_CHANGING_ERROR);
+        showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
       } else if (trigger === 'auto_record' || trigger === 'notification_click') {
         // The detected meeting gets no recording: a later one must not be
         // paused and stopped with it, nor the next detection be ignored.
@@ -12759,11 +12759,15 @@ ipcMain.handle('stop-linux-loopback', (_event, id) => stopActiveLinuxLoopback(id
 // notification so a failed start is visible. Not gated on the notifications
 // toggle: that governs routine note-ready/silence notices, whereas this is an
 // error the user needs to see to know their recording didn't start.
-function showRecordingFailedNotification(body) {
+// The one refusal whose cause the person can act on. The toast cuts a line off
+// after about 35 characters.
+const STORAGE_CHANGING_NOTICE = ['Try recording again in a moment', 'Storage location is changing'];
+
+function showRecordingFailedNotification(body, title = 'Steno') {
   try {
     if (!Notification.isSupported()) return;
     new Notification({
-      title: 'Steno',
+      title,
       body: body || "Recording couldn't start.",
       iconType: 'alert',
     }).show();
@@ -12792,9 +12796,11 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     autoStarts.startFailed();
     if (!currentRecordingProcess) currentRecordingSessionName = null;
   }
-  // The one refusal whose cause the person can act on: wait and try again.
-  showRecordingFailedNotification(phase === 'request' && message === STORAGE_CHANGING_ERROR
-    ? message : buildCaptureErrorBody({ name, phase }));
+  if (phase === 'request' && message === STORAGE_CHANGING_ERROR) {
+    showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
+    return;
+  }
+  showRecordingFailedNotification(buildCaptureErrorBody({ name, phase }));
 });
 
 // Persisted, unlike sendDebugLog's lines: a recording that lost system audio is

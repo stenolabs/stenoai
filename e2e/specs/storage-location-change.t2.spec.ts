@@ -23,6 +23,7 @@ type StenoWindow = Window & {
     recording: {
       start: (name?: string) => Promise<Result>;
       stop: () => Promise<Result>;
+      reportCaptureError: (message: string, name?: string, phase?: string) => void;
       getQueue: () => Promise<{ hasRecording?: boolean }>;
       processFile: (filePath: string, name: string) => Promise<Result>;
       getSystemAudioSupport: () => Promise<{ supported?: boolean }>;
@@ -71,7 +72,7 @@ test('a recording asked for during the change is refused, and starts once it is 
 }) => {
   enableDeterministicRecording(userDataDir);
   const elsewhere = path.join(userDataDir, 'elsewhere');
-  const { page } = await launchApp();
+  const { app, page } = await launchApp();
 
   const { moved, refused, recording } = await page.evaluate(async (dir) => {
     const { recording, settings } = (window as StenoWindow).stenoai;
@@ -85,6 +86,19 @@ test('a recording asked for during the change is refused, and starts once it is 
   expect(recording).toBe(false);
   expect(moved.success).toBe(true);
   expect(readUserConfig(userDataDir).storage_path).toBe(elsewhere);
+
+  // The renderer reports the refusal; the toast must say what to do, in full.
+  const shown = app.waitForEvent('window');
+  await page.evaluate(
+    (error) => (window as StenoWindow).stenoai.recording.reportCaptureError(error, undefined, 'request'),
+    refused.error as string,
+  );
+  const toast = await shown;
+  for (const line of ['Storage location is changing', 'Try recording again in a moment']) {
+    const text = toast.getByText(line, { exact: true });
+    await expect(text).toBeVisible();
+    expect(await text.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
 
   const support = await page.evaluate(() =>
     (window as StenoWindow).stenoai.recording.getSystemAudioSupport(),
