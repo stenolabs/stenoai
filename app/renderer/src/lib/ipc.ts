@@ -317,6 +317,8 @@ export type OrgTryAutoBackupResponse =
         | 'not-signed-in'
         | 'disabled'
         | 'already-attempted'
+        /** Not a new recording; see org-try-auto-backup in main.js. */
+        | 'not-due'
         | 'missing-summary-file'
         | 'missing-title'
         | 'missing-body'

@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/electron';
 import { startMockAdapter } from '../fixtures/mock-adapter';
+import { markPendingOrgBackup } from '../fixtures/org-backup-state';
 import path from 'path';
 
 /**
@@ -93,6 +94,7 @@ test('steady-state auto-backup skips the /policy fetch + seed once a preference 
     const policyFetchesBefore = adapter.policyFetches();
 
     const summaryFile = path.join(userDataDir, 'output', 'steady-note_summary.json');
+    markPendingOrgBackup(userDataDir, summaryFile, adapter.url);
     const result = await page.evaluate(
       (sf) =>
         (window as StenoWindow).stenoai.org.tryAutoBackup({
@@ -180,6 +182,7 @@ test('org auto_share_default=false is honored: gate stays fail-closed and nothin
     const policyFetchesBefore = adapter.policyFetches();
 
     const summaryFile = path.join(userDataDir, 'output', 'policy-false-note_summary.json');
+    markPendingOrgBackup(userDataDir, summaryFile, adapter.url);
     const result = await page.evaluate(
       (sf) =>
         (window as StenoWindow).stenoai.org.tryAutoBackup({
