@@ -967,9 +967,9 @@ async function handleShortcutUrl(incomingUrl) {
     return;
   }
 
-  const backendRecording = await isBackendRecording();
-  // A start that still waits can be stopped as well.
-  const recording = backendRecording || systemAudioRecordingActive || pendingRecordingStarts > 0;
+  // A start that still waits can be stopped as well, and at once: by the time the
+  // backend answers, it may have begun.
+  const recording = systemAudioRecordingActive || pendingRecordingStarts > 0 || await isBackendRecording();
 
   if (parsedAction.type === 'start') {
     if (recording) {
@@ -7903,6 +7903,10 @@ const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record
 
 ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) => {
   const requestVersion = recordingRequestVersion;
+  // The detected meeting this start is for, if any. It must not begin once the
+  // meeting is over (handleMicStop) or was stopped (stopRecordingUi).
+  const meeting = trigger === 'auto_record' || trigger === 'notification_click' ? autoStartedSession : null;
+  const isCancelled = () => requestVersion !== recordingRequestVersion || Boolean(meeting && !autoStartedSession);
   let leaveStorage = null;
   try {
     if (pendingCaptureStop) {
@@ -7912,7 +7916,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
       } finally {
         pendingRecordingStarts--;
       }
-      if (requestVersion !== recordingRequestVersion) {
+      if (isCancelled()) {
         return { success: false, cancelled: true, error: 'Recording start cancelled' };
       }
       if (pendingCaptureStop) {
@@ -7927,17 +7931,16 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
     } finally {
       pendingRecordingStarts--;
     }
-    const cancelled = requestVersion !== recordingRequestVersion;
-    if (!leaveStorage || cancelled) {
-      // Nothing records while the location changes, so what a detected meeting
-      // left for this start is dropped, or its next detection would be ignored.
-      if (!currentRecordingProcess && !systemAudioRecordingActive) {
+    if (isCancelled()) {
+      return { success: false, cancelled: true, error: 'Recording start cancelled' };
+    }
+    if (!leaveStorage) {
+      // Or the next detection of this meeting would be ignored.
+      if (meeting && meeting === autoStartedSession) {
         autoStarts.startFailed();
         clearAutoStartedSession();
       }
-      return cancelled
-        ? { success: false, cancelled: true, error: 'Recording start cancelled' }
-        : { success: false, error: STORAGE_CHANGING_ERROR };
+      return { success: false, error: STORAGE_CHANGING_ERROR };
     }
     if (currentRecordingProcess) {
       return { success: false, error: 'Recording already in progress' };
@@ -7963,7 +7966,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
         sendDebugLog('[append] invalid or missing append target; recording as a new note');
       }
     }
-    if (requestVersion !== recordingRequestVersion) {
+    if (isCancelled()) {
       return { success: false, cancelled: true, error: 'Recording start cancelled' };
     }
     // A second start can pass the first guard while the append-path check is
@@ -8242,6 +8245,8 @@ async function stopRecordingUi(sender) {
       // The session name is only cleared on stop, and a stale one would keep
       // suppressing that meeting's reminder and auto-open.
       currentRecordingSessionName = null;
+      // Nor may a start that was still waiting block the next detection.
+      autoStarts.startFailed();
       return { success: true, message: 'Recording stopped', summaryFile: null };
     }
     const stoppingId = recordingRuntimeState.startedAtMs
@@ -9370,11 +9375,11 @@ function handleMicStop(evt) {
   // the next start is clean.
   const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
   if (!currentRecordingProcess && !systemAudioRecordingActive) {
-    // Its recording may not have begun yet (see start-recording-ui); the
-    // meeting is over, so it must not begin any more.
+    // Its recording may not have begun yet: start-recording-ui sees that the
+    // session is gone and leaves it.
     if (pendingRecordingStarts > 0) {
       if (!matches) return;
-      recordingRequestVersion++;
+      autoStarts.startFailed();
     }
     clearAutoStartedSession();
     return;

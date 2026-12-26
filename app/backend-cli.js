@@ -377,6 +377,8 @@ function createBackendCli({
       });
 
       process.on('error', (error) => {
+        // The kill failed: the wait for its end goes on (see the timer).
+        if (late) return;
         clearTimeout(timer);
         sendDebugLog(`Command error: ${error.message}`);
         reject(error);

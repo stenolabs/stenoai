@@ -42,7 +42,7 @@ function load() {
   const change = gate.change(() => new Promise((resolve) => { finishChange = resolve; }));
   return {
     sandbox, seen, gate,
-    start: () => handler({}, 'Call', 'auto_record', '/a/output/x_summary.md'),
+    start: (trigger = 'auto_record') => handler({}, 'Call', trigger, '/a/output/x_summary.md'),
     finish: async () => { finishChange(); await change; },
     timeUp: () => timeUp(),
   };
@@ -91,4 +91,40 @@ test('a start refused because the change hangs leaves nothing that blocks the ne
   assert.deepEqual(t.seen, { startFailed: 1, begun: 0 });
   assert.equal(t.sandbox.autoStartedSession, null);
   await t.finish();
+});
+
+test('the end of a detected meeting leaves a start by hand alone', async () => {
+  const t = load();
+  const started = t.start('manual');
+  t.sandbox.handleMicStop(MEETING);
+  await t.finish();
+  await started;
+  assert.equal(t.seen.begun, 1);
+});
+
+test('a cancelled start leaves the meeting detected after it alone', async () => {
+  const t = load();
+  t.sandbox.autoStartedSession = null;
+  const byHand = t.start('manual');
+  t.sandbox.recordingRequestVersion += 1; // Stop
+  t.sandbox.autoStartedSession = { ...MEETING, appName: 'Zoom' };
+  const detected = t.start();
+  await t.finish();
+  assert.equal((await byHand).cancelled, true);
+  await detected;
+  assert.deepEqual(t.seen, { startFailed: 1, begun: 1 }, 'the failure is the one this test ends the start with');
+  assert.ok(t.sandbox.autoStartedSession);
+});
+
+test('a meeting that ends while the previous recording still closes is not recorded', async () => {
+  const t = load();
+  await t.finish();
+  let closed;
+  t.sandbox.pendingCaptureStop = { promise: new Promise((resolve) => { closed = resolve; }) };
+  const started = t.start();
+  t.sandbox.handleMicStop(MEETING);
+  t.sandbox.pendingCaptureStop = null;
+  closed();
+  assert.equal((await started).cancelled, true);
+  assert.deepEqual(t.seen, { startFailed: 1, begun: 0 });
 });
