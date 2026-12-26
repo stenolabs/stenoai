@@ -43,13 +43,17 @@ const crossings = (b) => {
   }
   return n;
 };
+// The capture can begin with a moment of silence, before the tone is linked.
+let sounding = 0;
+for (let i = 0; i < frames; i++) if (buf.readInt32LE(i * 4) !== 0) sounding++;
+if (sounding < 48000) throw new Error('less than a second of sound: ' + sounding + ' frames');
 const cl = crossings(left);
 const cr = crossings(right);
-console.log('zero crossings: left=' + cl + ' right=' + cr + ' frames=' + frames);
-// Two per period. Counted against the length of the capture, so a wrong sample
-// rate or speed fails too, although it leaves the two channels in proportion.
+console.log('zero crossings: left=' + cl + ' right=' + cr + ' frames=' + frames + ' sounding=' + sounding);
+// Two per period. Counted against the length of the tone, so a wrong sample rate
+// or speed fails too, although it leaves the two channels in proportion.
 for (const [name, hz, count] of [['left', 440, cl], ['right', 880, cr]]) {
-  const measured = count * 48000 / frames / 2;
+  const measured = count * 48000 / sounding / 2;
   if (Math.abs(measured - hz) > hz * 0.05) {
     throw new Error(
       name + ' channel: expected a ' + hz + ' Hz tone, got about ' + measured.toFixed(0) +
