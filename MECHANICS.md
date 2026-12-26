@@ -11,7 +11,7 @@ StenoAI (repo/codename; the user-facing brand is now **"Steno"** after the #227 
 - **Electron main** (`app/main.js`, ~11k lines) — Node; owns window/tray/deep-links and orchestrates everything via `ipcMain.handle` (150 handlers). Spawns the Python backend. Now also hosts the PostHog telemetry client (`initTelemetry`, `main.js:566`).
 - **Renderer** (`app/renderer/src`, ~25.4k LOC) — React + TypeScript + Vite, `contextIsolation: true`. TanStack Query for server-state, zustand for UI-state, hash-based routing (no router lib). `Settings.tsx` was split from a 2.8k-line monolith into a thin shell (~150 lines) + per-tab files under `routes/settings/` (#289).
 - **Python CLI** (`simple_recorder.py`, ~4.9k lines, ~91 click commands) + `src/` modules — the actual pipeline. The core class is `MeetingPipeline` (renamed from `SimpleRecorder` in #229).
-- **Audio/ML**: `sounddevice` (capture), Parakeet TDT v3 (`parakeet-mlx` on macOS / `onnx-asr` on Win/Linux) with whisper.cpp fallback, Silero VAD (live partials), bundled Ollama or cloud/org-adapter LLM.
+- **Audio/ML**: capture in the renderer, Parakeet TDT v3 (`parakeet-mlx` on macOS / `onnx-asr` on Win/Linux) with whisper.cpp fallback, Silero VAD (live partials), bundled Ollama or cloud/org-adapter LLM.
 - **Analytics**: `posthog-node` in Electron main, gated on an opt-in `telemetry_enabled` backend flag; all payloads pass through `app/analytics-helpers.js` sanitisers.
 - **Packaging**: PyInstaller (`stenoai.spec`) → `dist/stenoai/`; electron-builder re-bundles it as `extraResources`. Bundled `ollama` + `ffmpeg` in `bin/`.
 

@@ -75,7 +75,7 @@ class PinnedMLXVersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             req = os.path.join(tmp, 'requirements.txt')
             with open(req, 'w', encoding='utf-8') as fh:
-                fh.write('sounddevice>=0.4.6\n')
+                fh.write('click>=8.1.0\n')
                 if pin is not None:
                     fh.write(f"mlx=={pin}; sys_platform == 'darwin'\n")
             mod._REQUIREMENTS = req

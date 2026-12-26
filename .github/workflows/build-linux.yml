@@ -55,8 +55,7 @@ jobs:
   build-linux:
     # The oldest Ubuntu the packages support, not ubuntu-latest: PyInstaller
     # bundles this runner's system libraries, and they need its glibc or newer.
-    # Built on 26.04, the bundled libasound did not load on Ubuntu 24.04 and
-    # Debian 13, and the setup check there reported PortAudio as missing.
+    # Built on 26.04, bundled libraries did not load on Ubuntu 24.04 and Debian 13.
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.package_version.outputs.version }}
@@ -87,13 +86,8 @@ jobs:
         working-directory: app
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
-      # sounddevice (used by setup-check to enumerate audio devices) loads
-      # PortAudio as a system shared lib at runtime — it isn't bundled by
-      # PyInstaller or vendored in the pip wheel like on macOS/Windows.
-      # Without this, setup-check crashes with "OSError: PortAudio library
-      # not found" (also declared as a runtime .deb dependency below).
-      - name: Install system audio and ffmpeg build deps
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libportaudio2 musl-tools binutils build-essential ffmpeg
+      - name: Install ffmpeg build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools binutils build-essential ffmpeg
 
       - name: Install Python dependencies
         run: |
@@ -223,13 +217,13 @@ jobs:
 
           # 1. The declared dependency list itself. fpm's customDepends REPLACES
           # electron-builder's defaults rather than extending them, so the
-          # failure mode is a package that declares libportaudio2 and none of
+          # failure mode is a package that declares libvulkan1 and none of
           # the Electron runtime libs (#526). Assert the whole set explicitly —
           # installing on a runner that already has GTK would not notice.
           DEPENDS=$(dpkg-deb -f "$DEB" Depends)
           echo "Depends: $DEPENDS"
           for dep in libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
-                     libatspi2.0-0 libuuid1 libsecret-1-0 libportaudio2 libvulkan1; do
+                     libatspi2.0-0 libuuid1 libsecret-1-0 libvulkan1; do
             # ,name, for a plain dep and ,name( for a versioned one. A bare
             # prefix match would let libnss3-tools satisfy a check for libnss3.
             case ",${DEPENDS// /}," in
@@ -238,24 +232,13 @@ jobs:
             esac
           done
 
-          # 2. That the chain actually RESOLVES. An earlier step installed
-          # libportaudio2 so the bundled CLI could run pre-packaging, which
-          # would let a package with a wrong dependency list install cleanly
-          # here. Remove it first so apt has to pull it back in via the .deb.
-          sudo apt-get remove -y libportaudio2
-          ! dpkg-query -W -f='${Status}' libportaudio2 2>/dev/null | grep -q '^install ok installed' \
-            || { echo "::error::libportaudio2 still installed after remove — the check below would prove nothing"; exit 1; }
-
+          # 2. That the chain actually RESOLVES.
           echo "Installing $DEB"
           # `apt-get install ./file.deb` (not `dpkg -i`) so declared
           # dependencies are actually RESOLVED — dpkg would happily leave the
           # package unconfigured on a missing dep.
           sudo apt-get update
           sudo apt-get install -y "./$DEB"
-
-          # The .deb, not the earlier step, is what put it back.
-          dpkg-query -W -f='${Status}' libportaudio2 | grep -q '^install ok installed' \
-            || { echo "::error::installing the .deb did not pull in libportaudio2"; exit 1; }
 
           # Fails if the package is unpacked-but-unconfigured, which is how a
           # broken dependency chain usually presents.
@@ -270,9 +253,7 @@ jobs:
 
           # The bundled Python backend, run from where it actually lands after
           # an install (extraResources -> resources/stenoai). Exercises the
-          # PyInstaller bundle against the system's real shared libraries,
-          # including the libportaudio2 that `depends` is there to guarantee —
-          # the crash that motivated adding it (#502) was exactly this.
+          # PyInstaller bundle against the system's real shared libraries.
           BACKEND=/opt/Steno/resources/stenoai/stenoai
           test -x "$BACKEND"
           python scripts/verify_ollama_gpu_bundle.py bin "$(dirname "$BACKEND")"
@@ -284,7 +265,7 @@ jobs:
           cat setup-check.txt
           # Parse with app/setup-check-parse.js, the same module main.js uses,
           # rather than json.load over the whole file. The checks import
-          # sounddevice/pywhispercpp/ollama, any of which can print to stdout
+          # pywhispercpp/ollama, any of which can print to stdout
           # ahead of the payload — that module exists precisely because the
           # buffer is not guaranteed to be pure JSON, and it is unit tested.
           # Redirecting stderr in too makes this strictly harsher than the
@@ -302,18 +283,13 @@ jobs:
             }
             const failed = payload.checks.filter((c) => c.status === 'fail').map((c) => c.name);
             console.log('setup-check parsed: allGood=' + payload.allGood + ', failing=' + (failed.join(',') || 'none'));
-            // sounddevice is the check libportaudio2 exists for (#502). A model
-            // not being downloaded is expected here; a broken native lib is not.
-            // setup-check reports a missing PortAudio library as fail and a
-            // PortAudio that loaded but found no audio server as warn. A
-            // runner has no audio server (ubuntu-26.04's PortAudio tries
-            // PulseAudio first), so warn still proves the library arrived.
-            const sd = payload.checks.find((c) => c.name === 'sounddevice');
-            if (!sd || sd.status === 'fail') {
-              console.error('::error::sounddevice check failed — the .deb dependency chain is not delivering PortAudio');
+            // A model not being downloaded is expected here; a bundled native
+            // library that does not load is not.
+            const whisper = payload.checks.find((c) => c.name === 'whisper');
+            if (!whisper || whisper.status !== 'pass') {
+              console.error('::error::whisper check failed — the bundled speech recognition does not load');
               process.exit(1);
             }
-            console.log('sounddevice: ' + sd.status + ' (' + sd.detail + ')');
           "
 
       - name: Verify the AppImage is well-formed
