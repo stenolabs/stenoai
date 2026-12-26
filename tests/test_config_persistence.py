@@ -389,7 +389,22 @@ class RetiredOpenAIModelTests(unittest.TestCase):
                 config = Config(config_path=path)
             self.assertEqual(config._config["cloud_models"],
                              {"anthropic": "claude-opus-5-5", "openai": "gpt-6-luna"})
+            self.assertEqual(config._config["cloud_model"], "claude-opus-5-5")
             self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
+
+    def test_busy_lock_keeps_mirror_when_active_provider_has_no_saved_model(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            path.write_text(json.dumps({
+                "cloud_provider": "anthropic",
+                "cloud_model": "claude-sonnet-5-6",
+                "cloud_models": {"openai": "gpt-4o"},
+            }))
+            with filelock.FileLock(str(path) + ".lock"), \
+                    patch.object(Config, "_SAVE_LOCK_TIMEOUT", 0.05):
+                config = Config(config_path=path)
+            self.assertEqual(config._config["cloud_models"], {"openai": "gpt-6-luna"})
+            self.assertEqual(config._config["cloud_model"], "claude-sonnet-5-6")
 
     def test_fine_tuned_and_unknown_ids_stay(self):
         for kept in ("ft:gpt-4o-mini-2024-07-18:acme::abc123", "gpt-4o-audio-preview", "gpt-4o-2024"):

@@ -1007,11 +1007,12 @@ class Config:
             current = self._config.get("cloud_models")
             current = current if isinstance(current, dict) else {}
             models = {p: current.get(p) for p in self._RETIRED_MODELS}
-            models.update(self._retired_successors(self._config))
+            successors = self._retired_successors(self._config)
+            models.update(successors)
             mirror = self._config.get("cloud_model")
             active = self.get_cloud_provider()
-            if active in models:
-                mirror = models[active]
+            if active in successors:
+                mirror = successors[active]
         for state in (self._config, self._snapshot):
             # Updating the snapshot too keeps an ordinary later _save() from
             # writing these values without the check made under the lock.
