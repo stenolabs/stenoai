@@ -303,12 +303,16 @@ jobs:
               cat /etc/fedora-release
               dnf install -y "/packages/$1"
               # Without user namespaces (as in this container) the install script
-              # makes the sandbox helper setuid. Nothing else may differ.
-              CHANGED=$(rpm -V stenoai | grep -v "^[.]M[.]* */opt/Steno/chrome-sandbox$" || true)
-              if [ -n "$CHANGED" ]; then
-                echo "::error::Installed files differ from the package: $CHANGED"
+              # makes the sandbox helper setuid. Nothing else may differ from the
+              # package, so put that one mode back before asking rpm.
+              SANDBOX=/opt/Steno/chrome-sandbox
+              MODE=$(stat --format=%a "$SANDBOX")
+              if [ "$MODE" != 755 ] && [ "$MODE" != 4755 ]; then
+                echo "::error::$SANDBOX has mode $MODE, expected 755 or 4755"
                 exit 1
               fi
+              chmod 755 "$SANDBOX"
+              rpm -V stenoai
               test -x /opt/Steno/stenoai
               test -x "$(readlink -f /usr/bin/stenoai)"
               test -f /usr/share/applications/stenoai.desktop
