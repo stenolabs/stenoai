@@ -38,7 +38,7 @@ function load({ fsImpl = fs } = {}) {
     fs: fsImpl, safeSessionStem, userNotesFilePath,
     getOutputDir: () => dir,
     ipcMain: { handle: (_name, fn) => { handler = fn; } },
-    recordingRequestVersion: 0,
+    recordingRequestVersion: 0, pendingRecordingStarts: 0,
     recordingStartCount: 0,
     autoStarts: { recordingStarted() {}, startFailed() {} },
     pendingCaptureStop: null,

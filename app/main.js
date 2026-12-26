@@ -987,7 +987,8 @@ async function handleShortcutUrl(incomingUrl) {
     return;
   }
 
-  if (!recording) {
+  // A start that is not through yet is stopped too: stopRecordingUi cancels it.
+  if (!recording && pendingRecordingStarts === 0) {
     await showShortcutNotification('Recording already stopped');
     launchedByShortcut = false;
     return;
@@ -7903,14 +7904,12 @@ const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record
 ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo) => {
   const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
+  // Until this start is answered, so that a Stop by deep link does not take it
+  // for "nothing is recording".
+  pendingRecordingStarts++;
   try {
     if (pendingCaptureStop) {
-      pendingRecordingStarts++;
-      try {
-        await pendingCaptureStop.promise;
-      } finally {
-        pendingRecordingStarts--;
-      }
+      await pendingCaptureStop.promise;
       if (requestVersion !== recordingRequestVersion) {
         return { success: false, cancelled: true, error: 'Recording start cancelled' };
       }
@@ -8097,6 +8096,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     trackEvent('error_occurred', { error_type: 'start_recording_ui', reason: classifyErrorReason(error) });
     return { success: false, error: error.message };
   } finally {
+    pendingRecordingStarts--;
     leaveStorage?.();
   }
 });
