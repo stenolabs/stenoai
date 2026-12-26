@@ -6049,10 +6049,10 @@ def setup_check(as_json):
     
     # Check Ollama - use bundled or system Ollama
     try:
-        from src.ollama_manager import get_ollama_binary
+        from src.ollama_manager import get_bundled_ollama_dir, get_ollama_binary
         ollama_path = get_ollama_binary()
         if ollama_path:
-            if 'bin/ollama' in str(ollama_path) or '_internal/ollama' in str(ollama_path):
+            if ollama_path.parent == get_bundled_ollama_dir():
                 checks.append(("✅ Ollama", "bundled"))
             else:
                 checks.append(("✅ Ollama", f"found at {ollama_path}"))

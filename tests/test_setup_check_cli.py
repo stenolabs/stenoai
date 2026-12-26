@@ -6,6 +6,7 @@ scraping emoji out of the human-readable report, so its schema is a contract.
 """
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from click.testing import CliRunner
 
@@ -70,6 +71,19 @@ class SetupCheckJsonTests(unittest.TestCase):
         self.assertEqual(ollama["status"], "fail")
         self.assertFalse(ollama["ok"])
         self.assertFalse(data["allGood"])
+
+    def test_only_the_shipped_ollama_is_called_bundled(self):
+        shipped = Path("/opt/Steno/resources/stenoai/_internal/ollama")
+        for binary, detail in (
+            (shipped / "ollama", "bundled"),
+            (Path("/usr/bin/ollama"), f"found at {Path('/usr/bin/ollama')}"),
+        ):
+            with self.subTest(binary=str(binary)), patch(
+                "src.ollama_manager.get_bundled_ollama_dir", return_value=shipped
+            ), patch("src.ollama_manager.get_ollama_binary", return_value=binary):
+                res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])
+            ollama = next(c for c in _only_json(res.output)["checks"] if c["name"] == "Ollama")
+            self.assertEqual(ollama["detail"], detail)
 
     def test_human_output_unchanged_without_flag(self):
         """No flag → the human banner is still printed and no JSON object appears."""
