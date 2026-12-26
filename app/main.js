@@ -2404,15 +2404,32 @@ function createWindow(options = {}) {
 }
 
 function getTrayIconPath(recording) {
-  const iconName = recording ? 'trayIconRecordingTemplate' : 'trayIconTemplate';
+  // macOS recolours the black template icon for the menu bar; Linux panels show
+  // it as is, and most are dark (GNOME's top bar), so Linux gets a light copy
+  // with a dark outline for the light ones. Windows keeps the template icon.
+  const variant = process.platform === 'linux' ? 'Linux' : 'Template';
+  const iconName = recording ? `trayIconRecording${variant}` : `trayIcon${variant}`;
   if (app.isPackaged) {
     return path.join(process.resourcesPath, 'assets', `${iconName}.png`);
   }
   return path.join(__dirname, 'assets', `${iconName}.png`);
 }
 
+// Which icon the tray shows. Setting it again is not harmless on Linux:
+// Electron writes a new file each time and deletes the one before, and GNOME's
+// indicator extension, still loading that one, then keeps the old icon.
+let trayShowsRecordingIcon = false;
+
+// macOS shows the recording state as a small red dot + timer in the tray title
+// (see syncTrayRecordingIndicator), so the icon stays the plain dragonfly
+// there. Windows and Linux have no tray title and use the dotted icon.
+function wantsRecordingIcon(recording) {
+  return recording && process.platform !== 'darwin';
+}
+
 function createTray() {
-  const icon = nativeImage.createFromPath(getTrayIconPath(false));
+  trayShowsRecordingIcon = wantsRecordingIcon(currentRecordingProcess !== null || systemAudioRecordingActive);
+  const icon = nativeImage.createFromPath(getTrayIconPath(trayShowsRecordingIcon));
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
@@ -2425,13 +2442,13 @@ function updateTrayIcon(recording) {
     syncTrayRecordingIndicator();
     return;
   }
-  // macOS shows the recording state as a small red dot + timer in the tray title
-  // (see syncTrayRecordingIndicator), so the icon stays the plain dragonfly
-  // there. Windows has no tray title and keeps the dotted recording icon.
-  const showRecordingIcon = recording && process.platform !== 'darwin';
-  const icon = nativeImage.createFromPath(getTrayIconPath(showRecordingIcon));
-  icon.setTemplateImage(true);
-  tray.setImage(icon);
+  const showRecordingIcon = wantsRecordingIcon(recording);
+  if (showRecordingIcon !== trayShowsRecordingIcon) {
+    trayShowsRecordingIcon = showRecordingIcon;
+    const icon = nativeImage.createFromPath(getTrayIconPath(showRecordingIcon));
+    icon.setTemplateImage(true);
+    tray.setImage(icon);
+  }
   updateTrayMenu();
 }
 
