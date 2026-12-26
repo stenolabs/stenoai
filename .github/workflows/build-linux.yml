@@ -1,10 +1,10 @@
 name: Build Linux installer
 
 # End-to-end Linux build: PyInstaller backend (onnx-asr Parakeet + whisper.cpp,
-# same CPU backend as Windows) + Electron .deb/AppImage. Mirrors
+# same CPU backend as Windows) + Electron .deb/.rpm/AppImage. Mirrors
 # build-windows.yml's shape and trigger, including its release-attach step: on
 # a tag push this waits for build-release.yml to publish the release, then
-# uploads the .deb/AppImage alongside the macOS DMG. On pushes to main it stops
+# uploads the packages alongside the macOS DMG. On pushes to main it stops
 # at CI artifacts.
 #
 # The install smoke test below is the reason this can publish at all: a .deb
@@ -35,6 +35,7 @@ on:
       - 'scripts/thin-macos-bin.sh'
       - 'scripts/diarize_bundle_guard.py'
       - 'scripts/license_bundle_guard.py'
+      - 'scripts/check-linux-setup-output.js'
       - 'stenoai.spec'
       - 'THIRD_PARTY_NOTICES.md'
       - 'requirements.txt'
@@ -191,6 +192,8 @@ jobs:
         working-directory: app
         run: |
           npm run build:renderer
+          # fpm builds the .rpm with rpmbuild.
+          sudo apt-get install -y rpm
           npx electron-builder --linux --publish=never
 
       # Prove the package INSTALLS, not just that it builds. This is the check
@@ -277,34 +280,67 @@ jobs:
           # completion without an import or native-library crash.
           "$BACKEND" setup-check --json > setup-check.txt 2>&1 || true
           cat setup-check.txt
-          # Parse with app/setup-check-parse.js, the same module main.js uses,
-          # rather than json.load over the whole file. The checks import
-          # pywhispercpp/ollama, any of which can print to stdout
-          # ahead of the payload — that module exists precisely because the
-          # buffer is not guaranteed to be pure JSON, and it is unit tested.
-          # Redirecting stderr in too makes this strictly harsher than the
-          # earlier version, which only survived because Python logging happens
-          # to go to stderr.
-          node -e "
-            const fs = require('fs');
-            const { parseSetupCheckOutput } = require('./app/setup-check-parse');
-            let payload;
-            try {
-              payload = parseSetupCheckOutput(fs.readFileSync('setup-check.txt', 'utf8'));
-            } catch (error) {
-              console.error('::error::setup-check emitted an invalid payload — ' + error.message);
-              process.exit(1);
-            }
-            const failed = payload.checks.filter((c) => c.status === 'fail').map((c) => c.name);
-            console.log('setup-check parsed: allGood=' + payload.allGood + ', failing=' + (failed.join(',') || 'none'));
-            // A model not being downloaded is expected here; a bundled native
-            // library that does not load is not.
-            const whisper = payload.checks.find((c) => c.name === 'whisper');
-            if (!whisper || whisper.status !== 'pass') {
-              console.error('::error::whisper check failed — the bundled speech recognition does not load');
-              process.exit(1);
-            }
-          "
+          node scripts/check-linux-setup-output.js setup-check.txt
+
+      # The same proof for the .rpm, on the distribution it is for: Fedora's
+      # package names differ from Debian's, and only dnf can resolve them.
+      - name: Install the built .rpm on Fedora and smoke-test it
+        run: |
+          set -euo pipefail
+          RPM=$(ls app/dist/*.rpm | head -1)
+          SIZE=$(stat --format=%s "$RPM")
+          LIMIT=2147483648
+          echo ".rpm size: $SIZE bytes (limit $LIMIT)"
+          if [ "$SIZE" -ge "$LIMIT" ]; then
+            echo "::error::The .rpm is $SIZE bytes, over GitHub's 2 GiB release asset limit"
+            exit 1
+          fi
+
+          mkdir -p rpm-check
+          docker run --rm \
+            -v "$PWD/app/dist:/packages:ro" -v "$PWD/rpm-check:/out" \
+            registry.fedoraproject.org/fedora:latest bash -euo pipefail -c '
+              cat /etc/fedora-release
+              dnf install -y "/packages/$1"
+              # Without user namespaces (as in this container) the install script
+              # makes the sandbox helper setuid. Nothing else may differ from the
+              # package, so put that one mode back before asking rpm.
+              SANDBOX=/opt/Steno/chrome-sandbox
+              MODE=$(stat --format=%a "$SANDBOX")
+              if [ "$MODE" != 755 ] && [ "$MODE" != 4755 ]; then
+                echo "::error::$SANDBOX has mode $MODE, expected 755 or 4755"
+                exit 1
+              fi
+              chmod 755 "$SANDBOX"
+              rpm -V stenoai
+              test -x /opt/Steno/stenoai
+              test -x "$(readlink -f /usr/bin/stenoai)"
+              test -f /usr/share/applications/stenoai.desktop
+              test -f /usr/share/icons/hicolor/512x512/apps/stenoai.png
+              # A missing shared library stops the app before it can say so.
+              LIBS=$(ldd /opt/Steno/stenoai)
+              if grep "not found" <<< "$LIBS"; then
+                echo "::error::The .rpm does not pull in every library Electron needs"
+                exit 1
+              fi
+              # System audio is recorded with these two (app/linux-loopback.js).
+              command -v pw-record
+              command -v pw-dump
+              BACKEND=/opt/Steno/resources/stenoai/stenoai
+              "$BACKEND" --help > /dev/null
+              "$BACKEND" onnx-selftest | grep ONNX_SELFTEST_OK
+              # Non-zero without a downloaded model, as for the .deb above.
+              "$BACKEND" setup-check --json > /out/setup-check.txt 2>&1 || true
+              # An update runs the removal script of the old package last, and
+              # the command must survive that.
+              dnf reinstall -y "/packages/$1"
+              test -x "$(readlink -f /usr/bin/stenoai)"
+              dnf remove -y stenoai
+              test ! -e /opt/Steno
+              test ! -L /usr/bin/stenoai
+            ' bash "$(basename "$RPM")"
+          cat rpm-check/setup-check.txt
+          node scripts/check-linux-setup-output.js rpm-check/setup-check.txt
 
       - name: Verify the AppImage is well-formed
         run: |
@@ -357,7 +393,7 @@ jobs:
         if: always()
         run: |
           ls -lh app/dist
-          for artifact in app/dist/*.deb app/dist/*.AppImage; do
+          for artifact in app/dist/*.deb app/dist/*.rpm app/dist/*.AppImage; do
             [ -f "$artifact" ] || continue
             bytes=$(stat --format=%s "$artifact")
             human=$(du -h "$artifact" | cut -f1)
@@ -385,6 +421,15 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      - name: Upload Linux .rpm
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stenoai-linux-${{ steps.package_version.outputs.version }}-rpm
+          path: app/dist/*.rpm
+          retention-days: 14
+          if-no-files-found: warn
+
   release-linux:
     needs: build-linux
     if: startsWith(github.ref, 'refs/tags/v')
@@ -405,9 +450,15 @@ jobs:
           name: stenoai-linux-${{ needs.build-linux.outputs.version }}-deb
           path: app/dist
 
+      - name: Download verified Linux .rpm
+        uses: actions/download-artifact@v4
+        with:
+          name: stenoai-linux-${{ needs.build-linux.outputs.version }}-rpm
+          path: app/dist
+
       # Mirrors build-windows.yml's attach step. Linux publishes no
       # latest-linux.yml: electron-builder emits one, but auto-update is not
-      # wired on Linux, so only the two user-facing installers go up.
+      # wired on Linux, so only the user-facing installers go up.
       - name: Attach Linux assets to the release (tags only)
         # success() is explicit because supplying any `if:` drops the implicit
         # one — without it this would run after a failed build or a failed
@@ -425,7 +476,9 @@ jobs:
           # .exe rename in build-windows.yml). The versioned files ship too.
           DEB=$(ls app/dist/*.deb | grep -v 'stenoAI-linux-amd64.deb' | head -1)
           APPIMAGE=$(ls app/dist/*.AppImage | grep -v 'stenoAI-linux-x86_64.AppImage' | head -1)
+          RPM=$(ls app/dist/*.rpm | grep -v 'stenoAI-linux-x86_64.rpm' | head -1)
           cp "$DEB" "app/dist/stenoAI-linux-amd64.deb"
+          cp "$RPM" "app/dist/stenoAI-linux-x86_64.rpm"
           cp "$APPIMAGE" "app/dist/stenoAI-linux-x86_64.AppImage"
           # Wait for build-release.yml to create the PUBLISHED release, then
           # upload to it. Resolved via /releases/tags/:tag, which only ever
@@ -444,7 +497,7 @@ jobs:
               # leaving them half-uploaded ("starter"). The build already
               # fails for a package over the limit; this is the safety net.
               LIMIT=2147483648
-              for f in app/dist/*.AppImage app/dist/*.deb; do
+              for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
                 size=$(stat -c %s "$f")
                 if [ "$size" -ge "$LIMIT" ]; then
                   echo "::warning::Skipping $(basename "$f"): $size bytes exceeds GitHub's 2 GiB release asset limit."
