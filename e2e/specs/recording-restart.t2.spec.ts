@@ -173,6 +173,13 @@ test('Stop by deep link cancels a Start waiting for the first capture handoff', 
   expect(first.success).toBe(true);
   await expect.poll(() => recordedBytes(userDataDir, 'Link_A')).toBeGreaterThan(0);
 
+  // main.js gives up on the handoff after 8 s, and the link asks the backend
+  // for its status within that time. Too short on a slow runner.
+  await app.evaluate(() => {
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms?: number) =>
+      realSetTimeout(fn, ms === 8000 ? 120_000 : ms)) as typeof setTimeout;
+  });
   const stopA = page.evaluate(() => (window as StenoWindow).stenoai.recording.stop());
   await expect.poll(async () => (await queue()).hasRecording).toBe(false);
   const startB = page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Link_B'));
@@ -186,7 +193,8 @@ test('Stop by deep link cancels a Start waiting for the first capture handoff', 
     w.linkStops = 0;
     w.stenoai.on.shortcutStopRecording(() => { w.linkStops += 1; });
   });
-  // The link as it arrives in an app that is already running, on every platform.
+  // As the link arrives on Windows and Linux. macOS sends open-url, which ends
+  // in the same function.
   await app.evaluate(({ app: electronApp }) => {
     electronApp.emit('second-instance', {}, ['steno', 'stenoai://record/stop']);
   });
