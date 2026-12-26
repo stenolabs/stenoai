@@ -82,8 +82,9 @@ const NODE = 'PipeWire:Interface:Node';
 const CLIENT = 'PipeWire:Interface:Client';
 
 // A stream stops running for a moment when its microphone changes, for longer
-// with a Bluetooth headset. That is neither the end of a call nor a new one.
-const STOP_DELAY_MS = 3000;
+// with a Bluetooth headset. A call held by hold() is over only once its app has
+// left the microphone alone for this long.
+const RELEASE_MS = 3000;
 // How long the apps last reported count as active while pw-dump is away.
 const OUTAGE_LIMIT_MS = 60_000;
 
@@ -93,7 +94,8 @@ const OUTAGE_LIMIT_MS = 60_000;
  * reported (see beginSnapshot and interrupted).
  *
  * @param {Object} o
- * @param {(evt: {event: 'start'|'stop', source: 'pipewire', app_id: string, app_name: string, ts: number}) => void} o.onEvent
+ * @param {(evt: {event: 'start'|'stop', source: 'pipewire', app_id: string, app_name: string, ts: number, held?: true}) => void} o.onEvent
+ *   `held` marks a start that still belongs to the call hold() was used in.
  *   No pid: one event stands for all processes of an app, and a sandboxed app
  *   reports a pid that means nothing outside its sandbox.
  * @param {(app: {appId: string, binary: string, pid: number|null, portalAppId: string}) => boolean} [o.isOwn]
@@ -103,13 +105,14 @@ const OUTAGE_LIMIT_MS = 60_000;
 function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.now() / 1000 }) {
   const clients = new Map(); // client id -> props
   const nodes = new Map(); // capture node id -> { props, state, app }
-  const active = new Map(); // appId -> { app, stopTimer }
+  const active = new Map(); // appId -> app
+  const held = new Map(); // appId -> timer of its release, or null
   let awaitingSnapshot = false;
   let outageTimer = null;
 
   function appForNode(props) {
     // Its client may be listed later, and names a Flatpak app differently.
-    if (props['client.id'] !== undefined && !clients.has(props['client.id'])) return null;
+    if (props['client.id'] !== undefined && !clients.has(props['client.id'])) return undefined;
     const client = clients.get(props['client.id']) || {};
     const portalAppId = String(client['pipewire.access.portal.app_id'] || props['pipewire.access.portal.app_id'] || '');
     const binary = String(props['application.process.binary'] || client['application.process.binary'] || '');
@@ -139,35 +142,33 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
     for (const n of nodes.values()) {
       if (n.app && n.state === 'running' && !running.has(n.app.appId)) running.set(n.app.appId, n.app);
     }
-    for (const [appId, entry] of active) {
+    for (const [appId, timer] of held) {
       if (running.has(appId)) {
-        clearTimeout(entry.stopTimer);
-        entry.stopTimer = null;
-      } else {
-        entry.stopTimer ??= setTimeout(() => stop(appId), STOP_DELAY_MS);
+        clearTimeout(timer);
+        held.set(appId, null);
+      } else if (!timer) {
+        held.set(appId, setTimeout(() => held.delete(appId), RELEASE_MS));
       }
     }
+    for (const appId of [...active.keys()]) if (!running.has(appId)) stop(appId);
     for (const [appId, app] of running) {
       if (active.has(appId)) continue;
-      active.set(appId, { app, stopTimer: null });
+      active.set(appId, app);
       emit('start', app);
     }
   }
 
   function emit(event, app) {
-    onEvent({ event, source: 'pipewire', app_id: app.appId, app_name: app.name, ts: now() });
-  }
-
-  function forget(appId) {
-    const entry = active.get(appId);
-    clearTimeout(entry?.stopTimer);
-    active.delete(appId);
-    return entry;
+    onEvent({
+      event, source: 'pipewire', app_id: app.appId, app_name: app.name, ts: now(),
+      ...(event === 'start' && held.has(app.appId) && { held: true }),
+    });
   }
 
   function stop(appId) {
-    const entry = forget(appId);
-    if (entry) emit('stop', entry.app);
+    const app = active.get(appId);
+    active.delete(appId);
+    emit('stop', app);
   }
 
   function apply(objects) {
@@ -207,7 +208,8 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
     // Identified last: a client can be listed, or change, after its stream.
     for (const n of nodes.values()) {
       if (!n.stale && !changedClients.has(n.props['client.id'])) continue;
-      n.app = appForNode(n.props);
+      const app = appForNode(n.props);
+      if (app !== undefined) n.app = app;
       n.stale = false;
     }
     report();
@@ -224,15 +226,27 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
     // pw-dump went away. The apps in `undecided` had a start that was not acted
     // on yet: they are reported again if they are still active afterwards.
     interrupted(undecided = []) {
-      for (const appId of undecided) forget(appId);
+      for (const appId of undecided) active.delete(appId);
+      // Unseen, a held app cannot be known to have left the microphone.
+      for (const [appId, timer] of held) {
+        clearTimeout(timer);
+        held.set(appId, null);
+      }
       // Counted from the first exit, not from each failed restart.
       outageTimer ??= setTimeout(() => {
         for (const appId of [...active.keys()]) stop(appId);
       }, OUTAGE_LIMIT_MS);
     },
+    // The person stopped a recording. The calls that go on must not start
+    // another one, whatever happens to their streams.
+    hold() {
+      for (const appId of active.keys()) if (!held.has(appId)) held.set(appId, null);
+    },
     dispose() {
       clearTimeout(outageTimer);
-      for (const appId of [...active.keys()]) forget(appId);
+      for (const timer of held.values()) clearTimeout(timer);
+      held.clear();
+      active.clear();
     },
     apply,
     activeApps: () => [...active.keys()],
@@ -241,7 +255,7 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
 
 module.exports = {
   OUTAGE_LIMIT_MS,
-  STOP_DELAY_MS,
+  RELEASE_MS,
   PW_DUMP_MONITOR_ARGS,
   createJsonArraySplitter,
   createLinuxMicTracker,

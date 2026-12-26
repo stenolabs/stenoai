@@ -8210,6 +8210,7 @@ async function stopRecordingUi(sender) {
   // Every stop ends the detected meeting it belonged to, so its pause and
   // auto-stop timers cannot act on a recording that no longer exists.
   clearAutoStartedSession();
+  linuxMicTracker?.hold();
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
   try {
@@ -9071,21 +9072,25 @@ function startMicMonitor() {
     // An old monitor exiting must not touch its successor's state;
     // stopMicMonitor already reset it when it let this one go.
     if (micMonitorProc === proc) {
-      // Its open mics are unknown now: every waiting start is void.
+      // Its open mics are unknown now: a waiting start is void.
       if (linux) {
         // The next pw-dump tells what closed in the meantime, and reports the
-        // apps with a waiting start again if they are still active.
-        const undecided = [
-          ...pendingMicStarts.pendingAppIds(),
-          ...[...browserRechecks.keys()].map((key) => key.slice(0, key.lastIndexOf('|'))),
-        ];
-        for (const appId of undecided) micActiveApps.delete(appId);
+        // apps with a waiting start again if they are still active. The app of
+        // a recording under way keeps its state: its stop still arrives.
+        const undecided = [...pendingMicStarts.pendingAppIds(), ...[...browserRechecks.keys()]
+          .map((key) => key.slice(0, key.lastIndexOf('|')))]
+          .filter((appId) => appId !== autoStartedSession?.app_id);
+        for (const appId of undecided) {
+          micActiveApps.delete(appId);
+          pendingMicStarts.stop({ app_id: appId });
+          clearBrowserRecheck(micSourceKey({ app_id: appId }));
+        }
         linuxMicTracker.interrupted(undecided);
       } else {
         micActiveApps.clear();
+        pendingMicStarts.reset();
+        clearBrowserRechecks();
       }
-      pendingMicStarts.reset();
-      clearBrowserRechecks();
       micMonitorProc = null;
       micMonitorRespawnTimer = setTimeout(() => {
         micMonitorRespawnTimer = null;
@@ -9290,6 +9295,11 @@ async function handleMicEvent(line) {
 
   if (autoStartedSession && evt.app_id === autoStartedSession.app_id) {
     await resumeAutoStartedSession(evt);
+    return;
+  }
+
+  if (evt.held) {
+    sendDebugLog(`[auto-detect] ignoring start (${humanizeAppName(evt)}): its recording was stopped by hand`);
     return;
   }
 
