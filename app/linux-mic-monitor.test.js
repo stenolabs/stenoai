@@ -185,6 +185,15 @@ test('after a stop by hand, the call that goes on is held through gaps and outag
   assert.deepEqual(starts(), [false, true, true, false]);
 });
 
+test('a stop by hand during a gap in the stream holds the call too', () => {
+  const { t, events } = tracker();
+  t.apply([node(95, zoomStream)]);
+  t.apply([state(95, 'suspended')]);
+  assert.deepEqual(t.hold(), ['zoom']);
+  t.apply([state(95, 'running')]);
+  assert.deepEqual(events.map((e) => [e.event, Boolean(e.held)]), [['start', false], ['stop', false], ['start', true]]);
+});
+
 test('an app whose start was undecided when pw-dump went away is reported again', () => {
   const { t, events } = tracker();
   t.apply([node(91, zoomStream)]);

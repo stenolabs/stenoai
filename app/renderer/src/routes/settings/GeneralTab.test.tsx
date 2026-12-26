@@ -495,8 +495,8 @@ describe('GeneralTab Record system audio', () => {
 
     h.systemAudioSupport.data = { supported: false, osVersion: '6.17', platform: 'linux' };
     render(<GeneralTab />);
-    expect(screen.getByText(/notify you when a call starts\. Requires PipeWire \(pw-dump\)\./)).toBeTruthy();
-    expect(screen.getByText(/participants when necessary\. Requires PipeWire \(pw-dump\)\./)).toBeTruthy();
+    expect(screen.getByText(/notify you when a call starts\. Requires PipeWire \(pw-dump and pw-record\)\./)).toBeTruthy();
+    expect(screen.getByText(/participants when necessary\. Requires PipeWire \(pw-dump and pw-record\)\./)).toBeTruthy();
     expect(screen.queryByText(/Requires macOS 14/)).toBeNull();
     const row2 = screen.getByText('Auto-detected meetings').parentElement?.parentElement;
     expect((row2?.querySelector('[role="switch"]') as HTMLButtonElement | null)?.disabled).toBe(true);

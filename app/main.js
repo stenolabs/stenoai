@@ -8210,7 +8210,10 @@ async function stopRecordingUi(sender) {
   // Every stop ends the detected meeting it belonged to, so its pause and
   // auto-stop timers cannot act on a recording that no longer exists.
   clearAutoStartedSession();
-  linuxMicTracker?.hold();
+  // Unless the meeting had ended: another call may have begun since.
+  if (endedMeetingRecording !== recordingStartCount) {
+    for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
+  }
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
   try {
@@ -8963,6 +8966,8 @@ let micMonitorProc = null;
 // Linux: what pw-dump reported so far. Kept while pw-dump restarts, dropped when
 // detection stops.
 let linuxMicTracker = null;
+// The recording (recordingStartCount) that is being stopped because its meeting ended.
+let endedMeetingRecording = null;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9077,13 +9082,13 @@ function startMicMonitor() {
         // The next pw-dump tells what closed in the meantime, and reports the
         // apps with a waiting start again if they are still active. The app of
         // a recording under way keeps its state: its stop still arrives.
+        if (autoStartedSession) clearBrowserRecheck(micSourceKey({ app_id: autoStartedSession.app_id }));
         const undecided = [...pendingMicStarts.pendingAppIds(), ...[...browserRechecks.keys()]
           .map((key) => key.slice(0, key.lastIndexOf('|')))]
           .filter((appId) => appId !== autoStartedSession?.app_id);
         for (const appId of undecided) {
           micActiveApps.delete(appId);
-          pendingMicStarts.stop({ app_id: appId });
-          clearBrowserRecheck(micSourceKey({ app_id: appId }));
+          voidWaitingMicStart(appId);
         }
         linuxMicTracker.interrupted(undecided);
       } else {
@@ -9147,6 +9152,12 @@ function clearBrowserRecheck(key) {
   const timer = browserRechecks.get(key);
   if (timer) clearTimeout(timer);
   browserRechecks.delete(key);
+}
+
+// Linux, where an app is one source (no pid).
+function voidWaitingMicStart(appId) {
+  pendingMicStarts.stop({ app_id: appId });
+  clearBrowserRecheck(micSourceKey({ app_id: appId }));
 }
 
 function clearBrowserRechecks() {
@@ -9572,6 +9583,7 @@ function showAutoRecordStartedNotification({ id, ...details }) {
 // channel (whose renderer handler just stops the recording); the channel name
 // predates the auto-stop rework and is kept to avoid 4-file churn.
 function autoStopEndedMeeting() {
+  endedMeetingRecording = recordingStartCount;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('auto-summarise-requested', {});
   }

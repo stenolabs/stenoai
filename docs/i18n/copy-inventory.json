@@ -4433,7 +4433,7 @@
         "Keep off",
         "Note that many jurisdictions only permit recording a conversation after all participants have given their consent.",
         "Recording consent",
-        "Requires PipeWire (pw-dump).",
+        "Requires PipeWire (pw-dump and pw-record).",
         "Requires macOS 14 (Sonoma) or later.",
         "Start recording automatically when a meeting is detected, with a notification offering Stop. Remember to obtain the consent of all participants when necessary.",
         "Turn on Auto-detected meetings to use this."
@@ -4603,7 +4603,7 @@
         "Unknown device (disconnected)",
         "Waiting for authorization…",
         "Watch for other apps using your microphone and notify you when a call starts, with a one-click button to record. A browser counts only during a calendar event.",
-        "Watch for other apps using your microphone and notify you when a call starts. Requires PipeWire (pw-dump).",
+        "Watch for other apps using your microphone and notify you when a call starts. Requires PipeWire (pw-dump and pw-record).",
         "Watch for other apps using your microphone and notify you when a call starts. Requires macOS 14 (Sonoma) or later, you're on {{…}}.",
         "Watch for other apps using your microphone and notify you when a call starts. Requires macOS 14 (Sonoma) or later.",
         "When",

@@ -87,6 +87,21 @@ test('a detected call records without asking, leaves the view alone, and its toa
   await expect.poll(() => hasRecording(page)).toBe(false);
 });
 
+test('a Linux call that goes on after a stop by hand does not record again', async ({ launchApp, userDataDir }) => {
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  // As linux-mic-monitor.js reports it: `held` until the app leaves the mic.
+  const zoom = { event: 'start', source: 'pipewire', app_id: 'zoom', app_name: 'ZOOM VoiceEngine' };
+  await detect(app, { ...zoom, held: true });
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+
+  await detect(app, zoom);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+});
+
 test("a refused second start leaves the recording alone, the toast's Stop ends it, and a later recording by hand gets no toast", async ({
   launchApp,
   userDataDir,
