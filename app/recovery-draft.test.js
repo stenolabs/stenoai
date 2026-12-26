@@ -11,7 +11,6 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const { safeSessionStem, userNotesFilePath } = require('./notes-file');
 const { createStorageGate } = require('./storage-gate');
-const { createWaitingStarts } = require('./waiting-starts');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -44,9 +43,6 @@ function load({ fsImpl = fs } = {}) {
     autoStarts: { recordingStarted() {}, startFailed() {} },
     pendingCaptureStop: null,
     storageGate: createStorageGate(),
-    waitingStarts: createWaitingStarts(),
-    pendingRecordingStarts: 0,
-    autoStartedSession: null,
     currentRecordingProcess: null,
     systemAudioRecordingActive: false,
     // The handler's later steps are not stubbed: it fails there, after the

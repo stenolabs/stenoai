@@ -7,8 +7,10 @@
 // that name in the new one.
 //
 // Work that begins while a change runs waits for it, for a moment: a change
-// normally takes well under a second. A change does not wait for work, which
-// can take an hour; it is refused (see `busy` and storageInUse in main.js).
+// normally takes well under a second. Only a recording is refused at once
+// (tryEnter): it has its own ways to be cancelled. A change does not wait for
+// work, which can take an hour; it is refused (see `busy` and storageInUse in
+// main.js).
 const STORAGE_CHANGING_ERROR =
   'Steno is still changing the storage location. Try again in a moment.';
 
@@ -16,6 +18,18 @@ function createStorageGate({ waitMs = 10_000, setTimer = setTimeout, clearTimer 
   let working = 0;
   // Settles with the change under way; null while there is none.
   let changing = null;
+
+  // Returns a function that ends the work, or null while a change runs.
+  function tryEnter() {
+    if (changing) return null;
+    working += 1;
+    let left = false;
+    return () => {
+      if (left) return;
+      left = true;
+      working -= 1;
+    };
+  }
 
   // Resolves to a function that ends the work, or to null if the change did not
   // end in time. From here to that call no change can begin.
@@ -30,13 +44,7 @@ function createStorageGate({ waitMs = 10_000, setTimer = setTimeout, clearTimer 
       }
       clearTimer(timer);
     }
-    working += 1;
-    let left = false;
-    return () => {
-      if (left) return;
-      left = true;
-      working -= 1;
-    };
+    return tryEnter();
   }
 
   // Wraps an IPC handler whose work must not see the location change.
@@ -65,7 +73,7 @@ function createStorageGate({ waitMs = 10_000, setTimer = setTimeout, clearTimer 
     }
   }
 
-  return { enter, work, change, busy: () => working > 0 };
+  return { enter, tryEnter, work, change, busy: () => working > 0 };
 }
 
 module.exports = { createStorageGate, STORAGE_CHANGING_ERROR };

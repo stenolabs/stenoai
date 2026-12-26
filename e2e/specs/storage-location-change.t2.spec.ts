@@ -23,6 +23,7 @@ type StenoWindow = Window & {
     recording: {
       start: (name?: string) => Promise<Result>;
       stop: () => Promise<Result>;
+      getQueue: () => Promise<{ hasRecording?: boolean }>;
       processFile: (filePath: string, name: string) => Promise<Result>;
       getSystemAudioSupport: () => Promise<{ supported?: boolean }>;
     };
@@ -64,29 +65,34 @@ test('the storage location stays where it is while an import is being copied', a
   }
 });
 
-test('a recording asked for during the change starts once the change is through', async ({
+test('a recording asked for during the change is refused, and starts once it is through', async ({
   launchApp,
   userDataDir,
 }) => {
   enableDeterministicRecording(userDataDir);
   const elsewhere = path.join(userDataDir, 'elsewhere');
   const { page } = await launchApp();
+
+  const { moved, refused, recording } = await page.evaluate(async (dir) => {
+    const { recording, settings } = (window as StenoWindow).stenoai;
+    const change = settings.setStoragePath(dir);
+    const refused = await recording.start('During the change');
+    const queue = await recording.getQueue();
+    return { moved: await change, refused, recording: queue.hasRecording };
+  }, elsewhere);
+  expect(refused.success).toBe(false);
+  expect(refused.error).toContain('still changing the storage location');
+  expect(recording).toBe(false);
+  expect(moved.success).toBe(true);
+  expect(readUserConfig(userDataDir).storage_path).toBe(elsewhere);
+
   const support = await page.evaluate(() =>
     (window as StenoWindow).stenoai.recording.getSystemAudioSupport(),
   );
   test.skip(!support?.supported, 'system audio is not supported on this host');
-
-  const { order, moved, started } = await page.evaluate(async (dir) => {
-    const { recording, settings } = (window as StenoWindow).stenoai;
-    const done: string[] = [];
-    const change = settings.setStoragePath(dir).then((r) => (done.push('changed'), r));
-    const start = recording.start('During the change').then((r) => (done.push('started'), r));
-    const results = await Promise.all([change, start]);
-    return { order: done, moved: results[0], started: results[1] };
-  }, elsewhere);
-  expect(moved.success).toBe(true);
+  const started = await page.evaluate(() =>
+    (window as StenoWindow).stenoai.recording.start('After the change'),
+  );
   expect(started.success).toBe(true);
-  expect(order).toEqual(['changed', 'started']);
-  expect(readUserConfig(userDataDir).storage_path).toBe(elsewhere);
   await page.evaluate(() => (window as StenoWindow).stenoai.recording.stop());
 });

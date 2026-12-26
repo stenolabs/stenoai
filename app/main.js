@@ -143,7 +143,6 @@ const { createChatSessionsStore } = require('./chat-sessions-store');
 const { createNoteWriteDrain } = require('./note-write-drain');
 const { createQuitHold } = require('./quit-hold');
 const { createStorageGate, STORAGE_CHANGING_ERROR } = require('./storage-gate');
-const { createWaitingStarts } = require('./waiting-starts');
 const { createCloudKeyStore, createEarlierKeyRecord, readCloudTarget } = require('./cloud-key-store');
 const { createSecretStore } = require('./mcp-secret-store');
 const { createNoteRemover } = require('./note-remover');
@@ -339,7 +338,6 @@ const quitHold = createQuitHold({
 // Keeps new work out while the storage location changes, and a change out while
 // such work begins (see storage-gate.js).
 const storageGate = createStorageGate();
-const waitingStarts = createWaitingStarts();
 // Note writes still running when the app is asked to go.
 const noteWrites = createNoteWriteDrain();
 quitHold.register('note writes', { hasWork: () => noteWrites.pending() > 0, finish: () => noteWrites.whenIdle() });
@@ -969,10 +967,8 @@ async function handleShortcutUrl(incomingUrl) {
     return;
   }
 
-  // A start that still waits can be stopped as well, and at once. Looked at again
-  // after the backend answered: a recording can have begun meanwhile.
-  const isRecording = () => systemAudioRecordingActive || pendingRecordingStarts > 0;
-  const recording = isRecording() || await isBackendRecording() || isRecording();
+  const backendRecording = await isBackendRecording();
+  const recording = backendRecording || systemAudioRecordingActive;
 
   if (parsedAction.type === 'start') {
     if (recording) {
@@ -7904,59 +7900,47 @@ function abandonCaptureForRenderer(webContents) {
 // renderer arg can't smuggle an arbitrary string into PostHog.
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
-ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) => {
+ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo) => {
   const requestVersion = recordingRequestVersion;
-  // The detected meeting this start is for, if any. It must not begin once the
-  // meeting is over (handleMicStop) or was stopped (stopRecordingUi).
-  const meeting = trigger === 'auto_record' || trigger === 'notification_click' ? autoStartedSession : null;
-  // An unattended start always has one; without it the meeting ended before this
-  // request arrived.
-  let cancelled = trigger === 'auto_record' && !meeting;
-  const isCancelled = () => {
-    // Stays so: the session of the next meeting does not bring it back.
-    cancelled ||= requestVersion !== recordingRequestVersion || Boolean(meeting && !autoStartedSession);
-    return cancelled;
-  };
   let leaveStorage = null;
   try {
     if (pendingCaptureStop) {
       pendingRecordingStarts++;
       try {
-        await waitingStarts.wait(pendingCaptureStop.promise, isCancelled);
+        await pendingCaptureStop.promise;
       } finally {
         pendingRecordingStarts--;
       }
-      if (isCancelled()) {
+      if (requestVersion !== recordingRequestVersion) {
         return { success: false, cancelled: true, error: 'Recording start cancelled' };
       }
       if (pendingCaptureStop) {
         return { success: false, error: 'Previous recording is still closing' };
       }
     }
-    // After a change of the storage location, so that the whole recording goes
-    // to the new one.
-    pendingRecordingStarts++;
-    try {
-      leaveStorage = await waitingStarts.wait(storageGate.enter(), isCancelled, (leave) => leave?.());
-    } finally {
-      pendingRecordingStarts--;
-    }
-    if (isCancelled()) {
-      return { success: false, cancelled: true, error: 'Recording start cancelled' };
-    }
-    if (!leaveStorage) {
-      // Or the next detection of this meeting would be ignored.
-      if (meeting && meeting === autoStartedSession) {
-        autoStarts.startFailed();
-        clearAutoStartedSession();
-      }
-      return { success: false, error: STORAGE_CHANGING_ERROR };
-    }
     if (currentRecordingProcess) {
       return { success: false, error: 'Recording already in progress' };
     }
     if (systemAudioRecordingActive) {
       return { success: false, error: 'Recording already in progress' };
+    }
+    // Not while the storage location changes: the recording would be split
+    // between the old one and the new one. Refused instead of kept waiting, so
+    // that a Stop or the end of a detected meeting has no waiting start to deal
+    // with. From here on no change can begin until this start is through.
+    leaveStorage = storageGate.tryEnter();
+    if (!leaveStorage) {
+      if (event.sender !== mainWindow?.webContents) {
+        // The calendar toast, which closes without waiting for the answer. The
+        // main window reports a refusal itself (recording-capture-error).
+        showRecordingFailedNotification(STORAGE_CHANGING_ERROR);
+      } else if (trigger === 'auto_record' || trigger === 'notification_click') {
+        // The detected meeting gets no recording: a later one must not be
+        // paused and stopped with it, nor the next detection be ignored.
+        if (trigger === 'auto_record') autoStarts.startFailed();
+        clearAutoStartedSession();
+      }
+      return { success: false, error: STORAGE_CHANGING_ERROR };
     }
 
     // Validate the append target up front: it must be an existing, canonical
@@ -7976,7 +7960,7 @@ ipcMain.handle('start-recording-ui', async (_, sessionName, trigger, appendTo) =
         sendDebugLog('[append] invalid or missing append target; recording as a new note');
       }
     }
-    if (isCancelled()) {
+    if (requestVersion !== recordingRequestVersion) {
       return { success: false, cancelled: true, error: 'Recording start cancelled' };
     }
     // A second start can pass the first guard while the append-path check is
@@ -8249,15 +8233,12 @@ async function stopRecordingUi(sender) {
   clearAutoStartedSession();
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
-  waitingStarts.recheck();
   try {
     if (!systemAudioRecordingActive && !currentRecordingProcess) {
       // Capture may already have reported inactive (e.g. it failed to start).
       // The session name is only cleared on stop, and a stale one would keep
       // suppressing that meeting's reminder and auto-open.
       currentRecordingSessionName = null;
-      // Nor may a start that was still waiting block the next detection.
-      autoStarts.startFailed();
       return { success: true, message: 'Recording stopped', summaryFile: null };
     }
     const stoppingId = recordingRuntimeState.startedAtMs
@@ -9384,18 +9365,11 @@ function handleMicStop(evt) {
   // without it the mic-stop event would schedule a phantom pause +
   // auto-stop for a recording that's already gone. Drop the session here so
   // the next start is clean.
-  const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
   if (!currentRecordingProcess && !systemAudioRecordingActive) {
-    // Its recording may not have begun yet: start-recording-ui sees that the
-    // session is gone and leaves it.
-    if (pendingRecordingStarts > 0 || autoStarts.isPending()) {
-      if (!matches) return;
-      autoStarts.startFailed();
-    }
     clearAutoStartedSession();
-    waitingStarts.recheck();
     return;
   }
+  const matches = evt.pid === autoStartedSession.pid || evt.app_id === autoStartedSession.app_id;
   if (!matches) return;
 
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
@@ -9487,10 +9461,8 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   // started must not re-point auto-stop at another app's meeting.
   // currentRecordingSessionName also covers a brief capture flap, during which
   // systemAudioRecordingActive reads false while the recording is still live.
-  // So must one that still waits to begin (start-recording-ui).
-  if (currentRecordingProcess || systemAudioRecordingActive || currentRecordingSessionName
-    || waitingStarts.pending() > 0) {
-    sendDebugLog('[auto-detect] record request ignored: a recording is already running or about to');
+  if (currentRecordingProcess || systemAudioRecordingActive || currentRecordingSessionName) {
+    sendDebugLog('[auto-detect] record request ignored: a recording is already running');
     if (focus) exposeMainWindow();
     return false;
   }

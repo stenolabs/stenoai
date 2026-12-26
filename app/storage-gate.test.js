@@ -50,6 +50,19 @@ test('work asked for during a change runs after it, with its arguments', async (
   assert.deepEqual(order, ['changed', 'import']);
 });
 
+test('tryEnter does not wait: refused during a change, and holds the next one off after it', async () => {
+  const gate = createStorageGate();
+  const change = heldChange(gate);
+  assert.equal(gate.tryEnter(), null);
+  assert.equal(gate.busy(), false);
+  change.finish();
+  await change.result;
+  const leave = gate.tryEnter();
+  assert.equal(gate.busy(), true);
+  leave();
+  assert.equal(gate.busy(), false);
+});
+
 test('work is let in after a change that failed', async () => {
   const gate = createStorageGate();
   const change = gate.change(async () => { throw new Error('refused'); });
