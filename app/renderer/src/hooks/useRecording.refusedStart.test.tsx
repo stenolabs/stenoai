@@ -36,10 +36,10 @@ test.each([
   });
   let started: Promise<unknown> = Promise.resolve();
   await act(async () => {
-    started = result.current.startRecording('Call', trigger, appendTo).catch(() => {});
+    started = result.current.startRecording('Call', trigger, appendTo, 7).catch(() => {});
   });
   await waitFor(() => expect(result.current.status).toBe('recording'));
-  expect(h.start.mock.calls).toEqual([['Call', trigger, appendTo]]);
+  expect(h.start.mock.calls).toEqual([['Call', trigger, appendTo, 7]]);
   await act(async () => {
     answer({ success: false, error: REFUSED });
     await started;

@@ -1480,7 +1480,7 @@ export interface StenoaiBridge {
      *  existing note to append this recording's transcript to
      *  (continue-recording) instead of creating a new note. */
     start: RequestFn<
-      [name?: string, trigger?: RecordingTrigger, appendTo?: string],
+      [name?: string, trigger?: RecordingTrigger, appendTo?: string, meetingId?: number],
       StartRecordingResponse
     >;
     /** meetingEnded: the automatic stop of a detected meeting that ended. */
@@ -1990,7 +1990,7 @@ export interface StenoaiBridge {
     shortcutStopRecording: Subscribe<void>;
     trayStartRecording: Subscribe<void>;
     trayStopRecording: Subscribe<void>;
-    autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean }>;
+    autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean; meetingId?: number }>;
     openLiveNote: Subscribe<void>;
     autoPauseRequested: Subscribe<void>;
     recordingStopRequested: Subscribe<{ recordingId: string }>;

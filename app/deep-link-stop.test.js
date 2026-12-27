@@ -29,7 +29,7 @@ function load({ closing = false } = {}) {
     currentRecordingSessionName: null, linuxMicTracker: null,
     ipcMain: { handle: (_name, f) => { handler = f; } },
     storageGate: { tryEnter: () => () => {} },
-    clearAutoStartedSession() {}, autoStarts: { startFailed() {} },
+    clearAutoStartedSession() {}, autoStarts: { startFailed() {}, startRefused() {} },
     parseShortcutUrl, sanitizeShortcutUrlForLogs: () => '', sendDebugLog() {},
     isBackendRecording: async () => false, ensureMainWindow: () => true,
     showShortcutNotification: async (text) => { seen.told.push(text); },

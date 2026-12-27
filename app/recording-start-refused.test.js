@@ -20,7 +20,7 @@ const start = call('ipcMain.handle', (channel) => channel.text === 'start-record
 function load() {
   let handler;
   let finishChange;
-  const seen = { startFailed: 0, sessionCleared: 0, begun: 0, busyThen: null, notified: [] };
+  const seen = { refused: 0, sessionCleared: 0, begun: 0, busyThen: null, notified: [] };
   const gate = createStorageGate();
   const mainWindow = { webContents: {} };
   const sandbox = {
@@ -28,7 +28,10 @@ function load() {
     ipcMain: { handle: (_name, f) => { handler = f; } },
     recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null,
     currentRecordingProcess: null, systemAudioRecordingActive: false,
-    autoStarts: { startFailed: () => { seen.startFailed += 1; } },
+    autoStarts: {
+      pendingId: () => 7, startFailed() {}, startRefused: (id) => { if (id === 7) seen.refused += 1; },
+    },
+    autoStartedSession: { id: 3, recording: false },
     clearAutoStartedSession: () => { seen.sessionCleared += 1; },
     STORAGE_CHANGING_NOTICE: ['body', 'title'],
     showRecordingFailedNotification: (...text) => seen.notified.push(text),
@@ -46,7 +49,9 @@ function load() {
   return {
     sandbox, seen, gate,
     start: (trigger, sender = mainWindow.webContents) =>
-      handler({ sender }, 'Call', trigger, '/a/output/x_summary.md'),
+      handler({ sender }, 'Call', trigger, '/a/output/x_summary.md',
+        // As the main window passes it on; the calendar toast has none.
+        sender === mainWindow.webContents && ['auto_record', 'notification_click'].includes(trigger) ? 3 : undefined),
     finish: async () => { finishChange(); await change; },
   };
 }
@@ -54,7 +59,7 @@ function load() {
 const REFUSED = { success: false, error: STORAGE_CHANGING_ERROR };
 const answer = async (started) => ({ ...(await started) });
 
-for (const [trigger, startFailed, sessionCleared] of [
+for (const [trigger, refused, sessionCleared] of [
   ['manual', 0, 0], ['hotkey', 0, 0], ['tray', 0, 0], ['url_scheme', 0, 0],
   ['auto_record', 1, 1], ['notification_click', 0, 1],
 ]) {
@@ -64,7 +69,7 @@ for (const [trigger, startFailed, sessionCleared] of [
     assert.equal(t.sandbox.pendingRecordingStarts, 0);
     assert.equal(t.gate.busy(), false);
     await t.finish();
-    assert.deepEqual(t.seen, { startFailed, sessionCleared, begun: 0, busyThen: null, notified: [] });
+    assert.deepEqual(t.seen, { refused, sessionCleared, begun: 0, busyThen: null, notified: [] });
   });
 }
 
@@ -114,6 +119,7 @@ test('a change asked for while a start is under way is refused, and works after 
 test('a start during a running recording is refused as before, and its meeting stays', async () => {
   const t = load();
   t.sandbox.systemAudioRecordingActive = true;
+  t.sandbox.autoStartedSession.recording = true;
   assert.equal((await t.start('notification_click')).error, 'Recording already in progress');
   assert.equal(t.seen.sessionCleared, 0);
   await t.finish();

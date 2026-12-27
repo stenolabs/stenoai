@@ -80,7 +80,10 @@ test('a detected call records without asking, leaves the view alone, and its toa
   expect(await hasRecording(page)).toBe(true);
 
   // Tapping the toast is the request to see the live note.
-  await toast.getByText('Recording started').click();
+  // It closes the toast, on Linux before Playwright has finished the click.
+  await toast.getByText('Recording started').click().catch((err) => {
+    if (!toast.isClosed()) throw err;
+  });
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe('#/recording');
 
   await page.evaluate(() => window.stenoai.recording.stop());
