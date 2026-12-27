@@ -48,7 +48,7 @@ vi.mock('@/lib/ipc', () => ({
       openSystemAudioFile: () => new Promise(() => {}),
       closeSystemAudioFile: async () => ({ success: true }),
     },
-    on: { recordingStopRequested: () => () => {} },
+    on: { recordingStopRequested: () => () => {}, callMicrophone: () => () => {} },
     liveTranscript: { stop: vi.fn(), pushChunk: vi.fn() },
   }),
 }));
@@ -81,7 +81,7 @@ describe('useSystemAudioCapture on Linux', () => {
     vi.stubGlobal('AudioContext', FakeAudioContext);
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
-      value: { getUserMedia: async () => fakeStream() },
+      value: Object.assign(new EventTarget(), { getUserMedia: async () => fakeStream() }),
     });
   });
   afterEach(() => {

@@ -218,6 +218,12 @@ test('set-microphone persists device id + label, and clears back to system defau
     .toBe(null);
   expect(readUserConfig(userDataDir).microphone_device_label).toBe(null);
 
+  // System Default as a choice on Linux, where no choice means Auto detect.
+  await page.evaluate(() => (window as StenoWindow).stenoai.settings.setMicrophone('system', ''));
+  await expect
+    .poll(() => readUserConfig(userDataDir).microphone_device_id)
+    .toBe('system');
+
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
 });
 

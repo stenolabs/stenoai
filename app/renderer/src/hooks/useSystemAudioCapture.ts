@@ -12,7 +12,7 @@ import {
   type LoopbackResult,
 } from '@/lib/displayLoopback';
 import { startLinuxLoopbackStream, type LinuxLoopbackStream } from '@/lib/linuxLoopbackStream';
-import { isNoInputDevice, keepMicrophoneAlive, openMicrophone } from '@/lib/microphone';
+import { deviceIdOf, findMicrophone, followedMicrophone, isNoInputDevice, keepMicrophoneAlive, openMicrophone, SYSTEM_DEFAULT_MICROPHONE } from '@/lib/microphone';
 import { flushNotesThenProcess } from '@/lib/notesFlush';
 import { unwrap } from '@/lib/result';
 import { draftNotesFor } from './liveDraftStore';
@@ -115,6 +115,13 @@ export function useSystemAudioCapture() {
   const recorderRef = React.useRef<MediaRecorder | null>(null);
   const micStreamRef = React.useRef<MediaStream | null>(null);
   const stopMicWatchRef = React.useRef<(() => void) | null>(null);
+  // Linux: what the running recording does when a call uses another microphone
+  // (see app/linux-call-microphone.js).
+  const onCallMicrophoneRef = React.useRef<((label: string | null) => void) | null>(null);
+  React.useEffect(
+    () => (isLinux ? ipc().on.callMicrophone((label) => onCallMicrophoneRef.current?.(label)) : undefined),
+    [],
+  );
   const sysStreamRef = React.useRef<MediaStream | null>(null);
   const audioCtxRef = React.useRef<AudioContext | null>(null);
   const mixedStreamRef = React.useRef<MediaStream | null>(null);
@@ -291,6 +298,7 @@ export function useSystemAudioCapture() {
           ).device_id;
         } catch (micPrefErr) {
           console.warn('[systemAudioCapture] failed to read microphone preference, using system default', micPrefErr);
+          pinnedDeviceId = SYSTEM_DEFAULT_MICROPHONE;
         }
         if (cancelled()) { stopAcquired(); return; }
         // Set when the machine has no audio input device at all (#517).
@@ -306,8 +314,27 @@ export function useSystemAudioCapture() {
         // the start).
         let recorderStarted = false;
         let onlySourceEndedEarly = false;
+        // Linux: with Auto detect, the microphone of the call that is on. It is no
+        // choice of the user's: the recording starts with the default one if it
+        // does not open.
+        const followsCall = isLinux && !pinnedDeviceId;
+        let callLabel: string | null = null;
+        const callMicrophone = async () => (callLabel ? findMicrophone(callLabel).catch(() => null) : null);
+        let micDeviceId = pinnedDeviceId;
+        if (followsCall) {
+          onCallMicrophoneRef.current = (label) => { callLabel = label; };
+          try {
+            const { label } = unwrap(await bridge.recording.getCallMicrophone());
+            callLabel ??= label;
+            micDeviceId = await callMicrophone();
+            if (callLabel) appendDebugLog(`[microphone] a call uses ${micDeviceId ? 'one' : 'one that was not found'}`);
+          } catch (e) {
+            console.warn('[systemAudioCapture] failed to look for the call\'s microphone, using system default', e);
+          }
+          if (cancelled()) { stopAcquired(); return; }
+        }
         try {
-          micStream = await openMicrophone(pinnedDeviceId);
+          micStream = await openMicrophone(micDeviceId, { replacing: followsCall, isWanted: () => !cancelled() });
         } catch (micErr) {
           if (!isNoInputDevice(micErr)) throw micErr;
           noInputDeviceErr = micErr;
@@ -906,9 +933,12 @@ export function useSystemAudioCapture() {
         // would leave the user's side silent to the end of the recording. Go
         // on with the next one, and say so. Without one at the start, take the
         // first that appears.
-        stopMicWatchRef.current = keepMicrophoneAlive({
+        const microphone = keepMicrophoneAlive({
           stream: micStream,
-          open: () => openMicrophone(pinnedDeviceId, { replacing: true }),
+          open: (callDeviceId) => openMicrophone(pinnedDeviceId ?? callDeviceId, {
+            replacing: true,
+            isWanted: () => !cancelled() && activeRef.current,
+          }),
           isActive: () => !cancelled() && activeRef.current,
           attach: (stream) => {
             micSource?.disconnect();
@@ -916,8 +946,17 @@ export function useSystemAudioCapture() {
             micSource?.connect(micGain);
             micSource?.connect(micAnalyser);
             micStreamRef.current = stream;
+            if (followsCall && stream) followedMicrophone.set(deviceIdOf(stream));
           },
           onChange: (change) => {
+            if (change.kind === 'preferred') {
+              appendDebugLog('[microphone] changed to the one the call uses');
+              return;
+            }
+            if (change.kind === 'preferredFailed') {
+              appendDebugLog(`[microphone] could not change to the one the call uses (${describeError(change.error)})`);
+              return;
+            }
             const switched = change.kind === 'switched';
             appendDebugLog(
               switched
@@ -931,7 +970,20 @@ export function useSystemAudioCapture() {
               ),
             });
           },
+          ...(followsCall && { preferredDevice: callMicrophone }),
         });
+        if (followsCall) {
+          if (micStream) followedMicrophone.set(deviceIdOf(micStream));
+          onCallMicrophoneRef.current = (label) => {
+            callLabel = label;
+            microphone.checkPreferred();
+          };
+        }
+        stopMicWatchRef.current = () => {
+          microphone.stop();
+          onCallMicrophoneRef.current = null;
+          followedMicrophone.set(null);
+        };
 
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now.

@@ -51,7 +51,7 @@ vi.mock('@/lib/ipc', () => ({
       reportCaptureError: vi.fn(),
     },
     meetings: { saveNotes: h.saveNotes },
-    on: { recordingStopRequested: () => () => {} },
+    on: { recordingStopRequested: () => () => {}, callMicrophone: () => () => {} },
     liveTranscript: { stop: vi.fn(), pushChunk: vi.fn() },
   }),
 }));
@@ -111,7 +111,7 @@ describe('useSystemAudioCapture stop handoff notes', () => {
     vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
-      value: { getUserMedia: vi.fn(async () => fakeStream()) },
+      value: Object.assign(new EventTarget(), { getUserMedia: vi.fn(async () => fakeStream()) }),
     });
   });
 

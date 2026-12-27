@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { keepMicrophoneAlive, openMicrophone } from './microphone';
+import { findMicrophone, keepMicrophoneAlive, openMicrophone } from './microphone';
 
 type FakeTrack = {
   label: string;
@@ -58,6 +58,18 @@ describe('openMicrophone', () => {
     expect(pins()).toEqual(['usb']);
   });
 
+  test('nothing else is opened once the recording is over', async () => {
+    getUserMedia.mockRejectedValue(missing());
+    await expect(openMicrophone('usb', { replacing: true, isWanted: () => false })).rejects.toThrow();
+    expect(pins()).toEqual(['usb']);
+  });
+
+  test('System Default as a choice is the default microphone', async () => {
+    getUserMedia.mockResolvedValue(mic('Built-in').stream);
+    await openMicrophone('system');
+    expect(pins()).toEqual([null]);
+  });
+
   test('without a pin there is no second request', async () => {
     getUserMedia.mockRejectedValue(missing());
     await expect(openMicrophone(null)).rejects.toMatchObject({ name: 'NotFoundError' });
@@ -65,13 +77,26 @@ describe('openMicrophone', () => {
   });
 });
 
+test('findMicrophone gives the id only when one microphone has the label', async () => {
+  const device = (deviceId: string, label: string, kind = 'audioinput') => ({ deviceId, label, kind });
+  Object.assign(devices, {
+    enumerateDevices: async () => [
+      device('default', 'Default'), device('a', 'Headset'), device('b', 'Webcam'), device('c', 'Webcam'),
+      device('d', 'Headset', 'audiooutput'),
+    ],
+  });
+  expect(await findMicrophone('Headset')).toBe('a');
+  expect(await findMicrophone('Webcam')).toBeNull();
+  expect(await findMicrophone('Unplugged')).toBeNull();
+});
+
 describe('keepMicrophoneAlive', () => {
   const open = vi.fn();
   const attach = vi.fn();
   const onChange = vi.fn();
   let active = true;
-  const keep = (stream: MediaStream | null) =>
-    keepMicrophoneAlive({ stream, open, isActive: () => active, attach, onChange });
+  const keep = (stream: MediaStream | null, preferredDevice?: () => Promise<string | null>) =>
+    keepMicrophoneAlive({ stream, open, isActive: () => active, attach, onChange, preferredDevice });
   beforeEach(() => { [open, attach, onChange].forEach((f) => f.mockReset()); active = true; });
 
   test('goes on with the next microphone and reports it, every time', async () => {
@@ -169,7 +194,7 @@ describe('keepMicrophoneAlive', () => {
 
   test('once stopped, it no longer reacts to devices', async () => {
     const usb = mic('USB');
-    const stop = keep(usb.stream);
+    const { stop } = keep(usb.stream);
     open.mockRejectedValue(missing());
     usb.unplug();
     await advance(10_000);
@@ -195,6 +220,184 @@ describe('keepMicrophoneAlive', () => {
     expect(late.track.stop).toHaveBeenCalled();
     expect(attach).not.toHaveBeenCalledWith(late.stream);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  describe('with a preferred microphone', () => {
+    let wanted: string | null;
+    const prefer = async () => wanted;
+    const opened = () => getUserMedia.mock.calls.map(([c]) => c.audio.deviceId?.exact ?? null);
+    beforeEach(() => { wanted = null; });
+
+    test('it changes without a gap and without asking for another one', async () => {
+      const [webcam, headset, builtIn] = [mic('Webcam'), mic('Headset'), mic('Built-in')];
+      const { checkPreferred } = keep(webcam.stream, prefer);
+      await advance(0);
+      expect(getUserMedia).not.toHaveBeenCalled();
+      wanted = 'Headset';
+      getUserMedia.mockResolvedValueOnce(headset.stream);
+      checkPreferred();
+      await advance(0);
+      expect(opened()).toEqual(['Headset']);
+      expect(attach.mock.calls).toEqual([[headset.stream]]);
+      expect(webcam.track.stop).toHaveBeenCalled();
+      expect(onChange.mock.calls).toEqual([[{ kind: 'preferred' }]]);
+      checkPreferred();
+      await advance(0);
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      // The new one is watched from now on.
+      open.mockResolvedValueOnce(builtIn.stream);
+      wanted = null;
+      headset.unplug();
+      await advance(0);
+      expect(onChange).toHaveBeenLastCalledWith({ kind: 'switched', label: 'Built-in' });
+    });
+
+    test('the old one stays when it does not open, and is tried again a little later', async () => {
+      const [webcam, headset] = [mic('Webcam'), mic('Headset')];
+      wanted = 'Headset';
+      getUserMedia.mockRejectedValueOnce(missing('OverconstrainedError')).mockResolvedValueOnce(headset.stream);
+      keep(webcam.stream, prefer);
+      await advance(0);
+      expect(opened()).toEqual(['Headset']);
+      expect(onChange).toHaveBeenCalledWith({ kind: 'preferredFailed', error: expect.anything() });
+      expect(attach).not.toHaveBeenCalled();
+      expect(webcam.track.stop).not.toHaveBeenCalled();
+      await advance(5_000);
+      expect(attach.mock.calls).toEqual([[headset.stream]]);
+    });
+
+    test('one that does not open is not tried on and on', async () => {
+      wanted = 'Headset';
+      getUserMedia.mockImplementation(async () => {
+        devices.dispatchEvent(new Event('devicechange'));
+        throw missing('NotReadableError');
+      });
+      const webcam = mic('Webcam');
+      const { stop } = keep(webcam.stream, prefer);
+      await advance(20_000);
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(webcam.track.stop).not.toHaveBeenCalled();
+      stop();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    test('the old one stays when the new one ends while opening', async () => {
+      const [webcam, headset] = [mic('Webcam'), mic('Headset')];
+      headset.track.readyState = 'ended';
+      wanted = 'Headset';
+      getUserMedia.mockResolvedValueOnce(headset.stream);
+      const { stop } = keep(webcam.stream, prefer);
+      await advance(0);
+      expect(attach).not.toHaveBeenCalled();
+      expect(webcam.track.stop).not.toHaveBeenCalled();
+      stop();
+    });
+
+    test('without a microphone, one that is wanted now is tried at once', async () => {
+      const headset = mic('Headset');
+      open.mockRejectedValueOnce(missing()).mockResolvedValueOnce(headset.stream);
+      const { checkPreferred } = keep(null, prefer);
+      await advance(0);
+      wanted = 'Headset';
+      checkPreferred();
+      await advance(0);
+      expect(open).toHaveBeenLastCalledWith('Headset');
+      expect(attach).toHaveBeenLastCalledWith(headset.stream);
+    });
+
+    test('one that is wanted while the last attempt to replace it fails is tried', async () => {
+      const [usb, headset] = [mic('USB'), mic('Headset')];
+      const { checkPreferred } = keep(usb.stream, prefer);
+      let fail: (e: unknown) => void = () => {};
+      open.mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing())
+        .mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }))
+        .mockResolvedValue(headset.stream);
+      usb.unplug();
+      await advance(4_000);
+      wanted = 'Headset';
+      checkPreferred();
+      await advance(0);
+      fail(missing());
+      await advance(0);
+      expect(open).toHaveBeenLastCalledWith('Headset');
+      expect(attach).toHaveBeenLastCalledWith(headset.stream);
+    });
+
+    test('a replacement is not opened when the recording ends before', async () => {
+      let resolve: (id: string | null) => void = () => {};
+      const usb = mic('USB');
+      const slow = vi.fn().mockResolvedValueOnce(null)
+        .mockReturnValue(new Promise<string | null>((r) => { resolve = r; }));
+      const { stop } = keep(usb.stream, slow);
+      await advance(0);
+      usb.unplug();
+      await advance(0);
+      stop();
+      resolve('Headset');
+      await advance(0);
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    test('it is used again when it comes back', async () => {
+      const [headset, webcam, again] = [mic('Headset'), mic('Webcam'), mic('Headset')];
+      wanted = 'Headset';
+      keep(headset.stream, prefer);
+      open.mockResolvedValueOnce(webcam.stream);
+      wanted = null;
+      headset.unplug();
+      await advance(0);
+      expect(attach).toHaveBeenLastCalledWith(webcam.stream);
+      wanted = 'Headset';
+      getUserMedia.mockResolvedValueOnce(again.stream);
+      devices.dispatchEvent(new Event('devicechange'));
+      await advance(0);
+      expect(attach).toHaveBeenLastCalledWith(again.stream);
+    });
+
+    test('a wish during a change or a replacement is not lost', async () => {
+      const [webcam, first, second, third] = [mic('Webcam'), mic('First'), mic('Second'), mic('Third')];
+      const { checkPreferred } = keep(webcam.stream, prefer);
+      let resolve: (s: MediaStream) => void = () => {};
+      getUserMedia.mockReturnValueOnce(new Promise((r) => { resolve = r; }))
+        .mockResolvedValueOnce(second.stream).mockResolvedValueOnce(third.stream);
+      await advance(0);
+      wanted = 'First';
+      checkPreferred();
+      await advance(0);
+      wanted = 'Second';
+      checkPreferred();
+      resolve(first.stream);
+      await advance(0);
+      // The one that is no longer wanted was not used in between.
+      expect(attach.mock.calls).toEqual([[second.stream]]);
+      expect(first.track.stop).toHaveBeenCalled();
+
+      open.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+      second.unplug();
+      await advance(0);
+      wanted = 'Third';
+      checkPreferred();
+      resolve(webcam.stream);
+      await advance(0);
+      expect(attach).toHaveBeenLastCalledWith(third.stream);
+    });
+
+    test('one that opens after the end is released, and nothing else is opened', async () => {
+      const [webcam, late] = [mic('Webcam'), mic('Late')];
+      wanted = 'Late';
+      let resolve: (s: MediaStream) => void = () => {};
+      getUserMedia.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+      const { stop } = keep(webcam.stream, prefer);
+      await advance(0);
+      stop();
+      resolve(late.stream);
+      devices.dispatchEvent(new Event('devicechange'));
+      await advance(0);
+      expect(late.track.stop).toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+    });
   });
 
   test('a track that ended before anyone listened is noticed', async () => {

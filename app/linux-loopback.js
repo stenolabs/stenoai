@@ -15,6 +15,7 @@ const childProcess = require('child_process');
 const { withoutBackendCredentials } = require('./backend-cli');
 const { createMixer } = require('./linux-loopback-mixer');
 const { followCallOutputs } = require('./linux-loopback-outputs');
+const { watchCallMicrophone } = require('./linux-call-microphone');
 
 // PipeWire's tools need the session env (XDG_RUNTIME_DIR), not Steno's credentials.
 const helperEnv = () => withoutBackendCredentials(process.env);
@@ -123,11 +124,12 @@ function loopbackArgs({ sampleRate, channels, raw = false, output }) {
 
 // Captures what the default output plays, and calls that play on another one
 // (see linux-loopback-outputs.js), as raw interleaved PCM in whole frames on
-// stdout.
+// stdout. onCallMicrophone reports the microphone of a call, also when it changes
+// (see linux-call-microphone.js).
 // Resolves only once pw-record has actually spawned — otherwise a spawn error
 // surfaces after the IPC handler already reported success, leaving the
 // recording with a dead system channel. stop() SIGTERMs and awaits exit.
-function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError, onLog, isOwn } = {}) {
+function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError, onLog, onCallMicrophone, isOwn } = {}) {
   // Only the output at the start, for the log. Still read up front: without a
   // default output pw-record would run but never deliver audio, so fail here.
   const target = getDefaultSinkName();
@@ -137,10 +139,15 @@ function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError, onLog
   const proc = record();
   proc.stderr.on('data', () => {}); // pw-record logs progress to stderr; not an error signal
   let others = null;
-  proc.once('exit', () => others?.stop());
+  const microphone = onCallMicrophone && watchCallMicrophone({ isOwn, onChange: onCallMicrophone });
+  const stopFollowing = () => {
+    others?.stop();
+    microphone?.stop();
+  };
+  proc.once('exit', stopFollowing);
   const stop = () =>
     new Promise((resolve) => {
-      others?.stop();
+      stopFollowing();
       if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
       proc.once('exit', () => resolve());
       proc.kill('SIGTERM');
@@ -151,7 +158,9 @@ function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError, onLog
       // caller's onError, not a failed start.
       proc.on('error', (err) => onError?.(err));
       const mixer = createMixer({ sampleRate, channels });
-      others = followCallOutputs({ pid: proc.pid, env, record, addSource: mixer.addSource, isOwn, onLog });
+      others = followCallOutputs({
+        pid: proc.pid, env, record, addSource: mixer.addSource, isOwn, onLog, onGraph: microphone?.update,
+      });
       resolve({ proc, stdout: proc.stdout.pipe(mixer.stream), stop, target, sampleRate, channels });
     });
     proc.once('error', reject);

@@ -92,3 +92,6 @@ node scripts/linux-loopback-switch-check.js steno_test
 kill "$PLAY_PID" 2>/dev/null || true
 wait "$PLAY_PID" 2>/dev/null || true
 node scripts/linux-loopback-other-output-check.js steno_test "$work/tone.wav"
+
+# It can also use a microphone of its own choice.
+node scripts/linux-call-microphone-check.js

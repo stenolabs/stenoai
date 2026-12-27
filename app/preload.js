@@ -151,6 +151,7 @@ const stenoai = {
     // on.linuxLoopbackChunk instead of going through getDisplayMedia.
     startLinuxLoopback: () => invoke('start-linux-loopback'),
     stopLinuxLoopback: (id) => invoke('stop-linux-loopback', id),
+    getCallMicrophone: () => invoke('get-call-microphone'),
     reportCaptureError: (message, name, phase) => send('recording-capture-error', message, name, phase),
     reportLoopbackStatus: (message) => send('recording-loopback-status', message),
     processSystemAudio: (filePath, name) => invoke('process-system-audio-recording', filePath, name),
@@ -544,6 +545,7 @@ const stenoai = {
     liveTranscriptError: (cb) => subscribe('live-transcript-error', cb),
     linuxLoopbackChunk: (cb) => subscribe('linux-loopback-chunk', cb),
     linuxLoopbackEnded: (cb) => subscribe('linux-loopback-ended', cb),
+    callMicrophone: (cb) => subscribe('call-microphone', cb),
     updateAvailable: (cb) => subscribe('update-available', cb),
     updateDownloadProgress: (cb) => subscribe('update-download-progress', cb),
     updateDownloaded: (cb) => subscribe('update-downloaded', cb),

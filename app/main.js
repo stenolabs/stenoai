@@ -121,6 +121,7 @@ const {
 const { buildTrayRecordingTitle, buildTrayTooltip } = require('./tray-indicator');
 const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
 const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = require('./linux-loopback');
+const { getCallMicrophone } = require('./linux-call-microphone');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
@@ -12871,6 +12872,7 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
     const capture = await startLoopbackCapture({
       onError: (err) => sendDebugLog(`[linux-loopback] capture error: ${err.message}`),
       onLog: (text) => sendDebugLog(`[linux-loopback] ${text}`),
+      onCallMicrophone: (label) => mainWindow?.webContents.send('call-microphone', label),
       isOwn: isOwnLinuxAudioStream,
     });
     // Whole frames: the renderer would swap left and right after a partial one.
@@ -12912,6 +12914,15 @@ function stopActiveLinuxLoopback(id) {
 }
 
 ipcMain.handle('stop-linux-loopback', (_event, id) => stopActiveLinuxLoopback(id));
+
+ipcMain.handle('get-call-microphone', async () => {
+  try {
+    return { success: true, label: await getCallMicrophone(isOwnLinuxAudioStream) };
+  } catch (error) {
+    sendDebugLog(`[microphone] could not look for the call's microphone: ${error.message}`);
+    return { success: false, error: error.message };
+  }
+});
 
 // A failed renderer-side capture (mic permission denied, no audio device)
 // would otherwise be silent — the optimistic "recording" pill is dropped via

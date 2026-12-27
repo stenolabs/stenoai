@@ -470,6 +470,8 @@
   "settings.general.recording": "錄音中",
   "settings.general.microphone": "輸入麥克風",
   "settings.general.whichInputDevice": "選擇 Steno 錄音使用的輸入裝置。鎖定您的選擇，避免作業系統切換預設裝置（例如 AirPods 連線時）導致錄音來源被悄悄更換。將於下次開始錄音時生效。",
+  "settings.general.whichInputDeviceLinux": "選擇 Steno 錄音使用的輸入裝置。選擇「自動偵測」時，Steno 會在通話期間使用會議應用程式所用的麥克風，其他時候則使用系統預設。若要固定使用某個裝置，請直接選取。將於下次開始錄音時生效。",
+  "settings.general.autoDetect": "自動偵測",
   "settings.general.systemDefault": "系統預設",
   "settings.general.unknownDeviceDisconnected": "未知裝置（已中斷連線）",
   "settings.general.recordSystemAudio": "錄製系統音訊",

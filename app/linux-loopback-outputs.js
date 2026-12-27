@@ -55,6 +55,17 @@ function createGraph() {
 
 const propsOf = (o) => o?.info.props || {};
 
+/** The id of the app a stream belongs to. Empty for Steno's own, and when it is not known. */
+function appIdOf(graph, props, isOwn) {
+  // A virtual device, such as an echo canceller, is not an app: it passes on
+  // what is recorded where it was played.
+  if (props['node.link-group']) return '';
+  // Its client may be listed later, and names a Flatpak app differently.
+  if (props['client.id'] !== undefined && !graph.get(props['client.id'])) return '';
+  const app = identifyApp(props, propsOf(graph.get(props['client.id'])));
+  return isOwn(app) ? '' : app.appId;
+}
+
 /**
  * Which outputs calls play on, apart from what the main capture records.
  * Null while that capture is not linked to an output: it has just started, or
@@ -70,15 +81,7 @@ const propsOf = (o) => o?.info.props || {};
 function planOutputs(graph, { pid, callers, isOwn = () => false }) {
   const nodes = graph.all('node');
   const clientOf = (props) => propsOf(graph.get(props['client.id']));
-  const appOf = (props) => {
-    // A virtual device, such as an echo canceller, is not an app: it passes on
-    // what is recorded where it was played.
-    if (props['node.link-group']) return '';
-    // Its client may be listed later, and names a Flatpak app differently.
-    if (props['client.id'] !== undefined && !graph.get(props['client.id'])) return '';
-    const app = identifyApp(props, clientOf(props));
-    return isOwn(app) ? '' : app.appId;
-  };
+  const appOf = (props) => appIdOf(graph, props, isOwn);
 
   const capture = nodes.find((n) => {
     const props = propsOf(n);
@@ -152,8 +155,9 @@ function planOutputs(graph, { pid, callers, isOwn = () => false }) {
  * @param {() => { push: (chunk: Buffer) => void, remove: () => void }} o.addSource
  * @param {(app: object) => boolean} [o.isOwn] true for Steno's own streams
  * @param {(text: string) => void} [o.onLog]
+ * @param {(graph: ReturnType<typeof createGraph>) => void} [o.onGraph] called after each change
  */
-function followCallOutputs({ pid, env, record, addSource, isOwn, onLog = () => {} }) {
+function followCallOutputs({ pid, env, record, addSource, isOwn, onLog = () => {}, onGraph = () => {} }) {
   const graph = createGraph();
   const callers = new Set();
   const recordings = new Map(); // node name -> { end, linger }
@@ -215,6 +219,7 @@ function followCallOutputs({ pid, env, record, addSource, isOwn, onLog = () => {
     const feed = createJsonArraySplitter((list) => {
       graph.apply(list);
       update();
+      onGraph(graph);
     }, (error) => onLog(`could not follow the outputs: ${error.message}`));
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', (chunk) => { if (!stopped) feed(chunk); });
@@ -240,4 +245,4 @@ function followCallOutputs({ pid, env, record, addSource, isOwn, onLog = () => {
   };
 }
 
-module.exports = { LINGER_MS, createGraph, planOutputs, followCallOutputs };
+module.exports = { LINGER_MS, createGraph, propsOf, appIdOf, planOutputs, followCallOutputs };

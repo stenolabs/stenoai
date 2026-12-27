@@ -60,7 +60,7 @@ vi.mock('@/lib/ipc', () => ({
       processSystemAudio: async () => ({ success: true }),
     },
     meetings: { saveNotes: async () => ({ success: true }) },
-    on: { recordingStopRequested: () => () => {} },
+    on: { recordingStopRequested: () => () => {}, callMicrophone: () => () => {} },
     liveTranscript: { stop: vi.fn(), pushChunk: vi.fn() },
   }),
 }));
@@ -137,7 +137,7 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
-      value: { getUserMedia: h.getUserMedia, getDisplayMedia: h.getDisplayMedia },
+      value: Object.assign(new EventTarget(), { getUserMedia: h.getUserMedia, getDisplayMedia: h.getDisplayMedia }),
     });
   });
   afterEach(() => {
