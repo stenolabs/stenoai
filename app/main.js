@@ -6623,6 +6623,8 @@ function handleLiveTranscribeLine(line) {
         // channel (mic vs system) produced this segment — a structural
         // fact, not a client-side RMS guess.
         speaker: seg.speaker,
+        // Speech the model could not make out; text is empty.
+        ...(seg.unclear ? { unclear: true } : {}),
       };
       // Invariant maintained on liveTranscriptState.segments: chronologically
       // sorted finals first, followed by at most one in-progress partial per

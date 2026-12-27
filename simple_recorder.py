@@ -3054,8 +3054,8 @@ class _PendingFinalsCoordinator:
         # _resolve_against_recent.
         self._recent_emitted = []
 
-    def add(self, channel, text, start, end, samples):
-        if not text:
+    def add(self, channel, text, start, end, samples, unclear=False):
+        if not text and not unclear:
             return
         self._pending.append({
             "channel": channel,
@@ -3063,6 +3063,7 @@ class _PendingFinalsCoordinator:
             "start": start,
             "end": end,
             "samples": samples,
+            "unclear": unclear,
             "added_at": time.monotonic(),
         })
 
@@ -3101,6 +3102,8 @@ class _PendingFinalsCoordinator:
             for other in entries:
                 if other is e or other["channel"] == e["channel"]:
                     continue
+                if e["unclear"] or other["unclear"]:
+                    continue
                 if id(e) in drop_ids or id(other) in drop_ids:
                     continue
                 if not self._is_bleed_pair(e, other):
@@ -3113,6 +3116,22 @@ class _PendingFinalsCoordinator:
                 else:
                     drop_ids.add(id(mic_entry))
         return drop_ids
+
+    def _is_echo_of(self, e, other):
+        """True if the unclear entry `e` is probably `other` (opposite
+        channel) heard once more. There is no text to compare, so this goes
+        by time and loudness: `other` covers most of `e` and is no quieter.
+        Between two unclear ones a tie favors mic, as in _resolve_bleed.
+        Text is never dropped for an unclear entry."""
+        if other["channel"] == e["channel"]:
+            return False
+        shared = min(e["end"], other["end"]) - max(e["start"], other["start"])
+        if shared < (e["end"] - e["start"]) / 2:
+            return False
+        own_rms, other_rms = _samples_rms(e["samples"]), _samples_rms(other["samples"])
+        if other["unclear"] and e["channel"] == "You":
+            return other_rms > own_rms
+        return other_rms >= own_rms
 
     def _resolve_against_recent(self, ready_entries):
         """Return the set of `ready_entries` ids to drop because they
@@ -3132,10 +3151,26 @@ class _PendingFinalsCoordinator:
             for other, _emitted_at in self._recent_emitted:
                 if other["channel"] == e["channel"]:
                     continue
+                if e["unclear"] or other["unclear"]:
+                    continue
                 if self._is_bleed_pair(e, other):
                     drop_ids.add(id(e))
                     break
         return drop_ids
+
+    def _resolve_unclear(self, ready_entries, drop_ids):
+        """Return the ids of the unclear `ready_entries` that are an echo of
+        something shown or still to be shown. `drop_ids` are the text entries
+        that will not be."""
+        drop_ids = drop_ids | self._resolve_against_recent(self._pending)
+        echo_ids = set()
+        for e in ready_entries:
+            if e["unclear"] and any(
+                id(other) not in drop_ids | echo_ids and self._is_echo_of(e, other)
+                for other in [*self._pending, *(entry for entry, _ in self._recent_emitted)]
+            ):
+                echo_ids.add(id(e))
+        return echo_ids
 
     def _remember_emitted(self, results, now):
         """Prune self._recent_emitted to the bleed window and record newly
@@ -3148,9 +3183,11 @@ class _PendingFinalsCoordinator:
         ]
         self._recent_emitted.extend((e, now) for e in results)
 
-    def flush_ready(self, other_idle):
+    def flush_ready(self, other_idle, speech_starts=None):
         """``other_idle``: ``{"You": bool, "Others": bool}`` — True when
-        that channel's VAD is not currently mid-utterance. Returns entries
+        that channel's VAD is not currently mid-utterance.
+        ``speech_starts``: when its current utterance began, in seconds of the
+        recording. Returns entries
         ready to emit (bleed losers already excluded), removing them from
         the pending set."""
         from src.transcriber import PER_SEGMENT_BLEED_WINDOW_S
@@ -3160,10 +3197,16 @@ class _PendingFinalsCoordinator:
         for e in self._pending:
             age = now - e["added_at"]
             other_channel = "Others" if e["channel"] == "You" else "You"
-            released = age >= PER_SEGMENT_BLEED_WINDOW_S or (
-                other_idle.get(other_channel, True) and age >= self.MIN_HOLD_S
-            )
+            released = other_idle.get(other_channel, True) and age >= self.MIN_HOLD_S
+            if not e["unclear"]:
+                released = released or age >= PER_SEGMENT_BLEED_WINDOW_S
+            elif not released and age >= self.MIN_HOLD_S:
+                # A placeholder waits for the end of what the other side is
+                # saying, unless that began too late for it to be an echo.
+                other_start = (speech_starts or {}).get(other_channel, 0)
+                released = other_start > (e["start"] + e["end"]) / 2
             (ready if released else not_ready).append(e)
+        drop_ids |= self._resolve_unclear(ready, drop_ids)
         self._pending = not_ready
         drop_ids |= self._resolve_against_recent(
             [e for e in ready if id(e) not in drop_ids],
@@ -3179,6 +3222,7 @@ class _PendingFinalsCoordinator:
         still reaches the user instead of being silently dropped."""
         now = time.monotonic()
         drop_ids = self._resolve_bleed(self._pending)
+        drop_ids |= self._resolve_unclear(self._pending, drop_ids)
         drop_ids |= self._resolve_against_recent(
             [e for e in self._pending if id(e) not in drop_ids],
         )
@@ -3202,8 +3246,11 @@ def _samples_rms(samples) -> float:
     return float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
 
 
-def _emit_live_seg(speaker, text, start, end, is_final):
-    if not text:
+def _emit_live_seg(speaker, text, start, end, is_final, unclear=False):
+    """Print one LIVE_SEG line. An ``unclear`` segment has no text: the panel
+    shows a placeholder for it, and everything that reads the live text (chat,
+    early notes, fallback transcript) skips it like any empty segment."""
+    if not text and not unclear:
         return
     print("LIVE_SEG:" + json.dumps({
         "text": text,
@@ -3211,6 +3258,7 @@ def _emit_live_seg(speaker, text, start, end, is_final):
         "end": end,
         "is_final": is_final,
         "speaker": speaker,
+        **({"unclear": True} if unclear else {}),
     }), flush=True)
 
 
@@ -3471,11 +3519,9 @@ class _LiveVadPipeline:
         # lifetime, carried on every emitted LIVE_SEG.
         self.speaker = speaker
         self.pending_finals = pending_finals
-        # Passed through to every transcribe_samples() call. Parakeet is
-        # multilingual + language-agnostic at inference, so "auto" and a
-        # concrete code both produce the same decoding. The hint is
-        # surfaced back to the summariser via detected_language when
-        # concrete.
+        # The language the user picked. Parakeet guesses the language of each
+        # utterance on its own, so transcribe_in_language() checks the text
+        # against this one. "auto" takes whatever the model returns.
         self.language = "auto" if language in (None, "", "auto") else language
         self.partial_interval_samples = int(sr * self.PARTIAL_INTERVAL_S)
         self.partial_window_samples = int(sr * self.PARTIAL_WINDOW_S)
@@ -3569,6 +3615,12 @@ class _LiveVadPipeline:
             is_final=is_final,
         )
 
+    def _transcribe(self, samples, retry=True):
+        from src.live_language import transcribe_in_language
+        return transcribe_in_language(
+            samples, self.language, self.transcribe_samples, self.sr, retry=retry,
+        )
+
     def _finalise(self):
         if len(self.speech_samples) < self.min_utterance_samples:
             self.speech_samples = self.np.empty((0,), dtype=self.np.float32)
@@ -3576,8 +3628,7 @@ class _LiveVadPipeline:
             self.last_partial_text = ""
             return
         try:
-            result = self.transcribe_samples(self.speech_samples, language=self.language)
-            text = (result.get("text") or "").strip() if result else ""
+            text = self._transcribe(self.speech_samples)
         except Exception as e:
             print("LIVE_ERROR:" + json.dumps({
                 "stage": "transcribe_final", "error": str(e),
@@ -3593,10 +3644,11 @@ class _LiveVadPipeline:
         # either reaches the user (see _live_stdin_consumer).
         self.pending_finals.add(
             channel=self.speaker,
-            text=text,
+            text=text or "",
             start=self.speech_start_offset / self.sr,
             end=end_sample / self.sr,
             samples=self.speech_samples,
+            unclear=text is None,
         )
         # Advance the offset so a continued utterance (e.g. when
         # MAX_UTTERANCE_S forces a mid-monologue final) doesn't reuse the
@@ -3646,7 +3698,9 @@ class _LiveVadPipeline:
         tail = self.speech_samples[-self.partial_window_samples:]
         decode_started = time.monotonic()
         try:
-            result = self.transcribe_samples(tail, language=self.language)
+            # A preview in the wrong language is not worth a second decode: the
+            # last one stays until the next, or the final.
+            text = self._transcribe(tail, retry=False)
         except Exception as e:
             # Partials are best-effort. Don't tear down the consumer over
             # a transient decode hiccup; the next partial/final retries.
@@ -3662,7 +3716,6 @@ class _LiveVadPipeline:
         # can early-return, so a slow machine widens the next interval even
         # when the text is empty or unchanged.
         self._record_partial_decode_time(time.monotonic() - decode_started)
-        text = (result.get("text") or "").strip() if result else ""
         self.last_partial_count = len(self.speech_samples)
         if text and text != self.last_partial_text:
             self.last_partial_text = text
@@ -3674,6 +3727,29 @@ class _LiveVadPipeline:
                 end_samples=self.speech_start_offset + len(self.speech_samples),
                 is_final=False,
             )
+
+
+class _LiveLanguageSetting:
+    """The picked language, followed while a recording runs: the live panel
+    has a language picker. Reads the file itself, since constructing a Config
+    can write migrations back."""
+
+    def __init__(self, path, language):
+        self._path = path
+        self._language = language
+        self._mtime = None
+
+    def current(self):
+        try:
+            mtime = os.stat(self._path).st_mtime_ns
+            if mtime != self._mtime:
+                with open(self._path, encoding="utf-8") as f:
+                    language = json.load(f).get("language")
+                self._language = language if isinstance(language, str) and language else "auto"
+                self._mtime = mtime
+        except (OSError, ValueError, AttributeError):
+            pass  # missing or half written: keep the last one, look again
+        return self._language
 
 
 def _live_stdin_consumer():
@@ -3702,6 +3778,8 @@ def _live_stdin_consumer():
     if mic_pipeline is None or sys_pipeline is None:
         return
     coordinator = mic_pipeline.pending_finals  # shared with sys_pipeline
+    from src.config import get_config
+    language_setting = _LiveLanguageSetting(get_config().config_path, mic_pipeline.language)
 
     # Signal handler: SIGTERM from main.js (on stop) should flush + exit
     # cleanly. SIGINT covers terminal Ctrl-C in dev runs.
@@ -3719,10 +3797,15 @@ def _live_stdin_consumer():
             "You": not mic_pipeline.vad.in_speech,
             "Others": not sys_pipeline.vad.in_speech,
         }
-        for e in coordinator.flush_ready(other_idle):
+        speech_starts = {
+            pipe.speaker: pipe.speech_start_offset / pipe.sr
+            for pipe in (mic_pipeline, sys_pipeline)
+        }
+        for e in coordinator.flush_ready(other_idle, speech_starts):
             _emit_live_seg(
                 speaker=e["channel"], text=e["text"],
                 start=e["start"], end=e["end"], is_final=True,
+                unclear=e["unclear"],
             )
 
     # Read stdin in 4 KB blocks (~512 stereo frames per read at 16 kHz).
@@ -3747,6 +3830,7 @@ def _live_stdin_consumer():
             usable_bytes = n_frames * 2 * 4
             usable = bytes(pending[:usable_bytes])
             del pending[:usable_bytes]
+            mic_pipeline.language = sys_pipeline.language = language_setting.current()
             stereo = mic_pipeline.parse_float32_bytes(usable).reshape(-1, 2)
             mic_pipeline.process(mic_pipeline.np.ascontiguousarray(stereo[:, 0]))
             sys_pipeline.process(sys_pipeline.np.ascontiguousarray(stereo[:, 1]))
@@ -3757,6 +3841,7 @@ def _live_stdin_consumer():
             _emit_live_seg(
                 speaker=e["channel"], text=e["text"],
                 start=e["start"], end=e["end"], is_final=True,
+                unclear=e["unclear"],
             )
     except Exception as e:
         print("LIVE_ERROR:" + json.dumps({
