@@ -16,15 +16,15 @@ const text = (match) => file.statements.find(match).getText(file);
 const fn = (name) => text((s) => ts.isFunctionDeclaration(s) && s.name?.text === name);
 const constant = (name) => text((s) => ts.isVariableStatement(s)
   && s.declarationList.declarations.some((d) => d.name.getText(file) === name));
-const start = text((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
+const ipc = (channel) => text((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
   && s.expression.expression.getText(file) === 'ipcMain.handle'
-  && s.expression.arguments[0].text === 'start-recording-ui');
+  && s.expression.arguments[0].text === channel);
 
 const ZOOM = { app_id: 'us.zoom.xos', pid: 11 };
 const OTHER = { app_id: 'com.example.dictation', pid: 22 };
 
 function load() {
-  let handler;
+  const handlers = {};
   const sent = [];
   let meetingId;
   const clock = { now: 1000 };
@@ -36,7 +36,7 @@ function load() {
   const noop = () => {};
   const sandbox = {
     mainWindow, autoStarts, Date: { now: () => clock.now }, setTimeout, clearTimeout, console,
-    ipcMain: { handle: (_name, f) => { handler = f; } },
+    ipcMain: { handle: (name, f) => { handlers[name] = f; } },
     storageGate: { tryEnter: () => noop },
     recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null, recordingStartCount: 0,
     currentRecordingProcess: null, currentRecordingSessionName: null, systemAudioRecordingActive: false,
@@ -47,12 +47,15 @@ function load() {
     loadTranscriptionEngine: () => 'whisper', startRecordingRuntimeState: noop, applyRecordingBackgroundThrottling: noop,
     updateTrayIcon: noop, sendDebugLog: noop, exposeMainWindow: noop, trackEvent: noop,
     withTimeout: async () => null, getCalendarEventForNow: async () => null, calendarMeetingProvider: noop,
-    resetRecordingRuntimeState: noop, classifyErrorReason: noop,
+    resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
+    pausedBySleep: false, isBrowserApp: () => false, classifyErrorReason: noop,
   };
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),
     fn('requestAutoRecord'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
-    constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'), start,
+    constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'),
+    fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
+    fn('resumeRecordingByHand'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
   ].join('\n'), sandbox);
   return {
     sandbox, sent, autoStarts, clock,
@@ -62,7 +65,8 @@ function load() {
       sent.length = 0;
     },
     lastMeetingId: () => meetingId,
-    start: (trigger, id = trigger === 'manual' ? undefined : meetingId) => handler({}, 'Call', trigger, undefined, id),
+    start: (trigger, id = trigger === 'manual' ? undefined : meetingId) => handlers['start-recording-ui']({}, 'Call', trigger, undefined, id),
+    resume: () => handlers['resume-recording-ui'](),
     micStop: (evt) => sandbox.handleMicStop({ event: 'stop', ...evt }),
   };
 }
@@ -88,7 +92,7 @@ for (const [trigger, focus] of [['auto_record', false], ['notification_click', t
     const t = load();
     t.detect(ZOOM, { focus });
     assert.equal((await t.start(trigger)).success, true);
-    assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
+    assert.deepEqual(endsWith(t, ZOOM), ['auto-paused', 'auto-summarise-requested']);
   });
 
   test(`${trigger}: a recording begun by hand first is not stopped with the meeting`, async () => {
@@ -111,7 +115,7 @@ test("another app's mic ending does not take the meeting from a start that still
   t.sandbox.pendingCaptureStop = null;
   closed();
   assert.equal((await started).success, true);
-  assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
+  assert.deepEqual(endsWith(t, ZOOM), ['auto-paused', 'auto-summarise-requested']);
 });
 
 test('a refused start leaves the running recording its own meeting', async () => {
@@ -119,7 +123,7 @@ test('a refused start leaves the running recording its own meeting', async () =>
   t.detect(ZOOM);
   await t.start('auto_record');
   assert.equal((await t.start('auto_record')).success, false);
-  assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
+  assert.deepEqual(endsWith(t, ZOOM), ['auto-paused', 'auto-summarise-requested']);
 });
 
 test('a second meeting does not take over a start that is still on its way', async () => {
@@ -128,7 +132,7 @@ test('a second meeting does not take over a start that is still on its way', asy
   assert.equal(t.sandbox.requestAutoRecord('FaceTime', OTHER, null, { focus: true }), false);
   await t.start('auto_record');
   assert.deepEqual(endsWith(t, OTHER), []);
-  assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
+  assert.deepEqual(endsWith(t, ZOOM), ['auto-paused', 'auto-summarise-requested']);
 });
 
 test('a start that never arrived does not hold back the next meeting', () => {
@@ -153,7 +157,7 @@ for (const [trigger, focus] of [['auto_record', false], ['notification_click', t
     t.detect(ZOOM, { focus });
     t.clock.now += 12_000;
     assert.equal((await t.start(trigger)).success, true);
-    assert.deepEqual(endsWith(t, ZOOM), ['auto-pause-requested', 'auto-summarise-requested']);
+    assert.deepEqual(endsWith(t, ZOOM), ['auto-paused', 'auto-summarise-requested']);
   });
 }
 
@@ -179,4 +183,71 @@ test('a cancelled start frees the next detection', async () => {
   assert.equal((await started).cancelled, true);
   t.detect(OTHER);
   assert.equal(t.sandbox.ownMeeting().app_id, OTHER.app_id);
+});
+
+// A running recording of a detected meeting, with the clock in the test's hands.
+async function recordMeeting(c) {
+  const t = load();
+  t.detect(ZOOM);
+  await t.start('auto_record');
+  c.mock.timers.enable({ apis: ['setTimeout'] });
+  t.sandbox.setTimeout = setTimeout;
+  t.sandbox.clearTimeout = clearTimeout;
+  return t;
+}
+// Twice: the pause schedules the stop.
+const waitLong = (c) => [1, 2].forEach(() => c.mock.timers.tick(60_000));
+const isPaused = (t) => t.sandbox.recordingRuntimeState.isPaused;
+
+test('a recording resumed by hand after the meeting ended goes on', async (c) => {
+  const t = await recordMeeting(c);
+  t.micStop(ZOOM);
+  c.mock.timers.tick(5_000);
+  assert.equal(isPaused(t), true);
+  assert.equal((await t.resume()).success, true);
+  waitLong(c);
+  assert.equal(isPaused(t), false);
+  assert.deepEqual(t.sent, ['auto-paused', 'auto-resumed']);
+});
+
+test('also when it was paused by hand and is resumed just after the meeting ended', async (c) => {
+  const t = await recordMeeting(c);
+  t.sandbox.markRecordingPaused();
+  t.micStop(ZOOM);
+  c.mock.timers.tick(1_000);
+  await t.resume();
+  waitLong(c);
+  assert.equal(isPaused(t), false);
+  assert.deepEqual(t.sent, ['auto-resumed']);
+});
+
+test('a recording resumed from the tray just before the meeting ends still ends with it', async (c) => {
+  const t = await recordMeeting(c);
+  t.sandbox.markRecordingPaused();
+  t.sandbox.resumeRecordingByHand();
+  t.micStop(ZOOM);
+  waitLong(c);
+  assert.deepEqual(t.sent, ['auto-resumed', 'auto-paused', 'auto-summarise-requested']);
+});
+
+test('Resume on a recording that is not paused changes nothing', async (c) => {
+  const t = await recordMeeting(c);
+  t.micStop(ZOOM);
+  c.mock.timers.tick(1_000);
+  assert.equal((await t.resume()).success, true);
+  waitLong(c);
+  assert.deepEqual(t.sent, ['auto-paused', 'auto-summarise-requested']);
+});
+
+test('a meeting that comes back resumes its recording and still ends it later', async (c) => {
+  const t = await recordMeeting(c);
+  t.micStop(ZOOM);
+  c.mock.timers.tick(5_000);
+  await t.sandbox.resumeAutoStartedSession(ZOOM);
+  assert.equal(isPaused(t), false);
+  waitLong(c);
+  assert.deepEqual(t.sent, ['auto-paused', 'auto-resumed']);
+  t.micStop(ZOOM);
+  waitLong(c);
+  assert.deepEqual(t.sent.slice(2), ['auto-paused', 'auto-summarise-requested']);
 });

@@ -2557,15 +2557,11 @@ function updateTrayMenu() {
       click: showAndFocusWindow
     },
     // A keyboard-reachable Resume for a paused recording: the "Recording
-    // paused" toast is never focusable (#412). Same renderer path as its button.
+    // paused" toast is never focusable (#412). Does the same as its button.
     ...(isRecording && recordingRuntimeState.isPaused
       ? [{
           label: 'Resume Recording',
-          click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('auto-resume-requested');
-            }
-          },
+          click: resumeRecordingByHand,
         }]
       : []),
     {
@@ -7917,6 +7913,7 @@ function abandonCaptureForRenderer(webContents) {
     currentRecordingAppendTarget = null;
     stopLiveTranscribe();
     resetRecordingRuntimeState();
+    closeSleepPausedNotification();
     applyRecordingBackgroundThrottling();
     updateTrayIcon(false);
   }
@@ -8143,17 +8140,16 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
 // Closing the laptop lid (or any suspend) used to leave an active recording
 // "running" with a broken audio stream. We pause on suspend and deliberately
 // do NOT auto-resume on wake — waking the machine doesn't mean the meeting
-// is still going. Instead a notification offers Resume, reusing the same
-// auto-resume-requested renderer affordance as meeting-end auto-pause.
+// is still going. Instead a notification offers Resume.
 //
 // Capture is renderer-driven (MediaRecorder) on every platform now, so this is
-// uniform: markRecordingPaused + auto-pause-requested to the renderer, which
+// uniform: markRecordingPaused + auto-paused to the renderer, which
 // pauses its MediaRecorder (possibly only after wake — the renderer is
 // suspended too — but nothing records during sleep either way).
 let pausedBySleep = false;
 // Live "Recording paused / Resume" notification, so a manual resume/stop can
-// dismiss it — a stale banner clicked later would fire auto-resume-requested
-// at a recording in a different state.
+// dismiss it — a stale banner clicked later would resume a recording in a
+// different state.
 let sleepPausedNotif = null;
 
 function closeSleepPausedNotification() {
@@ -8173,7 +8169,7 @@ function autoPauseForSleep() {
     sendDebugLog('[power] system suspend — pausing recording');
     markRecordingPaused();
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('auto-pause-requested');
+      mainWindow.webContents.send('auto-paused');
     }
     pausedBySleep = true;
   } catch (e) {
@@ -8206,17 +8202,38 @@ function showSleepPausedNotification() {
     persistent: true,
   });
   const resume = () => {
+    if (sleepPausedNotif !== notif) return; // closed or acted on since
     sleepPausedNotif = null;
     sendDebugLog('[power] user chose to resume after wake');
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('auto-resume-requested');
-    }
+    resumeRecordingByHand();
   };
   notif.on('action', () => resume());
   notif.on('click', resume);
   trackNotificationLifecycle(notif, 'sleep_paused');
   notif.show();
   sleepPausedNotif = notif;
+}
+
+// Any resume, by hand or because the meeting came back, ends the sleep pause.
+function resumePausedRecording() {
+  pausedBySleep = false;
+  closeSleepPausedNotification();
+  markRecordingResumed();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('auto-resumed');
+  }
+}
+
+// Resume in Steno, in the tray or on the "Recording paused" toast. After the
+// detected meeting ended the recording goes on for the user, so neither the
+// pause that is due nor the auto-stop may end it.
+function resumeRecordingByHand() {
+  if (!systemAudioRecordingActive) return false;
+  if (!recordingRuntimeState.isPaused) return true; // a second click
+  if (autoStartedSession?.pauseTimer || autoStartedSession?.paused) clearAutoStartedSession();
+  sendDebugLog('Resume: marking resumed, renderer will resume MediaRecorder');
+  resumePausedRecording();
+  return true;
 }
 
 ipcMain.handle('pause-recording-ui', async () => {
@@ -8240,14 +8257,7 @@ ipcMain.handle('pause-recording-ui', async () => {
 
 ipcMain.handle('resume-recording-ui', async () => {
   try {
-    // Any resume (manual or notification-driven) ends the sleep-pause state.
-    pausedBySleep = false;
-    closeSleepPausedNotification();
-    if (systemAudioRecordingActive) {
-      sendDebugLog('Resume: marking resumed, renderer will resume MediaRecorder');
-      markRecordingResumed();
-      return { success: true, message: 'Recording resumed' };
-    }
+    if (resumeRecordingByHand()) return { success: true, message: 'Recording resumed' };
     sendDebugLog('Resume failed: No recording in progress');
     return { success: false, error: 'No recording in progress' };
   } catch (error) {
@@ -9332,9 +9342,7 @@ async function resumeAutoStartedSession(evt) {
     }
     // Meeting came back before the grace window elapsed — cancel the auto-stop
     // and keep capturing.
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('auto-resume-requested');
-    }
+    resumePausedRecording();
     sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
   }
 }
@@ -9509,8 +9517,11 @@ function handleMicStop(evt) {
       return;
     }
     autoStartedSession.paused = true;
+    // Paused here and not by the renderer's request, which could arrive after
+    // the user resumed.
+    markRecordingPaused();
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('auto-pause-requested');
+      mainWindow.webContents.send('auto-paused');
     }
     sendDebugLog(`[auto-detect] meeting ended (paused): ${autoStartedSession.appName}`);
     // Meeting ended: auto-stop silently after a short grace, then let the shared
