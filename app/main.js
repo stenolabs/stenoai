@@ -524,6 +524,7 @@ const windowBuilds = createWindowBuilds();
 // tray menu, Take Notes via the record shortcut or tray, Summarise in the note
 // (#412).
 const { EventEmitter } = require('events');
+const { checkNotificationServer, closeNativeNotifications, showNativeNotification } = require('./linux-notifications');
 
 class Notification extends EventEmitter {
   constructor(options = {}) {
@@ -551,8 +552,68 @@ class Notification extends EventEmitter {
   }
 
   show() {
+    // Linux: the desktop's own notifications; see linux-notifications.js.
+    if (useLinuxNativeNotifications() && this._showNative()) return;
     // One toast on screen at a time; later ones wait their turn (#412).
     toastScheduler.show(this);
+  }
+
+  // False when the desktop shows no notifications, so the toast is used.
+  _showNative() {
+    // As in toastScheduler's present(): nothing new on the way out.
+    if (isQuitting) {
+      this.emit('close');
+      return true;
+    }
+    const release = () => {
+      this._native = null;
+      if (this.tag && nativeNotificationsByTag.get(this.tag) === this) nativeNotificationsByTag.delete(this.tag);
+    };
+    const native = showNativeNotification(require('electron').Notification, this.payload, {
+      persistent: this.persistent,
+      onShow: () => this.emit('show'),
+      onAction: (key) => this._onNativeAction(key),
+      onClosed: () => {
+        release();
+        this.emit('close');
+      },
+      onFailed: () => {
+        release();
+        this._nativeFailed = true;
+        toastScheduler.show(this);
+      },
+    });
+    if (!native) return false;
+    if (this._nativeFailed) return true;
+    this._native = native;
+    // Notifications sharing a tag replace each other (#412).
+    if (this.tag) {
+      const previous = nativeNotificationsByTag.get(this.tag);
+      nativeNotificationsByTag.set(this.tag, this);
+      if (previous && previous !== this) previous.close();
+    }
+    return true;
+  }
+
+  _onNativeAction(key) {
+    if (isQuitting) return;
+    this._nativeInteracted = true;
+    const { premeeting, autoOpen, meeting_url: url, event_id: eventId, title } = this.payload;
+    if (premeeting) {
+      trackEvent('notification_clicked', { type: autoOpen === 'ask' ? 'meeting_open_ask' : 'premeeting' });
+    }
+    if (key === 'default') {
+      if (premeeting) exposeMainWindow();
+      else this.emit('click');
+    } else if (key === 'join') {
+      // The toast's "Join & take notes": open the meeting, then record.
+      if (url) void openExternalUrl(url, eventId);
+      void startRecordingFromUi({ sender: null }, title || null, 'notification_click');
+    } else if (key === 'open') {
+      void openExternalUrl(url, eventId);
+    } else {
+      this.emit('action', { actionIndex: Number(key.slice('action:'.length)) });
+    }
   }
 
   // Called by toastScheduler when it is this toast's turn.
@@ -676,6 +737,10 @@ class Notification extends EventEmitter {
   }
 
   close() {
+    if (this._native) {
+      this._native.close();
+      return;
+    }
     // A toast still waiting its turn is dropped without ever showing; the one
     // on screen has its window closed, which emits 'close' via 'closed'.
     if (toastScheduler.cancel(this) === 'removed') this.emit('close');
@@ -685,6 +750,14 @@ class Notification extends EventEmitter {
     return true;
   }
 }
+
+// Linux uses the desktop's notification server instead of the toast window,
+// which Wayland cannot place, keep on top or hide from the window switcher.
+// E2E keeps the toast, which the specs read.
+function useLinuxNativeNotifications() {
+  return process.platform === 'linux' && !IS_E2E;
+}
+const nativeNotificationsByTag = new Map();
 
 const toastScheduler = createToastScheduler({
   present: (notif) => {
@@ -3048,6 +3121,7 @@ if (!gotSingleInstanceLock) {
 
     recoverLastRun();
     createWindow();
+    if (useLinuxNativeNotifications()) checkNotificationServer({ env: withoutBackendCredentials(process.env) });
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
     setupAutoMeetingDetector();
@@ -3253,6 +3327,8 @@ if (!gotSingleInstanceLock) {
   }
 
   app.on('will-quit', async (event) => {
+    // Before the hold below: "Join & take notes" could still be clicked during it.
+    closeNativeNotifications();
     // The note editor saves what was typed last as its window closes, and that
     // write may still be running; deleted notes whose undo window ends now (#234)
     // still have to go to the trash. Hold this exit for both, before any teardown:
@@ -7922,7 +7998,9 @@ function abandonCaptureForRenderer(webContents) {
 // renderer arg can't smuggle an arbitrary string into PostHog.
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
-ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
+// Kept for "Join & take notes" in a native notification, which has no window to call it from.
+let startRecordingFromUi;
+ipcMain.handle('start-recording-ui', startRecordingFromUi = async (event, sessionName, trigger, appendTo, meetingId) => {
   if (meetingId && meetingId <= stoppedMeetingCount) {
     return { success: false, cancelled: true, error: 'Recording start cancelled' };
   }
@@ -13576,7 +13654,13 @@ ipcMain.handle('open-release-page', async (event, url) => {
 // Generic external-URL opener for renderer-triggered links (e.g. meeting
 // join URLs on Home). Http/https only — rejects custom schemes so a
 // compromised renderer cannot launch arbitrary protocol handlers.
-ipcMain.handle('open-external', async (event, url, eventId) => {
+ipcMain.handle('open-external', (event, url, eventId) => openExternalUrl(url, eventId));
+
+// Opens an http(s) URL in the browser. With an eventId it is a meeting being
+// joined: the auto-open/pre-meeting scheduler is told, so it does not open or
+// announce the same meeting again. Shared by the renderer's open-external and
+// the native pre-meeting notification's buttons on Linux.
+async function openExternalUrl(url, eventId) {
   try {
     if (typeof url !== 'string' || !url) {
       return { success: false, error: 'invalid url' };
@@ -13610,7 +13694,7 @@ ipcMain.handle('open-external', async (event, url, eventId) => {
   } catch (error) {
     return { success: false, error: error.message };
   }
-});
+}
 // Decodes the payload of a JWT (e.g. an OAuth id_token) without verifying
 // its signature — safe here because the token came straight from the
 // provider's own token endpoint over TLS, not from an untrusted party.
@@ -14998,7 +15082,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
     trackEvent('notification_shown', { type: 'premeeting' });
   });
   notif.on('close', () => {
-    if (premeetingShown && (!notif._window || !notif._window._analyticsInteracted)) {
+    if (premeetingShown && !notif._nativeInteracted && (!notif._window || !notif._window._analyticsInteracted)) {
       trackEvent('notification_dismissed', { type: 'premeeting' });
     }
   });
