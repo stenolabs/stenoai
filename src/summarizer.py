@@ -1458,7 +1458,7 @@ class OllamaSummarizer:
         try:
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-                for raw_line in resp:
+                for raw_line in self._adapter_lines(resp):
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
@@ -1487,6 +1487,18 @@ class OllamaSummarizer:
         except Exception as e:
             logger.error(f"Adapter streaming failed: {e}")
             raise
+
+    @staticmethod
+    def _adapter_lines(resp):
+        """The lines of an adapter stream. A connection that breaks while they
+        come in (reset, timeout, a short read) cut the text off just like a
+        stream that ends without its done record."""
+        import http.client
+
+        try:
+            yield from resp
+        except (OSError, http.client.HTTPException) as e:
+            raise SummaryCutOffError("Adapter") from e
 
     def _anthropic_chat(self, prompt: str, timeout_seconds: int = 300) -> str:
         """Send a chat request via the Anthropic Messages API."""
