@@ -298,8 +298,12 @@ test('OAuth: a refusal the server sends back to Steno drops the registration', a
   clock += 3600 * 1000;
   await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
   mock.forgetAllClients();
-  // The authorize page answers error=invalid_client on the redirect.
-  await assert.rejects(svc.authorize(c.id));
+  // The authorize page answers error=invalid_client on the redirect: a
+  // refusal, not a sign-in the user cancelled or that timed out.
+  await assert.rejects(svc.authorize(c.id), (e) => {
+    assert.ok(!['cancelled', 'timeout'].includes(e.code), e.code);
+    return true;
+  });
   assert.equal(mock.authorizeRequests().length, 2);
   const again = await svc.authorize(c.id);
   assert.equal(again.status, 'ok');
