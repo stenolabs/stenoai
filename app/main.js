@@ -3556,6 +3556,16 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
     const recordingsDir = resolveRecordingsDir();
     const inRecordings = path.dirname(realAudioFile)
       === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir));
+    // Only a recording that still waits (its marker is there: it failed, or
+    // was never processed) is retried. A recording kept in recordings/ and
+    // imported again stays where it is whatever happens to its copy.
+    const retried = inRecordings && fs.existsSync(pendingRecordings.markerPath(realAudioFile));
+    // Each with the time it was retried: a file put under its name later is
+    // another recording and stays.
+    const retryOf = retried
+      ? [{ path: realAudioFile, at: Date.now() }, ...pendingRecordings.retriedOriginals(realAudioFile)
+        .filter((o) => path.dirname(o.path) === path.dirname(realAudioFile) && o.path !== realAudioFile)]
+      : [];
     const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
     let notesFile = null;
     if (typeof notesText === 'string') {
@@ -3567,7 +3577,8 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
         sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
       }
     }
-    const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile);
+    const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile,
+      undefined, undefined, undefined, undefined, { retryOf });
     // The original keeps its marker unless the copy's marker holds its notes
     // (none, or the same text): a marker or snapshot that could not be read or
     // written keeps them with the original.
@@ -7417,6 +7428,7 @@ async function processNextInQueue() {
           console.log(`✅ Completed streaming processing: ${currentProcessingJob.sessionName}`);
           // Its note is written: the recording no longer waits.
           pendingRecordings.clearPending(currentProcessingJob.audioFile);
+          removeRetriedOriginal(currentProcessingJob);
           const sessionNameAtClose = currentProcessingJob.sessionName;
           const recordingIdAtClose = currentProcessingJob.recordingId;
           // Mirror the finished note into an Obsidian vault when sync is on
@@ -7809,7 +7821,38 @@ function sweepStuckProcessingFlags() {
   }
 }
 
-function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId) {
+// "Try again" runs on a copy of the failed recording, so process-streaming's
+// rule for the audio (gone after a successful transcribe unless
+// keep_recordings is on, kept with a live transcript or a gap) only reached the
+// copy, and the original stayed in recordings/ for good. Whatever the run did
+// with the copy now holds for the originals as well: the failed recording, and
+// the earlier ones when it was itself a Try again copy whose run failed. An
+// original whose marker is still there keeps notes the copy did not take, so
+// it stays too. Returns how many were removed.
+function removeRetriedOriginal(job) {
+  const originals = Array.isArray(job?.retryOf) ? job.retryOf : [];
+  if (!originals.length || fs.existsSync(job.audioFile)) return 0;
+  let removed = 0;
+  for (const { path: original, at } of originals) {
+    if (fs.existsSync(pendingRecordings.markerPath(original))) continue;
+    try {
+      // Written, moved or renamed there after it was retried (mtime or the
+      // inode's change time is later): another recording under its name. On a
+      // file system with coarse times (FAT: 2 s) a move right after the retry
+      // can still look older.
+      const stat = fs.statSync(original, { throwIfNoEntry: false });
+      if (stat && Math.max(stat.mtimeMs, stat.ctimeMs) <= at) {
+        fs.rmSync(original, { force: true });
+        removed += 1;
+      }
+    } catch (e) {
+      sendDebugLog(`[retry] could not remove the original of a retried recording: ${e.message}`);
+    }
+  }
+  return removed;
+}
+
+function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId, { retryOf = [] } = {}) {
   // Until a run writes its note, the recording waits (pending-recordings.js),
   // and its marker keeps the job's typed notes (else the ones it has).
   let notesText;
@@ -7818,8 +7861,9 @@ function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptF
   } catch (_) { /* keep what the marker has */ }
   const marked = pendingRecordings.markPending(audioFile, {
     sessionName, appendTo: appendTo || null, notesText, queued: true,
+    ...(retryOf.length ? { retryOf } : {}),
   });
-  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null });
+  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null, retryOf });
   updateOrgBackupDue(appendTo, summaryFile || summaryFileForAudio(audioFile));
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();

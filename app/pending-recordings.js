@@ -44,9 +44,19 @@ function markerPath(audioFile) {
  * `queued` says the recording reached the processing queue (Stop handed it
  * over, or an import or Try again queued it), so its draft is gone.
  */
-function markPending(audioFile, { sessionName = null, appendTo = null, notesText, queued = false } = {}) {
+function markPending(audioFile, { sessionName = null, appendTo = null, notesText, queued = false, retryOf } = {}) {
   if (!audioFile) return false;
   let notes = notesText;
+  // The earlier recordings a Try again copy stands for (retriedOriginals);
+  // left out, the marker keeps the ones it has.
+  let originals = Array.isArray(retryOf) ? retryOf : undefined;
+  if (originals === undefined) {
+    try {
+      originals = retriedOriginalsIn(readMarker(markerPath(audioFile)));
+    } catch (_) {
+      originals = [];
+    }
+  }
   if (notes === undefined) {
     try {
       notes = readMarker(markerPath(audioFile)).notesText;
@@ -65,7 +75,8 @@ function markPending(audioFile, { sessionName = null, appendTo = null, notesText
     fs.writeFileSync(
       temp,
       JSON.stringify({
-        sessionName, appendTo, notesText: notes, ...(queued ? { queued: true } : {}), markedAt: new Date().toISOString(),
+        sessionName, appendTo, notesText: notes, ...(queued ? { queued: true } : {}),
+        ...(originals.length ? { retryOf: originals } : {}), markedAt: new Date().toISOString(),
       }),
       'utf-8',
     );
@@ -88,6 +99,27 @@ function pendingNotes(audioFile) {
     return typeof notesText === 'string' ? notesText : null;
   } catch (_) {
     return undefined;
+  }
+}
+
+function retriedOriginalsIn(marker) {
+  return Array.isArray(marker?.retryOf)
+    ? marker.retryOf.filter((o) => typeof o?.path === 'string' && o.path && Number.isFinite(o.at))
+    : [];
+}
+
+/**
+ * The earlier recordings `audioFile` stands for when it is a Try again copy:
+ * the failed recordings it was retried from, the first one last, each as
+ * { path, at } with the time it was retried. A Try again of a copy
+ * whose run failed again adds the copy to its originals. [] for a marker that
+ * is missing or cannot be read just now. Never throws.
+ */
+function retriedOriginals(audioFile) {
+  try {
+    return retriedOriginalsIn(readMarker(markerPath(audioFile)));
+  } catch (_) {
+    return [];
   }
 }
 
@@ -368,4 +400,4 @@ function newest() {
   };
 }
 
-module.exports = { markerPath, markPending, clearPending, pendingNotes, settleDraft, surfaceUnprocessed };
+module.exports = { markerPath, markPending, clearPending, pendingNotes, retriedOriginals, settleDraft, surfaceUnprocessed };
