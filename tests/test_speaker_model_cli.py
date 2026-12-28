@@ -99,7 +99,7 @@ class SpeakerModelCliTests(unittest.TestCase):
         self.assertNotIn("Metal", result.output)
 
     def test_status_without_sidecar_is_structured(self):
-        with patch("src.transcriber._resolve_steno_diarize", return_value=None):
+        with patch("src.transcriber._steno_diarize_command", return_value=None):
             result = CliRunner().invoke(simple_recorder.speaker_model_status)
 
         self.assertEqual(result.exit_code, 0, result.output)

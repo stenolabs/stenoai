@@ -17,7 +17,7 @@ async function beginSetup(page: Page) {
  * progress channels and renders progress on the step cards:
  *   - transcription (Parakeet): a real percent when the backend reports Hub byte
  *     totals, otherwise an INDETERMINATE bar (stages only, no fabricated %).
- *   - speakers (opt-in, macOS): a real percent from speaker-models-progress.
+ *   - speakers (opt-in, macOS and Linux): a real percent from speaker-models-progress.
  *   - summarization (Ollama): a REAL bar + percent from setup-ollama-progress.
  *
  * The mock (app/e2e-mock-ipc.js, gated on STENOAI_E2E_SETUP_PROGRESS) emits the
@@ -242,12 +242,12 @@ test('Settings downloads speaker models on demand with a percent bar', async ({ 
   await expect(row.getByRole('button', { name: 'Download' })).toHaveCount(0);
 });
 
-test('speaker model setup is absent on non-macOS', async ({ launchApp }) => {
+test('speaker model setup is absent on Windows', async ({ launchApp }) => {
   const { page } = await launchApp({
     mockIpc: true,
     env: {
       STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1',
-      STENOAI_E2E_RENDERER_PLATFORM: 'linux',
+      STENOAI_E2E_RENDERER_PLATFORM: 'win32',
     },
   });
 

@@ -5895,9 +5895,9 @@ def _run_sidecar_with_progress(args: list, timeout: int, on_progress, env=None):
 def _run_speaker_model_command(
     command: str, timeout: int, engine: Optional[str] = None, on_progress=None
 ) -> dict:
-    """Run a non-audio command on the macOS diarization sidecar.
+    """Run a non-audio command on the diarization sidecar.
 
-    The sidecar is the single authority for its FluidAudio cache layout. Keep
+    The sidecar is the single authority for its model cache layout. Keep
     this wrapper deliberately narrow and return only validated JSON so stderr
     from model loaders never crosses the renderer IPC boundary. With
     ``on_progress``, validated download progress is relayed as it arrives.
@@ -5907,10 +5907,10 @@ def _run_speaker_model_command(
     same engine meeting processing will run.
     """
     import subprocess
-    from src.transcriber import _resolve_steno_diarize, _steno_diarize_env
+    from src.transcriber import _steno_diarize_command, _steno_diarize_env
 
-    binary = _resolve_steno_diarize()
-    if not binary:
+    sidecar = _steno_diarize_command()
+    if not sidecar:
         return {
             "success": False,
             "ready": False,
@@ -5920,7 +5920,7 @@ def _run_speaker_model_command(
         env = _steno_diarize_env(engine=engine)
         if on_progress is None:
             result = subprocess.run(
-                [binary, command],
+                [*sidecar, command],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -5928,7 +5928,7 @@ def _run_speaker_model_command(
                 env=env,
             )
         else:
-            result = _run_sidecar_with_progress([binary, command], timeout, on_progress, env=env)
+            result = _run_sidecar_with_progress([*sidecar, command], timeout, on_progress, env=env)
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Speaker diarization model command could not complete")
         return {
@@ -5993,7 +5993,7 @@ def speaker_model_status(engine: Optional[str]):
 @cli.command(name="prepare-speaker-models")
 @_DIARIZATION_ENGINE_OPTION
 def prepare_speaker_models(engine: Optional[str]):
-    """Download and compile the macOS speaker-diarization models.
+    """Download the speaker-diarization models (and compile them on macOS).
 
     Prints ``SPEAKER_MODELS_PROGRESS:{"percent": n, "phase": ...}`` lines while
     it runs (main.js relays them to the UI), then the JSON status last.
@@ -6007,6 +6007,20 @@ def prepare_speaker_models(engine: Optional[str]):
     print(json.dumps(payload))
     if not payload.get("success") or not payload.get("ready"):
         sys.exit(1)
+
+
+@cli.command(name="speaker-sidecar", hidden=True)
+@click.argument("command", type=click.Choice(["model-status", "prepare-models", "diarize"]))
+@click.argument("audio_file", required=False)
+def speaker_sidecar(command: str, audio_file: Optional[str]):
+    """Linux: speaker separation in a process of its own (src/speaker_onnx.py).
+
+    Started by src.transcriber._steno_diarize_command in place of the macOS
+    steno-diarize binary.
+    """
+    from src import speaker_onnx
+
+    sys.exit(speaker_onnx.main(command, audio_file))
 
 
 @cli.command()
@@ -6107,10 +6121,10 @@ def setup_check(as_json):
     except Exception as e:
         checks.append(("❌ ffmpeg", f"Error: {e}"))
 
-    # Acoustic speaker diarization ships only on macOS. Its model-status
+    # Acoustic speaker diarization is not enabled on Windows. Its model-status
     # command is read-only: a missing cache routes the user through onboarding
     # instead of silently downloading models during their first meeting.
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "linux"):
         speaker_models = _run_speaker_model_command("model-status", timeout=15)
         if speaker_models.get("success") and speaker_models.get("ready"):
             checks.append(("✅ speaker-diarization-model", "ready"))

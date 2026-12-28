@@ -8464,7 +8464,7 @@ function isDiarizationEngine(value) {
 // `engine` (optional) targets that engine's models instead of the saved
 // setting -- Settings prepares a choice before persisting it.
 async function runSpeakerModelCommand(command, engine) {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') {
     return {
       success: false,
       ready: false,

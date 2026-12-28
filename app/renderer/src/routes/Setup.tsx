@@ -82,7 +82,7 @@ import {
 } from '@/lib/transcriptionReadiness';
 import { whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
-import { cn, isMac } from '@/lib/utils';
+import { canSeparateSpeakers, cn, isMac, SPEAKER_MODELS_SIZE } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
@@ -483,14 +483,14 @@ export function Setup() {
     pct: number;
   } | null>(null);
   const [speakerProgress, setSpeakerProgress] = React.useState<SpeakerModelsProgressEvent | null>(null);
-  // Speaker separation is opt-in: its models are an extra ~250 MB most people
+  // Speaker separation is opt-in: its models are an extra download most people
   // can skip, and Settings -> AI offers the same download later.
   const [includeSpeakers, setIncludeSpeakers] = React.useState(false);
   // Models already on disk (e.g. downloaded from Settings): show it on --
   // unless the user has already flipped the switch themselves, since the
   // status check can take a few seconds to answer.
   const speakerStatus = useSpeakerModelsStatus();
-  const speakersInstalled = isMac && speakerStatus.data?.success === true && speakerStatus.data.ready;
+  const speakersInstalled = canSeparateSpeakers && speakerStatus.data?.success === true && speakerStatus.data.ready;
   const speakerSwitchTouched = React.useRef(false);
   React.useEffect(() => {
     if (speakersInstalled && !speakerSwitchTouched.current) setIncludeSpeakers(true);
@@ -770,7 +770,7 @@ export function Setup() {
   };
 
   const ensureSpeakers = (): Promise<void> => {
-    if (!isMac || !includeSpeakers || statusRef.current.speakers === 'done') return Promise.resolve();
+    if (!canSeparateSpeakers || !includeSpeakers || statusRef.current.speakers === 'done') return Promise.resolve();
     if (!speakersTask.current) {
       speakersTask.current = runSpeakers().finally(() => {
         speakersTask.current = null;
@@ -1010,7 +1010,7 @@ export function Setup() {
     },
   ];
 
-  if (isMac && includeSpeakers) {
+  if (canSeparateSpeakers && includeSpeakers) {
     steps.splice(2, 0, {
       id: 'speakers',
       title: t('settings.ai.speakers.label'),
@@ -1138,12 +1138,12 @@ export function Setup() {
                       className="w-[160px]"
                     />
                   </PrefRow>
-                  {isMac && (
+                  {canSeparateSpeakers && (
                     <>
                       <Divider />
                       <PrefRow
                         title={t('setup.speakers.optInTitle')}
-                        hint={t('setup.speakers.optInDescription')}
+                        hint={t('setup.speakers.optInDescription', { size: SPEAKER_MODELS_SIZE })}
                         data-setup-speakers-opt-in
                       >
                         <Switch

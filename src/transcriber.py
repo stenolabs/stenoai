@@ -555,6 +555,31 @@ def _resolve_steno_diarize() -> Optional[str]:
         return None
 
 
+_OWN_SIDECAR = "speaker-sidecar"
+
+
+def _steno_diarize_command() -> Optional[list[str]]:
+    """How to start the speaker-separation sidecar here, or None if there is none.
+
+    macOS runs the bundled steno-diarize. Linux runs this same backend again
+    with its ``speaker-sidecar`` command (src/speaker_onnx.py), which speaks the
+    same contract. Not enabled on Windows yet.
+    """
+    binary = _resolve_steno_diarize()
+    if binary:
+        return [binary]
+    if sys.platform != "linux":
+        return None
+    # Lets a T2 e2e spec use a fixture, as on macOS.
+    override = os.environ.get("STENOAI_DIARIZE_SIDECAR_PATH")
+    if override:
+        return [override]
+    if getattr(sys, "frozen", False):
+        return [sys.executable, _OWN_SIDECAR]
+    entry = Path(__file__).resolve().parent.parent / "simple_recorder.py"
+    return [sys.executable, str(entry), _OWN_SIDECAR]
+
+
 def _audio_filter_chain(*, include_highpass: bool = True) -> str:
     """The ffmpeg ``-af`` chain applied to mono audio before transcription."""
     filters = []
@@ -1171,9 +1196,16 @@ def _run_steno_diarize(
     or unparseable output — so callers always have a safe fallback to
     legacy channel-only labeling and this can never fail a meeting.
     """
-    binary = _resolve_steno_diarize()
-    if not binary:
+    command = _steno_diarize_command()
+    if not command:
         return None
+    if command[-1] == _OWN_SIDECAR:
+        # Speaker separation is opt-in. Without its models, every recording would
+        # start the backend twice more just to learn that they are missing.
+        from src import speaker_onnx
+
+        if not speaker_onnx.model_status()["ready"]:
+            return None
     proc: Optional[subprocess.Popen] = None
     try:
         process_group_options = (
@@ -1182,7 +1214,7 @@ def _run_steno_diarize(
             else {"start_new_session": True}
         )
         proc = subprocess.Popen(
-            [binary, "diarize", str(channel_path)],
+            [*command, "diarize", str(channel_path)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=_steno_diarize_env(extra_env),
             **process_group_options,
@@ -4138,7 +4170,7 @@ class WhisperTranscriber:
             # Chronologically interleave segments from both channels and
             # collapse runs of consecutive same-speaker segments into a
             # single labelled turn. Each channel is first run through
-            # acoustic diarization (steno-diarize, macOS only) to split
+            # acoustic diarization (steno-diarize, not on Windows) to split
             # multiple speakers sharing one side of the call; any failure
             # or a single-cluster result falls back to the legacy
             # "You"/"Others" channel-only labeling.

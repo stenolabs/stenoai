@@ -109,8 +109,8 @@ class SetupCheckJsonTests(unittest.TestCase):
         self.assertEqual(speaker["status"], "warn")
         self.assertTrue(speaker["ok"])
 
-    def test_non_macos_setup_omits_the_speaker_model_check(self):
-        with patch("simple_recorder.sys.platform", "linux"), patch(
+    def test_windows_setup_omits_the_speaker_model_check(self):
+        with patch("simple_recorder.sys.platform", "win32"), patch(
             "simple_recorder._run_speaker_model_command",
         ) as run_speaker_check:
             res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])

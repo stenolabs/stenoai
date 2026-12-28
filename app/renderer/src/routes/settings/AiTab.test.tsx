@@ -37,6 +37,13 @@ const transcription = vi.hoisted(() => ({
   },
 }));
 
+// Only macOS has a choice of speaker detection engines.
+vi.mock('@/lib/utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/utils')>()),
+  isMac: true,
+  isLinux: false,
+}));
+
 vi.mock('@/hooks/useSettings', () => ({
   useIdentityMatchingEnabledSetting: () => ({ data: false }),
   useSetIdentityMatchingEnabled: () => ({ mutate: vi.fn() }),
