@@ -24,6 +24,35 @@ describe('splitCommandLine', () => {
   it('refuses an unterminated quote', () => {
     expect(splitCommandLine('npx "oops')).toBeNull();
   });
+
+  it('keeps Windows paths as typed', () => {
+    const win = { windows: true };
+    expect(splitCommandLine('C:\\Tools\\node.exe C:\\mcp\\server.js', win)).toEqual([
+      'C:\\Tools\\node.exe',
+      'C:\\mcp\\server.js',
+    ]);
+    expect(splitCommandLine('node "C:\\Program Files\\mcp\\server.js" \\\\host\\share', win)).toEqual([
+      'node',
+      'C:\\Program Files\\mcp\\server.js',
+      '\\\\host\\share',
+    ]);
+    // A trailing backslash before the closing quote, and an escaped quote,
+    // follow the Windows rules: 2n backslashes + quote = n backslashes.
+    expect(splitCommandLine('cmd "C:\\dir\\\\" "say \\"hi\\""', win)).toEqual([
+      'cmd',
+      'C:\\dir\\',
+      'say "hi"',
+    ]);
+    // A single quote is an ordinary character on Windows, not a quote.
+    expect(splitCommandLine("C:\\Users\\O'Brien\\server.exe --stdio", win)).toEqual([
+      "C:\\Users\\O'Brien\\server.exe",
+      '--stdio',
+    ]);
+    expect(splitCommandLine("echo 'a b'", win)).toEqual(['echo', "'a", "b'"]);
+    // Two double quotes inside quotes are one literal quote, as in the MSVC runtime.
+    expect(splitCommandLine('cmd "{""key"": 1}"', win)).toEqual(['cmd', '{"key": 1}']);
+    expect(splitCommandLine('cmd "a""b"')).toEqual(['cmd', 'ab']);
+  });
 });
 
 describe('parseEnvLines', () => {
