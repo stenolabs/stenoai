@@ -17,9 +17,10 @@ const pieces = file.statements.filter((s) => {
   const text = s.getText(file);
   if (ts.isExpressionStatement(s)) return HANDLERS.some((h) => text.startsWith(`ipcMain.handle('${h}'`));
   if (ts.isFunctionDeclaration(s)) {
-    return ['shareMeetingToOrg', 'tryOrgAutoBackup', 'runOrgNoteUpload', 'orgUploadContent'].includes(s.name?.text);
+    return ['shareMeetingToOrg', 'tryOrgAutoBackup', 'runOrgNoteUpload', 'orgUploadContent', 'orgNoteUploadKey', 'isDueForOrg']
+      .includes(s.name?.text);
   }
-  if (ts.isVariableStatement(s)) return text.startsWith('const orgNoteUploads');
+  if (ts.isVariableStatement(s)) return text.startsWith('const orgNoteUploads') || text.startsWith('const orgOf ');
   return false;
 }).map((s) => s.getText(file));
 
@@ -33,7 +34,7 @@ function app() {
   const gate = new Promise((resolve) => { release = resolve; });
   let session = { adapterUrl: 'https://org', orgId: 'acme' };
   const sandbox = {
-    Map, Promise, console, JSON, String,
+    Map, Promise, console, JSON, String, path, fs,
     ipcMain: { handle: (name, fn) => { handlers[name] = fn; } },
     uploadMeetingToOrg: async ({ title, body }) => {
       const n = uploads.push(`${title}: ${body}`);
@@ -46,8 +47,8 @@ function app() {
     isOrgBackupAttempted: (note) => note in attempts,
     loadOrgSession: () => session,
     switchOrg: (orgId) => { session = { adapterUrl: 'https://org', orgId }; },
-    getPendingOrgBackup: () => ({ since: 'x', ...session }),
-    isDueForOrg: () => true,
+    // Due for the organisation the note was written in.
+    getPendingOrgBackup: () => ({ since: 'x', adapter_url: 'https://org', org_id: 'acme' }),
     dropPendingOrgBackup: () => {},
     readOrgAutoBackupEnabled: async () => true,
     readConfigFile: () => config,
@@ -152,4 +153,41 @@ test('Share after signing in to another organisation is not passed off as the fi
   const [, b] = await Promise.all([first, second]);
   assert.equal(uploads.length, 2, 'shared into the other organisation as well');
   assert.equal(b.meeting.id, 'm2');
+});
+
+test('Share that waited while the user switched organisation uploads to the new one', async () => {
+  const { call, uploads, release, switchOrg } = app();
+  const backup = call('org-try-auto-backup', NOTE);
+  await tick();
+  const share = call('org-share-meeting', NOTE);
+  await tick();
+  switchOrg('other');
+  release();
+  const [, s] = await Promise.all([backup, share]);
+  assert.equal(uploads.length, 2, 'the copy in the first organisation is not the share');
+  assert.equal(s.meeting.id, 'm2');
+});
+
+test('the same note under another spelling of its path waits as well', async () => {
+  const { call, uploads, release } = app();
+  const backup = call('org-try-auto-backup', NOTE);
+  await tick();
+  const share = call('org-share-meeting', { ...NOTE, summaryFile: '/out/./a_summary.json' });
+  release();
+  await Promise.all([backup, share]);
+  assert.deepEqual(uploads, ['Weekly: # Weekly']);
+});
+
+test('an auto-backup that waited while the user switched organisation is no longer due', async () => {
+  const { call, uploads, release, switchOrg, failing } = app();
+  failing.add(1);
+  const share = call('org-share-meeting', NOTE);
+  await tick();
+  const backup = call('org-try-auto-backup', NOTE);
+  await tick();
+  switchOrg('other');
+  release();
+  const [, b] = await Promise.all([share, backup]);
+  assert.deepEqual({ ...b }, { attempted: false, reason: 'not-due' });
+  assert.deepEqual(uploads, ['Weekly: # Weekly']);
 });

@@ -16148,14 +16148,25 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
 // passes the earlier one on. The entry goes once nothing waits.
 const orgNoteUploads = new Map();
 
+// One key per note, however its path is spelled (a storage folder behind a
+// link, as with isSameNoteFile).
+function orgNoteUploadKey(summaryFile) {
+  try {
+    return fs.realpathSync.native(summaryFile);
+  } catch (_) {
+    return path.resolve(summaryFile);
+  }
+}
+
 function runOrgNoteUpload(summaryFile, upload) {
   if (!summaryFile) return upload(null);
-  const before = orgNoteUploads.get(summaryFile) || Promise.resolve(null);
+  const key = orgNoteUploadKey(summaryFile);
+  const before = orgNoteUploads.get(key) || Promise.resolve(null);
   const run = before.then((previous) => upload(previous));
   const settled = run.then((result) => result || before, () => before);
-  orgNoteUploads.set(summaryFile, settled);
+  orgNoteUploads.set(key, settled);
   settled.then(() => {
-    if (orgNoteUploads.get(summaryFile) === settled) orgNoteUploads.delete(summaryFile);
+    if (orgNoteUploads.get(key) === settled) orgNoteUploads.delete(key);
   });
   return run;
 }
@@ -16177,8 +16188,10 @@ async function shareMeetingToOrg(payload) {
     if (!title) return { success: false, error: 'title is required' };
     if (typeof body !== 'string') return { success: false, error: 'body is required' };
 
-    const content = orgUploadContent({ title, body, transcript, visibility });
     const { meeting, s3_key } = await runOrgNoteUpload(summaryFile, async (previous) => {
+      // Taken once the wait is over: signed in to another organisation
+      // meanwhile, the note goes there.
+      const content = orgUploadContent({ title, body, transcript, visibility });
       // The upload this one waited for already put this very note into the
       // org: that copy is the share. Edited since, it is shared again.
       if (previous?.meeting && previous.content === content) return previous;
