@@ -124,8 +124,8 @@ test('a share that does not answer counts as not reachable, and is asked once at
     const [a, b] = await Promise.all([handlers['get-storage-status'](), handlers['get-storage-status']()]);
     assert.equal(a.reachable, false);
     assert.equal(b.reachable, false);
-    // Still hanging: a later focus waits on the same calls, it adds none.
+    // Only the folder itself was asked, and a later focus waits on that call.
     await handlers['get-storage-status']();
-    assert.equal(stats, 4);
+    assert.equal(stats, 1);
   } finally { t.cleanup(); }
 });

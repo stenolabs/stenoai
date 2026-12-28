@@ -12742,15 +12742,18 @@ ipcMain.handle('test-cloud-api', async () => {
 // Asked on every focus, so it does not block the main process on a share
 // that does not answer (fs.promises, not statSync).
 // A share that does not answer holds its stat calls in libuv's small thread
-// pool, so one probe runs at a time, and one that takes too long counts as
-// not reachable (the next focus asks again).
+// pool (four threads), so one probe runs at a time and asks the folder itself
+// first: a share that hangs holds one thread, not all four. One that takes
+// too long counts as not reachable; the next focus asks again once that call
+// is back.
 const STORAGE_PROBE_TIMEOUT_MS = 5000;
 let storageProbe = null;
 function probeStorageLocation(base) {
   if (storageProbe?.base === base) return storageProbe.result;
   const isDir = (p) => fs.promises.stat(p).then((st) => st.isDirectory(), () => false);
-  const probe = Promise.all([base, ...['recordings', 'transcripts', 'output'].map((sub) => path.join(base, sub))].map(isDir))
-    .then(([there, ...subs]) => there && subs.some(Boolean));
+  const probe = isDir(base).then((there) => there
+    && Promise.all(['recordings', 'transcripts', 'output'].map((sub) => isDir(path.join(base, sub))))
+      .then((subs) => subs.some(Boolean)));
   const entry = { base, result: null };
   let timer;
   entry.result = Promise.race([probe, new Promise((resolve) => { timer = setTimeout(() => resolve(false), STORAGE_PROBE_TIMEOUT_MS); })])
