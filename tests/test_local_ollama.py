@@ -71,6 +71,23 @@ class LocalOllamaTests(unittest.TestCase):
         self.assertFalse(out["local_proxied"])
         self.assertTrue(out["remote_proxied"])
 
+    def test_every_proxy_variable_gets_the_local_bypass(self):
+        cases = [
+            {"HTTPS_PROXY": "http://proxy.invalid:3128"},
+            {"ALL_PROXY": "http://proxy.invalid:3128"},
+            {"HTTPS_PROXY": "http://proxy.invalid:3128", "ALL_PROXY": "http://proxy.invalid:3128"},
+        ]
+        for env in cases:
+            with self.subTest(env=sorted(env)):
+                out = probe(env)
+                for host in ("127.0.0.1", "localhost", "::1"):
+                    self.assertIn(host, out["NO_PROXY"].split(","))
+                if out.get("no_ollama"):
+                    continue
+                self.assertFalse(out["local_proxied"])
+                # The probe asks over http://, which only ALL_PROXY covers.
+                self.assertEqual(out["remote_proxied"], "ALL_PROXY" in env)
+
     def test_no_proxy_star_is_left_alone(self):
         out = probe({"HTTP_PROXY": "http://proxy.invalid:3128", "NO_PROXY": "*"})
         self.assertEqual(out["NO_PROXY"], "*")
