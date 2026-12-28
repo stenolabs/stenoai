@@ -1,3 +1,7 @@
+// Steno 0.9.1 starts the AppImage it has just installed on its way out, which is to
+// exit again at once: it waits for that.
+if (process.platform === 'linux' && process.env.APPIMAGE_EXIT_AFTER_INSTALL === 'true') process.exit(0);
+
 const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard, nativeTheme } = require('electron');
 
 // safeStorage is accessed lazily via getSafeStorage(), NOT destructured from the
@@ -98,8 +102,9 @@ const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
-const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const { isOSUpdateEligible, updateNeedsPassword, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const linuxAutostart = require('./linux-autostart');
+const { setUpLinuxUpdater } = require('./linux-updater');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { PW_DUMP_MONITOR_ARGS, createLinuxMicTracker } = require('./linux-mic-monitor');
@@ -8619,7 +8624,7 @@ const IDLE_AUTO_INSTALL_CHECK_MS = 60 * 1000;
 //     map means one of those is in flight and a relaunch would kill it.
 function gatherIdleInstallState() {
   return {
-    enabled: loadAutoInstallWhenIdleEnabled(),
+    enabled: loadAutoInstallWhenIdleEnabled() && !installAsksForPassword(),
     updateReady: updateDownloadedReady,
     // Between Stop and its hand-over to the queue, a recording is still in flight.
     isRecording: currentRecordingProcess !== null || Boolean(pendingCaptureStop || sysAudioHandoff)
@@ -8726,6 +8731,26 @@ function isFlatpakInstall() {
   });
 }
 
+// 'deb', 'rpm', or null for anything else: an AppImage has no such file. Read
+// once, as removing the package takes the file from the running app.
+let packageType;
+function linuxPackageType() {
+  if (packageType !== undefined) return packageType;
+  packageType = null;
+  if (process.platform === 'linux' && app.isPackaged) {
+    try {
+      packageType = fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+    } catch (_) { /* an AppImage */ }
+  }
+  return packageType;
+}
+
+// See update-os-gate.js. Such an update is downloaded, but only installed when
+// the user asks for it: nobody may be there to answer a password prompt.
+function installAsksForPassword() {
+  return updateNeedsPassword({ platform: process.platform, packageType: linuxPackageType() });
+}
+
 // Looks for an update and lets a download of it run to its end. The check settles
 // while that download is still running (`downloadPromise`), and a connection that
 // drops then rejects it. Nothing else handles that, and an unhandled rejection
@@ -8768,7 +8793,8 @@ function setupAutoUpdater() {
   }
 
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoInstallOnAppQuit = !installAsksForPassword();
+  if (process.platform === 'linux') setUpLinuxUpdater(autoUpdater, { packageType: linuxPackageType(), app });
 
   // Drop a stale non-sticky failure AND tell a mounted About tab, so the banner
   // never outlives the state it describes. Sticky ones are left alone: a full
@@ -8906,11 +8932,10 @@ function setupAutoUpdater() {
     // progress bar with no way to tell it failed.
     pendingDownloadPercent = null;
     // Until a release carrying this platform's update feed is published
-    // (latest.yml on Windows, latest-linux*.yml on Linux — which ships none
-    // at all today), the updater 404s on the feed file. That's an expected
-    // state, not a real failure — log it quietly so it doesn't read as a
-    // scary stack trace for alpha testers, and don't surface it to the
-    // renderer as an error. See isMissingUpdateFeedError for why the match
+    // (latest.yml on Windows, latest-linux.yml on Linux), the updater 404s on
+    // the feed file. That's an expected state, not a real failure — log it
+    // quietly so it doesn't read as a scary stack trace for alpha testers, and
+    // don't surface it to the renderer as an error. See isMissingUpdateFeedError for why the match
     // is not spelled out inline any more.
     if (isMissingUpdateFeedError(msg)) {
       sendDebugLog('Auto-updater: no update feed published for this release yet — skipping.');
@@ -8920,16 +8945,21 @@ function setupAutoUpdater() {
     // the About tab is one sentence naming the phase that failed and whether
     // the user has to do anything — see update-error-copy.js.
     sendDebugLog(`Auto-updater error: ${msg}`);
-    const { message: userMessage, sticky } = describeUpdateError(msg, { phase });
+    const installFailed = installingUpdate;
+    const canRetry = installFailed && installAsksForPassword()
+      && fs.existsSync(autoUpdater.downloadedUpdateHelper?.file ?? '');
+    const { message: userMessage, sticky } = describeUpdateError(msg, { phase, canRetry });
     // The install attempt (if any) is over — a later error is a fresh cycle.
     // The app stays open then, so quitting has to ask about running work again
     // and closing the window on macOS has to hide it again. The restart is no
-    // longer offered, until the next check has found the update once more.
-    const installFailed = installingUpdate;
+    // longer offered, until the next check has found the update once more. Except
+    // where the usual reason is a password prompt that was cancelled.
     if (installFailed) {
       isQuitting = false;
-      updateDownloadedReady = false;
-      pendingUpdateVersion = null;
+      if (!canRetry) {
+        updateDownloadedReady = false;
+        pendingUpdateVersion = null;
+      }
     }
     installingUpdate = false;
     if (updateHoldsQueue) {
@@ -8943,7 +8973,7 @@ function setupAutoUpdater() {
     pendingUpdateError = userMessage;
     pendingUpdateErrorSticky = sticky;
     if (mainWindow) {
-      mainWindow.webContents.send('update-error', { message: userMessage, installFailed });
+      mainWindow.webContents.send('update-error', { message: userMessage, installFailed, canRetry });
     }
   });
 
@@ -8974,7 +9004,8 @@ ipcMain.on('install-update', async () => {
   // "Restart" must not drop a recording or running work without a word.
   if (!(await confirmQuit({ restart: true }))) return;
   // The window was closed instead of answering: that leaves the app, so do not
-  // bring it back. The update is installed on the way out, as with any quit.
+  // bring it back. The update is installed on the way out, as with any quit; a
+  // .deb or .rpm, which would ask for a password, is offered again next time.
   if (!mainWindow || mainWindow.isDestroyed()) {
     isQuitting = true;
     app.quit();
@@ -11250,7 +11281,7 @@ ipcMain.handle('pull-parakeet-model', async (event, modelId) => {
 // behavior are identical to the inline handlers this replaces. Settings-shaped
 // handlers coupled to another domain (telemetry, models, mic-monitor, calendar,
 // tray) deliberately stay in main.js until that domain's own extraction.
-registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog });
+registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended: () => !installAsksForPassword(), updatesComeFromSystem: isFlatpakInstall });
 registerPersonSampleIpc({ ipcMain, runPythonScript });
 registerSpeakerIpc({ ipcMain, runPythonScript, parsePythonFailureJson });
 
