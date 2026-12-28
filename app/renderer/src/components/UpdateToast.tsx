@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ArrowDownToLine, X } from 'lucide-react';
 import { ipc } from '@/lib/ipc';
+import { t } from '@/i18n';
 
 /**
  * Top-right toast that appears when electron-updater has finished
@@ -14,16 +15,18 @@ import { ipc } from '@/lib/ipc';
 export function UpdateToast() {
   const [pendingVersion, setPendingVersion] = React.useState<string | null>(null);
   const [dismissed, setDismissed] = React.useState(false);
+  const [failed, setFailed] = React.useState<{ canRetry: boolean } | null>(null);
 
   React.useEffect(() => {
     const offDownloaded = ipc().on.updateDownloaded((evt) => {
       setPendingVersion(evt.version);
+      setFailed(null);
       // A newer version arriving overrides any prior dismiss for this
       // session — the user dismissed v0.2.14, but v0.2.15 just landed.
       setDismissed(false);
     });
     const offError = ipc().on.updateError((evt) => {
-      if (evt.installFailed) setPendingVersion(null);
+      if (evt.installFailed) setFailed({ canRetry: evt.canRetry });
     });
     return () => {
       offDownloaded();
@@ -54,19 +57,27 @@ export function UpdateToast() {
     >
       <ArrowDownToLine size={13} style={{ color: 'var(--fg-2)' }} />
       <span>
-        Update <span className="tabular-nums">v{pendingVersion}</span> ready
+        {failed ? (
+          t('updateToast.notInstalled', { version: pendingVersion })
+        ) : (
+          <>
+            Update <span className="tabular-nums">v{pendingVersion}</span> ready
+          </>
+        )}
       </span>
-      <button
-        type="button"
-        onClick={() => ipc().updates.install()}
-        className="ml-1 cursor-pointer rounded-full border-0 px-2.5 py-1 text-[12px] font-medium"
-        style={{
-          background: 'var(--fg-1)',
-          color: 'var(--fg-inverse)',
-        }}
-      >
-        Restart
-      </button>
+      {(!failed || failed.canRetry) && (
+        <button
+          type="button"
+          onClick={() => ipc().updates.install()}
+          className="ml-1 cursor-pointer rounded-full border-0 px-2.5 py-1 text-[12px] font-medium"
+          style={{
+            background: 'var(--fg-1)',
+            color: 'var(--fg-inverse)',
+          }}
+        >
+          Restart
+        </button>
+      )}
       <button
         type="button"
         onClick={() => setDismissed(true)}
