@@ -24,6 +24,9 @@ class IsOtherLanguageTests(unittest.TestCase):
     def test_flags_text_in_another_language(self):
         for text in (
             "Je ne sais pas.",
+            "Je sais.",
+            "He's in London.",
+            "That's completely different.",
             "Hello, please my code road.",
             "This was a direct before.",
             "C'est pas ça d'une femme.",
@@ -100,7 +103,8 @@ class TranscribeInLanguageTests(unittest.TestCase):
     def test_short_everyday_words_are_not_foreign(self):
         for language, text in (
             ("de", "Na klar."), ("de", "Na super."), ("en", "Also."), ("en", "Man."),
-            ("de", "Geht's?"), ("fr", "Super !"), ("nl", "Super leuk!"), ("fr", "Okay."), ("nl", "Oké, okay."), ("it", "D'accordo."),
+            ("de", "Geht's?"), ("de", "Passt's?"), ("de", "Ne, passt."), ("de", "Je nachdem."),
+            ("de", "Super, ne?"), ("nl", "Den Haag."), ("fr", "Super !"), ("nl", "Super leuk!"), ("fr", "Okay."), ("nl", "Oké, okay."), ("it", "D'accordo."),
         ):
             self.assertFalse(live_language.is_other_language(text, language), text)
 
@@ -218,6 +222,26 @@ class UnclearSegmentTests(unittest.TestCase):
             (entry,) = pending.flush_ready(busy, {"Others": 40.8})
             self.assertTrue(entry["unclear"])
 
+    def test_a_late_echo_of_speech_shown_long_ago_gives_no_placeholder(self):
+        pending = simple_recorder._PendingFinalsCoordinator()
+        idle = {"You": True, "Others": True}
+        with mock.patch.object(simple_recorder.time, "monotonic") as clock:
+            clock.return_value = 0.0
+            pending.add("Others", self.SPEECH, 0.0, 8.0, SAMPLES)
+            clock.return_value = 1.0
+            self.assertEqual(len(pending.flush_ready(idle)), 1)
+            clock.return_value = 9.0
+            self.assertEqual(pending.flush_ready(idle), [])
+            pending.add("You", "", 0.2, 14.0, SAMPLES, unclear=True)
+            clock.return_value = 10.0
+            self.assertEqual(pending.flush_ready(idle), [])
+
+    def test_a_dropped_placeholder_takes_no_other_with_it(self):
+        self.assertEqual(
+            self.shown([("You", "", 0.0, 2.0), ("Others", "", 0.5, 4.0, 2), ("You", "", 1.5, 4.5, 3)]),
+            [("You", ""), ("You", "")],
+        )
+
     def test_an_echo_itself_does_not_swallow_a_placeholder(self):
         said = "Wir müssen den Vertrag prüfen."
         self.assertEqual(
@@ -235,6 +259,7 @@ class LiveLanguageSettingTests(unittest.TestCase):
             self.assertEqual(setting.current(), "de")
             for mtime, content, expected in (
                 (1, '{"language": "fr"}', "fr"), (2, '{"langu', "fr"), (3, "{}", "auto"),
+                (4, '{"language": ["de"]}', "auto"),
             ):
                 path.write_text(content, encoding="utf-8")
                 os.utime(path, (mtime, mtime))

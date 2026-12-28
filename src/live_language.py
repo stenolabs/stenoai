@@ -57,7 +57,7 @@ _WORDS = {
             vor zu zum zur für über unter um durch ohne gegen bis seit man alles
             etwas nichts genau gut hallo bitte danke guten tag halt eben
             denn gerade geht gibt gemacht gesagt sag mach weiß glaube äh ähm
-            na sei alle klar sicher s
+            na ne je sei alle klar sicher passt termin
         """,
         "fr": """
             le la les l un une des du de d au aux et ou mais si que qu qui quoi
@@ -68,7 +68,7 @@ _WORDS = {
             vont peut peux dois doit faut veux veut voudrais ne n pas plus rien
             non oui ouais bien très trop aussi alors donc puis comme dans sur sous
             avec sans pour par chez ici là bonjour merci salut voilà tout tous
-            à entre dit eu mal mis accord
+            à entre dit eu mal mis accord sais sait
         """,
         "it": """
             il lo la i gli le l un uno una di del della dello dei delle degli a al
@@ -101,7 +101,7 @@ _WORDS = {
             zo heel erg veel meer hier daar er nu toch even in op aan van voor
             naar met bij uit over om te door tot goed goedendag hallo dank graag
             omdat iets niets alles na alle man werden want per ter
-            t s n
+            der den t s n
         """,
         "pt": """
             o a os as um uma uns umas de do da dos das em no na nos nas ao aos à

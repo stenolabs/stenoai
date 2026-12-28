@@ -3053,6 +3053,9 @@ class _PendingFinalsCoordinator:
         # counterpart already left self._pending can still be caught — see
         # _resolve_against_recent.
         self._recent_emitted = []
+        # The same for unclear entries, which come without text to match but
+        # can end long after the speech they are an echo of.
+        self._recent_for_unclear = []
 
     def add(self, channel, text, start, end, samples, unclear=False):
         if not text and not unclear:
@@ -3158,16 +3161,23 @@ class _PendingFinalsCoordinator:
                     break
         return drop_ids
 
-    def _resolve_unclear(self, ready_entries, drop_ids):
-        """Return the ids of the unclear `ready_entries` that are an echo of
+    def _resolve_unclear(self, drop_ids):
+        """Return the ids of the pending unclear entries that are an echo of
         something shown or still to be shown. `drop_ids` are the text entries
         that will not be."""
         drop_ids = drop_ids | self._resolve_against_recent(self._pending)
-        echo_ids = set()
-        for e in ready_entries:
-            if e["unclear"] and any(
-                id(other) not in drop_ids | echo_ids and self._is_echo_of(e, other)
-                for other in [*self._pending, *(entry for entry, _ in self._recent_emitted)]
+        shown = [entry for entry, _ in self._recent_for_unclear]
+        candidates = [e for e in [*self._pending, *shown] if id(e) not in drop_ids]
+        unclear = [e for e in self._pending if e["unclear"]]
+        echo_ids = {
+            id(e) for e in unclear
+            if any(not other["unclear"] and self._is_echo_of(e, other) for other in candidates)
+        }
+        # Loudest first, so that an echo cannot take another one with it.
+        for e in sorted(unclear, key=lambda e: -_samples_rms(e["samples"])):
+            if any(
+                other["unclear"] and id(other) not in echo_ids and self._is_echo_of(e, other)
+                for other in candidates
             ):
                 echo_ids.add(id(e))
         return echo_ids
@@ -3182,6 +3192,10 @@ class _PendingFinalsCoordinator:
             if now - t <= PER_SEGMENT_BLEED_WINDOW_S
         ]
         self._recent_emitted.extend((e, now) for e in results)
+        self._recent_for_unclear = [
+            (e, t) for (e, t) in self._recent_for_unclear
+            if now - t <= 2 * _LiveVadPipeline.MAX_UTTERANCE_S
+        ] + [(e, now) for e in results]
 
     def flush_ready(self, other_idle, speech_starts=None):
         """``other_idle``: ``{"You": bool, "Others": bool}`` — True when
@@ -3206,7 +3220,7 @@ class _PendingFinalsCoordinator:
                 other_start = (speech_starts or {}).get(other_channel, 0)
                 released = other_start > (e["start"] + e["end"]) / 2
             (ready if released else not_ready).append(e)
-        drop_ids |= self._resolve_unclear(ready, drop_ids)
+        drop_ids |= self._resolve_unclear(drop_ids)
         self._pending = not_ready
         drop_ids |= self._resolve_against_recent(
             [e for e in ready if id(e) not in drop_ids],
@@ -3222,7 +3236,7 @@ class _PendingFinalsCoordinator:
         still reaches the user instead of being silently dropped."""
         now = time.monotonic()
         drop_ids = self._resolve_bleed(self._pending)
-        drop_ids |= self._resolve_unclear(self._pending, drop_ids)
+        drop_ids |= self._resolve_unclear(drop_ids)
         drop_ids |= self._resolve_against_recent(
             [e for e in self._pending if id(e) not in drop_ids],
         )
