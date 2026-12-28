@@ -211,8 +211,15 @@ function createActionsService({
   const secretKey = (id) => `conn:${id}`;
   const registrationKey = (issuer) => `dcr:${issuer}`;
 
+  // Registrations a server rejected that could not be deleted: not offered
+  // again in this run, so the next sign-in registers anew.
+  const rejectedClients = new Set();
+  const rejectedKey = (issuer, clientId) => `${issuer}\u0000${clientId}`;
   const registrations = {
-    get: async (issuer) => secrets.load(registrationKey(issuer), originOf(issuer)),
+    get: async (issuer) => {
+      const cached = secrets.load(registrationKey(issuer), originOf(issuer));
+      return cached && rejectedClients.has(rejectedKey(issuer, cached.client_id)) ? null : cached;
+    },
     save: async (issuer, record) => secrets.save(registrationKey(issuer), originOf(issuer), record),
     remove: async (issuer) => secrets.remove(registrationKey(issuer)),
   };
@@ -232,12 +239,17 @@ function createActionsService({
   async function forgetRegistration(issuer, clientId) {
     if (!issuer || !clientId) return;
     try {
-      const cached = await registrations.get(issuer);
-      if (cached?.client_id === clientId) {
-        await registrations.remove(issuer);
+      // Compared and deleted in one go, with no await between: a sign-in
+      // that saves a new registration meanwhile keeps it.
+      const cached = secrets.load(registrationKey(issuer), originOf(issuer));
+      if (cached?.client_id !== clientId) return;
+      if (secrets.remove(registrationKey(issuer))) {
         log(`[actions] ${originOf(issuer)} no longer knows the registered client; it registers again at the next sign-in`);
+        return;
       }
-    } catch (_) { /* best effort: sign-in still asks again */ }
+    } catch (_) { /* below */ }
+    rejectedClients.add(rejectedKey(issuer, clientId));
+    log(`[actions] ${originOf(issuer)} no longer knows the registered client, which could not be deleted; it is not used again`);
   }
 
   // ── policy ────────────────────────────────────────────────────────────

@@ -289,6 +289,40 @@ test('OAuth: a sign-in the forgetful server never sends back registers anew the 
   assert.equal(mock.registrations().length, 2, 'registered again');
 });
 
+test('OAuth: a refusal the server sends back to Steno drops the registration', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600, redirectClientErrors: true });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  mock.forgetAllClients();
+  // The authorize page answers error=invalid_client on the redirect.
+  await assert.rejects(svc.authorize(c.id));
+  assert.equal(mock.authorizeRequests().length, 2);
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+});
+
+test('OAuth: a rejected registration that cannot be deleted is not used again', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  const { secrets } = svc._stores;
+  const remove = secrets.remove;
+  secrets.remove = (key) => (key.startsWith('dcr:') ? false : remove(key));
+  mock.forgetAllClients();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+  assert.equal(mock.authorizeRequests().at(-1).client_id, mock.registrations()[1].client_id);
+});
+
 test('OAuth: invalid_grant keeps the stored registration', async () => {
   mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
   let clock = Date.now();

@@ -234,6 +234,13 @@ function startMockMcpServer(opts = {}) {
           authorizeRequests.push(q);
           const client = registrations.find((r) => r.client_id === q.client_id && !forgotten.has(r.client_id));
           const cimdOk = opts.cimd && q.client_id === `${base}/client.json`;
+          // A server that sends the refusal back to the client, as RFC 6749
+          // 4.1.2.1 allows once the redirect URI is known.
+          if (opts.redirectClientErrors && !client && !cimdOk
+            && registrations.some((r) => r.client_id === q.client_id && r.redirect_uris.includes(q.redirect_uri))) {
+            res.writeHead(302, { location: `${q.redirect_uri}?error=invalid_client&state=${encodeURIComponent(q.state || '')}` });
+            return res.end();
+          }
           if ((!client && !cimdOk) || (client && !client.redirect_uris.includes(q.redirect_uri))) {
             return json(res, 400, { error: 'invalid_client' });
           }
