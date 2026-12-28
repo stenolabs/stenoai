@@ -118,6 +118,8 @@ function startMockMcpServer(opts = {}) {
   const accessTtl = opts.accessTtlSeconds ?? 3600;
   const calls = [];
   const registrations = [];
+  // Clients the server has forgotten (deleted, expired, reset).
+  const forgotten = new Set();
   const tokenRequests = [];
   const authorizeRequests = [];
   const codes = new Map(); // code -> { clientId, challenge, redirectUri, resource }
@@ -206,7 +208,7 @@ function startMockMcpServer(opts = {}) {
         }
         if (req.method === 'GET' && url.pathname === '/.well-known/oauth-authorization-server') {
           return json(res, 200, {
-            issuer: base,
+            issuer: opts.issuerTrailingSlash ? `${base}/` : base,
             authorization_endpoint: `${base}/authorize`,
             token_endpoint: `${base}/token`,
             ...(opts.noDcr ? {} : { registration_endpoint: `${base}/register` }),
@@ -230,7 +232,7 @@ function startMockMcpServer(opts = {}) {
         if (req.method === 'GET' && url.pathname === '/authorize') {
           const q = Object.fromEntries(url.searchParams);
           authorizeRequests.push(q);
-          const client = registrations.find((r) => r.client_id === q.client_id);
+          const client = registrations.find((r) => r.client_id === q.client_id && !forgotten.has(r.client_id));
           const cimdOk = opts.cimd && q.client_id === `${base}/client.json`;
           if ((!client && !cimdOk) || (client && !client.redirect_uris.includes(q.redirect_uri))) {
             return json(res, 400, { error: 'invalid_client' });
@@ -250,6 +252,7 @@ function startMockMcpServer(opts = {}) {
           const p = Object.fromEntries(new URLSearchParams(body.toString('utf8')));
           tokenRequests.push({ ...p, code_verifier: p.code_verifier ? '<set>' : undefined, refresh_token: p.refresh_token ? '<set>' : undefined });
           if (p.resource !== `${base}/mcp`) return json(res, 400, { error: 'invalid_target' });
+          if (forgotten.has(p.client_id)) return json(res, 401, { error: 'invalid_client' });
           if (p.grant_type === 'authorization_code') {
             const entry = codes.get(p.code);
             codes.delete(p.code);
@@ -284,6 +287,7 @@ function startMockMcpServer(opts = {}) {
         authorizeRequests: () => authorizeRequests.slice(),
         revokeAllAccessTokens: () => accessTokens.clear(),
         revokeAllRefreshTokens: () => refreshTokens.clear(),
+        forgetAllClients: () => { for (const r of registrations) forgotten.add(r.client_id); },
         close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
       });
     });

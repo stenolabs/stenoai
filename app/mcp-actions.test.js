@@ -238,6 +238,69 @@ test('OAuth: discovery, DCR, PKCE + resource, loopback, tools; refresh rotates; 
   }
 });
 
+for (const issuerTrailingSlash of [false, true]) test(`OAuth: a server that forgot the registered client gets a new registration at the next sign-in${issuerTrailingSlash ? ' (issuer spelt with a slash)' : ''}`, async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600, issuerTrailingSlash });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  assert.equal(c.status, 'ok');
+  assert.equal(mock.registrations().length, 1);
+
+  // The server drops the client: the refresh answers invalid_client.
+  mock.forgetAllClients();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  assert.equal((await svc.list()).connections.find((x) => x.id === c.id).status, 'needs-auth');
+
+  // Signing in again registers anew instead of reusing the rejected client id.
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+  assert.equal(mock.authorizeRequests().at(-1).client_id, mock.registrations()[1].client_id);
+});
+
+test('OAuth: a sign-in the forgetful server never sends back registers anew the next time', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  let svc;
+  // Like a browser: an authorize page that does not redirect leaves the user
+  // looking at an error, and they cancel.
+  svc = service({
+    now: () => clock,
+    openAuthorizeUrl: async (url) => {
+      const res = await fetch(url, { redirect: 'manual' });
+      const location = res.headers.get('location');
+      if (location) await fetch(location);
+      else setTimeout(() => svc.cancelAuthorize(), 10);
+    },
+  });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  assert.equal(c.status, 'ok');
+  // Signed out by an expired refresh token, which keeps the registration ...
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  // ... and then the server forgets the client: its authorize page refuses it.
+  mock.forgetAllClients();
+  await assert.rejects(svc.authorize(c.id), { code: 'cancelled' });
+  assert.equal(mock.registrations().length, 1);
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+});
+
+test('OAuth: invalid_grant keeps the stored registration', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'revoked', url: mock.url, auth: 'oauth' });
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  await svc.authorize(c.id);
+  assert.equal(mock.registrations().length, 1, 'the client is still good');
+});
+
 test('OAuth: CIMD is used when the server advertises it and offers no DCR', async () => {
   mock = await startMockMcpServer({ auth: 'oauth', cimd: true, noDcr: true });
   const cimd = `${mock.base}/client.json`;
