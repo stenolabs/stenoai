@@ -23,6 +23,8 @@ const ipc = (channel, method = 'handle') => text((s) => ts.isExpressionStatement
 const ZOOM = { app_id: 'us.zoom.xos', pid: 11 };
 const OTHER = { app_id: 'com.example.dictation', pid: 22 };
 
+const noop = () => {};
+
 function load() {
   const handlers = {};
   const sent = [];
@@ -33,7 +35,6 @@ function load() {
     if (channel === 'auto-record-requested') meetingId = data.meetingId;
   } } };
   const autoStarts = createAutoStarts();
-  const noop = () => {};
   const sandbox = {
     mainWindow, autoStarts, Date: { now: () => clock.now }, setTimeout, clearTimeout, setImmediate, console,
     ipcMain: { handle: (name, f) => { handlers[name] = f; }, on: (name, f) => { handlers[name] = f; } },
@@ -52,7 +53,7 @@ function load() {
     micMonitorEndsWithMeeting: false, stopMicMonitor() { sandbox.monitorStopped = true; },
     STENO_BUNDLE_ID: 'steno', callerId: null, isMeetingApp: () => true, ALLOW_DEVICE_LEVEL_FALLBACK: false,
     micActiveApps: new Set(), micSourceKey: (evt) => evt.app_id, clearBrowserRecheck: noop,
-    pendingMicStarts: { prune: noop, stop: noop, start: noop, reset: noop }, clearBrowserRechecks: noop,
+    pendingMicStarts: { prune: noop, stop: noop, start: noop, begin: noop, done: noop, isCurrent: () => true }, clearBrowserRechecks: noop,
     runPythonScript: async () => '{"success": true}',
     captureOwnerWebContents: null, captureClaimedRecordingId: null, activeSysAudioWriteStream: null, sysAudioHandoff: null,
     process: { platform: 'test' }, STORAGE_CHANGING_ERROR: '', showRecordingFailedNotification: noop, buildCaptureErrorBody: noop,
@@ -259,6 +260,67 @@ test('turned off while the recording is still on its way, detection goes on unti
   await idle.detectionOff();
   assert.equal(idle.sandbox.monitorStopped, true);
 });
+
+test('turned off while a recording is on its way that never comes, the monitor stops all the same', async (c) => {
+  const t = load();
+  c.mock.timers.enable({ apis: ['setTimeout'] });
+  t.sandbox.setTimeout = setTimeout;
+  t.detect(ZOOM);
+  await t.detectionOff();
+  c.mock.timers.tick(9_999);
+  assert.equal(t.sandbox.monitorStopped, undefined);
+  c.mock.timers.tick(1);
+  assert.equal(t.sandbox.monitorStopped, true);
+});
+
+test('a detection being looked up when it is turned off comes to nothing', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  await t.start('auto_record');
+  let answer;
+  Object.assign(t.sandbox, {
+    lastNotifiedAt: new Map(), MIC_NOTIFICATION_DEBOUNCE_MS: 0, humanizeAppName: (evt) => evt.app_id,
+    configJsonPath: noop, loadAutoRecordMeetingsEnabled: () => false,
+    showMeetingDetectedNotification: () => { t.sandbox.notified = true; },
+  });
+  vm.runInContext(fn('evaluateMicStart'), t.sandbox);
+  t.sandbox.getCalendarEventForNow = () => new Promise((resolve) => { answer = resolve; });
+  t.sandbox.systemAudioRecordingActive = false;
+  const evaluated = t.sandbox.evaluateMicStart({ event: 'start', ...OTHER });
+  await t.detectionOff();
+  answer(null);
+  await evaluated;
+  assert.equal(t.sandbox.notified, undefined);
+  t.sandbox.micMonitorEndsWithMeeting = false;
+  t.sandbox.getCalendarEventForNow = async () => null;
+  await t.sandbox.evaluateMicStart({ event: 'start', ...OTHER });
+  assert.equal(t.sandbox.notified, true, 'unlike with detection on');
+});
+
+for (const back of [false, true]) {
+  test(`a call that ended before its recording began ${back ? 'and came back does not end' : 'ends'} it`, async () => {
+    const t = load();
+    let closed;
+    t.sandbox.pendingCaptureStop = { promise: new Promise((resolve) => { closed = resolve; }) };
+    t.detect(ZOOM);
+    const started = t.start('auto_record');
+    t.micStop(ZOOM);
+    if (back) await t.sandbox.handleMicEvent(JSON.stringify({ event: 'start', ...ZOOM }));
+    t.sandbox.pendingCaptureStop = null;
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      t.sandbox.setTimeout = setTimeout;
+      t.sandbox.clearTimeout = clearTimeout;
+      closed();
+      assert.equal((await started).success, true);
+      mock.timers.tick(10 * 60_000);
+      mock.timers.tick(10 * 60_000);
+    } finally {
+      mock.timers.reset();
+    }
+    assert.deepEqual([...t.sent], back ? [] : ['auto-paused', 'auto-summarise-requested']);
+  });
+}
 
 test('a recording that fails or loses its window takes its meeting along', async () => {
   const page = {};

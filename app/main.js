@@ -8056,6 +8056,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     // hook to fire startCapture. reportSystemAudioState then re-affirms it on
     // success / clears it on failure.
     systemAudioRecordingActive = true;
+    if (meeting?.endedBy && meeting === autoStartedSession) handleMicStop(meeting.endedBy);
     applyRecordingBackgroundThrottling();
     // Reset the live transcript buffer before the sidecar starts emitting.
     // On a resume/continue into the SAME note, preserve the previous session's
@@ -9399,6 +9400,7 @@ async function handleMicEvent(line) {
   pendingMicStarts.start(evt);
 
   if (ownMeeting() && evt.app_id === autoStartedSession.app_id) {
+    autoStartedSession.endedBy = null;
     await resumeAutoStartedSession(evt);
     return;
   }
@@ -9443,7 +9445,7 @@ async function evaluateMicStart(evt) {
   pendingMicStarts.prune();
   const current = pendingMicStarts.isCurrent(startToken);
   pendingMicStarts.done(startToken);
-  if (!current) {
+  if (!current || micMonitorEndsWithMeeting) {
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
     return;
   }
@@ -9511,6 +9513,11 @@ function handleMicStop(evt) {
   // Its recording has not begun yet (it waits for the previous one to close):
   // only its own app can end it.
   if (!autoStartedSession.recording && !matches) return;
+  // It is over before its recording begins: the start handler ends that one then.
+  if (waitingMeeting()) {
+    autoStartedSession.endedBy = evt;
+    return;
+  }
   // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
   // stop-recording-ui, which already cleared the session (#652). This guard
   // covers a recording that ended any other way (say, its recorder exited):
@@ -11764,8 +11771,11 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         }
       } else if (ownMeeting()) {
         micMonitorEndsWithMeeting = true;
-        pendingMicStarts.reset();
         clearBrowserRechecks();
+        // Unless its recording never comes.
+        setTimeout(() => {
+          if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
+        }, MEETING_START_WAIT_MS);
       } else {
         stopMicMonitor();
       }
