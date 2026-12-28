@@ -62,6 +62,6 @@ describe('ActionCardView more fields', () => {
     const key = Object.entries(card.arguments).find(([, v]) => v === input.value)![0];
     fireEvent.change(input, { target: { value: 'changed' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Approve' })); });
-    expect(onApprove).toHaveBeenCalledWith(expect.objectContaining({ [key]: 'changed' }), undefined);
+    expect(onApprove).toHaveBeenCalledWith({ ...card.arguments, [key]: 'changed' }, undefined);
   });
 });
