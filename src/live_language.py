@@ -18,6 +18,7 @@ after the recording does not go through here.
 
 import logging
 import re
+import time
 import wave
 from typing import Callable, Optional
 
@@ -160,11 +161,13 @@ def _lead_in(language: str, sample_rate: int):
                 if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (sample_rate, 1, 2):
                     raise ValueError("expected 16-bit mono at the model's sample rate")
                 pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+                if len(pcm) < wav.getnframes() or not pcm.any():
+                    raise ValueError("cut off or silent")
             samples = np.concatenate([
                 pcm.astype(np.float32) / 32768.0,
                 np.zeros(int(sample_rate * _LEAD_IN_GAP_S), dtype=np.float32),
             ])
-        except (OSError, EOFError, ValueError, wave.Error) as e:
+        except Exception as e:  # a damaged file must not cost the utterance
             logger.warning("No speech sample for %s, live text is not checked: %s", language, e)
         _lead_ins[language] = samples
     return _lead_ins[language]
@@ -175,24 +178,29 @@ def transcribe_in_language(
     language: Optional[str],
     transcribe_samples: Callable[..., dict],
     sample_rate: int = 16000,
-    retry: bool = True,
+    may_retry: Callable[[float, float], bool] = lambda seconds, pace: True,
 ) -> Optional[str]:
     """Text of one live utterance, in ``language`` where that was spoken.
 
     ``transcribe_samples`` is the one from ``src.parakeet``. With "auto" or a
     language Parakeet does not offer, this is a plain decode. ``None`` means
-    that somebody spoke but it is unclear what they said. Without ``retry``
-    that is the answer right after the first decode.
+    that somebody spoke but it is unclear what they said. ``may_retry`` gets
+    the seconds the second decode will take, about, and the seconds of work the
+    first took per second of audio. It can refuse the second decode.
     """
+    started = time.monotonic()
     result = transcribe_samples(samples, language=language) or {}
     text = (result.get("text") or "").strip()
+    seconds = time.monotonic() - started
     if not (text and language and result.get("unsure") and is_other_language(text, language)):
         return text
-    if not retry:
-        return None
     lead_in = _lead_in(language, sample_rate)
     if lead_in is None:
         return text
+    # A decode has a fixed cost, so many times the audio is not many times the work.
+    expected = seconds * min(2, 1 + len(lead_in) / len(samples))
+    if not may_retry(expected, seconds * sample_rate / len(samples)):
+        return None
 
     import numpy as np
 

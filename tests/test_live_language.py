@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 import wave
 from contextlib import redirect_stdout
@@ -117,6 +118,23 @@ class TranscribeInLanguageTests(unittest.TestCase):
             text, decode = self.run_with({"text": "Should not.", "unsure": True})
         self.assertEqual(text, "Should not.")
         decode.assert_called_once()
+
+    def test_keeps_the_text_with_a_damaged_speech_sample(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, frames in (("empty", b""), ("silent", bytes(32000)), ("cut off", b"\x01" * 32000)):
+                path = Path(folder) / f"{name}.wav"
+                with wave.open(str(path), "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(16000)
+                    wav.writeframes(frames)
+                if name == "cut off":
+                    path.write_bytes(path.read_bytes()[:-1000])
+                with mock.patch.dict(live_language._lead_ins, clear=True), \
+                        mock.patch.object(live_language, "_resolve_model_path", return_value=path):
+                    text, decode = self.run_with({"text": "Should not.", "unsure": True})
+                self.assertEqual(text, "Should not.")
+                decode.assert_called_once()
 
     def test_every_language_has_a_speech_sample(self):
         for language in live_language._WORDS:
@@ -252,6 +270,122 @@ class UnclearSegmentTests(unittest.TestCase):
                         ("You", "", 0.2, 3.0)]),
             [("You", said), ("You", "")],
         )
+
+
+class LiveAudioInputTests(unittest.TestCase):
+    BLOCK_S = 0.032
+
+    def input_for(self, stream):
+        return simple_recorder._LiveAudioInput(stream, 4096, self.BLOCK_S)
+
+    def test_hands_on_everything_in_whole_blocks(self):
+        read_end, write_end = os.pipe()
+        with open(read_end, "rb") as stream:
+            audio = self.input_for(stream)
+            for part in (b"a" * 3000, b"b" * 6000, b"c" * 100):
+                os.write(write_end, part)
+            os.close(write_end)
+            blocks = list(iter(lambda: audio.next_block(lambda: False), None))
+        self.assertEqual([len(block) for block in blocks], [4096, 4096, 908])
+        self.assertEqual(b"".join(blocks), b"a" * 3000 + b"b" * 6000 + b"c" * 100)
+
+    def test_stops_waiting_when_told_to(self):
+        read_end, write_end = os.pipe()
+        with open(read_end, "rb") as stream:
+            audio = self.input_for(stream)
+            self.assertIsNone(audio.next_block(lambda: True))
+            os.close(write_end)
+            self.assertIsNone(audio.next_block(lambda: False))
+
+    def wait_until(self, condition):
+        deadline = time.monotonic() + 5
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(condition())
+
+    def test_has_time_only_while_little_audio_waits(self):
+        read_end, write_end = os.pipe()
+        with open(read_end, "rb") as stream:
+            audio = self.input_for(stream)
+            self.assertTrue(audio.has_time_for(2.4, pace=1))
+            self.assertFalse(audio.has_time_for(2.6, pace=1))
+            for _ in range(50):  # 1.6 s, as after loading the model
+                os.write(write_end, bytes(4096))
+            self.wait_until(lambda: not audio.has_time_for(1.0, pace=1))
+            self.assertTrue(audio.has_time_for(0.8, pace=1))
+            self.assertTrue(audio.has_time_for(2.0, pace=0.1))  # a fast machine catches up
+            for _ in range(50):
+                audio.next_block(lambda: False)
+            self.assertTrue(audio.has_time_for(2.4, pace=1))  # caught up, also in a pause
+            os.close(write_end)
+            self.assertIsNone(audio.next_block(lambda: False))
+
+    def test_has_no_time_when_audio_may_wait_in_front_of_it(self):
+        read_end, write_end = os.pipe()
+        with open(read_end, "rb") as stream:
+            audio = self.input_for(stream)
+            while not audio._blocks.full():
+                os.write(write_end, bytes(4096))
+            self.assertFalse(audio.has_time_for(0, pace=0))
+            os.close(write_end)
+            while audio.next_block(lambda: False):
+                pass
+
+    def test_reports_a_read_error(self):
+        audio = self.input_for(mock.Mock(raw=mock.Mock(read=mock.Mock(side_effect=OSError("gone")))))
+        with self.assertRaisesRegex(OSError, "gone"):
+            audio.next_block(lambda: False)
+
+    def test_time_runs_out_after_the_end(self):
+        audio = self.input_for(io.BytesIO(b""))
+        self.assertIsNone(audio.next_block(lambda: False))
+        self.assertTrue(audio.has_time_for(2.0, pace=1))
+        later = time.monotonic() + 1
+        with mock.patch.object(simple_recorder.time, "monotonic", return_value=later):
+            self.assertFalse(audio.has_time_for(2.0, pace=1))
+
+    def test_is_behind_while_audio_waits_and_after_the_end(self):
+        read_end, write_end = os.pipe()
+        with open(read_end, "rb") as stream:
+            audio = self.input_for(stream)
+            self.assertFalse(audio.is_behind())
+            for _ in range(50):  # 1.6 s
+                os.write(write_end, bytes(4096))
+            self.wait_until(audio.is_behind)
+            for _ in range(50):
+                audio.next_block(lambda: False)
+            self.assertFalse(audio.is_behind())
+            os.close(write_end)
+            self.assertIsNone(audio.next_block(lambda: False))
+            self.assertTrue(audio.is_behind())
+
+    def test_there_are_no_previews_while_behind(self):
+        pipe = simple_recorder._LiveVadPipeline(
+            np=np, vad=None, sr=16000, SpeechStart=None, SpeechEnd=None,
+            transcribe_samples=mock.Mock(return_value={"text": "Hallo."}),
+            speaker="You", pending_finals=simple_recorder._PendingFinalsCoordinator(), language="de",
+        )
+        pipe.speech_samples = SAMPLES
+        with mock.patch.object(pipe, "_emit") as emit:
+            pipe.is_behind = lambda: True
+            pipe._maybe_emit_partial()
+            pipe.transcribe_samples.assert_not_called()
+            pipe.is_behind = lambda: False  # the next one comes right after catching up
+            pipe._maybe_emit_partial()
+            emit.assert_called_once()
+
+    def test_there_is_no_second_decode_without_time(self):
+        pipe = simple_recorder._LiveVadPipeline(
+            np=np, vad=None, sr=16000, SpeechStart=None, SpeechEnd=None,
+            transcribe_samples=mock.Mock(return_value={"text": "Should not.", "unsure": True}),
+            speaker="You", pending_finals=simple_recorder._PendingFinalsCoordinator(), language="de",
+        )
+        pipe.speech_samples = SAMPLES
+        pipe.has_time_for = lambda seconds, pace: False
+        pipe._finalise()
+        pipe.transcribe_samples.assert_called_once()
+        (entry,) = pipe.pending_finals.flush_all()
+        self.assertTrue(entry["unclear"])
 
 
 class LiveLanguageSettingTests(unittest.TestCase):

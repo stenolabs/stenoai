@@ -23,8 +23,10 @@ import hashlib
 import logging
 import json
 import os
+import queue
 import re
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -3554,6 +3556,11 @@ class _LiveVadPipeline:
         # decode can't back-pressure stdin. 0.0 until the first partial has
         # been timed (until then the fast path uses the base interval).
         self._partial_decode_ewma_s = 0.0
+        # Set by the consumer: whether there is time for a second decode
+        # (may_retry in src/live_language.py).
+        self.has_time_for = lambda seconds, pace: True
+        # Set by the consumer: whether decoding has to catch up with the audio.
+        self.is_behind = lambda: False
         self._keep_pace_max_interval_samples = int(sr * self.KEEP_PACE_MAX_INTERVAL_S)
 
     def parse_float32_bytes(self, raw_bytes):
@@ -3629,10 +3636,10 @@ class _LiveVadPipeline:
             is_final=is_final,
         )
 
-    def _transcribe(self, samples, retry=True):
+    def _transcribe(self, samples, may_retry):
         from src.live_language import transcribe_in_language
         return transcribe_in_language(
-            samples, self.language, self.transcribe_samples, self.sr, retry=retry,
+            samples, self.language, self.transcribe_samples, self.sr, may_retry=may_retry,
         )
 
     def _finalise(self):
@@ -3642,7 +3649,7 @@ class _LiveVadPipeline:
             self.last_partial_text = ""
             return
         try:
-            text = self._transcribe(self.speech_samples)
+            text = self._transcribe(self.speech_samples, may_retry=self.has_time_for)
         except Exception as e:
             print("LIVE_ERROR:" + json.dumps({
                 "stage": "transcribe_final", "error": str(e),
@@ -3707,6 +3714,10 @@ class _LiveVadPipeline:
             return
         if len(self.speech_samples) < self.min_utterance_samples:
             return
+        # A preview of old audio helps nobody, and the time it takes is missing
+        # for the finals.
+        if self.is_behind():
+            return
         # Only the trailing window — re-transcribing the full utterance
         # every partial would scale O(n²) with utterance length.
         tail = self.speech_samples[-self.partial_window_samples:]
@@ -3714,7 +3725,7 @@ class _LiveVadPipeline:
         try:
             # A preview in the wrong language is not worth a second decode: the
             # last one stays until the next, or the final.
-            text = self._transcribe(tail, retry=False)
+            text = self._transcribe(tail, may_retry=lambda seconds, pace: False)
         except Exception as e:
             # Partials are best-effort. Don't tear down the consumer over
             # a transient decode hiccup; the next partial/final retries.
@@ -3764,6 +3775,75 @@ class _LiveLanguageSetting:
         except (OSError, ValueError, AttributeError):
             pass  # missing or half written: keep the last one, look again
         return self._language
+
+
+class _LiveAudioInput:
+    """Reads the audio on its own thread, so that the consumer knows how much is
+    waiting while it decodes and whether the recording has ended."""
+
+    # main.js gives the live process a few seconds after the recording stops.
+    # What is not transcribed by then is missing from the live text, so extra
+    # work has to fit into this time together with everything that waits.
+    SPARE_S = 2.5
+    # With this much audio waiting, previews are skipped.
+    BEHIND_S = 1.0
+
+    def __init__(self, stream, block_bytes, block_s):
+        # Unbuffered: a thread that blocks in a buffered read would hold its
+        # lock and crash the interpreter on exit.
+        self._stream = getattr(stream, "raw", stream)
+        self._block_bytes = block_bytes
+        self._block_s = block_s
+        # Bounded, so that main.js still notices a machine that is too slow.
+        self._blocks = queue.Queue(maxsize=int(2 * self.SPARE_S / block_s))
+        self._ended_at = None
+        self._error = None
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        block = b""
+        try:
+            while True:
+                data = self._stream.read(self._block_bytes - len(block))
+                if not data:
+                    break
+                block += data
+                if len(block) == self._block_bytes:
+                    self._blocks.put(block)
+                    block = b""
+        except Exception as e:
+            self._error = e  # next_block raises it
+        self._ended_at = time.monotonic()
+        if block:
+            self._blocks.put(block)
+        self._blocks.put(None)
+
+    def next_block(self, stopped):
+        """The next block, or ``None`` at the end or once ``stopped()``."""
+        while not stopped():
+            try:
+                block = self._blocks.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if block is None and self._error:
+                raise self._error
+            return block
+        return None
+
+    def is_behind(self):
+        """Whether the recording has ended or a lot of audio waits."""
+        return (self._ended_at is not None
+                or self._blocks.qsize() * self._block_s > self.BEHIND_S)
+
+    def has_time_for(self, seconds, pace):
+        """Whether ``seconds`` of extra work would not cost any live text, on a
+        machine that needs ``pace`` seconds to decode a second of audio."""
+        if self._blocks.full():
+            return False  # and nobody knows how much more waits in main.js
+        # Twice, because the previews have to be decoded as well.
+        waiting = self._blocks.qsize() * self._block_s * min(1, 2 * pace)
+        since_end = 0.0 if self._ended_at is None else time.monotonic() - self._ended_at
+        return waiting + since_end + seconds <= self.SPARE_S
 
 
 def _live_stdin_consumer():
@@ -3830,11 +3910,14 @@ def _live_stdin_consumer():
     BLOCK_BYTES = 4096
     pending = bytearray()
     try:
-        stdin_buf = sys.stdin.buffer
-        while not stop_flag[0]:
-            block = stdin_buf.read(BLOCK_BYTES)
+        audio = _LiveAudioInput(sys.stdin.buffer, BLOCK_BYTES, BLOCK_BYTES / 8 / mic_pipeline.sr)
+        for pipe in (mic_pipeline, sys_pipeline):
+            pipe.has_time_for = audio.has_time_for
+            pipe.is_behind = audio.is_behind
+        while True:
+            block = audio.next_block(lambda: stop_flag[0])
             if not block:
-                break  # EOF
+                break  # EOF or SIGTERM
             pending.extend(block)
             n_frames = (len(pending) // 4) // 2  # stereo frames (L+R pairs)
             if n_frames == 0:
