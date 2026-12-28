@@ -3544,6 +3544,9 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
       return { success: false, error: 'Unsupported file type' };
     }
 
+    // Taken before the copy: a file put under the original's name while a
+    // long copy runs is newer than the retry and stays.
+    const retriedAt = Date.now();
     // Copy the import into our recordings/ dir first: process-streaming
     // unlinks the source after a successful transcribe (keep_recordings
     // defaults off), so queueing the user's original path would delete it.
@@ -3563,7 +3566,7 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
     // Each with the time it was retried: a file put under its name later is
     // another recording and stays.
     const retryOf = retried
-      ? [{ path: realAudioFile, at: Date.now() }, ...pendingRecordings.retriedOriginals(realAudioFile)
+      ? [{ path: realAudioFile, at: retriedAt }, ...pendingRecordings.retriedOriginals(realAudioFile)
         .filter((o) => path.dirname(o.path) === path.dirname(realAudioFile) && o.path !== realAudioFile)]
       : [];
     const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
@@ -7840,8 +7843,9 @@ function removeRetriedOriginal(job) {
       // inode's change time is later): another recording under its name. On a
       // file system with coarse times (FAT: 2 s) a move right after the retry
       // can still look older.
-      const stat = fs.statSync(original, { throwIfNoEntry: false });
-      if (stat && Math.max(stat.mtimeMs, stat.ctimeMs) <= at) {
+      // The entry itself, not what a link there points to.
+      const stat = fs.lstatSync(original, { throwIfNoEntry: false });
+      if (stat && stat.isFile() && Math.max(stat.mtimeMs, stat.ctimeMs) <= at) {
         fs.rmSync(original, { force: true });
         removed += 1;
       }

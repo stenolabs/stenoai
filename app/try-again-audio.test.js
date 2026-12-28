@@ -41,7 +41,7 @@ function remover() {
   return sandbox.removeRetriedOriginal;
 }
 
-function handler(t, queued) {
+function handler(t, queued, { copy } = {}) {
   const handlerCall = find(file, (node) =>
     ts.isCallExpression(node) && node.expression.getText(file) === 'ipcMain.handle' &&
     node.arguments[0].text === 'process-recording');
@@ -49,7 +49,7 @@ function handler(t, queued) {
     fs, path, os, crypto, pendingRecordings,
     IMPORT_AUDIO_EXTENSIONS: ['wav'],
     resolveRecordingsDir: () => t.recordingsDir,
-    copyImportIntoRecordings: async (from) => { fs.copyFileSync(from, t.copy); return t.copy; },
+    copyImportIntoRecordings: copy || (async (from) => { fs.copyFileSync(from, t.copy); return t.copy; }),
     addToProcessingQueue: (...args) => { queued.push(args); return true; },
     storageGate: createStorageGate(),
     sendDebugLog() {}, trackEvent() {}, classifyErrorReason: () => 'x',
@@ -71,6 +71,24 @@ test('Try again on a failed recording queues the copy with the original it stand
     assert.equal((await handler(t, queued)({}, t.original, 'Weekly')).success, true);
     assert.equal(queued[0][0], t.copy);
     assert.deepEqual(retryOfArg(queued[0]), [fs.realpathSync(t.original)]);
+  } finally { t.cleanup(); }
+});
+
+test('the retry time is taken before the copy starts', async () => {
+  const t = setup();
+  const queued = [];
+  try {
+    pendingRecordings.markPending(t.original, { sessionName: 'Weekly', notesText: null, queued: true });
+    let copyStarted = 0;
+    // A long copy: a file put under the original's name meanwhile is newer.
+    const copy = async (from) => {
+      copyStarted = Date.now();
+      await new Promise((r) => setTimeout(r, 30));
+      fs.copyFileSync(from, t.copy);
+      return t.copy;
+    };
+    assert.equal((await handler(t, queued, { copy })({}, t.original, 'Weekly')).success, true);
+    assert.ok(queued[0][7].retryOf[0].at <= copyStarted);
   } finally { t.cleanup(); }
 });
 
@@ -172,7 +190,7 @@ test('a recording put under the name of an original after the retry stays', () =
   } finally { t.cleanup(); }
 });
 
-test('an older file moved under the name of an original after the retry stays', () => {
+test('an older file moved under the name of an original after the retry stays', (ctx) => {
   const t = setup();
   try {
     const older = path.join(t.dir, 'older.wav');
@@ -187,8 +205,32 @@ test('an older file moved under the name of an original after the retry stays', 
     assert.ok(fs.statSync(older).ctimeMs < retriedAt);
     pause();
     fs.renameSync(older, t.original); // keeps its mtime, the change time is now
+    const moved = fs.statSync(t.original);
+    if (Math.max(moved.mtimeMs, moved.ctimeMs) <= retriedAt) {
+      ctx.skip('the file system keeps times too coarse to tell the move apart');
+      return;
+    }
     assert.equal(remover()({ audioFile: t.copy, retryOf: [{ path: t.original, at: retriedAt }] }), 0);
     assert.equal(fs.existsSync(t.original), true);
+  } finally { t.cleanup(); }
+});
+
+test('a link put under the name of an original after the retry stays', (ctx) => {
+  const t = setup();
+  try {
+    const older = path.join(t.dir, 'older.wav');
+    fs.writeFileSync(older, 'RIFF');
+    const old = new Date(Date.now() - 3600_000);
+    fs.utimesSync(older, old, old);
+    fs.rmSync(t.original);
+    const pause = () => { const until = Date.now() + 30; while (Date.now() < until) { /* wait */ } };
+    pause();
+    const retriedAt = Date.now(); // after older.wav last changed
+    pause();
+    try { fs.symlinkSync(older, t.original); } catch (_) { ctx.skip('no symlinks here'); return; }
+    assert.equal(remover()({ audioFile: t.copy, retryOf: [{ path: t.original, at: retriedAt }] }), 0);
+    assert.equal(fs.existsSync(older), true);
+    assert.equal(fs.lstatSync(t.original).isSymbolicLink(), true);
   } finally { t.cleanup(); }
 });
 
