@@ -1495,9 +1495,37 @@ const obsidianSync = registerObsidianSync({
 // by the async `get-recordings-dir` handler (custom storage > packaged data
 // dir > dev scratch). Use this anywhere we need the path inside an IPC
 // handler that can't `await runPythonScript`.
+// A chosen storage folder that is missing, or has none of the recordings/,
+// transcripts/ and output/ folders choosing it created, is a drive or share
+// that is not there right now, or the empty mount point it leaves behind.
+// Creating folders there would put notes and recordings on another disk,
+// where they vanish from Steno once the drive is back. Mirrors
+// storage_location_reachable() in src/config.py. Returns that folder, or null
+// when the default location is in use or the chosen one is there.
+function unreachableStorageLocation(base = _cachedCustomStoragePath) {
+  if (!base || process.env.STENOAI_USER_DATA_DIR) return null;
+  const isDir = (p) => {
+    try { return fs.statSync(p).isDirectory(); } catch { return false; }
+  };
+  if (isDir(base) && ['recordings', 'transcripts', 'output'].some((sub) => isDir(path.join(base, sub)))) {
+    return null;
+  }
+  return base;
+}
+
+class StorageUnreachableError extends Error {
+  constructor(dir) {
+    super(`Storage location not reachable: ${dir}`);
+    this.code = 'STORAGE_UNREACHABLE';
+    this.path = dir;
+  }
+}
+
 function resolveRecordingsDir() {
   let dir;
   if (_cachedCustomStoragePath && !process.env.STENOAI_USER_DATA_DIR) {
+    const gone = unreachableStorageLocation();
+    if (gone) throw new StorageUnreachableError(gone);
     dir = path.join(_cachedCustomStoragePath, 'recordings');
   } else {
     // getUserDataDir() resolves the per-OS data dir when packaged (Windows
@@ -12705,6 +12733,19 @@ ipcMain.handle('test-cloud-api', async () => {
   }
 });
 
+// Whether the chosen storage folder is there (StorageUnreachableNotice in the
+// renderer asks on launch and whenever the window comes back to the front).
+// Asked on every focus, so it does not block the main process on a share
+// that does not answer (fs.promises, not statSync).
+ipcMain.handle('get-storage-status', async () => {
+  const base = _cachedCustomStoragePath;
+  if (!base || process.env.STENOAI_USER_DATA_DIR) return { success: true, reachable: true, path: base || null };
+  const isDir = (p) => fs.promises.stat(p).then((st) => st.isDirectory(), () => false);
+  const subs = await Promise.all(['recordings', 'transcripts', 'output'].map((sub) => isDir(path.join(base, sub))));
+  const reachable = (await isDir(base)) && subs.some(Boolean);
+  return { success: true, reachable, path: base };
+});
+
 ipcMain.handle('get-recordings-dir', async () => {
   try {
     // Get recordings directory from Python config
@@ -12725,7 +12766,12 @@ ipcMain.handle('get-recordings-dir', async () => {
       recordingsDir = path.join(getUserDataDir(), 'recordings');
     }
 
-    // Ensure directory exists
+    // Ensure directory exists, unless it is on a chosen storage folder that
+    // is not there (see unreachableStorageLocation).
+    if (jsonData.storage_path && !process.env.STENOAI_USER_DATA_DIR) {
+      const gone = unreachableStorageLocation(jsonData.storage_path);
+      if (gone) return { success: false, error: new StorageUnreachableError(gone).message, unreachable: true };
+    }
     if (!fs.existsSync(recordingsDir)) {
       fs.mkdirSync(recordingsDir, { recursive: true });
     }
