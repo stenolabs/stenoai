@@ -76,6 +76,7 @@ const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { viewMenuItem, reloadBlockedMessage } = require('./view-menu');
 const { createWindowsMenuKey } = require('./windows-menu-key');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
 const pendingRecordings = require('./pending-recordings');
@@ -2956,6 +2957,19 @@ if (!gotSingleInstanceLock) {
         { label: 'Report a Bug', click: () => shell.openExternal('https://discord.gg/DZ6vcQnxxu') }
       ]
     };
+    // Reload waits while a recording or its processing runs (view-menu.js).
+    const viewItem = viewMenuItem({
+      label: process.platform === 'darwin' ? 'View' : '&View',
+      busy: () => {
+        if (systemAudioRecordingActive || pendingCaptureStop) return 'recording';
+        if (isProcessing || processingQueue.length > 0) return 'processing';
+        return null;
+      },
+      blocked: (reason, win) => {
+        dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], ...reloadBlockedMessage(reason) })
+          .catch(() => {});
+      },
+    });
     const appMenu = Menu.buildFromTemplate(
       process.platform === 'darwin'
         ? [
@@ -2979,14 +2993,14 @@ if (!gotSingleInstanceLock) {
             },
             { role: 'fileMenu' },
             { role: 'editMenu' },
-            { role: 'viewMenu' },
+            viewItem,
             { role: 'windowMenu' },
             helpSubmenu
           ]
         : [
             { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit' }] },
             { role: 'editMenu' },
-            { role: 'viewMenu' },
+            viewItem,
             { role: 'windowMenu' },
             helpSubmenu
           ]
