@@ -1366,6 +1366,9 @@ export interface LiveSegment {
    *  structural fact, not a heuristic. Undefined on a mic-only recording
    *  before the first LIVE_SEG arrives; the UI treats undefined as 'You'. */
   speaker?: 'You' | 'Others';
+  /** Somebody spoke, but the model could not make out what: `text` is empty
+   *  and the panel shows a placeholder. */
+  unclear?: boolean;
 }
 
 export type LiveTranscriptStateResponse = Result<{

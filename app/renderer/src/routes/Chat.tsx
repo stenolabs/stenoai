@@ -21,7 +21,7 @@ import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { useAiProvider } from '@/hooks/useAi';
 import { useUserName } from '@/hooks/useSettings';
 import { useOrgSession } from '@/hooks/useOrg';
-import { GLOBAL_SCOPE, bucketKey, deriveSessionName, toBucketLabel, chatProviderReady } from '@/lib/chat';
+import { GLOBAL_SCOPE, bucketKey, deriveSessionName, toBucketLabel, chatComposerReady } from '@/lib/chat';
 import { BUILTIN_RECIPES, PresetGlyph, PRESET_COLORS, type Recipe } from '@/lib/recipes';
 import { Mascot } from '@/components/Mascot';
 import { ModelIndicator } from '@/components/ModelIndicator';
@@ -126,15 +126,9 @@ export function Chat() {
   const submittingRef = React.useRef(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
-  const isAdapter = provider.data?.ai_provider === 'adapter';
-  // Cloud/local/remote readiness is the shared core (chatProviderReady); adapter
-  // adds an active-org-session requirement here (a signed-out adapter user would
-  // otherwise get an opaque submit failure). Local/remote answer over a
-  // context-capped, most-recent slice (the backend sizes the corpus to the
-  // model's window) — see the hint below.
-  const orgSignedIn = orgSession.data?.signedIn === true;
-  const providerReady =
-    chatProviderReady(provider.data) || (isAdapter && orgSignedIn);
+  // Local/remote answer over a context-capped, most-recent slice (the backend
+  // sizes the corpus to the model's window) — see the hint below.
+  const providerReady = chatComposerReady(provider.data, orgSession.data?.signedIn === true);
   const orgScopeActive = scopeFolderId === ORG_SHARED_SCOPE;
   const ready = providerReady || orgScopeActive;
 

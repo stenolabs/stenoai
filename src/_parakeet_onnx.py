@@ -92,21 +92,21 @@ _WORD_PAUSE_S = 1.0
 _FRAME_S = 0.08
 _MAX_TOKEN_S = 4 * _FRAME_S
 
-# (text-only, with-timestamps) pair, keyed by model_id. Two adapter objects
-# wrap the same underlying ORT session — onnx-asr's adapter is lightweight,
-# the heavy weight lives in the session. Avoiding a single adapter means we
-# can serve the live partial path (text-only is marginally faster) and the
-# batch path (needs token timestamps for segments) without re-creating
-# either on every call.
-_MODEL_CACHE: dict[str, tuple[Any, Any]] = {}
+# Mean log-probability of the tokens below which an utterance counts as unsure.
+# Text in a language nobody spoke averaged -0.4 to -1.1, clear speech in any
+# language -0.3 to 0 (public recordings, clean and with noise added).
+_UNSURE_LOGPROB = -0.35
+
+# Loaded models by model_id. The ORT session behind one is far too expensive to
+# create per call.
+_MODEL_CACHE: dict[str, Any] = {}
 _MODEL_LOCK = threading.Lock()
 
 
-def _load_model(model_id: str) -> tuple[Any, Any]:
-    """Lazily load (and cache) the ONNX Parakeet adapter pair for a model id.
+def _load_model(model_id: str) -> Any:
+    """Lazily load (and cache) the ONNX Parakeet model for a model id.
 
-    Returns ``(text_model, timestamped_model)``. Both wrap the same ORT
-    session; only the result-shaping differs. CPU-only — we set the
+    Its results carry token timestamps and log-probabilities. CPU-only — we set the
     provider explicitly so onnx-asr doesn't try CUDA/DML and emit a
     confusing warning when those aren't present.
 
@@ -139,13 +139,12 @@ def _load_model(model_id: str) -> tuple[Any, Any]:
                 "in the venv (dev) or rebuild the PyInstaller bundle (prod)."
             ) from e
         logger.info("Loading Parakeet (ONNX) model: %s [int8, CPU]", model_id)
-        text_model = onnx_asr.load_model(
+        model = onnx_asr.load_model(
             _ONNX_ASR_ALIAS,
             quantization=_QUANTIZATION,
             providers=["CPUExecutionProvider"],
         )
-        ts_model = text_model.with_timestamps()
-        _MODEL_CACHE[model_id] = (text_model, ts_model)
+        _MODEL_CACHE[model_id] = model.with_timestamps()
         logger.info("Parakeet (ONNX) model loaded")
         return _MODEL_CACHE[model_id]
 
@@ -194,7 +193,7 @@ def transcribe_file(
         logger.error("Audio file not found: %s", audio_path)
         return _empty_result()
 
-    _, ts_model = _load_model(model_id)
+    ts_model = _load_model(model_id)
     logger.info("Transcribing (batch file): %s", audio_path)
 
     samples = _load_wav_16k_mono(audio_path)
@@ -225,6 +224,7 @@ def transcribe_samples(
     samples_16k,
     language: Optional[str] = None,
     model_id: str = DEFAULT_MODEL_ID,
+    skip_seconds: float = 0.0,
 ) -> dict:
     """Transcribe an in-memory float32 buffer at 16 kHz.
 
@@ -235,26 +235,35 @@ def transcribe_samples(
     ``samples_16k`` may be a numpy float32 array (mono) or any sequence
     onnx-asr can interpret as one. The live consumer always passes
     numpy.
+
+    ``skip_seconds`` leaves out the words spoken before that time. The model
+    still hears them, as context (see src/live_language.py).
     """
     import numpy as np
 
-    text_model, _ = _load_model(model_id)
+    ts_model = _load_model(model_id)
     arr = np.asarray(samples_16k, dtype=np.float32).reshape(-1)
     # Sub-100 ms inputs are below ONNX's minimum feasible frame count and
     # produce empty/garbage output. Bail early — mirrors the MLX path.
     if arr.shape[0] < (_SAMPLE_RATE // 10):
         return _empty_result()
-    # Use the text-only adapter for partials — timestamps aren't read by
-    # the live consumer and skipping them shaves a small amount of CPU.
-    result = text_model.recognize(arr, sample_rate=_SAMPLE_RATE)
-    # text_model returns a TextResult (just text). Wrap to the dict shape.
-    text = _extract_text(result)
+    result = ts_model.recognize(arr, sample_rate=_SAMPLE_RATE)
+    if skip_seconds > 0:
+        text = "".join(
+            token
+            for token, span in zip(getattr(result, "tokens", None) or [], _token_spans(result))
+            if _ts_start(span) >= skip_seconds
+        ).strip()
+    else:
+        text = _extract_text(result)
+    logprobs = getattr(result, "logprobs", None) or []
     return {
         "text": text or None,
         "segments": [],
         "duration_seconds": float(arr.shape[0]) / _SAMPLE_RATE,
         "detected_language": language if (language and language != "auto") else None,
         "detected_language_probability": None,
+        "unsure": bool(logprobs) and sum(logprobs) / len(logprobs) < _UNSURE_LOGPROB,
     }
 
 
