@@ -40,7 +40,7 @@ function load() {
     storageGate: { tryEnter: () => noop },
     recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null, recordingStartCount: 0,
     currentRecordingProcess: null, currentRecordingSessionName: null, systemAudioRecordingActive: false,
-    autoStartedSession: null, detectedMeetingCount: 0, liveTranscriptState: {}, startedDraftStems: new Set(),
+    autoStartedSession: null, detectedMeetingCount: 0, stoppedMeetingCount: 0, liveTranscriptState: {}, startedDraftStems: new Set(),
     recordingRuntimeState: { startedAtMs: 1 }, RECORDING_TRIGGERS: new Set(),
     safeSessionStem: String, userNotesFilePath: () => '', getOutputDir: () => '', fs: { existsSync: () => false },
     pendingRecordings: { settleDraft: noop }, resolveRecordingsDir: noop, summaryFileForAudio: noop, isRecordingInUse: noop,
@@ -194,7 +194,20 @@ test('a start stopped before it reached main frees the next detection', async ()
   assert.equal(t.sandbox.ownMeeting().app_id, OTHER.app_id);
 });
 
-test('the end of an earlier meeting leaves a waiting start alone', async () => {
+test('a start that arrives after its stop is cancelled and leaves a newer one alone', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  const late = t.lastMeetingId();
+  await t.sandbox.stopRecordingUi({});
+  t.detect(OTHER);
+  assert.equal((await t.start('auto_record', late)).cancelled, true);
+  assert.equal(t.sandbox.systemAudioRecordingActive, false);
+  assert.notEqual(t.autoStarts.pendingId(), null);
+  assert.equal((await t.start('auto_record')).success, true);
+  assert.deepEqual(endsWith(t, OTHER), ['auto-paused', 'auto-summarise-requested']);
+});
+
+test('the automatic stop of an ended meeting does not drop the announcement of a waiting start', async () => {
   const t = load();
   t.detect(ZOOM);
   await t.sandbox.stopRecordingUi({}, { meetingEnded: true });
