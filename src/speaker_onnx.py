@@ -96,6 +96,18 @@ def _is_present(root: Path, model: ModelFile) -> bool:
         return False
 
 
+def _files_of(model: str) -> list[ModelFile]:
+    """The graph and, beside it, its weights."""
+    return [m for m in MODEL_FILES if m.path.startswith(model)]
+
+
+def can_separate() -> bool:
+    """Whether a recording can be processed. Voiceprints are an extra, so
+    without their model the speakers are still told apart."""
+    root = cache_directory()
+    return all(_is_present(root, m) for m in _files_of(_NEMOTRON_MODEL))
+
+
 def model_status() -> dict:
     """Readiness in the sidecar's ``model-status`` shape. Writes nothing."""
     root = cache_directory()
@@ -106,6 +118,27 @@ def model_status() -> dict:
         "required_models": [m.path for m in MODEL_FILES],
         "missing_models": missing,
     }
+
+
+def _is_intact(root: Path, model: ModelFile) -> bool:
+    if not _is_present(root, model):
+        return False
+    digest = hashlib.sha256()
+    with open(root / model.path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest() == model.sha256
+
+
+def _remove_leftovers(directory: Path) -> None:
+    """Parts of downloads whose process was killed."""
+    for part in directory.glob("*.part-*"):
+        try:
+            os.kill(int(part.name.rsplit("-", 2)[1]), 0)
+        except ProcessLookupError:
+            part.unlink(missing_ok=True)
+        except (ValueError, OSError):
+            pass
 
 
 def _download(model: ModelFile, dest: Path, on_bytes: Callable[[int], None]) -> None:
@@ -138,7 +171,9 @@ def prepare_models(on_progress: Callable[[int], None]) -> dict:
 
     tls_bootstrap.configure()
     root = cache_directory()
-    todo = [m for m in MODEL_FILES if not _is_present(root, m)]
+    for directory in {(root / m.path).parent for m in MODEL_FILES}:
+        _remove_leftovers(directory)
+    todo = [m for m in MODEL_FILES if not _is_intact(root, m)]
     total = sum(m.size for m in todo)
     done, last = 0, -1
 
@@ -188,7 +223,7 @@ class _MelFeatures:
         self._pcm = pcm
         self._filters = _slaney_mel_filters().T
         self._window = np.pad(np.hanning(_WIN), (_N_FFT - _WIN) // 2).astype(np.float32)
-        self.frames = len(pcm) // _HOP + 1
+        self.frames = len(pcm) // _HOP
 
     def __call__(self, start: int, end: int) -> np.ndarray:
         first = start * _HOP - _N_FFT // 2
@@ -217,16 +252,28 @@ _CACHE_UPDATE = 300
 _CACHE = 264
 _EMBEDDING_DIM = 512
 _THRESHOLD = 0.5
+_SILENCE = float(np.log(2.0**-24))  # what _MelFeatures gives for digital silence
 MIN_SEGMENT_S = 0.25
 
 
-def _session(path: Path):
+def _session(model: str):
     import onnxruntime as ort
+
+    # onnxruntime does not notice changed weights, it computes with them. And a
+    # damaged file counts as installed until it is gone: then Settings offers
+    # the download again.
+    root = cache_directory()
+    damaged = [m for m in _files_of(model) if not _is_intact(root, m)]
+    for file in damaged:
+        logger.warning("speaker model %s is missing or damaged", file.path)
+        (root / file.path).unlink(missing_ok=True)
+    if damaged:
+        raise RuntimeError(f"speaker model {model} is missing or damaged")
 
     options = ort.SessionOptions()
     options.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 2) // 2))
     options.log_severity_level = 3
-    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+    return ort.InferenceSession(str(root / model), options, providers=["CPUExecutionProvider"])
 
 
 def compress_speaker_cache(
@@ -277,10 +324,9 @@ def speaker_probabilities(
     out = []
     for index in range(chunks):
         start = index * stride
-        left = 1 if index else 0
-        chunk = features(start - left * _SUBSAMPLING, min(total, start + stride + _RIGHT_CONTEXT * _SUBSAMPLING))
+        chunk = features(start, min(total, start + stride + _RIGHT_CONTEXT * _SUBSAMPLING))
         length = -(-len(chunk) // _SUBSAMPLING)
-        chunk = np.pad(chunk, ((0, length * _SUBSAMPLING - len(chunk)), (0, 0)))
+        chunk = np.pad(chunk, ((0, length * _SUBSAMPLING - len(chunk)), (0, 0)), constant_values=_SILENCE)
         context = np.concatenate([cache, fifo])
         logits, embeddings, silence = session.run(
             ["logits", "chunk_embeds", "silence_embeds"],
@@ -294,12 +340,12 @@ def speaker_probabilities(
         coarse = fine.reshape(-1, _SUBSAMPLING, NUM_SPEAKERS).mean(1)
         embeddings = embeddings[0]
 
-        keep = min(_CHUNK, length - left)
-        first = len(context) + left
+        keep = min(_CHUNK, length)
+        first = len(context)
         out.append(fine[first * _SUBSAMPLING:(first + keep) * _SUBSAMPLING])
 
         fifo_probs = np.concatenate([coarse[len(cache):len(context)], coarse[first:first + keep]])
-        fifo = np.concatenate([fifo, embeddings[left:left + keep]])
+        fifo = np.concatenate([fifo, embeddings[:keep]])
         if len(fifo) > _FIFO:
             move = min(max(_CACHE_UPDATE, len(fifo) - _FIFO), len(fifo))
             if cache_probs is None:
@@ -421,7 +467,6 @@ def _load_pcm(path: str) -> np.ndarray:
 
 
 def diarize(path: str) -> dict:
-    root = cache_directory()
     pcm = _load_pcm(path)
     if not len(pcm):
         return {"segments": [], "speakers": {}}
@@ -432,10 +477,16 @@ def diarize(path: str) -> dict:
             f"PROGRESS:embedding:{base + share * i // n}/100", file=sys.stderr, flush=True
         )
 
-    probs = speaker_probabilities(_session(root / _NEMOTRON_MODEL), _MelFeatures(pcm), report(0, 80))
+    # Off while speaker identification is off: nobody would use them.
+    with_voiceprints = os.environ.get("STENOAI_DIARIZE_VOICEPRINTS") != "0"
+    probs = speaker_probabilities(
+        _session(_NEMOTRON_MODEL), _MelFeatures(pcm), report(0, 80 if with_voiceprints else 100)
+    )
     segments = segments_from_probabilities(probs, len(pcm) / SAMPLE_RATE)
+    if not with_voiceprints:
+        return {"segments": segments, "speakers": {}}
     try:
-        speakers = voiceprints(_session(root / _WESPEAKER_MODEL), pcm, probs, report(80, 20))
+        speakers = voiceprints(_session(_WESPEAKER_MODEL), pcm, probs, report(80, 20))
     except Exception as e:
         # Voiceprints are an extra; the segments stay valid without them.
         logger.warning("voiceprint extraction failed: %s", e)
@@ -454,8 +505,8 @@ def main(command: str, audio_file: Optional[str] = None) -> int:
         print(json.dumps(status))
         return 0 if status["ready"] else 1
 
-    status = model_status()
-    if command == "model-status" or not status["ready"]:
+    if command == "model-status" or not can_separate():
+        status = model_status()
         print(json.dumps(status))
         return 0 if status["ready"] else 3
     if not audio_file:

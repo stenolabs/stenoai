@@ -103,7 +103,8 @@ stdout, exit code 3 without models, progress lines on stderr). It runs an 8-bit 
 export of Nemotron 3 Diarization and WeSpeaker's voiceprint model on the CPU, so
 there is nothing to build. There is one engine: `diarization_engine` is ignored, and
 Settings shows no picker. The model files are pinned to a revision and SHA-256 in
-`MODEL_FILES`, and only `prepare-models` downloads them.
+`MODEL_FILES`, and only `prepare-models` downloads them. Voiceprints are computed only
+while speaker identification is on (`STENOAI_DIARIZE_VOICEPRINTS=0` otherwise).
 
 ### Suggested actions (remote MCP client)
 Connect page -> "Turn meetings into actions", plus the action cards under a note.

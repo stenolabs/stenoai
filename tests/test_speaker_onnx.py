@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -42,7 +43,9 @@ class DiarizationTests(unittest.TestCase):
         features = speaker_onnx._MelFeatures(noise(3))
         whole = features(0, features.frames)
         parts = np.concatenate([features(0, 7), features(7, 200), features(200, features.frames)])
-        self.assertEqual(whole.shape, (301, 128))
+        self.assertEqual(whole.shape, (300, 128))
+        silence = speaker_onnx._MelFeatures(np.zeros(1600, np.int16))(0, 10)
+        np.testing.assert_allclose(silence, speaker_onnx._SILENCE)
         np.testing.assert_allclose(parts, whole, atol=1e-5)
 
     def test_times_hold_across_chunks_and_the_cache_stays_small(self):
@@ -52,7 +55,7 @@ class DiarizationTests(unittest.TestCase):
         probs = speaker_onnx.speaker_probabilities(
             session, speaker_onnx._MelFeatures(pcm), lambda i, n: steps.append((i, n))
         )
-        self.assertEqual(len(probs), len(pcm) // 160 + 1)
+        self.assertEqual(len(probs), len(pcm) // 160)
         segments = speaker_onnx.segments_from_probabilities(probs, len(pcm) / 16000)
         self.assertEqual([s["speakerId"] for s in segments], ["SPEAKER_2"] * 2)
         for segment, (start, end) in zip(segments, [(20, 60), (120, 125)]):
@@ -117,6 +120,7 @@ class ModelTests(unittest.TestCase):
         for patcher in (
             patch.dict(os.environ, {"STENOAI_DIARIZE_MODEL_DIR": directory.name}),
             patch.object(speaker_onnx, "MODEL_FILES", (model,)),
+            patch.object(speaker_onnx, "_NEMOTRON_MODEL", model.path),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -157,6 +161,81 @@ class ModelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.run_command("prepare-models", body)
             self.assertEqual(list(self.root.glob("a/*")), [])
+
+    def test_a_damaged_model_goes_and_can_be_downloaded_again(self):
+        self.run_command("prepare-models", self.body)
+        (self.root / "a/x.onnx").write_bytes(b"other" * 100)
+        self.assertTrue(speaker_onnx.model_status()["ready"])  # the size alone cannot tell
+        self.run_command("prepare-models", self.body)
+        self.assertEqual((self.root / "a/x.onnx").read_bytes(), self.body)
+
+        (self.root / "a/x.onnx").write_bytes(b"other" * 100)
+        with patch("onnxruntime.InferenceSession") as load, \
+                self.assertLogs(speaker_onnx.logger, "WARNING"), self.assertRaises(RuntimeError):
+            speaker_onnx._session("a/x.onnx")
+        load.assert_not_called()  # it would compute with damaged weights
+        self.assertFalse(speaker_onnx.model_status()["ready"])
+
+    def test_speakers_are_separated_without_the_voiceprint_model(self):
+        self.run_command("prepare-models", self.body)
+        voiceprint = speaker_onnx.ModelFile("b/y.onnx", "https://models.invalid/y.onnx", 1, "")
+        found = {"segments": [], "speakers": {}}
+        with patch.object(speaker_onnx, "MODEL_FILES", (*speaker_onnx.MODEL_FILES, voiceprint)), \
+                patch.object(speaker_onnx, "diarize", return_value=found):
+            self.assertFalse(speaker_onnx.model_status()["ready"])
+            self.assertEqual(self.run_command("diarize")[:2], (0, found))
+
+    @unittest.skipIf(sys.platform == "win32", "Linux only")
+    def test_leftovers_of_a_killed_download_are_removed_and_running_ones_are_not(self):
+        ended = subprocess.Popen([sys.executable, "-c", ""])
+        ended.wait()
+        (self.root / "a").mkdir()
+        for pid in (ended.pid, os.getpid()):
+            (self.root / f"a/x.onnx.part-{pid}-abcd").write_bytes(b"x")
+        self.run_command("prepare-models", self.body)
+        self.assertEqual(
+            sorted(p.name for p in self.root.glob("a/*")), ["x.onnx", f"x.onnx.part-{os.getpid()}-abcd"]
+        )
+
+
+class VoiceprintSettingTests(unittest.TestCase):
+    def test_none_are_computed_without_speaker_identification(self):
+        loaded = []
+        with patch.object(speaker_onnx, "_load_pcm", return_value=noise(5)), \
+                patch.object(speaker_onnx, "_session", side_effect=lambda model: loaded.append(model) or FakeSession()), \
+                patch.dict(os.environ, {"STENOAI_DIARIZE_VOICEPRINTS": "0"}), redirect_stderr(io.StringIO()) as err:
+            result = speaker_onnx.diarize("/x.wav")
+        self.assertEqual(loaded, [speaker_onnx._NEMOTRON_MODEL])
+        self.assertEqual((len(result["segments"]), result["speakers"]), (1, {}))
+        self.assertIn("PROGRESS:embedding:100/100", err.getvalue())
+
+    def test_a_recording_asks_for_them_only_when_they_are_wanted(self):
+        segments = [{"start": 0.0, "end": 2.0, "text": "hello"}]
+        for clusters in (None, {}):
+            with patch("src.transcriber._run_steno_diarize", return_value=None) as run, redirect_stdout(io.StringIO()):
+                transcriber._tag_channel_segments(segments, Path("/x.wav"), 2.0, "You", clusters_out=clusters)
+            self.assertEqual(run.call_args.kwargs["voiceprints"], clusters is not None)
+
+
+@unittest.skipIf(sys.platform == "win32", "Linux only")
+class TimeoutTests(unittest.TestCase):
+    def run_sidecar(self, script):
+        with patch("src.transcriber._steno_diarize_command", return_value=[sys.executable, "-c", script]):
+            return transcriber._run_steno_diarize(Path("/x.wav"), 1, voiceprints=False)
+
+    def test_the_time_limit_counts_from_the_last_progress(self):
+        done = self.run_sidecar(
+            "import os, sys, time\n"
+            "for i in range(8):\n"
+            "    time.sleep(0.25); print(f'PROGRESS:embedding:{i}/8', file=sys.stderr, flush=True)\n"
+            "assert os.environ['STENOAI_DIARIZE_VOICEPRINTS'] == '0'\n"
+            "print('{\"segments\": [], \"speakers\": {}}')"
+        )
+        self.assertIsNotNone(done)
+
+    def test_without_progress_it_is_stopped(self):
+        with self.assertLogs(transcriber.logger, "WARNING"):
+            self.assertIsNone(self.run_sidecar("import time; time.sleep(30)"))
 
 
 class CommandTests(unittest.TestCase):

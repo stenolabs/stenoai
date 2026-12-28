@@ -98,6 +98,18 @@ class SpeakerModelCliTests(unittest.TestCase):
         self.assertNotIn("E5RT", result.output)
         self.assertNotIn("Metal", result.output)
 
+    def test_a_wrong_certificate_path_stops_the_download_on_linux(self):
+        with patch("simple_recorder.sys.platform", "linux"), \
+             patch("src.transcriber._steno_diarize_command", return_value=["/fake"]), \
+             patch("src.tls_bootstrap.missing_ca_variables", return_value=("SSL_CERT_FILE",)), \
+             patch("subprocess.Popen") as popen:
+            result = CliRunner().invoke(simple_recorder.prepare_speaker_models)
+        popen.assert_not_called()
+        self.assertEqual(result.exit_code, 1)
+        payload = json.loads(result.output)
+        self.assertFalse(payload["ready"])
+        self.assertIn("SSL_CERT_FILE points at a path", payload["error"])
+
     def test_status_without_sidecar_is_structured(self):
         with patch("src.transcriber._steno_diarize_command", return_value=None):
             result = CliRunner().invoke(simple_recorder.speaker_model_status)

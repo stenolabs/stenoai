@@ -5916,6 +5916,14 @@ def _run_speaker_model_command(
             "ready": False,
             "error": "Speaker diarization is unavailable on this system",
         }
+    if command == "prepare-models" and sys.platform == "linux":
+        # Here and not in the sidecar: it inherits an environment without the
+        # variable, so it cannot tell. The macOS one uses the system's certificates.
+        from src import tls_bootstrap
+
+        ca_error = tls_bootstrap.missing_ca_error("Speaker")
+        if ca_error:
+            return {"success": False, "ready": False, "error": ca_error}
     try:
         env = _steno_diarize_env(engine=engine)
         if on_progress is None:

@@ -1160,6 +1160,7 @@ def _run_steno_diarize(
     channel_path: Path, timeout: int,
     progress_sink: Optional[Callable[[int, int], None]] = None,
     extra_env: Optional[dict[str, str]] = None,
+    voiceprints: bool = True,
 ) -> Optional[tuple[list[dict], dict[str, list[float]]]]:
     """Run the steno-diarize sidecar on a single mono channel WAV.
 
@@ -1192,6 +1193,12 @@ def _run_steno_diarize(
     resolveComputeUnits()). Callers on the normal per-meeting pipeline
     should leave this unset.
 
+    ``voiceprints=False`` keeps the Linux sidecar from computing any: without
+    speaker identification nobody uses them. The macOS one has no such switch.
+
+    ``timeout`` counts from the last progress line, so a long recording whose
+    length is unknown is not cut off while it is getting on.
+
     Returns None on ANY failure — missing binary, timeout, non-zero exit,
     or unparseable output — so callers always have a safe fallback to
     legacy channel-only labeling and this can never fail a meeting.
@@ -1204,8 +1211,10 @@ def _run_steno_diarize(
         # start the backend twice more just to learn that they are missing.
         from src import speaker_onnx
 
-        if not speaker_onnx.model_status()["ready"]:
+        if not speaker_onnx.can_separate():
             return None
+    if not voiceprints:
+        extra_env = {**(extra_env or {}), "STENOAI_DIARIZE_VOICEPRINTS": "0"}
     proc: Optional[subprocess.Popen] = None
     try:
         process_group_options = (
@@ -1221,19 +1230,25 @@ def _run_steno_diarize(
         )
         stdout_chunks: list[bytes] = []
         stderr_chunks: list[bytes] = []
+        last_progress = time.monotonic()
 
         def _read_stdout():
             for chunk in iter(lambda: proc.stdout.read(65536), b""):
                 stdout_chunks.append(chunk)
 
         def _read_stderr():
+            nonlocal last_progress
             buf = b""
-            for chunk in iter(lambda: proc.stderr.read(4096), b""):
+            # Not read(4096), which waits for that many bytes.
+            for chunk in iter(lambda: proc.stderr.read1(4096), b""):
                 stderr_chunks.append(chunk)
                 buf += chunk
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
-                    if progress_sink and line.startswith(b"PROGRESS:embedding:"):
+                    if not line.startswith(b"PROGRESS:embedding:"):
+                        continue
+                    last_progress = time.monotonic()
+                    if progress_sink:
                         try:
                             i_str, n_str = line[len(b"PROGRESS:embedding:"):].split(b"/", 1)
                             progress_sink(int(i_str), int(n_str))
@@ -1245,7 +1260,14 @@ def _run_steno_diarize(
         t_out.start()
         t_err.start()
         try:
-            proc.wait(timeout=timeout)
+            while True:
+                waiting_since = last_progress
+                try:
+                    proc.wait(timeout=max(0.0, waiting_since + timeout - time.monotonic()))
+                    break
+                except subprocess.TimeoutExpired:
+                    if last_progress == waiting_since:
+                        raise
         except subprocess.TimeoutExpired:
             _terminate_process_tree(proc)
             try:
@@ -1807,7 +1829,9 @@ def _tag_channel_segments(
                 print(f"PROGRESS:diarize:{_label}:embedding:{i}/{n}", flush=True)
 
             with _heartbeat_while_waiting(f"diarize:{legacy_label}"):
-                diarize_result = _run_steno_diarize(channel_path, timeout, progress_sink=_progress_sink)
+                diarize_result = _run_steno_diarize(
+                    channel_path, timeout, progress_sink=_progress_sink, voiceprints=clusters_out is not None,
+                )
             if diarize_result:
                 diar_segments, speaker_embeddings = diarize_result
                 cluster_labels, eligible_speaker_ids = _cluster_channel_label_plan(
