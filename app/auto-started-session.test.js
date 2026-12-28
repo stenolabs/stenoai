@@ -48,14 +48,14 @@ function load() {
     updateTrayIcon: noop, sendDebugLog: noop, exposeMainWindow: noop, trackEvent: noop,
     withTimeout: async () => null, getCalendarEventForNow: async () => null, calendarMeetingProvider: noop,
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
-    pausedBySleep: false, isBrowserApp: () => false, classifyErrorReason: noop,
+    pausedBySleep: false, linuxMicTracker: null, isBrowserApp: () => false, classifyErrorReason: noop,
   };
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),
     fn('requestAutoRecord'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
     constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'),
     fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
-    fn('resumeRecordingByHand'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
+    fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
   ].join('\n'), sandbox);
   return {
     sandbox, sent, autoStarts, clock,
@@ -183,6 +183,22 @@ test('a cancelled start frees the next detection', async () => {
   assert.equal((await started).cancelled, true);
   t.detect(OTHER);
   assert.equal(t.sandbox.ownMeeting().app_id, OTHER.app_id);
+});
+
+test('a start stopped before it reached main frees the next detection', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  // The renderer drops the start, so start-recording-ui never answers it.
+  assert.equal((await t.sandbox.stopRecordingUi({})).success, true);
+  t.detect(OTHER);
+  assert.equal(t.sandbox.ownMeeting().app_id, OTHER.app_id);
+});
+
+test('the end of an earlier meeting leaves a waiting start alone', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  await t.sandbox.stopRecordingUi({}, { meetingEnded: true });
+  assert.notEqual(t.autoStarts.pendingId(), null);
 });
 
 // A running recording of a detected meeting, with the clock in the test's hands.

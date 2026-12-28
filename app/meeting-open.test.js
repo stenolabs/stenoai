@@ -145,6 +145,7 @@ test('isOverlapping uses calendar time, not fire time', () => {
 test('auto-open requires a running supported mic guard', () => {
   const ready = { platform: 'darwin', supported: true, enabled: true, monitorRunning: true };
   assert.equal(isMicGuardAvailable(ready), true);
+  assert.equal(isMicGuardAvailable({ ...ready, platform: 'linux' }), true);
   for (const missing of [
     { ...ready, platform: 'win32' },
     { ...ready, supported: false },

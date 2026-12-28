@@ -67,7 +67,7 @@ function isOverlapping(lastOpen, event, nowMs) {
 }
 
 function isMicGuardAvailable({ platform, supported, enabled, monitorRunning }) {
-  return platform === 'darwin' && supported === true && enabled === true && monitorRunning === true;
+  return (platform === 'darwin' || platform === 'linux') && supported === true && enabled === true && monitorRunning === true;
 }
 
 function openReservationEndMs(event, nowMs) {

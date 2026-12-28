@@ -8283,6 +8283,9 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Not once the meeting has ended: another call may have begun since.
   if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
+    // An automatic start that has not become a recording yet ends here. The
+    // renderer may drop it without a word, and it would hold back the next one.
+    autoStarts.startRefused(autoStarts.pendingId());
   }
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
@@ -14859,7 +14862,9 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
             supported: isAutoDetectSupported(),
             enabled: loadAutoDetectMeetingsEnabled(),
             monitorRunning: Boolean(micMonitorProc && Number.isInteger(micMonitorProc.pid)
-              && micMonitorProc.exitCode === null && !micMonitorProc.killed),
+              && micMonitorProc.exitCode === null && !micMonitorProc.killed
+              // Linux: pw-dump runs before it has listed the open microphones.
+              && (process.platform !== 'linux' || linuxMicTracker?.isUpToDate())),
           })
       ),
       recordingOther: Boolean(currentRecordingSessionName),
