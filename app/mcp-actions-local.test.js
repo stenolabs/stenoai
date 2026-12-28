@@ -273,7 +273,8 @@ test('local command: org policy gates it (allowlist implies off unless allowed)'
 
 test('Email drafts: "Always allow" opens later suggested drafts without a card and survives the on/off switch', async () => {
   let proposals = [];
-  const svc = service({ runSuggest: async () => ({ success: true, note: NOTE, proposals }) });
+  const note = { ...NOTE, action_items: ['Send Dana the pricing sheet', 'Send Dana a recap'] };
+  const svc = service({ runSuggest: async () => ({ success: true, note, proposals }) });
   proposals = [{
     connection_id: EMAIL_CONNECTION_ID, tool: 'draft_email', action_item: 1,
     arguments: { to: ['dana@acme.co'], subject: 'Pricing sheet', body: 'Hi Dana, attached.' },
@@ -293,7 +294,7 @@ test('Email drafts: "Always allow" opens later suggested drafts without a card a
   await svc.setEnabled(EMAIL_CONNECTION_ID, true);
 
   proposals = [{
-    connection_id: EMAIL_CONNECTION_ID, tool: 'draft_email', action_item: 1,
+    connection_id: EMAIL_CONNECTION_ID, tool: 'draft_email', action_item: 2,
     arguments: { to: ['dana@acme.co'], subject: 'Recap', body: 'Thanks for today.' },
   }];
   const second = (await svc.suggest(summary)).cards.find((c) => c.arguments.subject === 'Recap');

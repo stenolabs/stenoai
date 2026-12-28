@@ -4,7 +4,7 @@
 // fallback when listing fails), and a test that sends one tiny completion.
 //
 // Everything is saved through the normal cloud settings: the URL as
-// cloud_api_url (normalised to the /v1 base), the key through the encrypted
+// litellm_api_url (normalised to the /v1 base), the key through the encrypted
 // cloud-key store, the model as the litellm entry of cloud_models.
 
 import * as React from 'react';
@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { t } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { cloudErrorKind, gatewayHost, normalizeGatewayUrl } from '@/lib/cloudKeys';
+import { ResultError } from '@/lib/result';
 import {
   aiKeys,
   useListCloudModels,
@@ -34,8 +35,18 @@ function shortDetail(err: unknown): string {
   return message.length > MAX_DETAIL ? `${message.slice(0, MAX_DETAIL)}…` : message;
 }
 
+const isServiceChanged = (err: unknown) => err instanceof ResultError && err.code === 'service_changed';
+
+function urlErrorMessage(err: unknown): string {
+  const code = err instanceof ResultError ? err.code : undefined;
+  if (code === 'insecure_url') return t('litellm.urlInsecure');
+  if (code === 'invalid_url') return t('litellm.urlInvalid');
+  return t('litellm.urlSaveError');
+}
+
 /** What a failed list or test means, in words. */
 export function gatewayErrorMessage(err: unknown): string {
+  if (isServiceChanged(err)) return t('settings.ai.cloud.keyServiceChanged');
   const kind = cloudErrorKind(err);
   if (kind === 'invalid_key') return t('litellm.error.invalidKey');
   if (kind === 'no_credit') return t('litellm.error.noCredit');
@@ -87,6 +98,7 @@ export function LiteLlmFields({
   const [url, setUrl] = React.useState(initialUrl);
   const [urlError, setUrlError] = React.useState('');
   const [key, setKey] = React.useState('');
+  const [keyError, setKeyError] = React.useState('');
   const [model, setModel] = React.useState(initialModel);
   const [typing, setTyping] = React.useState(false);
   const [list, setList] = React.useState<ListState>({ state: 'idle' });
@@ -97,8 +109,9 @@ export function LiteLlmFields({
   const [seen, setSeen] = React.useState({ url: initialUrl, model: initialModel });
   if (seen.url !== initialUrl || seen.model !== initialModel) {
     setSeen({ url: initialUrl, model: initialModel });
-    if (initialUrl && initialUrl !== seen.url) setUrl(initialUrl);
-    if (initialModel && initialModel !== seen.model) setModel(initialModel);
+    // Text typed meanwhile stays.
+    if (url.trim() === '' || url === seen.url) setUrl(initialUrl);
+    if (model.trim() === '' || model === seen.model) setModel(initialModel);
   }
 
   const normalized = normalizeGatewayUrl(url);
@@ -117,7 +130,29 @@ export function LiteLlmFields({
   const busy = list.state === 'loading' || test.state === 'testing';
   const host = gatewayHost(url);
 
-  /** Save provider + URL (+ key) and return the normalised base, or null. */
+  // Saves run one after another, so an address is stored before the key and
+  // the model meant for it, and none is written once these fields are gone
+  // (another service may be selected by then).
+  const mounted = React.useRef(true);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const queue = React.useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = <T,>(work: () => Promise<T>): Promise<T | null> => {
+    const result = queue.current.then(() => (mounted.current ? work() : null));
+    queue.current = result.catch(() => {});
+    return result;
+  };
+  // Counts edits of the address and the key: an answer that was asked for with
+  // earlier ones is dropped.
+  const edits = React.useRef(0);
+  // The gateway the key in the field was saved for; it is not sent to another.
+  const keySavedFor = React.useRef<string | null>(null);
+
+  /** Save provider, address and a typed key; the saved address, or null when it was refused. */
   const saveGateway = async (): Promise<string | null> => {
     const base = normalizeGatewayUrl(url);
     if (!base) {
@@ -125,35 +160,73 @@ export function LiteLlmFields({
       return null;
     }
     setUrlError('');
-    setUrl(base);
+    setKeyError('');
+    const started = edits.current;
     await ensureProvider?.();
-    await setCloudUrl.mutateAsync(base);
-    // Onboarding always writes the key, so an empty field clears a key saved
-    // for another provider: a gateway must never receive someone else's key.
-    // In Settings an empty field keeps the stored key (Remove key clears it).
-    if (trimmedKey || variant === 'setup') await setCloudKey.mutateAsync(trimmedKey);
-    return base;
+    if (!mounted.current) return null;
+    let saved = base;
+    try {
+      const result = await setCloudUrl.mutateAsync({ url: base, provider: 'litellm' });
+      saved = result.cloud_api_url || base;
+    } catch (err) {
+      setUrlError(urlErrorMessage(err));
+      return null;
+    }
+    if (edits.current === started) setUrl(saved);
+    // An empty field keeps a key stored for this gateway (Remove key clears it).
+    if (trimmedKey && mounted.current) {
+      const origin = new URL(saved).origin;
+      if (keySavedFor.current && keySavedFor.current !== origin) {
+        keySavedFor.current = null;
+        setKey('');
+        setKeyError(t('litellm.keyForOtherGateway'));
+        return null;
+      }
+      await setCloudKey.mutateAsync({ key: trimmedKey, service: { provider: 'litellm', url: saved } });
+      keySavedFor.current = origin;
+    }
+    return mounted.current ? saved : null;
+  };
+
+  // Settings saves on leaving a field, like the other services' fields.
+  const saveOnBlur = () => {
+    if (variant !== 'settings' || !url.trim()) return;
+    if (normalized === initialUrl && !trimmedKey) return;
+    void enqueue(saveGateway).catch((err) => setKeyError(gatewayErrorMessage(err)));
+  };
+
+  const saveModel = (next: string) => {
+    if (variant !== 'settings' || !next || !normalized) return;
+    void enqueue(() => setCloudModel.mutateAsync(next)).catch(() => {});
   };
 
   const onLoadModels = async () => {
+    const started = edits.current;
     setList({ state: 'loading' });
     try {
-      if (!(await saveGateway())) {
+      const result = await enqueue(async () => ((await saveGateway()) ? listModels.mutateAsync() : null));
+      if (!result || edits.current !== started) {
         setList({ state: 'idle' });
         return;
       }
-      const result = await listModels.mutateAsync();
       const listed = result.models ?? [];
       setList({ state: 'ok', models: listed });
       if (listed.length === 0) {
         setTyping(true);
       } else {
         setTyping(false);
-        if (!listed.includes(trimmedModel)) setModel(listed[0]);
+        if (!listed.includes(trimmedModel)) {
+          setModel(listed[0]);
+          saveModel(listed[0]);
+        }
       }
     } catch (err) {
+      if (edits.current !== started) {
+        setList({ state: 'idle' });
+        return;
+      }
       const message =
-        cloudErrorKind(err) === 'unknown'
+        cloudErrorKind(err) === 'unknown' && !isServiceChanged(err)
           ? t('litellm.error.listFailed', { message: shortDetail(err) })
           : gatewayErrorMessage(err);
       setList({ state: 'error', message });
@@ -166,25 +239,39 @@ export function LiteLlmFields({
       setTest({ state: 'error', message: t('litellm.chooseModel') });
       return;
     }
+    const started = edits.current;
     setTest({ state: 'testing' });
     try {
-      const base = await saveGateway();
-      if (!base) {
+      const base = await enqueue(async () => {
+        const saved = await saveGateway();
+        if (!saved) return null;
+        await setCloudModel.mutateAsync(trimmedModel);
+        if (!mounted.current) return null;
+        await testCloudApi.mutateAsync();
+        return saved;
+      });
+      if (!base || edits.current !== started) {
         setTest({ state: 'idle' });
         return;
       }
-      await setCloudModel.mutateAsync(trimmedModel);
-      await testCloudApi.mutateAsync();
       void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
       setTest({ state: 'ok', url: base, key: trimmedKey, model: trimmedModel });
     } catch (err) {
-      setTest({ state: 'error', message: gatewayErrorMessage(err) });
+      setTest(edits.current === started ? { state: 'error', message: gatewayErrorMessage(err) } : { state: 'idle' });
     }
   };
 
   const onRemoveKey = async () => {
+    edits.current += 1;
     setKey('');
-    await setCloudKey.mutateAsync('');
+    setKeyError('');
+    setTest({ state: 'idle' });
+    try {
+      // The stored key belongs to the saved address, whatever is typed by now.
+      await enqueue(() => setCloudKey.mutateAsync({ key: '', service: { provider: 'litellm', url: initialUrl } }));
+    } catch (err) {
+      setKeyError(isServiceChanged(err) ? gatewayErrorMessage(err) : t('litellm.removeKeyError'));
+    }
   };
 
   const onModelSelect = (next: string) => {
@@ -194,7 +281,7 @@ export function LiteLlmFields({
     }
     setModel(next);
     // Settings saves a pick straight away, like the other providers' pickers.
-    if (variant === 'settings') setCloudModel.mutate(next);
+    saveModel(next);
   };
 
   const compact = variant === 'settings';
@@ -217,11 +304,15 @@ export function LiteLlmFields({
           aria-invalid={urlError ? true : undefined}
           value={url}
           onChange={(e) => {
+            edits.current += 1;
             setUrl(e.target.value);
+            // The models belong to the address they were loaded from.
+            setList({ state: 'idle' });
             if (urlError) setUrlError('');
           }}
           onBlur={() => {
-            if (url.trim() && !normalizeGatewayUrl(url)) setUrlError(t('litellm.urlInvalid'));
+            if (url.trim() && !normalized) setUrlError(t('litellm.urlInvalid'));
+            else saveOnBlur();
           }}
           placeholder={t('litellm.urlPlaceholder')}
           autoComplete="off"
@@ -243,7 +334,16 @@ export function LiteLlmFields({
             aria-describedby={`${id}-key-hint`}
             type="password"
             value={key}
-            onChange={(e) => setKey(e.target.value)}
+            onChange={(e) => {
+              edits.current += 1;
+              keySavedFor.current = null;
+              setKey(e.target.value);
+              if (keyError) setKeyError('');
+            }}
+            onBlur={() => {
+              if (trimmedKey) saveOnBlur();
+            }}
+            aria-invalid={keyError ? true : undefined}
             placeholder={keyStored ? t('litellm.keyStoredPlaceholder') : t('litellm.keyPlaceholder')}
             autoComplete="off"
             spellCheck={false}
@@ -255,8 +355,8 @@ export function LiteLlmFields({
             </Button>
           )}
         </div>
-        <p id={`${id}-key-hint`} className={hintClass}>
-          {t('litellm.keyHint')}
+        <p id={`${id}-key-hint`} className={cn(hintClass, keyError && 'text-destructive')} role={keyError ? 'alert' : undefined}>
+          {keyError || t('litellm.keyHint')}
         </p>
       </div>
 
@@ -298,7 +398,7 @@ export function LiteLlmFields({
               value={model}
               onChange={(e) => setModel(e.target.value)}
               onBlur={() => {
-                if (variant === 'settings' && trimmedModel) setCloudModel.mutate(trimmedModel);
+                saveModel(trimmedModel);
               }}
               placeholder={t('litellm.modelInputPlaceholder')}
               autoComplete="off"

@@ -34,6 +34,7 @@ const subscribe = (channel, cb) => {
 // gets events for the stream they asked for. Returns an unsubscribe fn
 // that also sends query-cancel to the main process.
 const subscribeQueryStream = (queryId, { onChunk, onDone, onError, onToolStep, onActionCard } = {}) => {
+  let settled = false;
   const chunkHandler = (_event, payload) => {
     if (payload && payload.queryId === queryId && onChunk) onChunk(payload.chunk);
   };
@@ -47,6 +48,7 @@ const subscribeQueryStream = (queryId, { onChunk, onDone, onError, onToolStep, o
   };
   const doneHandler = (_event, payload) => {
     if (!payload || payload.queryId !== queryId) return;
+    settled = true;
     cleanup();
     if (payload.success) {
       if (onDone) onDone();
@@ -68,7 +70,10 @@ const subscribeQueryStream = (queryId, { onChunk, onDone, onError, onToolStep, o
   ipcRenderer.on('query-done', doneHandler);
   return () => {
     cleanup();
-    ipcRenderer.send('query-cancel', queryId);
+    if (!settled) {
+      settled = true;
+      ipcRenderer.send('query-cancel', queryId);
+    }
   };
 };
 
@@ -86,6 +91,8 @@ const stenoai = {
   window: {
     focus: () => send('focus-window'),
     readyToShow: () => send('renderer-ready-to-show'),
+    // Windows only: recolours the caption buttons drawn over the toolbar.
+    setTitleBarTheme: (theme) => send('set-title-bar-theme', theme),
   },
 
   shell: {
@@ -126,9 +133,9 @@ const stenoai = {
   },
 
   recording: {
-    start: (name, trigger, appendTo) =>
-      invoke('start-recording-ui', name, trigger, appendTo),
-    stop: () => invoke('stop-recording-ui'),
+    start: (name, trigger, appendTo, meetingId) =>
+      invoke('start-recording-ui', name, trigger, appendTo, meetingId),
+    stop: (options) => invoke('stop-recording-ui', options),
     pause: () => invoke('pause-recording-ui'),
     resume: () => invoke('resume-recording-ui'),
     reportSystemAudioState: (active, recordingId) => send('system-audio-recording-state', active, recordingId),
@@ -143,8 +150,9 @@ const stenoai = {
     // pw-record subprocess in main and streams PCM back via
     // on.linuxLoopbackChunk instead of going through getDisplayMedia.
     startLinuxLoopback: () => invoke('start-linux-loopback'),
-    stopLinuxLoopback: () => invoke('stop-linux-loopback'),
+    stopLinuxLoopback: (id) => invoke('stop-linux-loopback', id),
     reportCaptureError: (message, name, phase) => send('recording-capture-error', message, name, phase),
+    reportLoopbackStatus: (message) => send('recording-loopback-status', message),
     processSystemAudio: (filePath, name) => invoke('process-system-audio-recording', filePath, name),
     processFile: (filePath, name) => invoke('process-recording', filePath, name),
     pickAudioFile: () => invoke('select-audio-file'),
@@ -281,7 +289,8 @@ const stenoai = {
   whisperModels: {
     list: () => invoke('list-whisper-models'),
     set: (name) => invoke('set-whisper-model', name),
-    pull: (name) => invoke('pull-whisper-model', name),
+    pull: (name, options) => invoke('pull-whisper-model', name, options),
+    join: (name) => invoke('join-whisper-pull', name),
     setLanguageModelsEnabled: (enabled) => invoke('set-language-models-enabled', enabled),
     activePulls: () => invoke('get-active-whisper-pulls'),
   },
@@ -354,8 +363,9 @@ const stenoai = {
     showSilenceAutoStopNotification: (payload) => invoke('show-silence-auto-stop-notification', payload),
     showNoteReadyNotification: (payload) => invoke('show-note-ready-notification', payload),
     showTranscriptReadyNotification: (payload) => invoke('show-transcript-ready-notification', payload),
-    showSystemAudioMicOnlyNotification: () => invoke('show-system-audio-mic-only-notification'),
+    showSystemAudioMicOnlyNotification: (payload) => invoke('show-system-audio-mic-only-notification', payload),
     showSystemAudioOnlyNotification: () => invoke('show-system-audio-only-notification'),
+    showMicrophoneChangedNotification: (payload) => invoke('show-microphone-changed-notification', payload),
     // Design-for-test seam: the production fire path is the main-side scheduler
     // timer; this lets e2e drive the gate + suppression deterministically.
     showPremeetingNotification: (payload) => invoke('show-premeeting-notification', payload),
@@ -374,6 +384,10 @@ const stenoai = {
     setObsidianVaultPath: (p) => invoke('set-obsidian-vault-path', p),
     pickObsidianVaultFolder: () => invoke('select-obsidian-vault-folder'),
     getObsidianConflicts: () => invoke('get-obsidian-conflicts'),
+    getObsidianNoteState: (summaryFile) => invoke('get-obsidian-note-state', summaryFile),
+    replaceObsidianCopy: (stem, confirmedPath) =>
+      invoke('replace-obsidian-copy', stem, confirmedPath),
+    getObsidianFailures: () => invoke('get-obsidian-failures'),
     getAiPrompts: () => invoke('get-ai-prompts'),
     saveDiagnostics: (defaultFilename, content) =>
       invoke('save-diagnostics', defaultFilename, content),
@@ -422,8 +436,8 @@ const stenoai = {
     setProvider: (p) => invoke('set-ai-provider', p),
     setRemoteOllamaUrl: (url) => invoke('set-remote-ollama-url', url),
     testRemoteOllama: (url) => invoke('test-remote-ollama', url),
-    setCloudApiUrl: (url) => invoke('set-cloud-api-url', url),
-    setCloudApiKey: (key) => invoke('set-cloud-api-key', key),
+    setCloudApiUrl: (url, provider) => invoke('set-cloud-api-url', url, provider),
+    setCloudApiKey: (key, service) => invoke('set-cloud-api-key', key, service),
     setCloudProvider: (p) => invoke('set-cloud-provider', p),
     setCloudModel: (m) => invoke('set-cloud-model', m),
     setBedrockRegion: (region) => invoke('set-bedrock-region', region),
@@ -494,7 +508,8 @@ const stenoai = {
   },
 
   dialog: {
-    respondQuit: (confirmed) => send('quit-dialog-response', { confirmed }),
+    quitShown: (id) => send('quit-dialog-shown', { id }),
+    respondQuit: (id, confirmed) => send('quit-dialog-response', { id, confirmed }),
   },
 
   notification: {
@@ -509,6 +524,7 @@ const stenoai = {
     setupFlowTriggered: (cb) => subscribe('trigger-setup-flow', cb),
     toggleRecordingHotkey: (cb) => subscribe('toggle-recording-hotkey', cb),
     summaryChunk: (cb) => subscribe('summary-chunk', cb),
+    summaryDiscarded: (cb) => subscribe('summary-discarded', cb),
     summaryTitle: (cb) => subscribe('summary-title', cb),
     summaryComplete: (cb) => subscribe('summary-complete', cb),
     processingComplete: (cb) => subscribe('processing-complete', cb),
@@ -546,15 +562,16 @@ const stenoai = {
     trayStopRecording: (cb) => subscribe('tray-stop-recording', cb),
     autoRecordRequested: (cb) => subscribe('auto-record-requested', cb),
     openLiveNote: (cb) => subscribe('open-live-note', cb),
-    autoPauseRequested: (cb) => subscribe('auto-pause-requested', cb),
+    autoPaused: (cb) => subscribe('auto-paused', cb),
+    autoResumed: (cb) => subscribe('auto-resumed', cb),
     recordingStopRequested: (cb) => subscribe('recording-stop-requested', cb),
-    autoResumeRequested: (cb) => subscribe('auto-resume-requested', cb),
     autoSummariseRequested: (cb) => subscribe('auto-summarise-requested', cb),
     generateNotesRequested: (cb) => subscribe('generate-notes-requested', cb),
     navigateToMeeting: (cb) => subscribe('navigate-to-meeting', cb),
     trayOpenSettings: (cb) => subscribe('tray-open-settings', cb),
     meetingTransferImported: (cb) => subscribe('meeting-transfer-imported', cb),
     showQuitDialog: (cb) => subscribe('show-quit-dialog', cb),
+    hideQuitDialog: (cb) => subscribe('hide-quit-dialog', cb),
     showNotification: (cb) => subscribe('show-notification', cb),
   },
 

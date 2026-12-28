@@ -13,7 +13,7 @@ Transcription runs on-device and is fast on Apple Silicon. With the default Para
 
 Language coverage depends on the engine. Steno auto-detects the language -- you do not need to set it manually.
 
-- **Parakeet (default)** transcribes 25 European languages, including English, French, German, Spanish, Italian, Dutch, Portuguese, Russian, and Polish. A curated subset of eight (English, French, German, Italian, Spanish, Dutch, Portuguese, Russian) can be pinned as the summary output language.
+- **Parakeet (default)** transcribes 25 European languages, including English, French, German, Spanish, Italian, Dutch, Portuguese, Russian, and Polish. A curated subset of eight (English, French, German, Italian, Spanish, Dutch, Portuguese, Russian) can be pinned as the summary output language. With one of them picked, Steno also checks the live transcript: a passage that comes out in another of these languages and that the model was unsure of is recognized again, and marked as "Unclear" if no words come out. If it still comes out in another language, the first text stays. The transcript made after you stop is not checked this way.
 - **Whisper (optional)** covers the full set of 99 languages, including Japanese, Chinese, Korean, Hindi, and Arabic. To transcribe any of these, switch to the Whisper engine in **Settings → Transcribe**.
 
 ## Speaker labels

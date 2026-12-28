@@ -96,6 +96,27 @@ test('non-secret openai-asr config (url/model) round-trips and persists to confi
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
 });
 
+test('plain HTTP is accepted for a private-network endpoint and refused for a public one', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // #584: a self-hosted server reached over the LAN or a VPN.
+  const { page } = await launchApp();
+  const lan = await page.evaluate(() =>
+    (window as StenoWindow).stenoai.openaiAsr.setConfig({ api_url: 'http://192.168.1.20:9000/v1' }),
+  );
+  expect(lan.success).toBe(true);
+  await expect
+    .poll(() => readUserConfig(userDataDir).openai_asr_api_url)
+    .toBe('http://192.168.1.20:9000/v1');
+
+  const publicHost = await page.evaluate(() =>
+    (window as StenoWindow).stenoai.openaiAsr.setConfig({ api_url: 'http://asr.example.test/v1' }),
+  );
+  expect(publicHost.success).toBe(false);
+  expect(readUserConfig(userDataDir).openai_asr_api_url).toBe('http://192.168.1.20:9000/v1');
+});
+
 test('openai-asr API key is stored encrypted (safeStorage), not in config.json', async ({
   launchApp,
   userDataDir,

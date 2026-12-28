@@ -6,6 +6,7 @@ scraping emoji out of the human-readable report, so its schema is a contract.
 """
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from click.testing import CliRunner
 
@@ -71,6 +72,19 @@ class SetupCheckJsonTests(unittest.TestCase):
         self.assertFalse(ollama["ok"])
         self.assertFalse(data["allGood"])
 
+    def test_only_the_shipped_ollama_is_called_bundled(self):
+        shipped = Path("/opt/Steno/resources/stenoai/_internal/ollama")
+        for binary, detail in (
+            (shipped / "ollama", "bundled"),
+            (Path("/usr/bin/ollama"), f"found at {Path('/usr/bin/ollama')}"),
+        ):
+            with self.subTest(binary=str(binary)), patch(
+                "src.ollama_manager.get_bundled_ollama_dir", return_value=shipped
+            ), patch("src.ollama_manager.get_ollama_binary", return_value=binary):
+                res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])
+            ollama = next(c for c in _only_json(res.output)["checks"] if c["name"] == "Ollama")
+            self.assertEqual(ollama["detail"], detail)
+
     def test_human_output_unchanged_without_flag(self):
         """No flag → the human banner is still printed and no JSON object appears."""
         res = CliRunner().invoke(simple_recorder.setup_check, [])
@@ -110,24 +124,40 @@ class SetupCheckJsonTests(unittest.TestCase):
         run_speaker_check.assert_not_called()
 
 
-class SetupCheckAudioImportTests(unittest.TestCase):
-    """`import sounddevice` initialises PortAudio. A failure there must become a
-    check, never an unhandled exception that leaves the app with no result (#603)."""
+class SetupCheckAudioLibraryTests(unittest.TestCase):
+    """The renderer records, not this CLI. A machine without PortAudio must not
+    be told that its setup is broken."""
 
-    def _run_with_import_error(self, error, platform="linux"):
+    def test_missing_portaudio_is_not_a_check(self):
         import builtins
 
         real_import = builtins.__import__
 
         def fake_import(name, *args, **kwargs):
             if name == "sounddevice":
-                raise error
+                raise OSError("PortAudio library not found")
             return real_import(name, *args, **kwargs)
 
-        # Only the sounddevice check is under test: stub the Ollama, ffmpeg and
-        # speaker-model probes so the host decides nothing here.
         with patch("builtins.__import__", side_effect=fake_import), patch(
-            "simple_recorder.sys.platform", platform
+            "src.ollama_manager.get_ollama_binary", return_value=None
+        ), patch("subprocess.run"), patch(
+            "simple_recorder._run_speaker_model_command",
+            return_value={"success": False, "ready": False},
+        ):
+            res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])
+        self.assertEqual(res.exit_code, 0, res.output)
+        self.assertNotIn("PortAudio", res.output)
+        self.assertNotIn("sounddevice", res.output)
+
+    def test_unloadable_whisper_library_fails_the_check(self):
+        """pywhispercpp itself imports without its native library."""
+        import types
+
+        package = types.ModuleType("pywhispercpp")
+        package.__path__ = []
+        with patch.dict(
+            "sys.modules",
+            {"pywhispercpp": package, "pywhispercpp.model": None, "whisper": None},
         ), patch("src.ollama_manager.get_ollama_binary", return_value=None), patch(
             "subprocess.run"
         ), patch(
@@ -135,44 +165,8 @@ class SetupCheckAudioImportTests(unittest.TestCase):
             return_value={"success": False, "ready": False},
         ):
             res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])
-        self.assertEqual(res.exit_code, 0, res.output)
-        data = _only_json(res.output)
-        return next(c for c in data["checks"] if c["name"] == "sounddevice")
-
-    def test_portaudio_that_cannot_start_is_a_warning(self):
-        class PortAudioError(Exception):
-            pass
-
-        check = self._run_with_import_error(
-            PortAudioError("Error initializing PortAudio: Can't connect to server"))
-        self.assertEqual(check["status"], "warn")
-        self.assertTrue(check["ok"])
-        self.assertIn("PortAudioError", check["detail"])
-        self.assertNotIn("connect to server", check["detail"])
-
-    def test_other_import_errors_still_fail(self):
-        check = self._run_with_import_error(AttributeError("broken sounddevice build"))
-        self.assertEqual(check["status"], "fail")
-        self.assertIn("AttributeError", check["detail"])
-
-    def test_missing_portaudio_library_is_a_failure(self):
-        check = self._run_with_import_error(OSError("PortAudio library not found"))
-        self.assertEqual(check["status"], "fail")
-        self.assertIn("libportaudio2", check["detail"])
-
-    def test_missing_portaudio_library_hint_off_linux(self):
-        for platform in ("darwin", "win32"):
-            with self.subTest(platform=platform):
-                check = self._run_with_import_error(
-                    OSError("PortAudio library not found"), platform=platform)
-                self.assertEqual(check["status"], "fail")
-                self.assertNotIn("libportaudio2", check["detail"])
-                self.assertIn("reinstall", check["detail"])
-
-    def test_missing_package_is_still_a_failure(self):
-        check = self._run_with_import_error(ImportError("No module named 'sounddevice'"))
-        self.assertEqual(check["status"], "fail")
-        self.assertIn("pip install", check["detail"])
+        checks = {c["name"]: c for c in _only_json(res.output)["checks"]}
+        self.assertEqual(checks["whisper"]["status"], "fail")
 
 
 if __name__ == "__main__":

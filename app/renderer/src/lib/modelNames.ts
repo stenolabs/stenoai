@@ -22,11 +22,17 @@ const KNOWN: Record<string, KnownModel> = {
   'gpt-4o': { name: 'GPT-4o', tier: 'balanced' },
   'gpt-4.1': { name: 'GPT-4.1', tier: 'balanced' },
   'gpt-5': { name: 'GPT-5', tier: 'best' },
+  'gpt-6-luna': { name: 'GPT-6 Luna', tier: 'fast' },
+  'gpt-6.1-terra': { name: 'GPT-6.1 Terra', tier: 'balanced' },
+  'gpt-6.2-sol': { name: 'GPT-6.2 Sol', tier: 'best' },
   // Anthropic
   'claude-haiku-4-5-20251001': { name: 'Claude Haiku 4.5', tier: 'fast' },
   'claude-3-5-haiku-latest': { name: 'Claude Haiku 3.5', tier: 'fast' },
   'claude-sonnet-4-5-20250929': { name: 'Claude Sonnet 4.5', tier: 'balanced' },
   'claude-3-7-sonnet-latest': { name: 'Claude Sonnet 3.7', tier: 'balanced' },
+  'claude-sonnet-5-6': { name: 'Claude Sonnet 5.6', tier: 'balanced' },
+  'claude-opus-5-6': { name: 'Claude Opus 5.6', tier: 'best' },
+  'claude-opus-5-5': { name: 'Claude Opus 5.5', tier: 'best' },
   'claude-opus-4-1-20250805': { name: 'Claude Opus 4.1', tier: 'best' },
   // AWS Bedrock (SUPPORTED_BEDROCK_MODELS in src/config.py)
   'anthropic.claude-haiku-4-5-20251001-v1:0': { name: 'Claude Haiku 4.5', tier: 'fast' },
@@ -54,8 +60,8 @@ const KNOWN: Record<string, KnownModel> = {
 /** Recommended cloud models per provider, fastest first, shown in the
  *  Settings picker before any connection test. Custom endpoints and LiteLLM gateways have none. */
 export const RECOMMENDED_CLOUD_MODELS: Record<CloudProvider, readonly string[]> = {
-  openai: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-5-mini', 'gpt-4.1', 'gpt-5'],
-  anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-4-5-20250929', 'claude-opus-4-1-20250805'],
+  openai: ['gpt-6-luna', 'gpt-6.1-terra'],
+  anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6', 'claude-opus-5-6'],
   bedrock: [],
   custom: [],
   // A LiteLLM gateway's model names are its admin's; they come from the gateway.
@@ -73,7 +79,7 @@ export const RECOMMENDED_CLOUD_MODELS: Record<CloudProvider, readonly string[]> 
 
 /** The model each provider starts on (CLOUD_MODEL_DEFAULTS in src/config.py). */
 export const DEFAULT_CLOUD_MODEL: Record<CloudProvider, string> = {
-  openai: 'gpt-4o-mini',
+  openai: 'gpt-6-luna',
   anthropic: 'claude-haiku-4-5-20251001',
   bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
   custom: 'gpt-4o-mini',

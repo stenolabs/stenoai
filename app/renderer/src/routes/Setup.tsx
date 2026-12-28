@@ -1,3 +1,4 @@
+import { TitleBarSpacer } from '@/components/TitleBarSpacer';
 import {
   parakeetProgressLabel,
   parakeetProgressPercent,
@@ -45,6 +46,7 @@ import { useCheckMicPermission, useRequestMicPermission, useSetupStep } from '@/
 import { useRecording } from '@/hooks/useRecording';
 import {
   useLaunchOnLoginSetting,
+  useLaunchOnLoginSupported,
   useMarkPrivacyNoticeSeen,
   useSetLaunchOnLogin,
   useSetTelemetry,
@@ -75,6 +77,12 @@ import {
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
 import { LiteLlmFields } from '@/routes/settings/ai/LiteLlmFields';
+import {
+  checkTranscriptionReadiness,
+  TranscriptionStatusError,
+} from '@/lib/transcriptionReadiness';
+import { whisperKeys } from '@/hooks/useModels';
+import { parsePullPercent } from '@/routes/settings/model-card';
 import { cn, isMac } from '@/lib/utils';
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
@@ -170,9 +178,9 @@ function cloudErrorMessage(kind: CloudErrorKind, provider: string, message: stri
  *  only valid for the exact key + provider it was made with. */
 type Connection =
   | { state: 'idle' }
-  | { state: 'testing'; key: string; provider: CloudProvider }
-  | { state: 'ok'; key: string; provider: CloudProvider; model: string; warning?: 'no_credit' }
-  | { state: 'error'; key: string; provider: CloudProvider; message: string };
+  | { state: 'testing'; key: string; provider: CloudProvider; url: string }
+  | { state: 'ok'; key: string; provider: CloudProvider; url: string; model: string; warning?: 'no_credit' }
+  | { state: 'error'; key: string; provider: CloudProvider; url: string; message: string };
 
 /** Real byte-progress bar for the local summarization-model download. Ollama
  *  streams per-blob progress, so `pct` can step back toward 0 as each new layer
@@ -447,9 +455,15 @@ function EngineCard({
   );
 }
 
+/** Catalog sizes read "1.6GB"; the rest of setup writes "2.5 GB". */
+function formatModelSize(size: string): string {
+  return size.replace(/(\d)\s*([KMGT]B)$/i, '$1 $2');
+}
+
 export function Setup() {
   const navigate = useNavigate();
   const recording = useRecording();
+  const recordingActive = recording.status === 'recording' || recording.status === 'paused';
   const [stage, setStage] = React.useState<Stage>('you');
   const [statuses, setStatuses] = React.useState<Record<StepId, StepStatus>>({
     microphone: 'waiting',
@@ -473,6 +487,31 @@ export function Setup() {
   // Live download progress surfaced on the step cards. Parakeet only exposes a
   // measured file progress (indeterminate bar); Ollama streams byte-level percent.
   const [parakeetStage, setParakeetStage] = React.useState<ParakeetPullProgressEvent | null>(null);
+  // Whisper model download started by setup when Whisper is the selected
+  // engine and its model is missing. Percent comes from the pull's progress
+  // lines, keyed by model so an unrelated Settings download can't move it.
+  const [whisperPull, setWhisperPull] = React.useState<{
+    model: string;
+    percent: number | null;
+  } | null>(null);
+  // Size of the Whisper model setup will download for a Whisper user, so the
+  // welcome note names that download instead of Parakeet's. Null keeps the
+  // Parakeet size, which is what a new install downloads.
+  const [plannedWhisperSize, setPlannedWhisperSize] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    checkTranscriptionReadiness()
+      .then((r) => {
+        if (!cancelled && !r.ready && r.install === 'whisper' && r.size) {
+          setPlannedWhisperSize(formatModelSize(r.size));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const plannedSpeechModelSize = plannedWhisperSize ?? (isMac ? '~2.5 GB' : '~670 MB');
   const [ollamaProgress, setOllamaProgress] = React.useState<{
     status: string;
     pct: number;
@@ -523,10 +562,16 @@ export function Setup() {
     const offSpeakers = ipc().on.speakerModelsProgress((progress) => {
       setSpeakerProgress(progress);
     });
+    const offWhisper = ipc().on.whisperPullProgress(({ model, progress }) => {
+      const percent = parsePullPercent(progress);
+      if (percent === null) return;
+      setWhisperPull((prev) => (prev && prev.model === model ? { model, percent } : prev));
+    });
     return () => {
       offParakeet();
       offOllama();
       offSpeakers();
+      offWhisper();
     };
   }, []);
 
@@ -554,6 +599,10 @@ export function Setup() {
   const launchOnLogin = useLaunchOnLoginSetting();
   const setLaunchOnLogin = useSetLaunchOnLogin();
   const launchOnLoginEnabled = launchOnLogin.data ?? true;
+  // Not offered in a Flatpak (yet), so no row there. The switch shows what is
+  // registered (on Linux nothing until the user turns it on), so leaving with it
+  // untouched has nothing to write; only a toggle writes.
+  const launchSupported = useLaunchOnLoginSupported() !== false;
 
   // Onboarding discloses telemetry + launch-on-login, so mark the one-time
   // privacy notice seen on the way out. Without this, an upgrader who had a
@@ -617,10 +666,6 @@ export function Setup() {
     if (isKeyedProvider(p)) setLastKeyed(p);
     setCloudProviderState(p);
   };
-  const chooseCard = (card: SetupCard) => {
-    setCloudProviderChoice(card === 'keyed' ? (isKeyedProvider(cloudProvider) ? cloudProvider : lastKeyed) : card);
-    setOtherProvidersOpen(false);
-  };
   const [cloudApiKey, setCloudApiKey] = React.useState('');
   const [otherProvidersOpen, setOtherProvidersOpen] = React.useState(false);
 
@@ -643,11 +688,17 @@ export function Setup() {
 
   const trimmedKey = cloudApiKey.trim();
   const connectionCurrent =
-    connection.state !== 'idle' && connection.key === trimmedKey && connection.provider === cloudProvider;
+    connection.state !== 'idle' &&
+    connection.key === trimmedKey &&
+    connection.provider === cloudProvider &&
+    (cloudProvider !== 'custom' || connection.url === apiUrl.trim());
   const keyConnected = connection.state === 'ok' && connectionCurrent;
   const connected = cloudProvider === 'litellm' ? litellmModel !== null : keyConnected;
   const setCloudProviderAsync = setCloudProviderMut.mutateAsync;
   const ensureLitellmProvider = React.useCallback(async () => {
+    // From here on the gateway is the configured service, so a key connected
+    // on another card has to be tested again before setup can begin with it.
+    setConnection({ state: 'idle' });
     await setCloudProviderAsync('litellm');
   }, [setCloudProviderAsync]);
   const cloudFieldsReady = (() => {
@@ -674,21 +725,39 @@ export function Setup() {
   const runTranscription = async (): Promise<boolean> => {
     setStatus('transcription', 'running', t('setup.transcription.checking'));
     try {
-      // Skip the install if any ASR engine is already on disk — covers
-      // existing Whisper users running setup again and Parakeet users
-      // rerunning to fix a different step.
-      const [parakeetStatus, whisperList] = await Promise.all([
-        ipc().parakeetModels.status(),
-        ipc().whisperModels.list(),
-      ]);
-      const parakeetInstalled =
-        parakeetStatus.success && parakeetStatus.installed === true;
-      const anyWhisperInstalled =
-        whisperList.success &&
-        Object.values(whisperList.supported_models ?? {}).some(
-          (m) => (m as { installed?: boolean }).installed === true,
+      // Skip the install when the selected engine already has its model on
+      // disk -- covers existing Whisper users running setup again and
+      // Parakeet users rerunning to fix a different step. A Whisper user
+      // without the selected Whisper model gets that model, not Parakeet.
+      const readiness = await checkTranscriptionReadiness();
+      if (readiness.ready) {
+        setStatus(
+          'transcription',
+          'done',
+          readiness.cloudKeyMissing
+            ? t('setup.transcription.cloudKeyMissing')
+            : t('setup.transcription.ready'),
         );
-      if (parakeetInstalled || anyWhisperInstalled) {
+        return true;
+      }
+      if (readiness.install === 'whisper') {
+        setStatus(
+          'transcription',
+          'running',
+          readiness.size
+            ? t('setup.transcription.downloadingWhisper', {
+                name: readiness.name ?? readiness.model,
+                size: formatModelSize(readiness.size),
+              })
+            : t('setup.transcription.downloadingWhisperNoSize', {
+                name: readiness.name ?? readiness.model,
+              }),
+        );
+        setWhisperPull({ model: readiness.model, percent: null });
+        const result = await ipc().whisperModels.pull(readiness.model);
+        if (!result.success) throw new Error(result.error);
+        setWhisperPull(null);
+        void queryClient.invalidateQueries({ queryKey: whisperKeys.all });
         setStatus('transcription', 'done', t('setup.transcription.ready'));
         return true;
       }
@@ -704,7 +773,16 @@ export function Setup() {
       return true;
     } catch (err) {
       setParakeetStage(null);
-      setStatus('transcription', 'failed', err instanceof Error ? err.message : t('setup.stepFailed'));
+      setWhisperPull(null);
+      setStatus(
+        'transcription',
+        'failed',
+        err instanceof TranscriptionStatusError
+          ? t('setup.transcription.statusUnavailable')
+          : err instanceof Error
+            ? err.message
+            : t('setup.stepFailed'),
+      );
       return false;
     }
   };
@@ -758,6 +836,19 @@ export function Setup() {
   };
 
   // ---- cloud key ---------------------------------------------------------
+  // Choosing another provider by hand drops a key already typed: it was meant
+  // for the one before. (A key that names its provider moves the choice along,
+  // see onKeyChange.)
+  const chooseProvider = (next: CloudProvider) => {
+    if (next !== cloudProvider) setCloudApiKey('');
+    setCloudProviderChoice(next);
+  };
+
+  const chooseCard = (card: SetupCard) => {
+    chooseProvider(card === 'keyed' ? (isKeyedProvider(cloudProvider) ? cloudProvider : lastKeyed) : card);
+    setOtherProvidersOpen(false);
+  };
+
   const onKeyChange = (value: string) => {
     setCloudApiKey(value);
     // The key format names its provider; follow it, but only between the
@@ -769,6 +860,14 @@ export function Setup() {
     }
   };
 
+  const onApiUrlChange = (value: string) => {
+    // A key already sent to one address is not carried over to another.
+    if (connection.state !== 'idle' && connection.url && connection.url !== value.trim() && connectionCurrent) {
+      setCloudApiKey('');
+    }
+    setApiUrl(value);
+  };
+
   const connect = async (keyOverride?: string) => {
     const key = (keyOverride ?? cloudApiKey).trim();
     if (!key) return;
@@ -776,16 +875,17 @@ export function Setup() {
     if (isGuidedProvider(provider)) provider = detectCloudProvider(key) ?? provider;
     if (provider === 'bedrock' && !bedrockRegion.trim()) return;
     if (provider === 'custom' && !apiUrl.trim()) return;
-    setConnection({ state: 'testing', key, provider });
+    const url = provider === 'custom' ? apiUrl.trim() : '';
+    setConnection({ state: 'testing', key, provider, url });
     try {
       await setCloudProviderMut.mutateAsync(provider);
       if (provider === 'bedrock') {
         await setBedrockRegion.mutateAsync(bedrockRegion.trim());
         await setBedrockProfile.mutateAsync(bedrockProfile.trim());
       } else if (provider === 'custom') {
-        await setCloudUrl.mutateAsync(apiUrl.trim());
+        await setCloudUrl.mutateAsync({ url, provider: 'custom' });
       }
-      await setCloudKeyMut.mutateAsync(key);
+      await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
       // unwrap throws on { success: false }, so reaching the next line means
       // the provider accepted the key.
       const result = await testCloudApi.mutateAsync();
@@ -799,13 +899,14 @@ export function Setup() {
         await setCloudModelMut.mutateAsync(model);
       }
       void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
-      setConnection({ state: 'ok', key, provider, model, warning: result.warning });
+      setConnection({ state: 'ok', key, provider, url, model, warning: result.warning });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setConnection({
         state: 'error',
         key,
         provider,
+        url,
         message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
       });
     }
@@ -930,7 +1031,14 @@ export function Setup() {
       status: statuses.transcription,
       detail: details.transcription,
       progressNode:
-        statuses.transcription === 'running' && parakeetStage !== null ? (
+        statuses.transcription === 'running' && whisperPull !== null ? (
+          <DownloadProgressBar
+            data-setup-transcription-progress
+            label=""
+            percent={whisperPull.percent}
+            aria-label={t('downloads.transcription.ariaLabel')}
+          />
+        ) : statuses.transcription === 'running' && parakeetStage !== null ? (
           parakeetProgressPercent(parakeetStage) !== null ? (
             <DownloadProgressBar
               data-setup-transcription-progress
@@ -1008,591 +1116,626 @@ export function Setup() {
   const connectedModel = connection.state === 'ok' ? describeModel(connection.model).name : '';
 
   return (
-    <div className="min-h-screen bg-background text-foreground" data-setup-stage={stage}>
-      <div className="mx-auto w-full max-w-[640px] px-4 pb-32 pt-16 sm:px-8 sm:pt-20">
-        <header className="mb-6 text-center">
-          {stage === 'you' ? (
-            <>
-              <Display className="mb-3">{t('setup.hero.title')}</Display>
-              <Lead className="mx-auto max-w-[460px]">{t('setup.hero.subtitle')}</Lead>
-            </>
-          ) : stage === 'engine' ? (
-            <>
-              <Display className="mb-3 text-[28px]">{t('setup.engine.title')}</Display>
-              <Lead className="mx-auto max-w-[460px]">{t('setup.engine.subtitle')}</Lead>
-            </>
-          ) : done ? (
-            <>
-              <Display className="mb-3 text-[28px]">{t('setup.done.title')}</Display>
-              <Lead className="mx-auto max-w-[460px]">{t('setup.done.subtitle')}</Lead>
-            </>
-          ) : (
-            <>
-              <Display className="mb-3 text-[28px]">{t('setup.ready.title')}</Display>
-              <Lead className="mx-auto max-w-[460px]">{t('setup.ready.subtitle')}</Lead>
-            </>
-          )}
-        </header>
+    // The whole setup fits the default window: the steps sit centred above a
+    // footer (debug console, report link) that rests on the bottom edge. The
+    // page scrolls only as a fallback, for a window shrunk towards its minimum
+    // size or an open debug console; my-auto (not justify-center) centres, so
+    // an overflowing step scrolls from its top instead of being clipped.
+    // On macOS (hiddenInset) the traffic lights sit inside the page, so a
+    // draggable band like the sidebar's (sb-top) comes first and the scrolling
+    // area starts below it.
+    <div className="flex h-screen flex-col bg-background text-foreground">
+      {isMac && (
+        <div className="sb-top" data-setup-titlebar>
+          <div style={{ height: 26 }} aria-hidden />
+        </div>
+      )}
+      {/* Windows: the same band, for the caption buttons drawn over the page. */}
+      <TitleBarSpacer />
+      <div
+        className="scrollbar-clean flex min-h-0 flex-1 flex-col overflow-y-auto"
+        data-setup-stage={stage}
+      >
+        <div className="mx-auto my-auto w-full max-w-[640px] px-4 py-6 sm:px-8">
+          <header className="mb-6 text-center">
+            {stage === 'you' ? (
+              <>
+                <Display className="mb-3">{t('setup.hero.title')}</Display>
+                <Lead className="mx-auto max-w-[460px]">{t('setup.hero.subtitle')}</Lead>
+              </>
+            ) : stage === 'engine' ? (
+              <>
+                <Display className="mb-3 text-[28px]">{t('setup.engine.title')}</Display>
+                <Lead className="mx-auto max-w-[460px]">{t('setup.engine.subtitle')}</Lead>
+              </>
+            ) : done ? (
+              <>
+                <Display className="mb-3 text-[28px]">{t('setup.done.title')}</Display>
+                <Lead className="mx-auto max-w-[460px]">{t('setup.done.subtitle')}</Lead>
+              </>
+            ) : (
+              <>
+                <Display className="mb-3 text-[28px]">{t('setup.ready.title')}</Display>
+                <Lead className="mx-auto max-w-[460px]">{t('setup.ready.subtitle')}</Lead>
+              </>
+            )}
+          </header>
 
-        <Stepper
-          stage={stage}
-          onSelect={(next) => (stage === 'you' ? leaveWelcome(next) : setStage(next))}
-          canSelect={canSelectStage}
-        />
+          <Stepper
+            stage={stage}
+            onSelect={(next) => (stage === 'you' ? leaveWelcome(next) : setStage(next))}
+            canSelect={canSelectStage}
+          />
 
-        <div key={stage} className="setup-stage-in">
-          {stage === 'you' && (
-            <>
-              <Panel>
-                <PrefRow
-                  title={t('setup.name.label')}
-                  hint={t('setup.name.hint')}
-                  htmlFor="setup-name-input"
-                  data-setup-name
-                >
-                  <Input
-                    id="setup-name-input"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    onBlur={persistName}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        persistName();
-                        (e.target as HTMLInputElement).blur();
-                      }
-                    }}
-                    placeholder={t('setup.name.placeholder')}
-                    autoComplete="given-name"
-                    className="w-[160px]"
-                  />
-                </PrefRow>
-                {isMac && (
-                  <>
-                    <Divider />
-                    <PrefRow
-                      title={t('setup.speakers.optInTitle')}
-                      hint={t('setup.speakers.optInDescription')}
-                      data-setup-speakers-opt-in
-                    >
-                      <Switch
-                        checked={includeSpeakers}
-                        onCheckedChange={(on) => {
-                          speakerSwitchTouched.current = true;
-                          setIncludeSpeakers(on);
-                        }}
-                        // Fixed once the download has started: Settings -> AI
-                        // handles it from there.
-                        disabled={
-                          running || done || statuses.speakers === 'done' || statuses.speakers === 'running'
+          <div key={stage} className="setup-stage-in">
+            {stage === 'you' && (
+              <>
+                <Panel>
+                  <PrefRow
+                    title={t('setup.name.label')}
+                    hint={t('setup.name.hint')}
+                    htmlFor="setup-name-input"
+                    data-setup-name
+                  >
+                    <Input
+                      id="setup-name-input"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      onBlur={persistName}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          persistName();
+                          (e.target as HTMLInputElement).blur();
                         }
-                        aria-label={t('setup.speakers.optInTitle')}
-                      />
-                    </PrefRow>
-                  </>
-                )}
-                <Divider />
-                <PrefRow
-                  title={t('setup.telemetry.title')}
-                  hint={t('setup.telemetry.hint')}
-                  data-setup-telemetry
-                >
-                  <Switch
-                    checked={telemetryEnabled}
-                    onCheckedChange={(v) => setTelemetry.mutate({ enabled: v, source: 'setup' })}
-                    disabled={telemetry.data === undefined}
-                    aria-label={t('setup.telemetry.title')}
-                  />
-                </PrefRow>
-                <Divider />
-                <PrefRow
-                  title={t('setup.launch.title')}
-                  hint={t('setup.launch.hint')}
-                  data-setup-launch
-                >
-                  <Switch
-                    checked={launchOnLoginEnabled}
-                    onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
-                    disabled={launchOnLogin.data === undefined}
-                    aria-label={t('setup.launch.title')}
-                  />
-                </PrefRow>
-              </Panel>
+                      }}
+                      placeholder={t('setup.name.placeholder')}
+                      autoComplete="given-name"
+                      className="w-[160px]"
+                    />
+                  </PrefRow>
+                  {isMac && (
+                    <>
+                      <Divider />
+                      <PrefRow
+                        title={t('setup.speakers.optInTitle')}
+                        hint={t('setup.speakers.optInDescription')}
+                        data-setup-speakers-opt-in
+                      >
+                        <Switch
+                          checked={includeSpeakers}
+                          onCheckedChange={(on) => {
+                            speakerSwitchTouched.current = true;
+                            setIncludeSpeakers(on);
+                          }}
+                          // Fixed once the download has started: Settings -> AI
+                          // handles it from there.
+                          disabled={
+                            running || done || statuses.speakers === 'done' || statuses.speakers === 'running'
+                          }
+                          aria-label={t('setup.speakers.optInTitle')}
+                        />
+                      </PrefRow>
+                    </>
+                  )}
+                  <Divider />
+                  <PrefRow
+                    title={t('setup.telemetry.title')}
+                    hint={t('setup.telemetry.hint')}
+                    data-setup-telemetry
+                  >
+                    <Switch
+                      checked={telemetryEnabled}
+                      onCheckedChange={(v) => setTelemetry.mutate({ enabled: v, source: 'setup' })}
+                      disabled={telemetry.data === undefined}
+                      aria-label={t('setup.telemetry.title')}
+                    />
+                  </PrefRow>
+                  {launchSupported && (
+                    <>
+                      <Divider />
+                      <PrefRow
+                        title={t('setup.launch.title')}
+                        hint={isMac ? t('setup.launch.hint') : t('setup.launch.hintTray')}
+                        data-setup-launch
+                      >
+                        <Switch
+                          checked={launchOnLoginEnabled}
+                          onCheckedChange={(v) => setLaunchOnLogin.mutate(v)}
+                          disabled={launchOnLogin.data === undefined || setLaunchOnLogin.isPending}
+                          aria-label={t('setup.launch.title')}
+                        />
+                      </PrefRow>
+                    </>
+                  )}
+                </Panel>
 
-              <div className="mt-8 flex flex-col items-center gap-2">
-                <Button size="lg" onClick={() => leaveWelcome()} data-setup-continue>
-                  {t('setup.you.continue')}
-                </Button>
-                <Muted className="max-w-[420px] text-center text-[12px]">
-                  {t('setup.you.backgroundNote', { size: isMac ? '~2.5 GB' : '~670 MB' })}
-                </Muted>
-              </div>
-            </>
-          )}
-
-          {stage === 'engine' && (
-            <>
-              <div data-setup-summary-chooser>
-                <div
-                  role="radiogroup"
-                  aria-label={t('setup.engine.groupLabel')}
-                  className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-                  onKeyDown={onEngineKeyDown}
-                >
-                  <EngineCard
-                    data-engine="local"
-                    tabIndex={summaryMode === 'local' ? 0 : -1}
-                    selected={summaryMode === 'local'}
-                    onSelect={() => setSummaryMode('local')}
-                    icon={HardDrive}
-                    title={t('setup.engine.local.title')}
-                    line={t('setup.engine.local.line')}
-                    meta={t('setup.engine.local.meta')}
-                    seed="setup-local"
-                    tone="sage"
-                  />
-                  <EngineCard
-                    data-engine="cloud"
-                    tabIndex={summaryMode === 'cloud' ? 0 : -1}
-                    selected={summaryMode === 'cloud'}
-                    onSelect={() => setSummaryMode('cloud')}
-                    icon={Cloud}
-                    title={t('setup.engine.cloud.title')}
-                    line={t('setup.engine.cloud.line')}
-                    meta={t('setup.engine.cloud.meta')}
-                    seed="setup-cloud"
-                    tone="sky"
-                  />
+                <div className="mt-8 flex flex-col items-center gap-2">
+                  <Button size="lg" onClick={() => leaveWelcome()} data-setup-continue>
+                    {t('setup.you.continue')}
+                  </Button>
+                  <Muted className="max-w-[420px] text-center text-[12px]">
+                    {t('setup.you.backgroundNote', { size: plannedSpeechModelSize })}
+                  </Muted>
                 </div>
+              </>
+            )}
 
-                {summaryMode === 'cloud' && (
-                  <div className="setup-stage-in mt-6" data-setup-cloud>
-                    <div className="mb-3 text-sm font-medium text-foreground">
-                      {t('setup.cloud.pickProvider')}
-                    </div>
-                    <div className="grid grid-cols-3 gap-3" data-setup-provider-cards>
-                      {SETUP_CARDS.map((card) => {
-                        const selected = cardFor(cloudProvider) === card && !otherProvidersOpen;
-                        const text = CARD_TEXT[card];
-                        // The half the Anthropic | OpenAI toggle shows: the
-                        // chosen provider, or the one the card will open on.
-                        const keyedSide = isKeyedProvider(cloudProvider) ? cloudProvider : lastKeyed;
-                        return (
-                          <div
-                            key={card}
-                            data-setup-provider={card}
-                            data-selected={selected ? '' : undefined}
-                            // The whole card selects the provider (the header
-                            // button stays the keyboard/screen-reader control).
-                            onClick={() => chooseCard(card)}
-                            className={cn(
-                              'flex min-w-0 cursor-pointer select-none flex-col rounded-[14px] border p-4',
-                              !selected && 'hover:border-[color:var(--border-strong,var(--fg-muted))]',
-                              'motion-safe:transition-[box-shadow,border-color] motion-safe:duration-200',
-                              selected ? 'border-foreground' : 'border-[color:var(--border-subtle)]',
-                            )}
-                            style={{
-                              background: 'var(--surface-raised)',
-                              boxShadow: selected ? 'var(--shadow-md)' : 'var(--shadow-sm)',
-                            }}
-                          >
-                            <button
-                              type="button"
-                              aria-pressed={selected}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                chooseCard(card);
-                              }}
-                              className="-m-1 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              <span className="flex items-center gap-2 text-[14px] font-medium text-foreground">
-                                <CardIcon card={card} />
-                                <span className="min-w-0">{text.title()}</span>
-                              </span>
-                              {card === 'openrouter' && (
-                                <span className="mt-1.5 inline-flex rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-foreground">
-                                  {t('setup.cloud.openrouter.badge')}
-                                </span>
+            {stage === 'engine' && (
+              <>
+                <div data-setup-summary-chooser>
+                  <div
+                    role="radiogroup"
+                    aria-label={t('setup.engine.groupLabel')}
+                    className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                    onKeyDown={onEngineKeyDown}
+                  >
+                    <EngineCard
+                      data-engine="local"
+                      tabIndex={summaryMode === 'local' ? 0 : -1}
+                      selected={summaryMode === 'local'}
+                      onSelect={() => setSummaryMode('local')}
+                      icon={HardDrive}
+                      title={t('setup.engine.local.title')}
+                      line={t('setup.engine.local.line')}
+                      meta={t('setup.engine.local.meta')}
+                      seed="setup-local"
+                      tone="sage"
+                    />
+                    <EngineCard
+                      data-engine="cloud"
+                      tabIndex={summaryMode === 'cloud' ? 0 : -1}
+                      selected={summaryMode === 'cloud'}
+                      onSelect={() => setSummaryMode('cloud')}
+                      icon={Cloud}
+                      title={t('setup.engine.cloud.title')}
+                      line={t('setup.engine.cloud.line')}
+                      meta={t('setup.engine.cloud.meta')}
+                      seed="setup-cloud"
+                      tone="sky"
+                    />
+                  </div>
+
+                  {summaryMode === 'cloud' && (
+                    <div className="setup-stage-in mt-6" data-setup-cloud>
+                      <div className="mb-3 text-sm font-medium text-foreground">
+                        {t('setup.cloud.pickProvider')}
+                      </div>
+                      <div className="grid grid-cols-3 gap-3" data-setup-provider-cards>
+                        {SETUP_CARDS.map((card) => {
+                          const selected = cardFor(cloudProvider) === card && !otherProvidersOpen;
+                          const text = CARD_TEXT[card];
+                          // The half the Anthropic | OpenAI toggle shows: the
+                          // chosen provider, or the one the card will open on.
+                          const keyedSide = isKeyedProvider(cloudProvider) ? cloudProvider : lastKeyed;
+                          return (
+                            <div
+                              key={card}
+                              data-setup-provider={card}
+                              data-selected={selected ? '' : undefined}
+                              // The whole card selects the provider (the header
+                              // button stays the keyboard/screen-reader control).
+                              onClick={() => chooseCard(card)}
+                              className={cn(
+                                'flex min-w-0 cursor-pointer select-none flex-col rounded-[14px] border p-4',
+                                !selected && 'hover:border-[color:var(--border-strong,var(--fg-muted))]',
+                                'motion-safe:transition-[box-shadow,border-color] motion-safe:duration-200',
+                                selected ? 'border-foreground' : 'border-[color:var(--border-subtle)]',
                               )}
-                              <span className="mt-1.5 block text-[12.5px] leading-snug text-muted-foreground">
-                                {text.subtitle(keyedSide)}
-                              </span>
-                            </button>
-                            {card === 'keyed' && (
-                              <div
-                                role="radiogroup"
-                                aria-label={t('setup.cloud.keyed.toggleLabel')}
-                                className="mt-auto grid grid-cols-1 gap-0.5 rounded-[10px] border border-[color:var(--border-subtle)] p-0.5"
-                                style={{ marginTop: 12 }}
-                                data-setup-keyed-toggle
-                                onKeyDown={(e) => {
-                                  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
-                                  e.preventDefault();
+                              style={{
+                                background: 'var(--surface-raised)',
+                                boxShadow: selected ? 'var(--shadow-md)' : 'var(--shadow-sm)',
+                              }}
+                            >
+                              <button
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={(e) => {
                                   e.stopPropagation();
-                                  const next: KeyedProvider = keyedSide === 'anthropic' ? 'openai' : 'anthropic';
-                                  setCloudProviderChoice(next);
-                                  setOtherProvidersOpen(false);
-                                  e.currentTarget
-                                    .querySelector<HTMLButtonElement>(`[data-keyed="${next}"]`)
-                                    ?.focus();
+                                  chooseCard(card);
+                                }}
+                                className="-m-1 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <span className="flex items-center gap-2 text-[14px] font-medium text-foreground">
+                                  <CardIcon card={card} />
+                                  <span className="min-w-0">{text.title()}</span>
+                                </span>
+                                {card === 'openrouter' && (
+                                  <span className="mt-1.5 inline-flex rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-foreground">
+                                    {t('setup.cloud.openrouter.badge')}
+                                  </span>
+                                )}
+                                <span className="mt-1.5 block text-[12.5px] leading-snug text-muted-foreground">
+                                  {text.subtitle(keyedSide)}
+                                </span>
+                              </button>
+                              {card === 'keyed' && (
+                                <div
+                                  role="radiogroup"
+                                  aria-label={t('setup.cloud.keyed.toggleLabel')}
+                                  className="mt-auto grid grid-cols-1 gap-0.5 rounded-[10px] border border-[color:var(--border-subtle)] p-0.5"
+                                  style={{ marginTop: 12 }}
+                                  data-setup-keyed-toggle
+                                  onKeyDown={(e) => {
+                                    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const next: KeyedProvider = keyedSide === 'anthropic' ? 'openai' : 'anthropic';
+                                    chooseProvider(next);
+                                    setOtherProvidersOpen(false);
+                                    e.currentTarget
+                                      .querySelector<HTMLButtonElement>(`[data-keyed="${next}"]`)
+                                      ?.focus();
                                 }}
                               >
-                                {KEYED_PROVIDERS.map((kp) => {
-                                  const on = keyedSide === kp;
-                                  return (
-                                    <button
-                                      key={kp}
-                                      type="button"
-                                      role="radio"
-                                      aria-checked={on}
-                                      tabIndex={on ? 0 : -1}
-                                      data-keyed={kp}
-                                      onClick={(e) => {
-                                        // One click selects the card and this
-                                        // provider; the card's own handler
-                                        // must not run as well.
-                                        e.stopPropagation();
-                                        setCloudProviderChoice(kp);
-                                        setOtherProvidersOpen(false);
-                                      }}
-                                      className={cn(
-                                        'inline-flex min-w-0 items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-left text-[12px] font-medium',
-                                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                                        'border',
-                                        on && selected
-                                          ? 'border-foreground bg-foreground text-background'
-                                          : on
-                                            ? 'border-[color:var(--border-strong,var(--fg-muted))] text-foreground'
-                                            : 'border-transparent text-muted-foreground hover:text-foreground',
-                                      )}
-                                    >
-                                      {kp === 'anthropic' ? <AnthropicIcon size={12} /> : <OpenAiIcon size={12} />}
-                                      <span className="truncate">{PROVIDER_NAME[kp]}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const opening = !otherProvidersOpen;
-                        setOtherProvidersOpen(opening);
-                        if (opening && !isOtherProvider(cloudProvider)) setCloudProviderChoice('bedrock');
-                        if (!opening && isOtherProvider(cloudProvider)) setCloudProviderChoice('openrouter');
-                      }}
-                      aria-expanded={otherProvidersOpen}
-                      className="mt-3 inline-flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground"
-                    >
-                      <ChevronDown
-                        className={cn('size-3.5 motion-safe:transition-transform', otherProvidersOpen && 'rotate-180')}
-                        aria-hidden="true"
-                      />
-                      {t('setup.cloud.otherProviders')}
-                    </button>
-
-                    {otherProvidersOpen && (
-                      <Panel className="mt-3 space-y-3 p-4">
-                        <div>
-                          <label
-                            className="mb-1 block text-[12px] font-medium text-foreground"
-                            htmlFor="setup-cloud-provider"
-                          >
-                            {t('setup.cloud.providerLabel')}
-                          </label>
-                          <Select
-                            value={isOtherProvider(cloudProvider) ? cloudProvider : undefined}
-                            onValueChange={(v) => setCloudProviderChoice(v as CloudProvider)}
-                          >
-                            <SelectTrigger id="setup-cloud-provider" className="h-8 text-[13px]">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="bedrock">{t('settings.ai.cloud.serviceBedrock')}</SelectItem>
-                              <SelectItem value="custom">{t('settings.ai.cloud.customService')}</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        {cloudProvider === 'bedrock' && (
-                          <>
-                            <div>
-                              <label
-                                className="mb-1 block text-[12px] font-medium text-foreground"
-                                htmlFor="setup-bedrock-region"
-                              >
-                                {t('settings.ai.cloud.awsRegion')}
-                              </label>
-                              <Input
-                                id="setup-bedrock-region"
-                                value={bedrockRegion}
-                                onChange={(e) => setBedrockRegionState(e.target.value)}
-                                placeholder={t('settings.ai.cloud.awsRegionPlaceholder')}
-                                autoComplete="off"
-                                spellCheck={false}
-                              />
+                                  {KEYED_PROVIDERS.map((kp) => {
+                                    const on = keyedSide === kp;
+                                    return (
+                                      <button
+                                        key={kp}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={on}
+                                        tabIndex={on ? 0 : -1}
+                                        data-keyed={kp}
+                                        onClick={(e) => {
+                                          // One click selects the card and this
+                                          // provider; the card's own handler
+                                          // must not run as well.
+                                          e.stopPropagation();
+                                          chooseProvider(kp);
+                                          setOtherProvidersOpen(false);
+                                        }}
+                                        className={cn(
+                                          'inline-flex min-w-0 items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-left text-[12px] font-medium',
+                                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                          'border',
+                                          on && selected
+                                            ? 'border-foreground bg-foreground text-background'
+                                            : on
+                                              ? 'border-[color:var(--border-strong,var(--fg-muted))] text-foreground'
+                                              : 'border-transparent text-muted-foreground hover:text-foreground',
+                                        )}
+                                      >
+                                        {kp === 'anthropic' ? <AnthropicIcon size={12} /> : <OpenAiIcon size={12} />}
+                                        <span className="truncate">{PROVIDER_NAME[kp]}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
-                            <div>
-                              <label
-                                className="mb-1 block text-[12px] font-medium text-foreground"
-                                htmlFor="setup-bedrock-profile"
-                              >
-                                {t('settings.ai.cloud.inferenceProfile')}
-                              </label>
-                              <Input
-                                id="setup-bedrock-profile"
-                                value={bedrockProfile}
-                                onChange={(e) => setBedrockProfileState(e.target.value)}
-                                placeholder={t('settings.ai.cloud.inferenceProfilePlaceholder')}
-                                autoComplete="off"
-                                spellCheck={false}
-                              />
-                            </div>
-                          </>
-                        )}
-                        {cloudProvider === 'custom' && (
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const opening = !otherProvidersOpen;
+                          setOtherProvidersOpen(opening);
+                          if (opening && !isOtherProvider(cloudProvider)) chooseProvider('bedrock');
+                          if (!opening && isOtherProvider(cloudProvider)) chooseProvider('openrouter');
+                        }}
+                        aria-expanded={otherProvidersOpen}
+                        className="mt-3 inline-flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground"
+                      >
+                        <ChevronDown
+                          className={cn('size-3.5 motion-safe:transition-transform', otherProvidersOpen && 'rotate-180')}
+                          aria-hidden="true"
+                        />
+                        {t('setup.cloud.otherProviders')}
+                      </button>
+
+                      {otherProvidersOpen && (
+                        <Panel className="mt-3 space-y-3 p-4">
                           <div>
                             <label
                               className="mb-1 block text-[12px] font-medium text-foreground"
-                              htmlFor="setup-custom-api"
+                              htmlFor="setup-cloud-provider"
                             >
-                              {t('settings.ai.cloud.baseUrl')}
+                              {t('setup.cloud.providerLabel')}
                             </label>
-                            <Input
-                              id="setup-custom-api"
-                              aria-describedby="setup-custom-api-hint"
-                              value={apiUrl}
-                              onChange={(e) => setApiUrl(e.target.value)}
-                              placeholder={t('settings.ai.cloud.baseUrlPlaceholder')}
-                              autoComplete="off"
-                              spellCheck={false}
-                            />
-                            <p id="setup-custom-api-hint" className="mt-1 text-[11.5px] text-muted-foreground">
-                              {t('settings.ai.cloud.baseUrlHint')}
-                            </p>
+                            <Select
+                              value={isOtherProvider(cloudProvider) ? cloudProvider : undefined}
+                              onValueChange={(v) => chooseProvider(v as CloudProvider)}
+                            >
+                              <SelectTrigger id="setup-cloud-provider" className="h-8 text-[13px]">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="bedrock">{t('settings.ai.cloud.serviceBedrock')}</SelectItem>
+                                <SelectItem value="custom">{t('settings.ai.cloud.customService')}</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          {cloudProvider === 'bedrock' && (
+                            <>
+                              <div>
+                                <label
+                                  className="mb-1 block text-[12px] font-medium text-foreground"
+                                  htmlFor="setup-bedrock-region"
+                                >
+                                  {t('settings.ai.cloud.awsRegion')}
+                                </label>
+                                <Input
+                                  id="setup-bedrock-region"
+                                  value={bedrockRegion}
+                                  onChange={(e) => setBedrockRegionState(e.target.value)}
+                                  placeholder={t('settings.ai.cloud.awsRegionPlaceholder')}
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                />
+                              </div>
+                              <div>
+                                <label
+                                  className="mb-1 block text-[12px] font-medium text-foreground"
+                                  htmlFor="setup-bedrock-profile"
+                                >
+                                  {t('settings.ai.cloud.inferenceProfile')}
+                                </label>
+                                <Input
+                                  id="setup-bedrock-profile"
+                                  value={bedrockProfile}
+                                  onChange={(e) => setBedrockProfileState(e.target.value)}
+                                  placeholder={t('settings.ai.cloud.inferenceProfilePlaceholder')}
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                />
+                              </div>
+                            </>
+                          )}
+                          {cloudProvider === 'custom' && (
+                            <div>
+                              <label
+                                className="mb-1 block text-[12px] font-medium text-foreground"
+                                htmlFor="setup-custom-api"
+                              >
+                                {t('settings.ai.cloud.baseUrl')}
+                              </label>
+                              <Input
+                                id="setup-custom-api"
+                                aria-describedby="setup-custom-api-hint"
+                                value={apiUrl}
+                                onChange={(e) => onApiUrlChange(e.target.value)}
+                                placeholder={t('settings.ai.cloud.baseUrlPlaceholder')}
+                                autoComplete="off"
+                                spellCheck={false}
+                              />
+                              <p id="setup-custom-api-hint" className="mt-1 text-[11.5px] text-muted-foreground">
+                                {t('settings.ai.cloud.baseUrlHint')}
+                              </p>
+                            </div>
+                          )}
+                        </Panel>
+                      )}
+
+                      {cloudProvider === 'litellm' ? (
+                        <Panel className="mt-4 p-4" data-setup-litellm>
+                          <LiteLlmFields
+                            variant="setup"
+                            ensureProvider={ensureLitellmProvider}
+                            onConnectedChange={setLitellmModel}
+                          />
+                        </Panel>
+                      ) : (
+                      <Panel className="mt-4 p-4">
+                        {isGuidedProvider(cloudProvider) && (
+                          <div className="mb-4" data-setup-key-guide={cloudProvider}>
+                            <ol className="mb-3 list-decimal space-y-0.5 pl-4 text-[12.5px] leading-snug text-muted-foreground">
+                              {KEY_GUIDE[cloudProvider].steps().map((stepText) => (
+                                <li key={stepText}>{stepText}</li>
+                              ))}
+                            </ol>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void ipc().shell.openExternal(KEY_PAGE_URL[cloudProvider])}
+                              aria-label={KEY_GUIDE[cloudProvider].openAria?.()}
+                            >
+                              {KEY_GUIDE[cloudProvider].open()}
+                              <ExternalLink aria-hidden="true" />
+                            </Button>
                           </div>
                         )}
-                      </Panel>
-                    )}
-
-                    {cloudProvider === 'litellm' ? (
-                      <Panel className="mt-4 p-4" data-setup-litellm>
-                        <LiteLlmFields
-                          variant="setup"
-                          ensureProvider={ensureLitellmProvider}
-                          onConnectedChange={setLitellmModel}
-                        />
-                      </Panel>
-                    ) : (
-                    <Panel className="mt-4 p-4">
-                      {isGuidedProvider(cloudProvider) && (
-                        <div className="mb-4" data-setup-key-guide={cloudProvider}>
-                          <ol className="mb-3 list-decimal space-y-0.5 pl-4 text-[12.5px] leading-snug text-muted-foreground">
-                            {KEY_GUIDE[cloudProvider].steps().map((stepText) => (
-                              <li key={stepText}>{stepText}</li>
-                            ))}
-                          </ol>
+                        <label
+                          className="mb-1.5 block text-[13px] font-medium text-foreground"
+                          htmlFor="setup-cloud-key"
+                        >
+                          {t('setup.cloud.keyLabel')}
+                        </label>
+                        <div className="flex gap-2">
+                          <Input
+                            id="setup-cloud-key"
+                            type="password"
+                            value={cloudApiKey}
+                            onChange={(e) => onKeyChange(e.target.value)}
+                            onPaste={(e) => {
+                              // Test straight away on paste: the usual path is
+                              // copy from the provider page, paste, done.
+                              const pasted = e.clipboardData.getData('text').trim();
+                              if (!pasted || cloudApiKey.trim()) return;
+                              e.preventDefault();
+                              onKeyChange(pasted);
+                              if (isGuidedProvider(cloudProvider)) void connect(pasted);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void connect();
+                              }
+                            }}
+                            placeholder={
+                              cloudProvider === 'anthropic'
+                                ? t('settings.ai.cloud.anthropicKeyPlaceholder')
+                                : cloudProvider === 'openrouter'
+                                  ? t('settings.ai.cloud.openrouterKeyPlaceholder')
+                                  : cloudProvider === 'bedrock'
+                                    ? t('settings.ai.cloud.bedrockKeyPlaceholder')
+                                    : t('settings.ai.cloud.openaiKeyPlaceholder')
+                            }
+                            autoComplete="off"
+                            spellCheck={false}
+                            aria-describedby="setup-cloud-key-status"
+                          />
                           <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => void ipc().shell.openExternal(KEY_PAGE_URL[cloudProvider])}
-                            aria-label={KEY_GUIDE[cloudProvider].openAria?.()}
+                            variant="secondary"
+                            onClick={() => void connect()}
+                            disabled={!cloudFieldsReady || (connection.state === 'testing' && connectionCurrent)}
                           >
-                            {KEY_GUIDE[cloudProvider].open()}
-                            <ExternalLink aria-hidden="true" />
+                            {connection.state === 'testing' && connectionCurrent
+                              ? t('setup.cloud.testing')
+                              : t('setup.cloud.connect')}
                           </Button>
                         </div>
-                      )}
-                      <label
-                        className="mb-1.5 block text-[13px] font-medium text-foreground"
-                        htmlFor="setup-cloud-key"
-                      >
-                        {t('setup.cloud.keyLabel')}
-                      </label>
-                      <div className="flex gap-2">
-                        <Input
-                          id="setup-cloud-key"
-                          type="password"
-                          value={cloudApiKey}
-                          onChange={(e) => onKeyChange(e.target.value)}
-                          onPaste={(e) => {
-                            // Test straight away on paste: the usual path is
-                            // copy from the provider page, paste, done.
-                            const pasted = e.clipboardData.getData('text').trim();
-                            if (!pasted || cloudApiKey.trim()) return;
-                            e.preventDefault();
-                            onKeyChange(pasted);
-                            if (isGuidedProvider(cloudProvider)) void connect(pasted);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void connect();
-                            }
-                          }}
-                          placeholder={
-                            cloudProvider === 'anthropic'
-                              ? t('settings.ai.cloud.anthropicKeyPlaceholder')
-                              : cloudProvider === 'openrouter'
-                                ? t('settings.ai.cloud.openrouterKeyPlaceholder')
-                                : cloudProvider === 'bedrock'
-                                  ? t('settings.ai.cloud.bedrockKeyPlaceholder')
-                                  : t('settings.ai.cloud.openaiKeyPlaceholder')
-                          }
-                          autoComplete="off"
-                          spellCheck={false}
-                          aria-describedby="setup-cloud-key-status"
-                        />
-                        <Button
-                          variant="secondary"
-                          onClick={() => void connect()}
-                          disabled={!cloudFieldsReady || (connection.state === 'testing' && connectionCurrent)}
-                        >
-                          {connection.state === 'testing' && connectionCurrent
-                            ? t('setup.cloud.testing')
-                            : t('setup.cloud.connect')}
-                        </Button>
-                      </div>
-                      <div id="setup-cloud-key-status" role="status" className="mt-2 min-h-[18px] text-[12px]">
-                        {connected ? (
-                          <span className="inline-flex items-center gap-1.5 text-foreground" data-setup-cloud-ok>
-                            <Check className="size-3.5" aria-hidden="true" />
-                            {t('setup.cloud.connected', { model: connectedModel })}
-                          </span>
-                        ) : connection.state === 'error' && connectionCurrent ? (
-                          <span className="text-destructive" data-setup-cloud-error>
-                            {connection.message}
-                          </span>
-                        ) : connection.state === 'testing' && connectionCurrent ? (
-                          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                            <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
-                            {t('setup.cloud.testingWith', { provider: PROVIDER_NAME[cloudProvider] })}
-                          </span>
-                        ) : trimmedKey && isGuidedProvider(cloudProvider) && detectCloudProvider(trimmedKey) ? (
-                          <span className="text-muted-foreground" data-setup-cloud-detected>
-                            {t('setup.cloud.detected', { provider: PROVIDER_NAME[cloudProvider] })}
-                          </span>
-                        ) : null}
-                      </div>
-                      {connected && connection.state === 'ok' && connection.warning === 'no_credit' && (
-                        <Muted className="mt-1 text-[12px]">{t('setup.cloud.warningNoCredit')}</Muted>
-                      )}
-                      <Muted className="mt-2 text-[11.5px]">{t('setup.cloud.keyStorage')}</Muted>
-                    </Panel>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-8 flex items-center justify-between gap-3">
-                <Button variant="ghost" onClick={() => setStage('you')}>
-                  <ArrowLeft aria-hidden="true" />
-                  {t('setup.back')}
-                </Button>
-                <div className="flex flex-col items-end gap-1">
-                  <Button
-                    size="lg"
-                    onClick={runSetup}
-                    disabled={running || !canBegin}
-                    title={!canBegin ? t('setup.cloud.connectFirstTitle') : undefined}
-                  >
-                    {t('setup.begin')}
-                  </Button>
-                  {!canBegin && (
-                    <Muted className="text-[12px]">
-                      {cloudProvider === 'litellm'
-                        ? t('setup.cloud.litellm.testToContinue')
-                        : t('setup.cloud.connectToContinue')}
-                    </Muted>
-                  )}
-                </div>
-              </div>
-              {transcriptionBusy && (
-                <Muted className="mt-4 text-center text-[12px]" data-setup-background-hint>
-                  {t('setup.engine.backgroundHint')}
-                </Muted>
-              )}
-            </>
-          )}
-
-          {stage === 'ready' && (
-            <>
-              {done && (
-                <Panel className="mb-4 p-6 text-center" data-setup-done>
-                  <div className="mb-1 font-serif text-[20px] text-foreground">{t('setup.done.cardTitle')}</div>
-                  <Muted className="mx-auto mb-5 max-w-[420px] text-[13px]">{t('setup.done.cardBody')}</Muted>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button size="lg" onClick={() => void startFirstNote()}>
-                      <Mic aria-hidden="true" />
-                      {t('setup.done.startNote')}
-                    </Button>
-                    <Button size="lg" variant="outline" onClick={() => void finishOnboarding()}>
-                      {t('setup.continueToApp')}
-                    </Button>
-                  </div>
-                </Panel>
-              )}
-              <Panel data-setup-steps>
-                {steps.map((step, i) => (
-                  <React.Fragment key={step.id}>
-                    {i > 0 && <Divider />}
-                    <StepCard step={step} />
-                  </React.Fragment>
-                ))}
-              </Panel>
-              {!done && (
-                <div className="mt-6 flex flex-col items-center gap-2">
-                  {running ? (
-                    <Muted className="text-center text-[12px]">{t('setup.ready.runningHint')}</Muted>
-                  ) : anyFailed ? (
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <Button size="lg" onClick={runSetup}>
-                        {t('setup.retry')}
-                      </Button>
-                      {statuses.ollama === 'failed' && (
-                        <Button size="lg" variant="outline" onClick={() => setStage('engine')}>
-                          {t('setup.changeEngine')}
-                        </Button>
+                        <div id="setup-cloud-key-status" role="status" className="mt-2 min-h-[18px] text-[12px]">
+                          {connected ? (
+                            <span className="inline-flex items-center gap-1.5 text-foreground" data-setup-cloud-ok>
+                              <Check className="size-3.5" aria-hidden="true" />
+                              {t('setup.cloud.connected', { model: connectedModel })}
+                            </span>
+                          ) : connection.state === 'error' && connectionCurrent ? (
+                            <span className="text-destructive" data-setup-cloud-error>
+                              {connection.message}
+                            </span>
+                          ) : connection.state === 'testing' && connectionCurrent ? (
+                            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                              <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                              {t('setup.cloud.testingWith', { provider: PROVIDER_NAME[cloudProvider] })}
+                            </span>
+                          ) : trimmedKey && isGuidedProvider(cloudProvider) && detectCloudProvider(trimmedKey) ? (
+                            <span className="text-muted-foreground" data-setup-cloud-detected>
+                              {t('setup.cloud.detected', { provider: PROVIDER_NAME[cloudProvider] })}
+                            </span>
+                          ) : null}
+                        </div>
+                        {connected && connection.state === 'ok' && connection.warning === 'no_credit' && (
+                          <Muted className="mt-1 text-[12px]">{t('setup.cloud.warningNoCredit')}</Muted>
+                        )}
+                        <Muted className="mt-2 text-[11.5px]">{t('setup.cloud.keyStorage')}</Muted>
+                      </Panel>
                       )}
                     </div>
-                  ) : null}
+                  )}
                 </div>
-              )}
-            </>
-          )}
+
+                <div className="mt-8 flex items-center justify-between gap-3">
+                  <Button variant="ghost" onClick={() => setStage('you')}>
+                    <ArrowLeft aria-hidden="true" />
+                    {t('setup.back')}
+                  </Button>
+                  <div className="flex flex-col items-end gap-1">
+                    <Button
+                      size="lg"
+                      onClick={runSetup}
+                      disabled={running || !canBegin}
+                      title={!canBegin ? t('setup.cloud.connectFirstTitle') : undefined}
+                    >
+                      {t('setup.begin')}
+                    </Button>
+                    {!canBegin && (
+                      <Muted className="text-[12px]">
+                        {cloudProvider === 'litellm'
+                          ? t('setup.cloud.litellm.testToContinue')
+                          : t('setup.cloud.connectToContinue')}
+                      </Muted>
+                    )}
+                  </div>
+                </div>
+                {transcriptionBusy && (
+                  <Muted className="mt-4 text-center text-[12px]" data-setup-background-hint>
+                    {t('setup.engine.backgroundHint')}
+                  </Muted>
+                )}
+              </>
+            )}
+
+            {stage === 'ready' && (
+              <>
+                {done && (
+                  <Panel className="mb-4 p-6 text-center" data-setup-done>
+                    <div className="mb-1 font-serif text-[20px] text-foreground">{t('setup.done.cardTitle')}</div>
+                    <Muted className="mx-auto mb-5 max-w-[420px] text-[13px]">{t('setup.done.cardBody')}</Muted>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button size="lg" onClick={() => void startFirstNote()}>
+                        <Mic aria-hidden="true" />
+                        {t('setup.done.startNote')}
+                      </Button>
+                      <Button size="lg" variant="outline" onClick={() => void finishOnboarding()}>
+                        {t('setup.continueToApp')}
+                      </Button>
+                    </div>
+                  </Panel>
+                )}
+                <Panel data-setup-steps>
+                  {steps.map((step, i) => (
+                    <React.Fragment key={step.id}>
+                      {i > 0 && <Divider />}
+                      <StepCard step={step} />
+                    </React.Fragment>
+                  ))}
+                </Panel>
+                {!done && (
+                  <div className="mt-6 flex flex-col items-center gap-2">
+                    {running ? (
+                      <Muted className="text-center text-[12px]">{t('setup.ready.runningHint')}</Muted>
+                    ) : anyFailed ? (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Button size="lg" onClick={runSetup}>
+                          {t('setup.retry')}
+                        </Button>
+                        {statuses.ollama === 'failed' && (
+                          <Button size="lg" variant="outline" onClick={() => setStage('engine')}>
+                            {t('setup.changeEngine')}
+                          </Button>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
         </div>
 
-        <div className="mt-12 border-t border-border pt-4">
-          <button
-            type="button"
-            onClick={() => setDebugOpen((o) => !o)}
-            aria-expanded={debugOpen}
-            className="flex w-full items-center justify-between text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            <span>{t('setup.debugConsole')}</span>
-            <span aria-hidden="true">{debugOpen ? '−' : '+'}</span>
-          </button>
-          {debugOpen && (
-            <pre className="mt-3 h-64 overflow-auto rounded border border-border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
-              {logs.length === 0 ? t('setup.debugEmpty') : logs.join('\n')}
-            </pre>
+        {/* During a recording the bottom dock (pill on an opaque band, fade above)
+            is back on this route, so the footer keeps clear of it as the page
+            used to; otherwise it rests on the bottom edge. */}
+        <footer
+          className={cn(
+            'mx-auto w-full max-w-[640px] shrink-0 px-4 sm:px-8',
+            recordingActive ? 'pb-32' : 'pb-3',
           )}
-        </div>
+        >
+          <div className="border-t border-border pt-3">
+            <button
+              type="button"
+              onClick={() => setDebugOpen((o) => !o)}
+              aria-expanded={debugOpen}
+              className="flex w-full items-center justify-between text-xs font-medium text-muted-foreground hover:text-foreground"
+            >
+              <span>{t('setup.debugConsole')}</span>
+              <span aria-hidden="true">{debugOpen ? '−' : '+'}</span>
+            </button>
+            {debugOpen && (
+              <pre className="mt-3 h-64 max-h-[35vh] overflow-auto rounded border border-border bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                {logs.length === 0 ? t('setup.debugEmpty') : logs.join('\n')}
+              </pre>
+            )}
+          </div>
 
-        <div className="mt-8 text-center text-xs text-muted-foreground">
-          <a
-            href="https://github.com/stenolabs/stenoai/issues"
-            target="_blank"
-            rel="noreferrer"
-            className="hover:text-foreground"
-          >
-            {t('setup.reportIssue')}
-          </a>
-        </div>
+          <div className="mt-2 text-center text-xs text-muted-foreground">
+            <a
+              href="https://github.com/stenolabs/stenoai/issues"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-foreground"
+            >
+              {t('setup.reportIssue')}
+            </a>
+          </div>
+        </footer>
       </div>
     </div>
   );

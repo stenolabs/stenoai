@@ -12,7 +12,7 @@ Ask whoever runs the gateway for these.
 
 | Field | What to enter |
 |-------|---------------|
-| **Gateway URL** | The gateway's address, for example `https://litellm.example.com`. With or without `/v1`: Steno adds it. A pasted `…/v1/chat/completions` works too. It must start with `http://` or `https://`. |
+| **Gateway URL** | The gateway's address, for example `https://litellm.example.com`. With or without `/v1`: Steno adds it. A pasted `…/v1/chat/completions` works too. It must start with `https://`; `http://` works only for a gateway on this computer or in your private network. |
 | **Virtual key** | Optional. A LiteLLM virtual key (it starts with `sk-`) if your gateway uses them. A gateway admin creates it in the LiteLLM UI or with `POST /key/generate`; it decides which models you can reach and how much you can spend. Leave it empty if your gateway needs no key. |
 | **Model** | Picked from the gateway's model list. Names are whatever the gateway's `model_list` defines, not necessarily the upstream provider's id. |
 
@@ -51,7 +51,7 @@ Steno sends a plain bearer key in the `Authorization` header and calls the OpenA
 
 ## Already using the custom endpoint?
 
-Earlier versions reached LiteLLM through **Custom endpoint (LiteLLM, vLLM, …)**. That keeps working exactly as before; nothing is changed for you. To switch, choose **LiteLLM gateway** in **Settings → AI**, enter the same URL and key, and pick a model. Every cloud service shares one saved key, so moving to or from LiteLLM removes it: a gateway key is never sent to another provider, or the other way round. The service menu says "Your saved key will be removed" on those options; paste the right key after switching.
+Earlier versions reached LiteLLM through **Custom endpoint (LiteLLM, vLLM, …)**. That keeps working exactly as before; nothing is changed for you. To switch, choose **LiteLLM gateway** in **Settings → AI**, enter the same URL and key, and pick a model. The gateway has an address and a key of its own, so your custom endpoint and the keys of other services stay as they are, and a gateway key is never sent to another provider.
 
 The custom endpoint stays available for other OpenAI-compatible servers, such as vLLM.
 
@@ -68,6 +68,7 @@ Recording runs on your computer. Transcription also runs on your computer by def
 ## Troubleshooting
 
 - **"The gateway didn't accept that virtual key"**: the key is wrong, expired or was revoked. Ask the gateway admin for a new one.
+- **"Use https:// here"**: Steno sends meeting text and your key to the gateway, so it uses plain `http://` only for this computer and private networks. That covers private IP addresses, single-word host names, and names ending in `.local`, `.internal`, `.lan` or `.home.arpa`.
 - **"Couldn't reach the gateway"**: check the URL, and that you are on the network or VPN the gateway is reachable from.
 - **The model list does not load**: the gateway may not expose `/v1/models` to your key. Type the model name instead and click **Test connection**.
 - **"The gateway answered with an error"** on the test: usually the model name is not one the gateway knows, or your key may not use it. Pick another model or ask your gateway admin.

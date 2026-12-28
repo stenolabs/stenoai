@@ -7,22 +7,30 @@ const calls = vi.hoisted(() => ({ log: [] as string[] }));
 const backend = vi.hoisted(() => ({
   list: vi.fn(),
   test: vi.fn(),
+  url: vi.fn(),
+  key: vi.fn(),
 }));
 
 vi.mock('@/hooks/useAi', () => {
+  // Address and key come with the service they are for.
+  const text = (arg: unknown) => {
+    const { url, provider, key, service } = arg as { url?: string; provider?: string; key?: string; service?: { provider: string; url: string } };
+    if (service) return `${key} for ${service.provider} ${service.url}`;
+    return provider ? `${url} (${provider})` : String(arg);
+  };
   const recorder = (name: string, impl?: (arg: unknown) => Promise<unknown>) => () => ({
     mutateAsync: async (arg: unknown) => {
-      calls.log.push(arg === undefined ? name : `${name}:${String(arg)}`);
+      calls.log.push(arg === undefined ? name : `${name}:${text(arg)}`);
       return impl ? impl(arg) : {};
     },
     mutate: (arg: unknown) => {
-      calls.log.push(`${name}:${String(arg)}`);
+      calls.log.push(`${name}:${text(arg)}`);
     },
   });
   return {
     aiKeys: { provider: () => ['ai', 'provider'] },
-    useSetCloudApiUrl: recorder('url'),
-    useSetCloudApiKey: recorder('key'),
+    useSetCloudApiUrl: recorder('url', () => backend.url()),
+    useSetCloudApiKey: recorder('key', () => backend.key()),
     useSetCloudModel: recorder('model'),
     useListCloudModels: recorder('list', () => backend.list()),
     useTestCloudApi: recorder('test', () => backend.test()),
@@ -49,6 +57,8 @@ describe('LiteLlmFields', () => {
     calls.log = [];
     backend.list.mockReset();
     backend.test.mockReset();
+    backend.url.mockReset().mockResolvedValue({});
+    backend.key.mockReset().mockResolvedValue({});
   });
 
   test('refuses a non-http gateway URL without saving anything', async () => {
@@ -69,15 +79,15 @@ describe('LiteLlmFields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
 
     expect(await screen.findByText('2 models from your gateway')).toBeTruthy();
-    // The URL is shown and saved as the /v1 base; an empty key clears any
-    // other provider's key (onboarding), and the provider is set first.
+    // The URL is shown and saved as the /v1 base, after the provider. An empty
+    // key field changes nothing.
     expect((screen.getByLabelText('Gateway URL') as HTMLInputElement).value).toBe('https://gw.example.com/v1');
-    expect(calls.log).toEqual(['provider:litellm', 'url:https://gw.example.com/v1', 'key:', 'list']);
+    expect(calls.log).toEqual(['provider:litellm', 'url:https://gw.example.com/v1 (litellm)', 'list']);
     expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('team-gpt');
 
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
     expect(await screen.findByText('Connected · team-gpt answered')).toBeTruthy();
-    expect(calls.log.slice(4)).toEqual(['provider:litellm', 'url:https://gw.example.com/v1', 'key:', 'model:team-gpt', 'test']);
+    expect(calls.log.slice(3)).toEqual(['provider:litellm', 'url:https://gw.example.com/v1 (litellm)', 'model:team-gpt', 'test']);
     await waitFor(() => expect(onConnectedChange).toHaveBeenLastCalledWith('team-gpt'));
 
     // Changing the key afterwards needs a new test.
@@ -98,7 +108,7 @@ describe('LiteLlmFields', () => {
     fireEvent.change(modelInput, { target: { value: 'my-model' } });
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
     expect(await screen.findByText('Connected · my-model answered')).toBeTruthy();
-    expect(calls.log).toContain('key:sk-virtual');
+    expect(calls.log).toContain('key:sk-virtual for litellm http://localhost:4000/v1');
     expect(calls.log).toContain('model:my-model');
     await waitFor(() => expect(onConnectedChange).toHaveBeenLastCalledWith('my-model'));
   });
@@ -118,5 +128,70 @@ describe('LiteLlmFields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
     expect(await screen.findByText('Connected · team-gpt answered')).toBeTruthy();
     expect(calls.log.some((c) => c.startsWith('key:'))).toBe(false);
+  });
+
+  const saved = { variant: 'settings' as const, keyStored: true, initialUrl: 'https://gw.example.com/v1', initialModel: 'team-gpt', ensureProvider: undefined };
+
+  test('Settings saves address, key and model on leaving a field, in that order', async () => {
+    renderFields(saved);
+    const url = screen.getByLabelText('Gateway URL');
+    fireEvent.change(url, { target: { value: 'https://two.example.com' } });
+    fireEvent.blur(url);
+    const model = screen.getByRole('textbox', { name: 'Model' });
+    fireEvent.change(model, { target: { value: 'other' } });
+    fireEvent.blur(model);
+    await waitFor(() => expect(calls.log).toEqual(['url:https://two.example.com/v1 (litellm)', 'model:other']));
+    const key = screen.getByLabelText('Virtual key (optional)');
+    fireEvent.change(key, { target: { value: 'sk-two' } });
+    fireEvent.blur(key);
+    await waitFor(() => expect(calls.log).toContain('key:sk-two for litellm https://two.example.com/v1'));
+  });
+
+  test('a key saved for one gateway is not sent to the next', async () => {
+    renderFields(saved);
+    const key = screen.getByLabelText<HTMLInputElement>('Virtual key (optional)');
+    fireEvent.change(key, { target: { value: 'sk-one' } });
+    fireEvent.blur(key);
+    await waitFor(() => expect(calls.log).toContain('key:sk-one for litellm https://gw.example.com/v1'));
+    const url = screen.getByLabelText('Gateway URL');
+    fireEvent.change(url, { target: { value: 'https://two.example.com' } });
+    fireEvent.blur(url);
+    expect(await screen.findByText(/The key was for the gateway you had before/)).toBeTruthy();
+    expect(key.value).toBe('');
+    expect(calls.log.filter((c) => c.startsWith('key:'))).toHaveLength(1);
+  });
+
+  test('removing the key ends "Connected", and a failure is shown', async () => {
+    backend.test.mockResolvedValue({ model: 'team-gpt' });
+    renderFields(saved);
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByText('Connected · team-gpt answered')).toBeTruthy();
+    backend.key.mockRejectedValue(new ResultError('locked', undefined));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove key' }));
+    expect(await screen.findByText(/The key could not be removed/)).toBeTruthy();
+    expect(screen.queryByText('Connected · team-gpt answered')).toBeNull();
+    expect(calls.log).toContain('key: for litellm https://gw.example.com/v1');
+  });
+
+  test('a refused address is explained and nothing else is saved', async () => {
+    backend.url.mockRejectedValue(new ResultError('Use https://', 'insecure_url'));
+    renderFields({ initialModel: 'm' });
+    fireEvent.change(screen.getByLabelText('Gateway URL'), { target: { value: 'http://gw.example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByText(/Use https:\/\/ here/)).toBeTruthy();
+    expect(calls.log).toEqual(['provider:litellm', 'url:http://gw.example.com/v1 (litellm)']);
+  });
+
+  test('a model list asked for with an earlier address is dropped', async () => {
+    let answer = (_: { models: string[] }) => {};
+    backend.list.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderFields(saved);
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await waitFor(() => expect(calls.log).toContain('list'));
+    fireEvent.change(screen.getByLabelText('Gateway URL'), { target: { value: 'https://two.example.com' } });
+    answer({ models: ['from-one'] });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load models' })).toBeTruthy());
+    expect(screen.queryByText(/models from your gateway/)).toBeNull();
+    expect(calls.log).not.toContain('model:from-one');
   });
 });

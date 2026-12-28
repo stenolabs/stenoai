@@ -62,6 +62,7 @@ const h = vi.hoisted(() => {
       },
     },
     setAutoOpen: { mutate: vi.fn() },
+    autoInstall: { enabled: true, supported: true },
     systemAudio: { data: true as boolean | undefined },
     setSystemAudio: { mutate: vi.fn() },
     systemAudioSupport: {
@@ -127,8 +128,9 @@ vi.mock('@/hooks/useSettings', () => {
       }),
     useSetCallerId: m,
     useLaunchOnLoginSetting: () => q(true),
+    useLaunchOnLoginSupported: () => true,
     useSetLaunchOnLogin: m,
-    useAutoInstallWhenIdleSetting: () => q(true),
+    useAutoInstallWhenIdleSetting: () => q(h.autoInstall),
     useSetAutoInstallWhenIdle: m,
     useSilenceAutoStopSetting: () =>
       q({ enabled: true, minutes: 15, supportedMinutes: [2, 5, 10, 15, 30] }),
@@ -176,6 +178,7 @@ beforeEach(() => {
   h.systemAudio.data = true;
   h.autoOpen.data = { mode: 'off', leadMinutes: 1, providers: [], acceptedOnly: true };
   h.setAutoOpen.mutate.mockReset();
+  h.autoInstall = { enabled: true, supported: true };
   h.setSystemAudio.mutate.mockReset();
   h.systemAudioSupport.data = {
     supported: true,
@@ -444,6 +447,18 @@ describe('GeneralTab Microphone setting', () => {
   // unconditionally, including for the already-selected value).
 });
 
+describe('GeneralTab Install updates automatically', () => {
+  test.each([true, false])('is offered only where no password is needed: %s', (supported) => {
+    h.autoInstall = { enabled: true, supported };
+    render(<GeneralTab />);
+    const row = screen.getByText('Install updates automatically').parentElement?.parentElement;
+    const toggle = row?.querySelector('[role="switch"]') as HTMLButtonElement;
+    expect(toggle.disabled).toBe(!supported);
+    expect(toggle.getAttribute('aria-checked')).toBe(String(supported));
+    expect(row?.textContent?.includes('administrator password')).toBe(!supported);
+  });
+});
+
 describe('GeneralTab Record system audio', () => {
   test('supported: toggle remains enabled and updates the setting', async () => {
     render(<GeneralTab />);
@@ -481,6 +496,24 @@ describe('GeneralTab Record system audio', () => {
     expect(
       screen.getByText(/Requires macOS 14 \(Sonoma\) or later, you're on 13\.6\.1\./),
     ).toBeTruthy();
+  });
+
+  test('auto-detect: Linux follows PipeWire support', () => {
+    // Linux watches PipeWire with pw-dump, the same requirement as system audio.
+    h.systemAudioSupport.data = { supported: true, osVersion: '6.17', platform: 'linux' };
+    const { unmount } = render(<GeneralTab />);
+    expect(screen.queryByText(/Requires PipeWire/)).toBeNull();
+    const row = screen.getByText('Auto-detected meetings').parentElement?.parentElement;
+    expect((row?.querySelector('[role="switch"]') as HTMLButtonElement | null)?.disabled).toBe(false);
+    unmount();
+
+    h.systemAudioSupport.data = { supported: false, osVersion: '6.17', platform: 'linux' };
+    render(<GeneralTab />);
+    expect(screen.getByText(/notify you when a call starts\. Requires PipeWire \(pw-dump and pw-record\)\./)).toBeTruthy();
+    expect(screen.getByText(/participants when necessary\. Requires PipeWire \(pw-dump and pw-record\)\./)).toBeTruthy();
+    expect(screen.queryByText(/Requires macOS 14/)).toBeNull();
+    const row2 = screen.getByText('Auto-detected meetings').parentElement?.parentElement;
+    expect((row2?.querySelector('[role="switch"]') as HTMLButtonElement | null)?.disabled).toBe(true);
   });
 
   test('auto-detect: no macOS-14 note on macOS 14+', () => {
@@ -645,4 +678,18 @@ describe('GeneralTab meeting sections', () => {
     expect(after).toBeLessThan(post);
     expect(post).toBeLessThan(recording);
   });
+});
+
+test('the auto-stop switch and its duration select have names of their own', () => {
+  render(<GeneralTab />);
+  const toggle = screen.getByRole('switch', { name: 'Auto-stop on silence' });
+  const duration = screen.getByRole('combobox', { name: 'Silence duration' });
+  // Both are described by the row's description.
+  for (const control of [toggle, duration]) {
+    const id = control.getAttribute('aria-describedby');
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id!)?.textContent).toBe(
+      'End the recording and start processing it once both the mic and system audio have been silent for the chosen duration. Useful when you forget to stop after a meeting ends.',
+    );
+  }
 });

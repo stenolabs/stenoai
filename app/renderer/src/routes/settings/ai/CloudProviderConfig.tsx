@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Network, Waypoints } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,10 +14,12 @@ import { OpenAiIcon } from '@/components/ui/openai-icon';
 import { AnthropicIcon } from '@/components/ui/anthropic-icon';
 import { AwsIcon } from '@/components/ui/aws-icon';
 import { t } from '@/i18n';
-import { ipc, type CloudProvider } from '@/lib/ipc';
+import { ipc, type CloudKeyService, type CloudProvider } from '@/lib/ipc';
+import { ResultError } from '@/lib/result';
 import { isGuidedProvider, KEY_PAGE_URL } from '@/lib/cloudKeys';
 import { describeModel, modelTierLabel as tierLabel, RECOMMENDED_CLOUD_MODELS } from '@/lib/modelNames';
 import {
+  aiKeys,
   useAiProvider,
   useSetBedrockInferenceProfile,
   useSetBedrockRegion,
@@ -38,8 +41,6 @@ const CLOUD_SERVICE_ICON: Record<CloudProvider, React.ReactNode> = {
   openrouter: <Waypoints size={12} aria-hidden="true" />,
   litellm: <Network size={12} aria-hidden="true" />,
 };
-
-const CLOUD_SERVICES = Object.keys(CLOUD_SERVICE_ICON) as CloudProvider[];
 
 const PROVIDER_NAME: Record<'openai' | 'anthropic' | 'openrouter', string> = {
   openai: 'OpenAI',
@@ -63,8 +64,17 @@ function ModelOption({ id }: { id: string }) {
   );
 }
 
+function keyErrorText(error: unknown): string {
+  const code = error instanceof ResultError ? error.code : undefined;
+  if (code === 'service_changed') return t('settings.ai.cloud.keyServiceChanged');
+  if (code === 'address_missing') return t('settings.ai.cloud.keyNeedsAddress');
+  return t('settings.ai.cloud.saveKeyError');
+}
+
 export function CloudProviderConfig() {
   const baseUrlId = React.useId();
+  const keyId = React.useId();
+  const queryClient = useQueryClient();
   const provider = useAiProvider();
   const setCloudProvider = useSetCloudProvider();
   const setCloudUrl = useSetCloudApiUrl();
@@ -77,7 +87,19 @@ export function CloudProviderConfig() {
   const cloudProvider = provider.data?.cloud_provider ?? 'openai';
   const [apiUrl, setApiUrl] = React.useState('');
   const [apiKey, setApiKey] = React.useState('');
-  const [model, setModel] = React.useState('gpt-4o-mini');
+  const [keyError, setKeyError] = React.useState<string | null>(null);
+  const [urlError, setUrlError] = React.useState(false);
+  const urlFailed = React.useRef(false);
+  // The service the text in the key field was typed for, and the change of
+  // service still being saved: a key waits for it, so main compares it with
+  // the service the person chose, not with the one before.
+  const keyFor = React.useRef<CloudKeyService | null>(null);
+  const serviceSave = React.useRef<Promise<unknown>>(Promise.resolve());
+  const serviceSaves = React.useRef(0);
+  const keySave = React.useRef<Promise<unknown>>(Promise.resolve());
+  const chosenProvider = React.useRef<CloudProvider | null>(null);
+  const testedProvider = React.useRef<CloudProvider | null>(null);
+  const [model, setModel] = React.useState('gpt-6-luna');
   const [bedrockRegion, setBedrockRegionState] = React.useState('us-east-1');
   const [bedrockProfile, setBedrockProfileState] = React.useState('');
   // Bedrock has a curated dropdown of Claude model ids (from the backend) so
@@ -119,24 +141,109 @@ export function CloudProviderConfig() {
         prev === provider.data!.cloud_provider ? prev : null,
       );
       setCustomModelMode(false);
-      testConnection.reset();
+      // Not a test that waited for this very change (see onTest).
+      if (testedProvider.current !== provider.data.cloud_provider) testConnection.reset();
+      testedProvider.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider.data?.cloud_provider]);
 
-  // The saved key is one slot for every cloud service; crossing to or from a
-  // LiteLLM gateway removes it rather than send it to the wrong place.
-  const keyWillBeRemoved = (next: CloudProvider) =>
-    Boolean(provider.data?.cloud_api_key_set) &&
-    next !== cloudProvider &&
-    (next === 'litellm') !== (cloudProvider === 'litellm');
-  const keyNotes = Object.fromEntries(
-    CLOUD_SERVICES.map((p) => [p, keyWillBeRemoved(p) ? t('settings.ai.cloud.keyWillBeRemoved') : undefined]),
-  ) as Record<CloudProvider, string | undefined>;
+  // A key typed for another service or address must not be saved for this one.
+  const savedProvider = provider.data?.cloud_provider;
+  const savedUrl = provider.data?.cloud_api_url;
+  React.useEffect(() => {
+    // A change made here has emptied the field already, and what is in it by
+    // now may be for a later one still being saved.
+    if (serviceSaves.current > 0) return;
+    const typedFor = keyFor.current;
+    if (
+      typedFor &&
+      (typedFor.provider !== savedProvider ||
+        (savedProvider === 'custom' && typedFor.url !== (savedUrl ?? '').trim()))
+    ) {
+      keyFor.current = null;
+      setApiKey('');
+    }
+  }, [savedProvider, savedUrl]);
+
+  const clearKey = () => {
+    keyFor.current = null;
+    setApiKey('');
+    setKeyError(null);
+  };
+
+  const trackServiceSave = (change: Promise<unknown>) => {
+    serviceSaves.current += 1;
+    const settled = Promise.allSettled([serviceSave.current, change]).finally(() => {
+      serviceSaves.current -= 1;
+    });
+    serviceSave.current = settled;
+    return settled;
+  };
+
+  const onProviderSelect = (next: CloudProvider) => {
+    clearKey();
+    urlFailed.current = false;
+    setUrlError(false);
+    chosenProvider.current = next;
+    void trackServiceSave(setCloudProvider.mutateAsync(next)).then(() => {
+      if (chosenProvider.current === next) chosenProvider.current = null;
+    });
+  };
+
+  const onUrlBlur = () => {
+    if (!apiUrl) return;
+    if (keyFor.current && keyFor.current.url !== apiUrl.trim()) clearKey();
+    urlFailed.current = false;
+    setUrlError(false);
+    const saved = setCloudUrl.mutateAsync({ url: apiUrl, provider: 'custom' }).catch((err) => {
+      urlFailed.current = true;
+      setUrlError(true);
+      throw err;
+    });
+    void trackServiceSave(saved);
+  };
+
+  const onKeyChange = (value: string) => {
+    // Kept from the first character on: a change of service that failed
+    // meanwhile must not turn a half-typed key into one for the old service.
+    if (!value) keyFor.current = null;
+    else keyFor.current ??= { provider: chosenProvider.current ?? cloudProvider, url: apiUrl.trim() };
+    setApiKey(value);
+    setKeyError(null);
+  };
+
+  const onKeyBlur = async () => {
+    const service = keyFor.current;
+    if (!apiKey || !service) return;
+    await serviceSave.current;
+    // Changed while waiting: that key is no longer in the field.
+    if (keyFor.current !== service) return;
+    try {
+      await setCloudKey.mutateAsync({ key: apiKey, service });
+      if (keyFor.current === service) setKeyError(null);
+    } catch (err) {
+      // By now the field may hold a key for another service: leave that one be.
+      if (keyFor.current !== service) return;
+      if (err instanceof ResultError && err.code) clearKey();
+      setKeyError(keyErrorText(err));
+    }
+  };
 
   const onTest = () => {
-    setModelListFor(cloudProvider);
-    testConnection.mutate();
+    // With the service, address and key of this window, not the ones before.
+    void Promise.all([serviceSave.current, keySave.current]).then(() => {
+      // Changed once more meanwhile: this test was not meant for that service.
+      if (serviceSaves.current > 0) return;
+      // The address on screen was refused: a test would ask the earlier one.
+      if (cloudProvider === 'custom' && urlFailed.current) return;
+      // The saved service, which this window may not have rendered yet.
+      const tested =
+        queryClient.getQueryData<typeof provider.data>(aiKeys.provider())?.cloud_provider ?? cloudProvider;
+      testedProvider.current = tested;
+      setModelListFor(tested);
+      testConnection.mutate();
+    });
   };
 
   // Bedrock surfaces a curated list of Claude model ids from the backend, so
@@ -179,55 +286,43 @@ export function CloudProviderConfig() {
         </label>
         <Select
           value={cloudProvider}
-          onValueChange={(v) => {
-            const next = v as CloudProvider;
-            // All cloud services share one saved-key slot. Moving to or from a
-            // LiteLLM gateway clears it, so an organisation's virtual key never
-            // reaches a public provider and a provider key never reaches the
-            // gateway. The options that would do this say so (keyNote).
-            const removeKey = keyWillBeRemoved(next);
-            setCloudProvider.mutate(next, {
-              onSuccess: () => {
-                if (removeKey) setCloudKey.mutate('');
-              },
-            });
-          }}
+          onValueChange={(v) => onProviderSelect(v as CloudProvider)}
         >
           <SelectTrigger className={COMPACT_INPUT} data-testid="cloud-service-select">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="openai" description={keyNotes.openai}>
+            <SelectItem value="openai">
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.openai}
                 OpenAI
               </span>
             </SelectItem>
-            <SelectItem value="anthropic" description={keyNotes.anthropic}>
+            <SelectItem value="anthropic">
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.anthropic}
                 {t('settings.ai.cloud.serviceAnthropic')}
               </span>
             </SelectItem>
-            <SelectItem value="openrouter" description={keyNotes.openrouter}>
+            <SelectItem value="openrouter">
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.openrouter}
                 {t('settings.ai.cloud.serviceOpenRouter')}
               </span>
             </SelectItem>
-            <SelectItem value="litellm" description={keyNotes.litellm}>
+            <SelectItem value="litellm">
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.litellm}
                 {t('settings.ai.cloud.serviceLiteLlm')}
               </span>
             </SelectItem>
-            <SelectItem value="bedrock" description={keyNotes.bedrock}>
+            <SelectItem value="bedrock">
               <span className="inline-flex items-center gap-1.5">
                 {CLOUD_SERVICE_ICON.bedrock}
                 {t('settings.ai.cloud.serviceBedrock')}
               </span>
             </SelectItem>
-            <SelectItem value="custom" description={keyNotes.custom}>{t('settings.ai.cloud.customService')}</SelectItem>
+            <SelectItem value="custom">{t('settings.ai.cloud.customService')}</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -237,6 +332,8 @@ export function CloudProviderConfig() {
           initialUrl={provider.data?.cloud_api_url ?? ''}
           initialModel={provider.data?.cloud_model ?? ''}
           keyStored={provider.data?.cloud_api_key_set ?? false}
+          // A change of service still being saved comes first.
+          ensureProvider={async () => void (await serviceSave.current)}
         />
       ) : (
       <>
@@ -288,28 +385,38 @@ export function CloudProviderConfig() {
           <Input
             id={baseUrlId}
             aria-describedby={`${baseUrlId}-hint`}
+            aria-invalid={urlError || undefined}
             value={apiUrl}
             onChange={(e) => setApiUrl(e.target.value)}
             placeholder={t('settings.ai.cloud.baseUrlPlaceholder')}
-            onBlur={() => apiUrl && setCloudUrl.mutate(apiUrl)}
+            onBlur={onUrlBlur}
             className={COMPACT_INPUT}
           />
-          <p id={`${baseUrlId}-hint`} className="mt-1 text-[11.5px]" style={{ color: 'var(--fg-muted)' }}>
-            {t('settings.ai.cloud.baseUrlHint')}
+          <p
+            id={`${baseUrlId}-hint`}
+            role={urlError ? 'alert' : undefined}
+            className="mt-1 text-[11.5px]"
+            style={{ color: urlError ? 'var(--danger, #b42318)' : 'var(--fg-muted)' }}
+          >
+            {urlError ? t('settings.ai.cloud.baseUrlError') : t('settings.ai.cloud.baseUrlHint')}
           </p>
         </div>
       )}
       <div>
         <label
+          htmlFor={keyId}
           className="mb-1 block text-[12px] font-medium uppercase"
           style={{ letterSpacing: '0.06em', color: 'var(--fg-muted)' }}
         >
           {t('settings.ai.cloud.apiKey')}
         </label>
         <Input
+          id={keyId}
           type="password"
           value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
+          aria-invalid={keyError ? true : undefined}
+          aria-describedby={keyError ? `${keyId}-error` : undefined}
+          onChange={(e) => onKeyChange(e.target.value)}
           placeholder={
             provider.data?.cloud_api_key_set
               ? '••••••••'
@@ -321,9 +428,21 @@ export function CloudProviderConfig() {
                     ? t('settings.ai.cloud.openrouterKeyPlaceholder')
                     : t('settings.ai.cloud.openaiKeyPlaceholder')
           }
-          onBlur={() => apiKey && setCloudKey.mutate(apiKey)}
+          onBlur={() => {
+            keySave.current = onKeyBlur();
+          }}
           className={COMPACT_INPUT}
         />
+        {keyError && (
+          <p
+            id={`${keyId}-error`}
+            role="alert"
+            className="mt-1 text-[11.5px]"
+            style={{ color: 'var(--danger, #b42318)' }}
+          >
+            {keyError}
+          </p>
+        )}
         {isGuidedProvider(cloudProvider) && (
           <button
             type="button"

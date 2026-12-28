@@ -36,6 +36,9 @@ MAX_TURNS = 40
 MAX_TOOL_RESULT = 12_000
 TOOL_NAME = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
+# Thinking counts toward this on models that think by default.
+MAX_OUTPUT_TOKENS = 8192
+
 AGENT_INSTRUCTIONS = (
     'You can call tools. Read tools (searching or fetching) run straight away. '
     'Tools that create or change something in another app run only after the user '
@@ -111,6 +114,14 @@ def _json_args(raw):
         return {}
     return args if isinstance(args, dict) else {}
 
+# On Chat Completions, GPT-6 Luna and Terra reject function tools at their
+# default reasoning effort (HTTP 400) and accept them with effort "none".
+# Sol and Astra don't accept "none" at all, so they are left alone.
+_NO_REASONING_FOR_TOOLS = {'gpt-6-luna', 'gpt-6.1-terra'}
+
+def _needs_no_reasoning_for_tools(s):
+    return getattr(s, 'cloud_provider', None) == 'openai' and str(s.model_name).strip() in _NO_REASONING_FOR_TOOLS
+
 def _openai_step(s, system, question, turns, tools, on_text):
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': question}]
     for turn in turns:
@@ -126,6 +137,8 @@ def _openai_step(s, system, question, turns, tools, on_text):
             messages.append({'role': 'tool', 'tool_call_id': turn['id'], 'content': _result_text(turn)})
     kwargs = {'model': s.model_name, 'messages': messages, 'timeout': 180, 'stream': True}
     if tools:
+        if _needs_no_reasoning_for_tools(s):
+            kwargs['reasoning_effort'] = 'none'
         kwargs['tools'] = [{'type': 'function', 'function': {
             'name': t['name'], 'description': t.get('description', ''), 'parameters': t.get('parameters') or {'type': 'object'},
         }} for t in tools]
@@ -171,7 +184,7 @@ def _anthropic_step(s, system, question, turns, tools, on_text):
             pending_results.append({'type': 'tool_result', 'tool_use_id': turn['id'], 'content': _result_text(turn)})
     if pending_results:
         messages.append({'role': 'user', 'content': pending_results})
-    kwargs = {'model': s.model_name, 'max_tokens': 2048, 'system': system, 'messages': messages,
+    kwargs = {'model': s.model_name, 'max_tokens': MAX_OUTPUT_TOKENS, 'system': system, 'messages': messages,
               'timeout': 180, 'stream': True}
     if tools:
         kwargs['tools'] = [{'name': t['name'], 'description': t.get('description', ''),
@@ -212,7 +225,7 @@ def _bedrock_step(s, system, question, turns, tools, on_text):
             pending.append({'toolResult': {'toolUseId': turn['id'], 'content': [{'text': _result_text(turn)}]}})
     if pending:
         messages.append({'role': 'user', 'content': pending})
-    body = {'messages': messages, 'system': [{'text': system}], 'inferenceConfig': {'maxTokens': 2048}}
+    body = {'messages': messages, 'system': [{'text': system}], 'inferenceConfig': {'maxTokens': MAX_OUTPUT_TOKENS}}
     if tools:
         body['toolConfig'] = {'tools': [{'toolSpec': {
             'name': t['name'], 'description': t.get('description') or t['name'],

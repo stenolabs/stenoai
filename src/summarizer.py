@@ -4,11 +4,12 @@ try:
 except ImportError:
     ollama = None
     OLLAMA_AVAILABLE = False
+import copy
 import json
 import logging
 import re
-import subprocess
 import time
+from functools import partial
 from typing import Optional, Dict, Any
 from .models import MeetingTranscript, ActionItem, Decision
 from .config import Config, resolve_runtime_tag, BEDROCK_REGION_RE
@@ -197,9 +198,44 @@ def bedrock_converse_stream_events(
         yield from iter_events(resp)
 
 
-def bedrock_stream_text(events):
-    """Reduce ``converse-stream`` events to the assistant's text deltas."""
+# Output ceiling for Anthropic summaries and reports. They are streamed, so a
+# high ceiling costs nothing by itself. Newer Claude models always think, and
+# thinking counts toward the limit, so 8192 could cut off a long note. Every
+# model the Anthropic API still serves accepts this.
+ANTHROPIC_SUMMARY_MAX_TOKENS = 32000
+
+# What each provider reports when it stopped at a length limit instead of
+# finishing: Anthropic and Bedrock stop reasons, the finish_reason of OpenAI
+# and Mistral ("model_length" is Mistral's context limit), and Ollama's
+# done_reason.
+_LENGTH_STOP_REASONS = frozenset(
+    {"max_tokens", "model_context_window_exceeded", "length", "model_length"}
+)
+
+
+class SummaryTruncatedError(RuntimeError):
+    """The model stopped at a length limit, so the text ends mid-way."""
+
+    def __init__(self):
+        super().__init__(
+            "The model reached its output length limit before the text was finished"
+        )
+
+
+def _raise_if_truncated(stop_reason) -> None:
+    if stop_reason in _LENGTH_STOP_REASONS:
+        raise SummaryTruncatedError()
+
+
+def bedrock_stream_text(events, fail_on_truncation: bool = False):
+    """Reduce ``converse-stream`` events to the assistant's text deltas.
+
+    ``fail_on_truncation`` raises ``SummaryTruncatedError`` when the stream
+    ends at a length limit.
+    """
     for kind, payload in events:
+        if fail_on_truncation and kind == "messageStop" and isinstance(payload, dict):
+            _raise_if_truncated(payload.get("stopReason"))
         if kind != "contentBlockDelta" or not isinstance(payload, dict):
             continue
         delta = payload.get("delta")
@@ -245,6 +281,65 @@ CHARS_PER_TOKEN = 4               # English baseline; used for the reduce-fits s
                                   # needs_chunking gate uses the conservative floor below.
 _CHUNK_SAFETY_CHARS_PER_TOKEN = 2 # used for chunk budget: worst-case German/BPE (2.0 c/t floor)
 _OVERLAP_RATIO = 0.05             # last 5% of previous chunk prepended to next
+# Template reports over a long transcript (_report_in_parts).
+_REPORT_PART_MIN_TOKENS = 200     # smallest useful extract; below it, merge in rounds instead
+_REPORT_MAX_CONDENSE_ROUNDS = 5
+# No language measured so far packs more characters into a token than this, so a
+# prompt over the limit even at this density need not be measured.
+_MAX_CHARS_PER_TOKEN = 5
+# The densest transcript seen so far; a prompt that fits even at this density
+# need not be measured either.
+_MIN_CHARS_PER_TOKEN = 1.6
+# Smallest map chunk we will still halve after a context overflow. Below this the
+# overflow is not about transcript length, so re-raise instead of recursing.
+_MIN_SPLIT_CHUNK_CHARS = 2000
+# Heads the user's own notes where they are extracted like a part of the transcript.
+_NOTES_LABEL = "USER NOTES (typed during the meeting):\n"
+
+
+def _last_whitespace(text: str, start: int, end: int) -> int:
+    """Index of the last whitespace character in ``text[start:end]``, or -1."""
+    return max((start + m.start() for m in re.finditer(r"\s", text[start:end])), default=-1)
+
+
+def _is_context_overflow(exc: Exception) -> bool:
+    """True if Ollama rejected the prompt for exceeding num_ctx.
+
+    The chars/token estimate is only an estimate: qwen3.5 measured 1.6 c/t on a
+    real diarised transcript (timestamps, speaker tags, repeated lines), under the
+    2.0 floor above. Ollama then returns 400 "the prompt is longer than the
+    context length ..." (older builds: "input length exceeds the context
+    length"). llama-server, which does the counting for models without a
+    renderer in Ollama and for every request sent with ``truncate: false``,
+    says "request (N tokens) exceeds the available context size" instead.
+    """
+    message = str(exc).lower()
+    return "context length" in message or "context size" in message
+
+
+# The class itself, so a test that replaces ollama.Client does not change it.
+_OllamaClient = ollama.Client if OLLAMA_AVAILABLE else None
+
+
+def _chat_untruncated(client, **kwargs):
+    """``client.chat`` that asks Ollama to reject an oversized prompt.
+
+    By default Ollama cuts the front half off a prompt that exceeds num_ctx
+    and answers as if nothing had happened. Its API has ``truncate: false``
+    for that, but ollama-python's ``chat`` does not offer it, so it is added to
+    the request here. Servers that do not know the field ignore it.
+    """
+    send = getattr(client, "_request", None)
+    if _OllamaClient is None or not isinstance(client, _OllamaClient) or send is None:
+        return client.chat(**kwargs)
+
+    def send_untruncated(cls, *args, **request):
+        return send(cls, *args, **{**request, "json": {**request["json"], "truncate": False}})
+
+    # A copy, so other calls on the same client keep Ollama's default.
+    untruncated = copy.copy(client)
+    untruncated._request = send_untruncated
+    return untruncated.chat(**kwargs)
 
 
 def resolve_num_ctx(model_name: str) -> int:
@@ -290,7 +385,6 @@ class OllamaSummarizer:
         self.cloud_client = None
         self.anthropic_client = None
         self.cloud_provider = None
-        self.ollama_process = None
         self.remote_url = config.get_remote_ollama_url()
         # Bedrock-specific state. Lazily populated only when cloud_provider == 'bedrock'.
         self.bedrock_api_key: Optional[str] = None
@@ -324,6 +418,8 @@ class OllamaSummarizer:
             self.model_name = model_name or config.get_cloud_model()
 
             from .cloud_providers import key_required
+            if not cloud_api_key and config.cloud_api_key_withheld():
+                raise ValueError("The cloud service was changed while this request was waiting. Try again.")
             if not cloud_api_key and key_required(self.cloud_provider):
                 raise ValueError("Cloud API key is not configured. Set it in Settings > AI.")
 
@@ -482,7 +578,7 @@ class OllamaSummarizer:
             f"TRANSCRIPT SEGMENT:\n{chunk}"
         )
 
-    def _chat_no_think(self, client, **kwargs):
+    def _chat_no_think(self, client, *, reject_oversized: bool = False, **kwargs):
         """Non-streaming ``client.chat`` with ``think=False``, retrying once
         WITHOUT ``think`` if the call fails.
 
@@ -491,16 +587,20 @@ class OllamaSummarizer:
         reject the ``think`` parameter. On any first-attempt failure we retry
         without it, then re-raise the ORIGINAL error if the retry also fails so a
         genuine failure (OOM, model missing) isn't masked as a ``think`` problem.
+
+        ``reject_oversized``: fail rather than let Ollama cut the prompt, see
+        :func:`_chat_untruncated`.
         """
+        chat = partial(_chat_untruncated, client) if reject_oversized else client.chat
         try:
-            return client.chat(stream=False, think=False, **kwargs)
+            return chat(stream=False, think=False, **kwargs)
         except Exception as original:
             try:
-                return client.chat(stream=False, **kwargs)
+                return chat(stream=False, **kwargs)
             except Exception:
                 raise original
 
-    def _chat_stream_no_think(self, client, **kwargs):
+    def _chat_stream_no_think(self, client, *, reject_oversized: bool = False, **kwargs):
         """Streaming counterpart of :meth:`_chat_no_think`.
 
         A streaming ``chat`` issues its request lazily on first iteration, so a
@@ -508,8 +608,9 @@ class OllamaSummarizer:
         guard the first token and, if it fails, restart the stream without
         ``think`` — done before yielding anything, so no token is duplicated.
         """
+        chat = partial(_chat_untruncated, client) if reject_oversized else client.chat
         try:
-            stream = iter(client.chat(stream=True, think=False, **kwargs))
+            stream = iter(chat(stream=True, think=False, **kwargs))
             first = next(stream)
         except StopIteration:
             return
@@ -519,7 +620,7 @@ class OllamaSummarizer:
             # error (not the retry's) to honour the fallback contract. Once the
             # retry has yielded a token, later errors propagate as-is.
             try:
-                stream = iter(client.chat(stream=True, **kwargs))
+                stream = iter(chat(stream=True, **kwargs))
                 first = next(stream)
             except StopIteration:
                 return
@@ -531,13 +632,22 @@ class OllamaSummarizer:
         yield first
         yield from stream
 
-    def _summarize_chunk(self, chunk: str, chunk_num: int, total_chunks: int, _retry: bool = True) -> str:
-        """Non-streaming Ollama call for one map chunk. Returns stripped text or raises."""
+    def _summarize_chunk(self, chunk: str, chunk_num: int, total_chunks: int, _retry: bool = True,
+                         report_prompt=None, max_tokens: int = MAP_OUTPUT_MAX_TOKENS) -> str:
+        """Non-streaming Ollama call for one map chunk. Returns stripped text or raises.
+
+        ``report_prompt(chunk, chunk_num, total_chunks, max_tokens)`` builds the
+        prompt for a template report; there, ``max_tokens`` bounds the whole
+        result, also when the chunk is halved.
+        """
         import time
-        prompt = self._create_map_prompt(chunk, chunk_num, total_chunks)
+        if report_prompt:
+            prompt = report_prompt(chunk, chunk_num, total_chunks, max_tokens)
+        else:
+            prompt = self._create_map_prompt(chunk, chunk_num, total_chunks)
         if self.ai_provider != "remote":
             self._ensure_ollama_ready()
-        options = {**self._ollama_options(), "num_predict": MAP_OUTPUT_MAX_TOKENS}
+        options = {**self._ollama_options(), "num_predict": max_tokens}
         # think=False: thinking-capable models (gemma4:e2b-it-qat, gemma4:12b-it-qat,
         # gpt-oss) emit chain-of-thought into a separate `message.thinking`
         # channel that still counts against num_predict. With output capped at
@@ -547,20 +657,53 @@ class OllamaSummarizer:
         # the whole budget to the answer. No-op on non-thinking models.
         # Routed through _chat_no_think so a remote server that rejects `think`
         # falls back gracefully.
-        response = self._chat_no_think(
-            self.client,
-            model=self.model_name,
-            messages=[{"role": "user", "content": prompt}],
-            options=options,
-        )
+        try:
+            response = self._chat_no_think(
+                self.client,
+                model=self.model_name,
+                messages=[{"role": "user", "content": prompt}],
+                options=options,
+                reject_oversized=True,
+            )
+            # Only a server that does not know `truncate` still cuts.
+            too_long = len(chunk) >= _MIN_SPLIT_CHUNK_CHARS and self._prompt_was_cut(response)
+        except Exception as e:
+            if not _is_context_overflow(e) or len(chunk) < _MIN_SPLIT_CHUNK_CHARS:
+                raise
+            too_long = True
+        if too_long:
+            # The chunk was denser in tokens than the budget assumed. Halve it at
+            # a line break and extract each half; the reduce step merges them.
+            # A report's part may be one long line under a heading: there, only a
+            # break near the middle counts, else the heading alone would be a half.
+            lowest = len(chunk) // 4 if report_prompt else 0
+            mid = chunk.rfind("\n", lowest, len(chunk) // 2 + 1)
+            if mid <= 0 and report_prompt:
+                mid = _last_whitespace(chunk, lowest, len(chunk) // 2 + 1)
+            if mid <= 0:
+                mid = len(chunk) // 2
+            logger.warning(
+                f"Chunk {chunk_num}/{total_chunks} ({len(chunk)} chars) exceeded the "
+                "model context; splitting it in half and retrying"
+            )
+            half_tokens = max_tokens // 2 if report_prompt else max_tokens
+            return "\n\n".join(
+                self._summarize_chunk(half, chunk_num, total_chunks,
+                                      report_prompt=report_prompt, max_tokens=half_tokens)
+                for half in (chunk[:mid], chunk[mid:])
+                if half.strip() or not report_prompt  # blank: nothing to extract
+            )
         result = (response.get("message", {}).get("content") or "").strip()
+        if report_prompt and response.get("done_reason") == "length":
+            logger.warning(f"Extract {chunk_num}/{total_chunks} was cut at its {max_tokens}-token cap")
         if not result:
             if _retry:
                 logger.warning(
                     f"Chunk {chunk_num}/{total_chunks} returned empty result, retrying once…"
                 )
                 time.sleep(2)
-                return self._summarize_chunk(chunk, chunk_num, total_chunks, _retry=False)
+                return self._summarize_chunk(chunk, chunk_num, total_chunks, _retry=False,
+                                             report_prompt=report_prompt, max_tokens=max_tokens)
             raise ValueError(
                 f"Chunk {chunk_num}/{total_chunks} returned an empty result after retry — "
                 "Ollama may have run out of context or memory."
@@ -621,6 +764,227 @@ class OllamaSummarizer:
             f"EXTRACTS:\n{combined}"
         )
 
+    def _report_template_excerpt(self, template_prompt: str) -> str:
+        """Template instructions as shown to the extraction step.
+
+        Bounded so a very long custom template cannot crowd the transcript out of
+        a small context window; the final call always gets the full text.
+        """
+        return template_prompt.strip()[:resolve_num_ctx(self.model_name) // 4]
+
+    def _create_report_map_prompt(self, chunk: str, chunk_num: int, total_chunks: int, max_tokens: int,
+                                  template_prompt: str, language: str = "en") -> str:
+        """Extraction prompt for one part of a template report.
+
+        The template decides what matters, so the extract follows it instead of
+        the fixed summary categories, which would drop e.g. objections or pricing.
+        The task is repeated after the material: with only the template's
+        instructions in front, a small model writes a finished report about its
+        part, in English, and drops most of the facts.
+        """
+        # The final call sees only the extracts, so they must keep the language. An
+        # unrecognised one arrives here as "en", which adds no instruction either.
+        language_instruction = (
+            self._report_language_instruction(language, "bullet points")
+            or "\n\nWrite the bullet points in the language of the material."
+        )
+        return (
+            f"This is part {chunk_num} of {total_chunks} of the material from one meeting: its "
+            "transcript, notes the user typed during it, or extracts already made from them. "
+            "In a transcript, [You] is the recorder and [Others] are remote participants.\n"
+            "Your task is to extract facts from this part. A report will be written from the extracts "
+            "of all parts later.\n\n"
+            "WHAT THE LATER REPORT IS ABOUT (use this only to judge what matters; do not follow its "
+            f"headings or format):\n{self._report_template_excerpt(template_prompt)}\n\n"
+            f"MATERIAL:\n{chunk}\n\n"
+            "END OF MATERIAL\n"
+            # Hard facts first and few topics: with one bullet per fact for everything,
+            # a small model notes every sentence and the final call loses what matters.
+            "Now write two plain \"- \" bullet lists from the material above, without headings, "
+            "introduction or summary. First every hard fact, one per bullet: every decision with its "
+            "reason, every figure, amount and date exactly as stated, every name with its task, every "
+            "risk and every open question. Then the topics discussed, at most 12 bullets, one or two "
+            "sentences each with the reasoning given. Leave out small talk. Only what is explicitly "
+            "stated. "
+            # Asked for as well as enforced with num_predict, which would cut mid-list.
+            f"Use at most {max_tokens // 2} words."
+            f"{language_instruction}"
+        )
+
+    def _create_report_merge_prompt(self, extracts: list[str], template_prompt: str,
+                                    language: str = "en", notes: str = None) -> str:
+        """Final prompt of a template report made in parts."""
+        # A plain separator: with numbered parts, the numbers show up in the report.
+        combined = "\n\n---\n\n".join(extracts)
+        return (
+            f"{self.meeting_context}{self._notes_context(notes)}{template_prompt.strip()}\n\n"
+            "Base the report only on what was explicitly discussed; do not infer. "
+            "Output the report as markdown with no preamble.\n\n"
+            f"FACTS FROM THE MEETING, in order:\n{combined}\n\n"
+            "END OF FACTS\n"
+            "Now write the one report over the whole meeting, following the instructions at the top. "
+            "Neighbouring parts of the meeting overlap: state a fact that is listed twice only once. "
+            "Use each heading only once and put everything that belongs under it there. Keep names, "
+            "figures and dates exactly as stated. Do not mention these facts, lists or parts."
+            f"{self._report_language_instruction(language)}"
+        )
+
+    def _prompt_was_cut(self, response) -> bool:
+        """True if Ollama read only a part of the prompt, judging by its length.
+
+        Unless asked not to (see _chat_untruncated), Ollama silently cuts an
+        oversized prompt for most models to num_ctx / 2 + num_keep / 2 tokens and
+        reports that length; a server too old for the request still does. The
+        margin covers a num_keep of up to 256 (default 4); a prompt that has this
+        length by chance is only split needlessly.
+        """
+        excess = (response.get("prompt_eval_count") or 0) - resolve_num_ctx(self.model_name) // 2
+        return -2 <= excess <= 129  # 129: num_keep 256 plus a BOS token
+
+    def _report_fits_one_call(self, prompt: str) -> bool:
+        """True if the active provider can take the report prompt in one call.
+
+        The summary's estimate is deliberately cautious (2 characters per token)
+        and would split a German or English meeting at half of what fits. A
+        report loses detail and time when it is split, so unless even the densest
+        text would fit or the loosest would not, Ollama counts the prompt itself. The report
+        call that follows starts with the same prompt, which Ollama may have cached.
+        """
+        if self.ai_provider not in ("local", "remote"):
+            return True
+        num_ctx = resolve_num_ctx(self.model_name)
+        limit = num_ctx * 0.8  # the rest is for the report itself
+        if len(prompt) / _MIN_CHARS_PER_TOKEN <= limit:
+            return True
+        if len(prompt) / _MAX_CHARS_PER_TOKEN > limit:
+            return False
+        if self.ai_provider != "remote":
+            self._ensure_ollama_ready()
+        try:
+            response = self._chat_no_think(
+                self.client,
+                model=self.model_name,
+                messages=[{"role": "user", "content": prompt}],
+                options={**self._ollama_options(), "num_predict": 1},
+                reject_oversized=True,
+            )
+        except Exception as e:
+            if _is_context_overflow(e):
+                return False
+            raise
+        count = response.get("prompt_eval_count") or 0
+        # A server that leaves cached tokens out of the count reports far too few.
+        plausible = count >= len(prompt) / (2 * _MAX_CHARS_PER_TOKEN)
+        return plausible and not self._prompt_was_cut(response) and count <= limit
+
+    @staticmethod
+    def _split_report_material(text: str, budget: int) -> list[str]:
+        """Split into overlapping parts of at most ``budget`` characters.
+
+        Every part is a contiguous piece of ``text`` that starts and ends at
+        whitespace where there is any, so no number or name is cut or joined.
+        Blank parts are left out: a model has nothing to say about them, and an
+        empty answer counts as a failure.
+        """
+        overlap = int(budget * _OVERLAP_RATIO)
+        size = budget - overlap
+        parts = []
+        start = pos = 0  # start includes the overlap with the previous part
+        while len(text) - pos > size:
+            end = pos + size
+            floor = end - size // 5
+            cut = text.rfind("\n", floor, end)
+            if cut < 0:  # any other whitespace, e.g. the tabs of a pasted table
+                cut = _last_whitespace(text, floor, end)
+            cut = cut + 1 if cut >= 0 else end
+            parts.append(text[start:cut])
+            boundary = re.search(r"\s", text[cut - overlap:cut])
+            start = cut - overlap + (boundary.end() if boundary else 0)
+            pos = cut
+        parts.append(text[start:])
+        return [part for part in parts if part.strip()]
+
+    def _report_in_parts(self, transcript: str, template_prompt: str, language: str = "en",
+                         notes: str = None, progress_callback=None):
+        """Template report over a transcript too long for one local/remote Ollama call.
+
+        Extracts what the template needs from each part, then writes the report
+        from the extracts. Each extract is capped so that all of them fit the
+        final call: the template leads that prompt, and Ollama cuts an oversized
+        prompt at the start for most models (or rejects it for the others).
+        """
+        num_ctx = resolve_num_ctx(self.model_name)
+        reserve = num_ctx // 5  # the report itself; matches _report_fits_one_call
+
+        def tokens(chars: int) -> int:
+            return -(-chars // _CHUNK_SAFETY_CHARS_PER_TOKEN)
+
+        # Long notes would eat the final call's budget, so they are extracted too.
+        parts_of_notes = notes if len((notes or "").strip()) > num_ctx // 4 else None
+        if parts_of_notes:
+            notes = None
+
+        # What the final call has left for the extracts.
+        room = num_ctx - reserve - tokens(len(self._create_report_merge_prompt([], template_prompt, language, notes)))
+
+        # An extract may use far more than the summary's cap: what it drops is gone,
+        # and a template like "Detailed" asks for a lot.
+        extract_cap = max(MAP_OUTPUT_MAX_TOKENS, num_ctx // 8)
+        notes_label = _NOTES_LABEL
+        report_prompt = partial(self._create_report_map_prompt, template_prompt=template_prompt, language=language)
+        scaffold = len(report_prompt("", 1000, 1000, extract_cap))
+        budget = (num_ctx - extract_cap) * _CHUNK_SAFETY_CHARS_PER_TOKEN - scaffold - len(notes_label)
+
+        parts = self._split_report_material(transcript, budget)
+        if parts_of_notes:
+            parts = [notes_label + part for part in self._split_report_material(parts_of_notes, budget)] + parts
+
+        if not parts:
+            raise ValueError("There is no transcript to report on")
+
+        for _ in range(_REPORT_MAX_CONDENSE_ROUNDS):
+            if room < _REPORT_PART_MIN_TOKENS + 10:
+                break  # not even one extract would fit next to the instructions
+            n = len(parts)
+            # Tokens per extract if all n share the room (10 for each separator).
+            share = room // n - 10
+            fits = share >= _REPORT_PART_MIN_TOKENS
+            # Too many parts for one merge: extract at the normal cap, then go again.
+            max_tokens = min(extract_cap, share) if fits else MAP_OUTPUT_MAX_TOKENS
+            extracts = []
+            for i, part in enumerate(parts):
+                if progress_callback:
+                    progress_callback(i + 1, n)
+                extracts.append(self._summarize_chunk(
+                    part, i + 1, n, report_prompt=report_prompt, max_tokens=max_tokens))
+
+            if fits:
+                if progress_callback:
+                    progress_callback(n + 1, n)  # step > total: now merging
+                stream = iter(self._stream_direct(
+                    self._create_report_merge_prompt(extracts, template_prompt, language, notes)))
+                try:
+                    first = next(stream)
+                except StopIteration:
+                    return
+                except Exception as e:
+                    if not _is_context_overflow(e):
+                        raise
+                    # The instructions or notes are denser than assumed.
+                    logger.warning("Extracts exceeded the model context; condensing them further")
+                    # Halve what was used, which can be less than the room.
+                    room = min(room, n * (max_tokens + 10)) // 2
+                else:
+                    yield first
+                    yield from stream
+                    return
+            parts = self._split_report_material("\n\n".join(extracts), budget)
+
+        raise ValueError(
+            "Meeting is too long to summarize even after chunking — "
+            "try a model with a larger context window."
+        )
+
     def _needs_chunking(self, transcript: str, notes: str = None) -> bool:
         """True iff transcript is too long for a single Ollama call on the configured model.
 
@@ -636,8 +1000,11 @@ class OllamaSummarizer:
         estimated_tokens = (len(transcript) + len(notes or "")) / _CHUNK_SAFETY_CHARS_PER_TOKEN
         return estimated_tokens > num_ctx * 0.8
 
-    def _hierarchical_reduce(self, map_results: list[str], depth: int, progress_callback=None) -> list[str]:
-        """Re-chunk map results that are too large for a single reduce call (max depth 2)."""
+    def _hierarchical_reduce(self, map_results: list[str], depth: int, progress_callback=None, notes: str = None) -> list[str]:
+        """Re-chunk map results that are too large for a single reduce call (max depth 2).
+
+        ``notes`` go into the reduce prompt unchunked, so they count against its budget.
+        """
         if depth > 2:
             raise ValueError(
                 "Meeting is too long to summarize even after chunking — "
@@ -656,10 +1023,32 @@ class OllamaSummarizer:
                 progress_callback(i + 1, n)
             new_results.append(self._summarize_chunk(chunk, i + 1, n))
         num_ctx = resolve_num_ctx(self.model_name)
-        combined_tokens = len("\n\n".join(new_results)) / CHARS_PER_TOKEN
+        combined_tokens = (len("\n\n".join(new_results)) + len(notes or "")) / CHARS_PER_TOKEN
         if combined_tokens > num_ctx * 0.7:
-            return self._hierarchical_reduce(new_results, depth + 1, progress_callback)
+            return self._hierarchical_reduce(new_results, depth + 1, progress_callback, notes)
         return new_results
+
+    def _single_call_or_parts(self, prompt: str, in_parts):
+        """Stream one summary or report call; if Ollama rejects it as over-context,
+        stream ``in_parts()`` instead.
+
+        _needs_chunking is an estimate, so a token-dense transcript just under it
+        can still overflow. Ollama rejects before the first token, so nothing has
+        been yielded yet and switching paths cannot duplicate output.
+        """
+        stream = iter(self._stream_completion(prompt))
+        try:
+            first = next(stream)
+        except StopIteration:
+            return
+        except Exception as e:
+            if self.ai_provider not in ("local", "remote") or not _is_context_overflow(e):
+                raise
+            logger.warning("Transcript exceeded the model context in one call; working through it in parts")
+            yield from in_parts()
+            return
+        yield first
+        yield from stream
 
     def _map_reduce_streaming(
         self,
@@ -684,10 +1073,37 @@ class OllamaSummarizer:
 
         # Check if combined map output fits in a single reduce call
         num_ctx = resolve_num_ctx(self.model_name)
-        combined_tokens = len("\n\n".join(map_results)) / CHARS_PER_TOKEN
+        # Notes are added to the reduce prompt unchunked, so they share its budget.
+        combined_tokens = (len("\n\n".join(map_results)) + len(notes or "")) / CHARS_PER_TOKEN
         if combined_tokens > num_ctx * 0.7:
-            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback)
+            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback, notes=notes)
 
+        stream = self._reduce_streaming(map_results, language, notes)
+        try:
+            first = next(stream)
+        except Exception as e:
+            # Only a rejection before the first token: starting again after
+            # text went out would repeat it.
+            if not _is_context_overflow(e):
+                raise
+            logger.warning("Extracts exceeded the model context; condensing them further")
+            if len((notes or "").strip()) > num_ctx // 4:
+                # Long notes may be what does not fit: extract them too, as
+                # _report_in_parts does.
+                parts = self._split_into_chunks(f"{_NOTES_LABEL}{notes}")
+                for i, part in enumerate(parts):
+                    if progress_callback:
+                        progress_callback(i + 1, len(parts))
+                    map_results = map_results + [self._summarize_chunk(part, i + 1, len(parts))]
+                notes = None
+            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback, notes=notes)
+            yield from self._reduce_streaming(map_results, language, notes)
+        else:
+            yield first
+            yield from stream
+
+    def _reduce_streaming(self, map_results: list[str], language: str = "en", notes: str = None):
+        """Stream the summary written from the extracts of all chunks."""
         reduce_prompt = self._create_reduce_prompt(map_results, language, notes)
         if self.ai_provider != "remote":
             self._ensure_ollama_ready()
@@ -705,6 +1121,7 @@ class OllamaSummarizer:
             model=self.model_name,
             messages=[{"role": "user", "content": reduce_prompt}],
             options=self._ollama_options(),
+            reject_oversized=True,
         )
         streamed_chunks = []
         for chunk in response:
@@ -712,6 +1129,7 @@ class OllamaSummarizer:
             if content:
                 streamed_chunks.append(content)
                 yield content
+            _raise_if_truncated(chunk.get("done_reason"))
         # The model can complete without raising yet return nothing. Guard
         # against silently saving an empty summary by routing through
         # STREAM_ERROR instead.
@@ -1076,10 +1494,14 @@ class OllamaSummarizer:
                     messages=[{"role": "user", "content": prompt}],
                     timeout=timeout_seconds,
                 )
-                # Anthropic returns content blocks; extract text
+                # Newer Claude models think by default, so a thinking block can
+                # come before the text. Read the text blocks only.
                 if not response.content:
                     raise RuntimeError("Anthropic returned empty response")
-                return response.content[0].text.strip()
+                text = "".join(b.text for b in response.content if b.type == "text").strip()
+                if not text:
+                    raise RuntimeError("Anthropic returned no text")
+                return text
 
             except Exception as e:
                 logger.error(f"Anthropic API attempt {attempt + 1} failed: {e}")
@@ -1087,7 +1509,8 @@ class OllamaSummarizer:
                     raise
         raise RuntimeError("Anthropic chat failed after all retries")
 
-    def _bedrock_chat(self, prompt: str, timeout_seconds: int = 300) -> str:
+    def _bedrock_chat(self, prompt: str, timeout_seconds: int = 300,
+                      fail_on_truncation: bool = False) -> str:
         """Send a chat request via the AWS Bedrock Converse API.
 
         Uses the Bedrock long-term API key (bearer token) directly — no
@@ -1132,6 +1555,8 @@ class OllamaSummarizer:
                 req = urllib.request.Request(url, data=body, headers=headers, method="POST")
                 with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
                     payload = _json.loads(resp.read().decode("utf-8"))
+                if fail_on_truncation:
+                    _raise_if_truncated(payload.get("stopReason"))
                 # Converse response shape:
                 #   { "output": { "message": { "content": [ { "text": "..." } ] } }, ... }
                 # The content array can hold multiple blocks (e.g. tool_use,
@@ -1149,6 +1574,9 @@ class OllamaSummarizer:
                 if not joined:
                     raise RuntimeError("Bedrock returned empty response")
                 return joined
+            except SummaryTruncatedError:
+                # The same request would stop at the same limit again.
+                raise
             except urllib.error.HTTPError as e:
                 # 401/403 = bad credentials, 404 = wrong region or model id.
                 # None of these recover with retries — abort early so the
@@ -1181,12 +1609,13 @@ class OllamaSummarizer:
     def _bedrock_request_body(self, prompt: str, max_tokens: int = 8192) -> dict:
         return {
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            # Same ceiling as the Anthropic direct path. Bedrock caps per-
-            # model; if the model has a lower max it'll truncate, not error.
+            # Lower than ANTHROPIC_SUMMARY_MAX_TOKENS: Bedrock still offers
+            # older models with a smaller output limit.
             "inferenceConfig": {"maxTokens": max_tokens},
         }
 
-    def _bedrock_stream(self, prompt: str, timeout_seconds: int = 300):
+    def _bedrock_stream(self, prompt: str, timeout_seconds: int = 300,
+                        fail_on_truncation: bool = False):
         """Stream a chat response via Bedrock ``converse-stream``, yielding
         text pieces as they arrive.
 
@@ -1208,7 +1637,7 @@ class OllamaSummarizer:
             events = bedrock_converse_stream_events(
                 self.bedrock_region, target_id, self.bedrock_api_key, body, timeout_seconds
             )
-            for text in bedrock_stream_text(events):
+            for text in bedrock_stream_text(events, fail_on_truncation):
                 got_text = True
                 yield text
         except BedrockStreamingUnsupported as e:
@@ -1216,7 +1645,8 @@ class OllamaSummarizer:
                 "Bedrock converse-stream unavailable (HTTP %s %s); using converse",
                 e.status, e.error_type or "-",
             )
-            text = self._bedrock_chat(prompt, timeout_seconds=timeout_seconds)
+            text = self._bedrock_chat(prompt, timeout_seconds=timeout_seconds,
+                                      fail_on_truncation=fail_on_truncation)
             if text:
                 yield text
             return
@@ -1599,31 +2029,34 @@ Only include information explicitly discussed. Do not infer or assume. If there 
 TRANSCRIPT:
 {transcript}"""
 
+    @staticmethod
+    def _notes_context(notes: Optional[str]) -> str:
+        if notes and notes.strip():
+            return f"USER NOTES (written during the meeting):\n{notes.strip()}\n\n"
+        return ""
+
+    @staticmethod
+    def _report_language_instruction(language: str, what: str = "report") -> str:
+        if language and language not in ("en", "auto"):
+            from .config import get_config
+            language_name = get_config().get_language_name(language)
+            if language_name != "Unknown":
+                return f"\n\nCRITICAL: Write the {what} in {language_name}."
+        return ""
+
     def _create_template_report_prompt(self, transcript: str, template_prompt: str,
                                        language: str = "en", notes: str = None) -> str:
         """Free-form report prompt: the user's template instructions over the
         transcript. Unlike _create_markdown_prompt there is NO fixed section
         schema — the template decides the shape. Output is raw markdown."""
-        if language and language not in ("en", "auto"):
-            from .config import get_config
-            language_name = get_config().get_language_name(language)
-            language_instruction = (
-                f"\n\nCRITICAL: Write the report in {language_name}."
-                if language_name != "Unknown" else ""
-            )
-        else:
-            language_instruction = ""
-        notes_context = ""
-        if notes and notes.strip():
-            notes_context = f"USER NOTES (written during the meeting):\n{notes.strip()}\n\n"
         diarisation_note = ""
         if "[You]" in transcript and "[Others]" in transcript:
             diarisation_note = "NOTE: [You] is the recorder, [Others] are remote participants.\n\n"
         return (
-            f"{self.meeting_context}{diarisation_note}{notes_context}{template_prompt.strip()}\n\n"
+            f"{self.meeting_context}{diarisation_note}{self._notes_context(notes)}{template_prompt.strip()}\n\n"
             "Base the report only on what was explicitly discussed; do not infer. "
             "Output the report as markdown with no preamble."
-            f"{language_instruction}\n\nTRANSCRIPT:\n{transcript}"
+            f"{self._report_language_instruction(language)}\n\nTRANSCRIPT:\n{transcript}"
         )
 
     def _stream_direct(self, prompt: str):
@@ -1648,17 +2081,23 @@ TRANSCRIPT:
             model=self.model_name,
             messages=[{'role': 'user', 'content': prompt}],
             options=self._ollama_options(),
+            reject_oversized=True,
         )
         for chunk in response:
             content = chunk.get('message', {}).get('content', '')
             if content:
                 yield content
+            _raise_if_truncated(chunk.get('done_reason'))
 
     def _stream_completion(self, prompt: str):
         """Stream a single completion for ``prompt`` through whichever provider is
         active: adapter, cloud (anthropic / bedrock / openai-compatible), or local/
         remote Ollama. Shared by the free-form template path and the markdown
         summary path so a provider only has to be wired up in one place.
+
+        Raises ``SummaryTruncatedError`` when the provider reports that it
+        stopped at a length limit: half a note must not be saved as a finished
+        one. The org adapter does not report why it stopped.
         """
         logger.info(f"Starting streaming summary with {self.ai_provider} model: {self.model_name}")
 
@@ -1674,17 +2113,20 @@ TRANSCRIPT:
                 try:
                     with self.anthropic_client.messages.stream(
                         model=self.model_name,
-                        max_tokens=8192,
+                        max_tokens=ANTHROPIC_SUMMARY_MAX_TOKENS,
                         messages=[{"role": "user", "content": prompt}],
                     ) as stream:
                         for text in stream.text_stream:
                             yield text
+                        _raise_if_truncated(stream.get_final_message().stop_reason)
                 except Exception as e:
                     logger.error(f"Anthropic streaming failed: {e}")
                     raise
             elif self.cloud_provider == "bedrock":
                 try:
-                    yield from self._bedrock_stream(prompt, timeout_seconds=7200)
+                    yield from self._bedrock_stream(
+                        prompt, timeout_seconds=7200, fail_on_truncation=True
+                    )
                 except Exception as e:
                     logger.error(f"Bedrock streaming failed: {e}")
                     raise
@@ -1701,6 +2143,7 @@ TRANSCRIPT:
                         content = _openai_content_text(chunk.choices[0].delta.content)
                         if content:
                             yield content
+                        _raise_if_truncated(getattr(chunk.choices[0], "finish_reason", None))
                 except Exception as e:
                     logger.error(f"OpenAI streaming failed: {e}")
                     raise
@@ -1723,29 +2166,30 @@ TRANSCRIPT:
             notes: Optional user notes for context
             progress_callback: Optional callable(step, total) for progress reporting
             template_prompt: Optional free-form report instructions. When set,
-                the report streams through the active provider without chunking or
-                map-reduce (those prompts are summary-schema specific and don't
-                apply to a free-form template).
+                the output follows them instead of the fixed summary sections. A
+                transcript too long for one local/remote Ollama call is worked
+                through in parts, as for the summary.
 
         Yields:
             str: Text chunks as they arrive from the LLM
         """
         transcript = _strip_leading_timestamps(transcript)
         if template_prompt:
-            # Free-form template report: no chunking/map-reduce (those prompts are
-            # summary-schema specific and don't apply here). Stream through the
-            # ACTIVE provider — not straight to Ollama, which has no client and
-            # would crash in cloud/adapter mode.
+            notes = (notes or "").strip() or None  # blank notes must not count as length
             prompt = self._create_template_report_prompt(transcript, template_prompt, language, notes)
-            inner = self._stream_completion(prompt)
+            too_long = not self._report_fits_one_call(prompt)
+            in_parts = partial(
+                self._report_in_parts, transcript, template_prompt, language, notes, progress_callback)
             empty_message = "Model returned an empty report"
-        elif self._needs_chunking(transcript, notes):
-            inner = self._map_reduce_streaming(transcript, language, notes, progress_callback)
-            empty_message = "Model returned an empty summary"
         else:
             prompt = self._create_markdown_prompt(transcript, language, notes)
-            inner = self._stream_completion(prompt)
+            too_long = self._needs_chunking(transcript, notes)
+            in_parts = partial(
+                self._map_reduce_streaming, transcript, language, notes, progress_callback)
             empty_message = "Model returned an empty summary"
+        # The single call goes through the ACTIVE provider, not straight to Ollama,
+        # which has no client in cloud/adapter mode.
+        inner = in_parts() if too_long else self._single_call_or_parts(prompt, in_parts)
 
         # Defense in depth mirroring _map_reduce_streaming's empty-reduce guard: a
         # provider can complete the stream without raising yet yield nothing (or
@@ -1820,29 +2264,6 @@ TRANSCRIPT:
         except Exception as e:
             logger.error(f"Error setting model: {e}")
             return False
-    
-    def cleanup(self):
-        """Clean up Ollama process if we started it."""
-        if self.ollama_process:
-            try:
-                self.ollama_process.terminate()
-                self.ollama_process.wait(timeout=10)
-                logger.info("Ollama service process terminated")
-            except (subprocess.TimeoutExpired, ProcessLookupError, OSError) as e:
-                # terminate didn't take (or the process is already gone) —
-                # escalate to SIGKILL. ProcessLookupError on the second
-                # try just means it died in the gap, which is fine.
-                logger.warning(f"Ollama terminate failed ({e}); escalating to kill")
-                try:
-                    self.ollama_process.kill()
-                    logger.info("Ollama service process killed")
-                except (ProcessLookupError, OSError):
-                    pass
-            self.ollama_process = None
-    
-    def __del__(self):
-        """Cleanup when object is destroyed."""
-        self.cleanup()
 
     def generate_title(self, summary: str, transcript: str, language: str = "en") -> Optional[str]:
         """
@@ -2042,7 +2463,7 @@ ANSWER:"""
             if self.cloud_provider == "anthropic":
                 with self.anthropic_client.messages.stream(
                     model=self.model_name,
-                    max_tokens=2048,
+                    max_tokens=8192,  # thinking counts toward this
                     messages=[{"role": "user", "content": prompt}],
                 ) as stream:
                     yield from stream.text_stream

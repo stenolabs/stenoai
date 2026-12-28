@@ -144,16 +144,17 @@ test('Settings offers LiteLLM as its own service with the gateway fields', async
   await page.evaluate(() => {
     window.location.hash = '#/settings?tab=ai';
   });
-  // An OpenAI key is saved. Every cloud service shares that one key slot, so
-  // moving to the gateway removes it - and the option says so beforehand.
+  // An OpenAI key is saved. The gateway does not get it, and it is still there
+  // on the way back.
   await page.evaluate(() =>
-    (window as unknown as { stenoai: { ai: { setCloudApiKey: (k: string) => Promise<unknown> } } }).stenoai.ai.setCloudApiKey('sk-proj-saved'),
+    (window as unknown as { stenoai: { ai: { setCloudApiKey: (k: string, s: object) => Promise<unknown> } } }).stenoai.ai.setCloudApiKey(
+      'sk-proj-saved',
+      { provider: 'openai', url: '' },
+    ),
   );
   await page.getByTestId('ai-provider-select').click();
   await page.getByRole('option', { name: /Cloud/ }).click();
   await page.getByTestId('cloud-service-select').click();
-  await expect(page.getByRole('option', { name: /LiteLLM gateway/ })).toContainText('Your saved key will be removed');
-  await expect(page.getByRole('option', { name: /OpenRouter/ })).not.toContainText('Your saved key will be removed');
   await page.getByRole('option', { name: /LiteLLM gateway/ }).click();
   await expect(page.getByTestId('cloud-service-select')).toContainText('LiteLLM gateway');
   await expect.poll(async () => (await getProvider(page)).cloud_api_key_set).toBe(false);
@@ -161,7 +162,7 @@ test('Settings offers LiteLLM as its own service with the gateway fields', async
   await page.getByLabel('Gateway URL').fill('http://localhost:4000/');
   await page.getByRole('button', { name: 'Load models' }).click();
   await expect(page.getByLabel('Gateway URL')).toHaveValue('http://localhost:4000/v1');
-  const model = page.getByRole('combobox', { name: 'Model' });
+  const model = page.locator('[data-litellm-model-select]');
   await model.click();
   await page.getByRole('option', { name: 'team-claude-sonnet' }).click();
   await page.getByRole('button', { name: 'Test connection' }).click();
@@ -174,4 +175,29 @@ test('Settings offers LiteLLM as its own service with the gateway fields', async
     cloud_api_url: 'http://localhost:4000/v1',
   });
   expect((await litellmCalls(app)).map((c) => c.channel)).toEqual(['list', 'test']);
+  await page.getByTestId('cloud-service-select').click();
+  await page.getByRole('option', { name: 'OpenAI', exact: true }).click();
+  await expect.poll(async () => (await getProvider(page)).cloud_api_key_set).toBe(true);
+});
+
+test('a provider connected before LiteLLM has to be tested again', async ({ launchApp }) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+  });
+  await openCloudStep(page);
+  const begin = page.getByRole('button', { name: 'Begin setup' });
+  await page.getByLabel('Paste your API key').fill('sk-or-one');
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await expect(begin).toBeEnabled();
+
+  await page.getByRole('button', { name: /^LiteLLM/ }).click();
+  await page.getByLabel('Gateway URL').fill('https://litellm.example.com');
+  await page.getByRole('button', { name: 'Load models' }).click();
+  await expect(page.locator('[data-litellm-list-status="ok"]')).toBeVisible();
+
+  // LiteLLM is the configured service now: OpenRouter must not read as connected.
+  await page.getByRole('button', { name: /^OpenRouter/ }).click();
+  await expect(begin).toBeDisabled();
+  await expect(page.locator('[data-setup-cloud-ok]')).toHaveCount(0);
 });

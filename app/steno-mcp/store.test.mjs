@@ -12,6 +12,7 @@ import {
   searchMeetings,
   ToolError,
   ConfigUnreadableError,
+  trimAscii,
 } from './store.mjs';
 import { callTool } from './server.mjs';
 import { makeTempDir, seedStore, writeConfig, writeNote, writeTranscript } from './test-fixtures.mjs';
@@ -169,6 +170,30 @@ describe('get_transcript', () => {
     // The note still says so, so an assistant does not keep asking.
     assert.equal(getNote(store(), { id: 'acme-kickoff' }).meta.transcript_available, false);
   });
+
+  test('a transcript section below the My notes heading stays out of the note and the search', () => {
+    for (const exclude of [true, false]) {
+      const { dir, store } = seeded({ mcp_exclude_transcripts: exclude });
+      // A model wrote the first two headings; the user has no notes.
+      writeNote(dir, 'odd', {
+        title: 'Odd', date: '2026-11-20T10:00:00',
+        sections: { Summary: 'Body', Transcript: 'excerpt', 'User Notes': 'mine' },
+        transcript: '[00:01] zebra terms\n\n## Todo\n\nmore',
+      });
+      assert.equal(getNote(store(), { id: 'odd' }).markdown.includes('zebra'), false);
+      assert.match(getNote(store(), { id: 'odd' }).markdown, /mine\n\n## Todo\n\nmore/);
+      assert.deepEqual(searchMeetings(store(), { query: 'zebra' }).results, []);
+    }
+  });
+
+  test('an indented "## Transcript" in My notes is text and stays', () => {
+    const { dir, store } = seeded();
+    writeNote(dir, 'code', {
+      title: 'Code', date: '2026-11-20T10:00:00',
+      sections: { Transcript: 'real', 'User Notes': '    ## Transcript\n\nCall the zebra vendor' },
+    });
+    assert.match(getNote(store(), { id: 'code' }).markdown, /Call the zebra vendor/);
+  });
 });
 
 describe('folder allowlist', () => {
@@ -295,4 +320,54 @@ describe('path escapes', { skip: !canSymlink && 'symlinks unavailable on this ho
     assert.equal(s.meetings.length, 4);
     assert.match(getTranscript(s, { id: 'eng-standup' }).transcript, /from file/);
   });
+});
+
+test('parseMarkdownNote reads frontmatter by the app rules (dashed values, glued legacy fence)', async () => {
+  const { parseMarkdownNote: parse } = await import('./store.mjs');
+  const dashed = parse('---\ntitle: "A---B"\nfolders: ["a"]\n---\n\n## Summary\nFirst\n---\nSecond\n');
+  assert.strictEqual(dashed.meta.title, 'A---B');
+  assert.deepStrictEqual(dashed.meta.folders, ['a']);
+  const legacy = parse('---\nfolders: ["a"]\n---## Summary\nBody\n');
+  assert.deepStrictEqual(legacy.meta.folders, ['a']);
+  assert.strictEqual(legacy.sections[0].heading, 'Summary');
+  assert.strictEqual(legacy.sections[0].text, 'Body');
+});
+
+// Same rules as app/meeting-markdown.js trimAscii (Python's strip(' \t\n\r\f\v')).
+const TRIM_ASCII_CASES = [
+  ['', ''],
+  [' \t\n\r\f\v', ''],
+  ['  a  b\t\tc  ', 'a  b\t\tc'],
+  ['\t\n\r\f\v a \v\f\r\n\t', 'a'],
+  [' a ', ' a '],
+  ['　a　', '　a　'],
+  ['﻿## Summary\n', '﻿## Summary'],
+  ['  a\u0085 ', ' a\u0085'],
+];
+
+test('trimAscii strips exactly the six ASCII whitespace characters at both ends', () => {
+  for (const [input, expected] of TRIM_ASCII_CASES) {
+    assert.strictEqual(trimAscii(input), expected, JSON.stringify(input));
+  }
+});
+
+// A long whitespace run that is not at the end made the old regex retry its
+// trailing alternative at every position of the run: quadratic, about 7 s for
+// 200k spaces. The linear scan needs a few milliseconds; the bound is generous.
+test('trimAscii is linear in long inner and outer whitespace runs', () => {
+  const run = ' '.repeat(200_000);
+  const started = performance.now();
+  assert.ok(trimAscii(`${run}a${run}b${run}`) === `a${run}b`);
+  assert.strictEqual(trimAscii(`\t${run}\n`), '');
+  assert.ok(performance.now() - started < 1000, 'trimAscii took over 1 s on 600k spaces');
+});
+
+test('parseMarkdownNote keeps the headings inside My notes in that section, but no transcript', async () => {
+  const { parseMarkdownNote: parse } = await import('./store.mjs');
+  const note = parse('## Summary\nBody\n\n## Transcript\nA\n\n## User Notes\nOne\n\n##  transcript \nTwo\n\n## Todo\nThree\n');
+  assert.deepStrictEqual(note.sections, [
+    { heading: 'Summary', text: 'Body' },
+    { heading: 'Transcript', text: 'A' },
+    { heading: 'User Notes', text: 'One\n\n## Todo\nThree' },
+  ]);
 });

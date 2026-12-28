@@ -140,11 +140,14 @@ jobs:
           cache: 'pip'
           cache-dependency-path: requirements-lint.txt
 
-      - name: Install Ruff
+      - name: Install lint tools
         run: python -m pip install -r requirements-lint.txt
 
       - name: Check Ruff ratchet
         run: python scripts/ruff_ratchet.py
+
+      - name: Type-check allowlisted modules (mypy)
+        run: python -m mypy --config-file mypy.ini
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -277,16 +280,20 @@ jobs:
   # main-process lint and Ruff ratchet run unconditionally inside required T1.
   # ---------------------------------------------------------------------------
 
-  # Runs on macos-latest (not ubuntu) on purpose: this is the platform the
-  # maintainer runs `python -m unittest discover tests` on, and it's the only
-  # runner where `pip install -r requirements.txt` is already proven green
-  # (build-backend-macos installs the identical set, incl. the darwin-only
-  # parakeet-mlx path). Bootstrap mirrors build-backend-macos minus the
-  # PyInstaller/binary-download steps the tests don't need. Environment-gated
-  # tests (e.g. the MLX-bundle wrapper) skip loudly when their artifact is absent.
+  # Pull requests run this on ubuntu, everything else (main, nightly, release
+  # gate) on macos-latest. GitHub caps an organization at 5 concurrent macOS
+  # jobs on the Free and Team plans, and a PR run already needs 5 for the
+  # backend build, the three T2 shards and the pipeline smoke. As a sixth
+  # macOS job this one kept a single PR run from ever fitting, so runs queued
+  # behind each other and macOS jobs were cancelled before they got a runner.
+  # `pip install -r requirements.txt` is proven on ubuntu by
+  # build-backend-linux. The darwin-only paths (parakeet-mlx, the diarize
+  # sidecar) stay covered on main and nightly, on the platform the maintainer
+  # runs `python -m unittest discover tests` on. Environment-gated tests (e.g.
+  # the MLX-bundle wrapper) skip loudly when their artifact is absent.
   python-tests:
     name: Python (unittest)
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -353,7 +360,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**', 'diarize-sidecar/**', 'native-audio-helper/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**', 'diarize-sidecar/**', 'native-audio-helper/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
@@ -396,8 +403,32 @@ jobs:
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         run: PYTHON=python scripts/install-mlx-macos14.sh
 
+      # The ffmpeg build depends only on its source pin, its build script and
+      # the runner OS, so it is cached apart from the bundle (#604): a bundle
+      # miss then skips the build and does not depend on ffmpeg.org. Nightly
+      # and rebuild_backend runs build it fresh. The checks still run on a hit.
+      - name: Compute ffmpeg cache key
+        id: ffmpeg-key
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          FFMPEG_INPUTS_HASH: ${{ hashFiles('scripts/build-ffmpeg-minimal.sh', 'scripts/ffmpeg-source.sh') }}
+        run: echo "key=ffmpeg-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-local}-${FFMPEG_INPUTS_HASH}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore cached ffmpeg build
+        id: ffmpeg-cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && env.USE_BACKEND_CACHE == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+          key: ${{ steps.ffmpeg-key.outputs.key }}
+
       - name: Download bundled binaries (Ollama + ffmpeg)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
+        env:
+          STENOAI_FFMPEG_PREBUILT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
@@ -435,6 +466,16 @@ jobs:
           test -x dist/stenoai/stenoai
           test -x dist/stenoai/_internal/steno-audio-encode
           test -x dist/stenoai/_internal/steno-diarize
+
+      # Saved only after every check and the PyInstaller licence guard passed.
+      - name: Save ffmpeg build to cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -617,7 +658,9 @@ jobs:
       # racing the download inside its timeout. pull-whisper-model exits 0 even
       # on failure, so verify the model is actually installed — otherwise the
       # spec would silently skip green and we'd ship "passing" with zero pipeline
-      # coverage.
+      # coverage. The name must match WHISPER_MODEL in e2e/fixtures/engine.ts
+      # (tests/test_e2e_whisper_model.py checks it); the skip guard below
+      # also fails a run in which every test skipped.
       - name: Ensure whisper model present
         run: |
           ./dist/stenoai/stenoai pull-whisper-model large-v3-turbo
@@ -635,6 +678,8 @@ jobs:
         working-directory: app
         env:
           STENOAI_E2E_ENGINE: whisper
+          # Fail the run if every @pipeline test skipped (e2e/fixtures/skip-guard-reporter.js).
+          STENOAI_E2E_FAIL_ON_ALL_SKIPPED: '1'
         run: npm run test:e2e -- --project=t2 --grep @pipeline
 
       - name: Upload report on failure
@@ -669,7 +714,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
@@ -704,13 +749,53 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      # ffmpeg build cache, as in build-backend-macos (#604).
+      - name: Compute ffmpeg cache key
+        id: ffmpeg-key
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          FFMPEG_INPUTS_HASH: ${{ hashFiles('scripts/build-ffmpeg-minimal.sh', 'scripts/ffmpeg-source.sh') }}
+        run: echo "key=ffmpeg-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-local}-${FFMPEG_INPUTS_HASH}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore cached ffmpeg build
+        id: ffmpeg-cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && env.USE_BACKEND_CACHE == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin/ffmpeg.exe
+            bin/licenses/ffmpeg
+            bin/licenses/mingw-w64
+          key: ${{ steps.ffmpeg-key.outputs.key }}
+
+      # The ffmpeg.exe build (scripts/build-ffmpeg-minimal.sh via
+      # download-ollama.sh) needs a mingw-w64 toolchain; Git Bash has none.
+      - name: Set up MSYS2 (mingw-w64 toolchain for ffmpeg.exe)
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          # A fresh, updated MSYS2: installing from a stale package database
+          # is a partial upgrade, which MSYS2 does not support.
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc make diffutils
+
       # download-ollama.sh is a bash script; git bash is present on the runner.
       - name: Download bundled binaries (Ollama + ffmpeg)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          STENOAI_FFMPEG_PREBUILT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
+
+      - name: Test bundled ffmpeg.exe
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        run: python -m unittest tests.test_ffmpeg_minimal -v
 
       - name: Build backend with PyInstaller
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -719,6 +804,16 @@ jobs:
       - name: Verify bundle layout
         shell: bash
         run: test -f dist/stenoai/stenoai.exe
+
+      - name: Save ffmpeg build to cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg.exe
+            bin/licenses/ffmpeg
+            bin/licenses/mingw-w64
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -906,6 +1001,8 @@ jobs:
         working-directory: app
         env:
           STENOAI_E2E_ENGINE: parakeet
+          # Fail the run if every @pipeline test skipped (e2e/fixtures/skip-guard-reporter.js).
+          STENOAI_E2E_FAIL_ON_ALL_SKIPPED: '1'
         run: npm run test:e2e -- --project=t2 --grep '@pipeline'
 
       - name: Upload report on failure
@@ -1026,15 +1123,27 @@ jobs:
   # contributor's desktop. #502's own final commit records that the
   # frame-alignment fix was never confirmed against real audio.
   #
-  # PipeWire runs headless here under dbus-run-session with a null sink, and a
-  # known two-tone signal is played into it. That makes "captured only silence"
-  # a failure rather than the normal state, which is what the developer-machine
-  # script could never guarantee. This check is intentionally advisory while
-  # its stability on hosted runners is established; promoting it to a required
-  # branch-protection context is a separate maintainer decision.
+  # scripts/linux-loopback-session-check.sh runs PipeWire headless under
+  # dbus-run-session with a null sink, and plays a known two-tone signal into
+  # it. That makes "captured only silence" a failure rather than the normal
+  # state, which is what the developer-machine script could never guarantee.
+  # This check is intentionally advisory while its stability on hosted runners
+  # is established; promoting it to a required branch-protection context is a
+  # separate maintainer decision.
   linux-loopback-pipewire:
-    name: Linux loopback (real PipeWire)
+    name: Linux loopback (real PipeWire, ${{ matrix.distro }})
     runs-on: ubuntu-latest
+    # Fedora ships newer PipeWire releases than Ubuntu, and pw-record has
+    # changed what it writes between them.
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Ubuntu
+            container: ''
+          - distro: Fedora
+            container: registry.fedoraproject.org/fedora:latest
 
     steps:
       - name: Checkout
@@ -1053,135 +1162,25 @@ jobs:
       # assigns nodes (without it, pw-dump reports no default sink).
       - name: Install PipeWire
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pipewire pipewire-pulse wireplumber pulseaudio-utils dbus-x11
+          if [ "${{ matrix.distro }}" = Fedora ]; then
+            dnf install -y pipewire pipewire-utils pipewire-pulseaudio wireplumber pulseaudio-utils dbus-daemon
+          else
+            sudo apt-get update
+            sudo apt-get install -y pipewire pipewire-pulse wireplumber pulseaudio-utils dbus-x11
+          fi
 
       - name: Capture real audio through the loopback module
         timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          sudo mkdir -p "$XDG_RUNTIME_DIR"
-          sudo chown "$(id -u):$(id -g)" "$XDG_RUNTIME_DIR"
-          chmod 700 "$XDG_RUNTIME_DIR"
-
-          node scripts/make-test-tone.js /tmp/tone.wav 20
-
-          # One dbus session for the whole thing: pipewire, the playback and the
-          # capture must share it or they see different graphs.
-          dbus-run-session -- bash -euo pipefail -c '
-            # Start in dependency order and WAIT between each. Launching all
-            # three at once races: wireplumber connects before pipewire has its
-            # socket, dies with "disconnected from pipewire", and without a
-            # session manager there is no default-sink metadata — which then
-            # surfaces confusingly as `pactl set-default-sink` returning
-            # "Failure: Not supported".
-            pipewire &
-            for i in $(seq 1 30); do
-              if pw-cli info 0 > /dev/null 2>&1; then echo "pipewire up after ${i}s"; break; fi
-              if [ "$i" = 30 ]; then echo "::error::pipewire did not start"; exit 1; fi
-              sleep 1
-            done
-
-            wireplumber &
-            pipewire-pulse &
-            for i in $(seq 1 30); do
-              if pactl info > /dev/null 2>&1; then echo "pulse layer up after ${i}s"; break; fi
-              if [ "$i" = 30 ]; then echo "::error::pipewire-pulse did not start"; exit 1; fi
-              sleep 1
-            done
-
-            # A null sink stands in for a real output device. Its monitor is
-            # what the app captures, so anything played to it is what we should
-            # get back.
-            pactl load-module module-null-sink sink_name=steno_test \
-              sink_properties=device.description=StenoTest
-            # Pulse can answer before WirePlumber accepts a default sink.
-            # Retry the setter and check the active metadata via the same
-            # getDefaultSinkName() reader used by the capture below.
-            bash scripts/wait-pipewire-sink.sh steno_test
-            echo "--- pipewire default metadata ---"
-            pw-metadata -n default || true
-            echo "--- sinks ---"
-            pactl list short sinks
-
-            # Loop so the tone outlasts the capture window regardless of timing.
-            ( while true; do paplay --device=steno_test /tmp/tone.wav || true; done ) &
-            PLAY_PID=$!
-            trap "kill $PLAY_PID 2>/dev/null || true" EXIT
-            sleep 2
-
-            # The real module: resolves the default sink by name via pw-dump,
-            # spawns pw-record against its monitor, and fails on a silent or
-            # empty capture.
-            node scripts/linux-loopback-poc-demo.js /tmp/captured.pcm
-          '
-
-      - name: Confirm the capture carries both channels
-        run: |
-          set -euo pipefail
-          # The demo script proves "not silence". This proves the STEREO frame
-          # layout survived: the tone is 440Hz left / 880Hz right, so a channel
-          # that is silent, or two channels that are identical, means the frame
-          # alignment or the channel mapping is wrong — the exact failure #502's
-          # createFrameAligner exists to prevent, and which no test has ever
-          # observed against real audio.
-          node -e "
-            const fs = require('fs');
-            const { measurePeakRms } = require('./scripts/measure-pcm');
-            const buf = fs.readFileSync('/tmp/captured.pcm');
-            if (buf.length < 48000 * 4) throw new Error('capture too short: ' + buf.length + ' bytes');
-            if (buf.length % 4 !== 0) throw new Error('capture is not a whole number of stereo frames: ' + buf.length);
-            const frames = buf.length / 4;
-            const left = Buffer.alloc(frames * 2);
-            const right = Buffer.alloc(frames * 2);
-            for (let i = 0; i < frames; i++) {
-              left.writeInt16LE(buf.readInt16LE(i * 4), i * 2);
-              right.writeInt16LE(buf.readInt16LE(i * 4 + 2), i * 2);
-            }
-            const L = measurePeakRms(left);
-            const R = measurePeakRms(right);
-            console.log('left  peak=' + L.peak + ' rms=' + L.rms.toFixed(1));
-            console.log('right peak=' + R.peak + ' rms=' + R.rms.toFixed(1));
-            if (L.peak === 0) throw new Error('left channel is silent');
-            if (R.peak === 0) throw new Error('right channel is silent');
-            if (left.equals(right)) throw new Error('channels are identical — stereo layout collapsed');
-
-            // Which channel is which. Two sines at equal amplitude have equal
-            // peak and near-equal RMS, so the checks above pass just as happily
-            // on a SWAPPED pair. Counting zero crossings identifies the
-            // frequency: the 880Hz channel must cross about twice as often as
-            // the 440Hz one. Cheap, and robust on a clean tone.
-            const crossings = (b) => {
-              let n = 0;
-              for (let i = 1; i < b.length / 2; i++) {
-                const prev = b.readInt16LE((i - 1) * 2);
-                const cur = b.readInt16LE(i * 2);
-                if ((prev < 0 && cur >= 0) || (prev >= 0 && cur < 0)) n++;
-              }
-              return n;
-            };
-            const cl = crossings(left);
-            const cr = crossings(right);
-            const ratio = cr / cl;
-            console.log('zero crossings: left=' + cl + ' right=' + cr + ' ratio=' + ratio.toFixed(2));
-            if (!(ratio > 1.6 && ratio < 2.4)) {
-              throw new Error(
-                'expected right (880Hz) to cross ~2x as often as left (440Hz), got ratio ' +
-                ratio.toFixed(2) + ' — channels are swapped or misaligned'
-              );
-            }
-            console.log('PASS: real PipeWire capture, both channels present, distinct, and correctly ordered.');
-          "
+        run: bash scripts/linux-loopback-session-check.sh
 
   # ---------------------------------------------------------------------------
   # Linux backend bundle. Built with STENOAI_PRUNE_OLLAMA_GPU=1: hosted runners
-  # have no GPU, and Ollama's cuda_v12/cuda_v13/vulkan runners were ~3.3 GB of
-  # the 3.8 GB artifact every Linux job downloaded. The summariser still has
+  # have no GPU, and the cuda_v13/vulkan runners a Linux package ships are ~0.9 GB
+  # that every Linux job would download. The summariser still has
   # its CPU runner (libggml-cpu*) and transcription is onnx-asr on CPU, so the
   # T2 + pipeline lanes see the same code paths as before. Release bundles
-  # (build-linux.yml) never set the flag and keep their GPU backends; that
-  # workflow's verify step still asserts they are all present.
+  # (build-linux.yml) never set the flag and keep those two runners; that
+  # workflow's verify step asserts they are present.
   # ---------------------------------------------------------------------------
   build-backend-linux:
     name: Build backend bundle (Linux)
@@ -1196,7 +1195,7 @@ jobs:
         id: key
         shell: bash
         env:
-          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'requirements.txt', 'scripts/**') }}
+          INPUTS_HASH: ${{ hashFiles('simple_recorder.py', 'src/**', 'stenoai.spec', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'scripts/**') }}
         run: |
           key="backend-bundle-${BACKEND_CACHE_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-py311-gpupruned-img${ImageVersion:-local}-${INPUTS_HASH}"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
@@ -1224,6 +1223,10 @@ jobs:
           path: build
           key: pyinstaller-${{ runner.os }}-gpupruned-${{ hashFiles('stenoai.spec', 'requirements.txt') }}
 
+      - name: Install Linux ffmpeg build and test deps
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools binutils build-essential ffmpeg
+
       - name: Install Python dependencies
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         run: |
@@ -1231,11 +1234,42 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      # ffmpeg build cache, as in build-backend-macos (#604).
+      - name: Compute ffmpeg cache key
+        id: ffmpeg-key
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          FFMPEG_INPUTS_HASH: ${{ hashFiles('scripts/build-ffmpeg-minimal.sh', 'scripts/ffmpeg-source.sh') }}
+        run: echo "key=ffmpeg-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-local}-${FFMPEG_INPUTS_HASH}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore cached ffmpeg build
+        id: ffmpeg-cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && env.USE_BACKEND_CACHE == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
+
       - name: Download bundled binaries (Ollama + ffmpeg)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
+        env:
+          STENOAI_FFMPEG_PREBUILT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: |
           chmod +x scripts/download-ollama.sh
           ./scripts/download-ollama.sh
+
+      # The Linux ffmpeg is built from pinned source by download-ollama.sh above
+      # or restored from the ffmpeg cache; only on a bundle cache miss, since a
+      # bundle hit restores the bundle without building.
+      - name: Verify Linux ffmpeg build and audio formats
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        env:
+          STENOAI_REF_FFMPEG: /usr/bin/ffmpeg
+        run: python -m unittest tests.test_download_ffmpeg tests.test_ffmpeg_minimal -v
 
       - name: Build backend with PyInstaller (GPU runners pruned, CI only)
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -1256,6 +1290,16 @@ jobs:
 
       - name: Verify bundle layout and exec bits
         run: test -x dist/stenoai/stenoai
+
+      - name: Save ffmpeg build to cache
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bin/ffmpeg
+            bin/licenses/ffmpeg
+            bin/licenses/musl
+          key: ${{ steps.ffmpeg-key.outputs.key }}
 
       - name: Save backend bundle to cache
         if: steps.bundle-cache.outputs.cache-hit != 'true'
@@ -1316,12 +1360,6 @@ jobs:
 
       - name: Ensure no stray Ollama
         run: pkill -f ollama || true
-
-      # sounddevice (setup-check's audio-device enumeration) loads PortAudio
-      # as a system shared lib at runtime — without it setup-check crashes
-      # with "OSError: PortAudio library not found".
-      - name: Install system audio deps (PortAudio)
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2
 
       - name: Install Electron dependencies
         working-directory: app
@@ -1407,9 +1445,6 @@ jobs:
       - name: Ensure no stray Ollama
         run: pkill -f ollama || true
 
-      - name: Install system audio deps (PortAudio)
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2
-
       - name: Cache parakeet ONNX model
         uses: actions/cache@v4
         with:
@@ -1445,6 +1480,8 @@ jobs:
         working-directory: app
         env:
           STENOAI_E2E_ENGINE: parakeet
+          # Fail the run if every @pipeline test skipped (e2e/fixtures/skip-guard-reporter.js).
+          STENOAI_E2E_FAIL_ON_ALL_SKIPPED: '1'
         run: xvfb-run -a npm run test:e2e -- --project=t2 --grep '@pipeline'
 
       - name: Upload report on failure

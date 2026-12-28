@@ -1,10 +1,10 @@
 import { test, expect } from '../fixtures/electron';
+import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, MODEL_FREE_ASR } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
-import { spawn } from 'child_process';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from 'fs';
 import path from 'path';
 
@@ -31,15 +31,6 @@ import path from 'path';
  * contract + the Python rescue decision + the on-disk result.
  */
 
-const BACKEND = path.resolve(
-  __dirname,
-  '..',
-  '..',
-  'dist',
-  'stenoai',
-  process.platform === 'win32' ? 'stenoai.exe' : 'stenoai',
-);
-
 // A realistic multi-sentence live transcript (the user watched this stream in
 // during recording). Well above any non-empty floor.
 const LIVE_TRANSCRIPT =
@@ -62,22 +53,6 @@ const FIXED_REPLY = [
   '',
 ].join('\n');
 
-type SpawnResult = { code: number | null; stdout: string; stderr: string };
-
-function runBackend(args: string[], userDataDir: string): Promise<SpawnResult> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(BACKEND, args, {
-      env: { ...process.env, STENOAI_USER_DATA_DIR: userDataDir },
-    });
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => (stdout += d.toString()));
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-    proc.on('error', reject);
-    proc.on('close', (code) => resolve({ code, stdout, stderr }));
-  });
-}
-
 test('empty batch transcription is rescued by the live transcript, marked, and the audio is kept', async ({
   userDataDir,
 }) => {
@@ -95,16 +70,10 @@ test('empty batch transcription is rescued by the live transcript, marked, and t
 
   // Local provider so the summariser talks to the mock Ollama on 11434.
   //
-  // Model-free without pinning an engine: the batch path builds WhisperTranscriber
-  // lazily (self.model = None at construction — src/transcriber.py:452) and only
-  // loads the ggml weight inside transcribe_audio (transcriber.py:734). A silent
-  // stereo file fails the RMS energy gate on BOTH channels, so transcribe_diarised
-  // returns the silence sentinel and transcribe_audio is never reached — no model
-  // load or download in the fast t2 lane.
   // auto_summarize_enabled is off by default (#468 made summarisation a
   // post-transcription choice), so this spec — which asserts the summariser ran
   // and embedded the LIVE transcript in its prompt — must opt in explicitly.
-  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true });
+  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true, ...MODEL_FREE_ASR });
 
   // Silent STEREO wav -> both channels skip the RMS gate -> batch transcription
   // returns the silence sentinel with no model loaded.

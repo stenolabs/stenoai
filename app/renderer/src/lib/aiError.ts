@@ -106,7 +106,10 @@ export function aiErrorCopy(code: AiErrorCode, provider: AiErrorProviderFields |
       const url = kind === 'cloud' ? BILLING_URLS[String(provider?.cloud_provider ?? '')] : undefined;
       return {
         title: t('aiError.quota.title'),
-        body: t('aiError.quota.body', { provider: name }),
+        // The budget of a virtual key is set by whoever runs the gateway.
+        body: kind === 'cloud' && provider?.cloud_provider === 'litellm'
+          ? t('litellm.error.noCredit')
+          : t('aiError.quota.body', { provider: name }),
         action: url ? { kind: 'billing', url } : settings(),
       };
     }

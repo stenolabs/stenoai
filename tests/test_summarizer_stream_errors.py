@@ -11,6 +11,7 @@ consumer surfaces it via STREAM_ERROR — and add an empty-stream guard mirrorin
 """
 
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from src.config import Config
@@ -149,6 +150,44 @@ class CloudStreamErrorTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 list(s.summarize_transcript_streaming("Speaker: hi."))
         self.assertIn("overloaded_error", str(ctx.exception))
+
+    def _anthropic_reply(self, *blocks):
+        s = _make_summarizer()
+        s.ai_provider = "cloud"
+        s.cloud_provider = "anthropic"
+        s.anthropic_client = mock.Mock()
+        s.anthropic_client.messages.create.return_value = SimpleNamespace(content=list(blocks))
+        with mock.patch("src.summarizer.time.sleep"):
+            return s._cloud_chat("hi")
+
+    def test_anthropic_chat_skips_a_leading_thinking_block(self):
+        text = self._anthropic_reply(
+            SimpleNamespace(type="thinking", thinking=""),
+            SimpleNamespace(type="text", text=" Title "),
+        )
+        self.assertEqual(text, "Title")
+
+    def test_anthropic_chat_joins_all_text_blocks(self):
+        text = self._anthropic_reply(
+            SimpleNamespace(type="text", text="First "),
+            SimpleNamespace(type="thinking", thinking=""),
+            SimpleNamespace(type="text", text="second"),
+        )
+        self.assertEqual(text, "First second")
+
+    def test_anthropic_chat_stream_leaves_room_for_thinking(self):
+        s = _make_summarizer()
+        s.ai_provider = "cloud"
+        s.cloud_provider = "anthropic"
+        s.anthropic_client = mock.MagicMock()
+        stream = s.anthropic_client.messages.stream
+        stream.return_value.__enter__.return_value.text_stream = iter(["a", "b"])
+        self.assertEqual(list(s.stream_chat_prompt("hi")), ["a", "b"])
+        self.assertEqual(stream.call_args.kwargs["max_tokens"], 8192)
+
+    def test_anthropic_chat_without_text_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "no text"):
+            self._anthropic_reply(SimpleNamespace(type="thinking", thinking=""))
 
     def test_bedrock_error_propagates(self):
         s = _make_summarizer()

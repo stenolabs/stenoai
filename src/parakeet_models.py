@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import logging
 import os
-import ssl
 import sys
 from pathlib import Path
 from typing import Callable, Optional
 
 from src.parakeet import DEFAULT_MODEL_ID  # platform-dispatched
+
+from src import tls_errors
 
 logger = logging.getLogger(__name__)
 
@@ -69,48 +70,10 @@ def _missing_ca_override_error() -> str | None:
     )
 
 
-def _is_ssl_certificate_text(text: str) -> bool:
-    return "CERTIFICATE_VERIFY_FAILED" in text or "unable to get local issuer certificate" in text
-
-
-def _is_ssl_certificate_error(error: BaseException) -> bool:
-    """Return True for direct or wrapped certificate verification failures."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return True
-        if _is_ssl_certificate_text(str(current)):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-def _ssl_certificate_reason(error: BaseException) -> str | None:
-    """Return only a fixed reason from OpenSSL's structured verify code.
-
-    Exception text can contain request URLs and local CA paths. Never include
-    it in the download error or log, even when a client wraps the SSL error.
-    """
-    reasons = {
-        9: "certificate is not yet valid",
-        10: "certificate expired",
-        62: "certificate hostname mismatch",
-        18: "certificate issuer is not trusted",
-        19: "certificate issuer is not trusted",
-        20: "certificate issuer is not trusted",
-        21: "certificate issuer is not trusted",
-        27: "certificate issuer is not trusted",
-    }
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return reasons.get(getattr(current, "verify_code", None))
-        current = current.__cause__ or current.__context__
-    return None
+# Kept under their old names: the warning filter below and tests use them.
+_is_ssl_certificate_text = tls_errors.is_certificate_text
+_is_ssl_certificate_error = tls_errors.is_certificate_error
+_ssl_certificate_reason = tls_errors.certificate_reason
 
 
 class _SslCertificateWarningFilter(logging.Filter):
@@ -160,28 +123,39 @@ _REQUIRED_SNAPSHOT_FILES: dict[str, tuple[str, ...]] = {
 def _hf_cache_dir_for(model_id: str) -> Path:
     """HuggingFace hub cache directory for a given repo id.
 
-    HF's on-disk layout is ``<hub>/models--<org>--<repo>/``. Resolution
-    matches huggingface_hub's own precedence:
+    HF's on-disk layout is ``<hub>/models--<org>--<repo>/``. This must find
+    the directory huggingface_hub itself downloads into, so it mirrors the
+    hub's resolution in ``huggingface_hub/constants.py`` step for step:
 
     1. ``HF_HUB_CACHE`` — newest, preferred env var.
     2. ``HUGGINGFACE_HUB_CACHE`` — older alias still honoured by HF.
     3. ``$HF_HOME/hub`` — when only the umbrella home is set.
-    4. ``~/.cache/huggingface/hub`` — platform default.
+    4. ``$XDG_CACHE_HOME/huggingface/hub`` — the XDG cache. Flatpak sets
+       ``XDG_CACHE_HOME`` to the app's private cache, so skipping this step
+       had the download land there while ``is_installed`` and the
+       ``refs/main`` repair looked in ``~/.cache``: a complete model that
+       never loaded offline.
+    5. ``~/.cache/huggingface/hub`` — platform default.
+
+    Like the hub, ``HF_HOME`` and the final hub path get ``~`` and ``$VAR``
+    expansion, and a variable that is set counts even when empty (the hub uses
+    ``os.getenv(name, default)``, not ``or``).
 
     Without HF_HUB_CACHE in the precedence chain, anyone using the
     modern env var would see ``is_installed`` falsely report False even
     after a successful download.
     """
-    hub_cache = (
-        os.environ.get("HF_HUB_CACHE")
-        or os.environ.get("HUGGINGFACE_HUB_CACHE")
+    default_home = os.path.join(os.path.expanduser("~"), ".cache")
+    hf_home = os.path.expandvars(
+        os.path.expanduser(
+            os.getenv(
+                "HF_HOME",
+                os.path.join(os.getenv("XDG_CACHE_HOME", default_home), "huggingface"),
+            )
+        )
     )
-    if not hub_cache:
-        hf_home = os.environ.get("HF_HOME")
-        if hf_home:
-            hub_cache = str(Path(hf_home) / "hub")
-        else:
-            hub_cache = str(Path.home() / ".cache" / "huggingface" / "hub")
+    legacy_hub_cache = os.getenv("HUGGINGFACE_HUB_CACHE", os.path.join(hf_home, "hub"))
+    hub_cache = os.path.expandvars(os.path.expanduser(os.getenv("HF_HUB_CACHE", legacy_hub_cache)))
     folder_name = "models--" + model_id.replace("/", "--")
     return Path(hub_cache) / folder_name
 
@@ -237,14 +211,23 @@ def _write_main_ref(model_id: str, revision: str) -> None:
     leaves no ref, so the model sits complete on disk and still can't load.
     """
     ref = _hf_cache_dir_for(model_id) / "refs" / "main"
+    tmp = ref.with_name(f".main.{os.getpid()}.tmp")
     try:
-        if ref.is_file() and ref.read_text().strip() == revision:
-            return
+        if ref.is_file():
+            try:
+                if ref.read_text(encoding="utf-8").strip() == revision:
+                    return
+            except (OSError, UnicodeError):
+                pass
         ref.parent.mkdir(parents=True, exist_ok=True)
-        tmp = ref.with_name(f".main.{os.getpid()}.tmp")
-        tmp.write_text(revision)
+        tmp.write_text(revision, encoding="utf-8")
         os.replace(tmp, ref)
     except OSError as e:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
         logger.warning("Could not record refs/main for %s: %s", model_id, e)
 
 
@@ -485,7 +468,7 @@ def _download_snapshot(model_id: str, emit: Callable[[dict], None]) -> None:
             done_bytes += sizes[filename]
             finished["downloaded_bytes"] = done_bytes
         emit(finished)
-    if pinned:
+    if pinned and revision is not None:
         # Pinned downloads never write refs/main (see _write_main_ref). The
         # metadata's revision is what main pointed to, so record it.
         _write_main_ref(model_id, revision)

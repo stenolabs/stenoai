@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
+const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 
 test('isMeetingApp accepts a known meeting app bundle id', () => {
   assert.strictEqual(isMeetingApp({ app_id: 'us.zoom.xos' }), true);
@@ -93,4 +93,54 @@ test('isMacos14Plus is permissive (true) for an unparseable version on darwin', 
   assert.strictEqual(isMacos14Plus('darwin', ''), true);
   assert.strictEqual(isMacos14Plus('darwin', undefined), true);
   assert.strictEqual(isMacos14Plus('darwin', 'garbage'), true);
+});
+
+test('isBrowserApp marks browsers, whose mic use needs a calendar event (#262)', () => {
+  for (const id of [
+    'com.google.Chrome.helper',
+    'com.apple.WebKit.GPU',
+    'com.apple.Safari',
+    'company.thebrowser.browser.helper',
+    'org.mozilla.firefox',
+    'com.microsoft.edgemac',
+  ]) {
+    assert.strictEqual(isBrowserApp({ app_id: id }), true, id);
+  }
+  for (const id of ['us.zoom.xos', 'com.apple.FaceTime', 'com.microsoft.teams2', 'com.example.Conductor']) {
+    assert.strictEqual(isBrowserApp({ app_id: id }), false, id);
+  }
+  assert.strictEqual(isBrowserApp({ event: 'start' }), false);
+  assert.strictEqual(isBrowserApp(null), false);
+});
+
+test('isMeetingApp accepts Linux meeting apps by executable name or Flatpak app ID', () => {
+  for (const app_id of ['zoom', 'teams-for-linux', 'firefox', 'chrome', 'chromium', 'brave', 'msedge',
+    'us.zoom.Zoom', 'com.slack.Slack', 'com.discordapp.Discord', 'org.mozilla.firefox',
+    'com.google.Chrome', 'org.chromium.Chromium', 'com.brave.Browser', 'com.microsoft.Edge',
+    'com.github.IsmaelMartinez.teams_for_linux', 'webex', 'CiscoCollabHost', 'skypeforlinux']) {
+    assert.strictEqual(isMeetingApp({ source: 'pipewire', app_id }), true, app_id);
+  }
+});
+
+test('on Linux only browsers wait for a calendar event', () => {
+  for (const app_id of ['firefox', 'chrome', 'chromium', 'brave', 'msedge', 'org.mozilla.firefox',
+    'com.google.Chrome', 'com.microsoft.Edge', 'com.vivaldi.Vivaldi', 'io.gitlab.librewolf-community']) {
+    assert.strictEqual(isBrowserApp({ source: 'pipewire', app_id }), true, app_id);
+  }
+  for (const app_id of ['zoom', 'slack', 'Discord', 'teams-for-linux', 'us.zoom.Zoom', 'com.slack.Slack']) {
+    assert.strictEqual(isBrowserApp({ source: 'pipewire', app_id }), false, app_id);
+  }
+});
+
+test('isMeetingApp rejects Linux dictation, recorders and look-alike names', () => {
+  for (const app_id of ['gnome-sound-recorder', 'org.gnome.SoundRecorder', 'pw-record', 'audacity',
+    'zoomer', 'my-chrome-tool', 'firefox-sync-helper', 'stenoai', 'io.github.stenolabs.StenoAI']) {
+    assert.strictEqual(isMeetingApp({ source: 'pipewire', app_id }), false, app_id);
+  }
+});
+
+test('Linux app IDs mean nothing on macOS', () => {
+  for (const app_id of ['com.vivaldi.Vivaldi', 'us.zoom.Zoom', 'zoom', 'chrome']) {
+    assert.strictEqual(isMeetingApp({ app_id }), false, app_id);
+  }
 });

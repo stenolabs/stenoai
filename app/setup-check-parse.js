@@ -3,10 +3,10 @@
 // Parsing for `stenoai setup-check --json`.
 //
 // The backend emits one clean JSON object as the FINAL stdout line, but the
-// checks it runs import third-party libraries (sounddevice, pywhispercpp,
-// ollama, …) that can print unrelated chatter to stdout. So we can't assume the
-// whole stdout buffer is JSON — we scan for the JSON payload and validate its
-// schema before trusting it. This module is the single source of truth for that
+// checks it runs import third-party libraries (pywhispercpp, ollama, …) that can
+// print unrelated chatter to stdout. So we can't assume the whole stdout buffer
+// is JSON — we scan for the JSON payload and validate its schema before trusting
+// it. This module is the single source of truth for that
 // rule so the unit tests exercise exactly what production runs.
 
 const VALID_STATUS = new Set(['pass', 'fail', 'warn']);

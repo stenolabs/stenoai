@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { readUserConfig } from '../fixtures/user-config';
-import { existsSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import path from 'path';
@@ -12,7 +12,7 @@ import path from 'path';
  * gateway (GET /v1/models + POST /v1/chat/completions). Model-free and
  * offline: the "gateway" is 127.0.0.1.
  *
- * Asserts the config.json keys (cloud_provider, cloud_api_url normalised to the
+ * Asserts the config.json keys (cloud_provider, litellm_api_url normalised to the
  * /v1 base, cloud_models.litellm), the http(s)-only URL rule, the virtual key
  * stored encrypted (never in config.json) and sent only to the gateway, the
  * model list, the tiny-completion test, and that an empty key clears it.
@@ -28,7 +28,7 @@ type StenoWindow = Window & {
       setProvider: (p: string) => Promise<Result>;
       setCloudProvider: (p: string) => Promise<Result>;
       setCloudApiUrl: (url: string) => Promise<Result>;
-      setCloudApiKey: (key: string) => Promise<Result>;
+      setCloudApiKey: (key: string, service: { provider: string; url: string }) => Promise<Result>;
       setCloudModel: (m: string) => Promise<Result>;
       listCloudModels: () => Promise<Result>;
       testCloudApi: () => Promise<Result>;
@@ -92,11 +92,11 @@ test('LiteLLM: config keys, /v1 URL, gateway model list, tiny completion, encryp
   const gateway = await startGateway();
   try {
     const { app, page } = await launchApp();
-    const ai = <K extends keyof StenoWindow['stenoai']['ai']>(name: K, ...args: string[]) =>
+    const ai = <K extends keyof StenoWindow['stenoai']['ai']>(name: K, ...args: unknown[]) =>
       page.evaluate(
         ([n, a]) =>
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          ((window as unknown as StenoWindow).stenoai.ai[n as K] as any)(...(a as string[])) as Promise<Result>,
+          ((window as unknown as StenoWindow).stenoai.ai[n as K] as any)(...(a as unknown[])) as Promise<Result>,
         [name, args] as const,
       );
 
@@ -107,19 +107,29 @@ test('LiteLLM: config keys, /v1 URL, gateway model list, tiny completion, encryp
     // http(s) only; nothing is saved for a refused URL.
     const refused = await ai('setCloudApiUrl', 'ftp://127.0.0.1/v1');
     expect(refused.success).toBe(false);
-    expect(readUserConfig(userDataDir).cloud_api_url ?? '').toBe('');
+    expect(readUserConfig(userDataDir).litellm_api_url ?? '').toBe('');
 
     // Pasted without /v1 (and with a trailing slash): stored as the /v1 base.
     const base = `http://127.0.0.1:${gateway.port}`;
     expect((await ai('setCloudApiUrl', `${base}/`)).success).toBe(true);
-    await expect.poll(() => readUserConfig(userDataDir).cloud_api_url).toBe(`${base}/v1`);
+    await expect.poll(() => readUserConfig(userDataDir).litellm_api_url).toBe(`${base}/v1`);
 
     // The virtual key goes through the encrypted cloud-key store.
     const encryptionAvailable = await app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable());
     const key = 'sk-litellm-e2e-virtual-789';
+    const service = { provider: 'litellm', url: `${base}/v1` };
+    const keyFiles = () => {
+      const dir = path.join(userDataDir, 'cloud-api-keys');
+      return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.bin')).length : 0;
+    };
     if (encryptionAvailable) {
-      expect((await ai('setCloudApiKey', key)).success).toBe(true);
-      await expect.poll(() => existsSync(path.join(userDataDir, '.cloud-api-key'))).toBe(true);
+      // A key typed for another address is refused.
+      expect(await ai('setCloudApiKey', key, { ...service, url: 'https://old.example/v1' })).toMatchObject({
+        success: false,
+        error_code: 'service_changed',
+      });
+      expect((await ai('setCloudApiKey', key, service)).success).toBe(true);
+      await expect.poll(keyFiles).toBe(1);
       expect(JSON.stringify(readUserConfig(userDataDir))).not.toContain(key);
     } else {
       // eslint-disable-next-line no-console
@@ -159,8 +169,8 @@ test('LiteLLM: config keys, /v1 URL, gateway model list, tiny completion, encryp
 
     // A gateway without virtual keys: clearing the key removes it, and the
     // list and test still work (sending no key / a placeholder bearer).
-    expect((await ai('setCloudApiKey', '')).success).toBe(true);
-    expect(existsSync(path.join(userDataDir, '.cloud-api-key'))).toBe(false);
+    expect((await ai('setCloudApiKey', '', service)).success).toBe(true);
+    expect(keyFiles()).toBe(0);
     expect((await ai('getProvider')).cloud_api_key_set).toBe(false);
     gateway.seen.length = 0;
     expect((await ai('listCloudModels')).success).toBe(true);

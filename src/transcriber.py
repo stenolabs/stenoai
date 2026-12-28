@@ -37,11 +37,13 @@ import math
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Tuple
@@ -53,6 +55,7 @@ from src.speaker_suggestions import (
     build_clusters_from_diarization,
     determine_recording_type,
 )
+from src.subprocess_env import credential_free_env
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +133,11 @@ MIN_RMS_THRESHOLD = 0.0003
 # so those stay on the main model, as they did before language models.
 LANGUAGE_MODEL_MIN_DETECTION_PROBABILITY = 0.5
 
+# Guards lazy loading of the main and language-specific whisper.cpp models,
+# so two callers on one transcriber never load the same 1.6 GB model twice.
+# Re-entrant: picking a decoder may load the main model as its fallback.
+_WHISPER_MODEL_LOCK = threading.RLock()
+
 # Acoustic per-channel speaker diarization (steno-diarize sidecar, macOS
 # only). Merge gap for consecutive same-speaker diarizer segments — reduces
 # diarization flicker and shrinks the gaps that cause boundary sentence
@@ -180,8 +188,8 @@ SILENCE_SENTINEL = "No speech detected in audio"
 OPENAI_ASR_CHUNK_THRESHOLD_BYTES = 23 * 1024 * 1024
 OPENAI_ASR_MAX_CHUNK_SECONDS = 600
 # Each request deliberately overlaps the preceding one. Speech recognisers are
-# less reliable at a hard audio cutoff; timestamped overlap is assigned to one
-# temporal ownership window, while untimed responses are preserved verbatim.
+# less reliable at a hard audio cutoff. Text from the overlap is kept from both
+# requests, ordered by start time where the provider sends timestamps.
 OPENAI_ASR_CHUNK_OVERLAP_SECONDS = 5
 OPENAI_ASR_REQUEST_DEADLINE_SECONDS = 10 * 60
 OPENAI_ASR_SOCKET_TIMEOUT_SECONDS = 300
@@ -193,12 +201,6 @@ OPENAI_ASR_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 # normal frame rounding while rejecting a segment from another request/chunk.
 OPENAI_ASR_TIMESTAMP_TOLERANCE_SECONDS = 0.25
 OPENAI_ASR_MAX_API_KEY_LENGTH = 4096
-
-_OPENAI_ASR_CREDENTIAL_ENV_NAMES = {
-    "STENOAI_OAI_API_KEY",
-    "STENOAI_OAI_API_ORIGIN",
-    "STENOAI_OAI_API_URL",
-}
 
 _OPENAI_ASR_UPLOAD_FORMATS = {
     ".flac": "audio/flac",
@@ -214,13 +216,8 @@ _OPENAI_ASR_UPLOAD_FORMATS = {
 
 
 def _non_asr_subprocess_env(extra_env: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """Return inherited subprocess state without cloud-ASR credentials."""
-    combined = {**os.environ, **(extra_env or {})}
-    return {
-        name: value
-        for name, value in combined.items()
-        if name.upper() not in _OPENAI_ASR_CREDENTIAL_ENV_NAMES
-    }
+    """Return inherited subprocess state without any backend credential."""
+    return credential_free_env(extra_env)
 
 
 def _steno_diarize_env(
@@ -267,6 +264,63 @@ def _validate_openai_asr_api_key(api_key: str) -> str:
     ):
         raise RuntimeError("openai-asr API key has an invalid format")
     return api_key
+
+
+class _PrivateNetworkHTTPConnection(http.client.HTTPConnection):
+    """A plain-HTTP connection that can only reach loopback or private networks.
+
+    Plain HTTP is configured only for private-looking hosts (see
+    src.config._is_private_http_host), but a name's form proves nothing about
+    where it resolves: a DNS search domain, a rogue resolver or DNS rebinding
+    can point ``whisper.local`` at a public address. So the name is resolved
+    here, every address it returns must be private, and the socket connects
+    to one of exactly those checked addresses. Each connection, including a
+    retry or a same-origin redirect, resolves and checks again.
+
+    Mixed answers fail closed: a ``.local`` name that mDNS also resolves to a
+    link-local (fe80::) or global IPv6 address is refused as a whole. Use the
+    server's private IP, or make it answer with private addresses only.
+    """
+
+    def connect(self):
+        from src.config import is_private_http_address
+        infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
+        if not infos:
+            raise OSError(f"{self.host} did not resolve")
+        for *_rest, sockaddr in infos:
+            if not is_private_http_address(sockaddr[0]):
+                raise OSError(
+                    f"{self.host} resolves to {sockaddr[0]}, outside loopback and "
+                    "private networks; refusing plain HTTP"
+                )
+        last_error: Optional[OSError] = None
+        for family, socktype, proto, _canonname, sockaddr in infos:
+            sock = None
+            try:
+                # Inside the try: an IPv6 socket can fail to open on an
+                # IPv4-only host, and the next checked address should still
+                # be tried.
+                sock = socket.socket(family, socktype, proto)
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(self.timeout)
+                if self.source_address:
+                    sock.bind(self.source_address)
+                sock.connect(sockaddr)
+            except OSError as e:
+                if sock is not None:
+                    sock.close()
+                last_error = e
+                continue
+            self.sock = sock
+            return
+        raise last_error or OSError(f"could not connect to {self.host}")
+
+
+class _PrivateNetworkHTTPHandler(urllib.request.HTTPHandler):
+    """Replaces urllib's HTTPHandler for plain-HTTP ASR endpoints."""
+
+    def http_open(self, req):
+        return self.do_open(_PrivateNetworkHTTPConnection, req)
 
 
 def _openai_asr_upload_metadata(audio_path: Path) -> tuple[str, str]:
@@ -316,15 +370,31 @@ def _openai_asr_analyse_canonical_wav(audio_path: Path) -> Optional[tuple[float,
         return None
 
 
+class _OpenAIASREmptyError(RuntimeError):
+    """The provider answered correctly but heard no words in non-silent audio.
+
+    A room with nobody speaking looks like this, and so does a provider that
+    missed the speech, so on its own it counts as a failure and the recording
+    is kept. A stereo recording whose other channel has text may ignore it.
+    """
+
+    def __init__(self):
+        super().__init__(
+            "openai-asr returned empty transcription for audio with signal"
+        )
+
+
 def _merge_openai_asr_timed_chunks(
     chunk_segments: list[list[dict]], duration_seconds: float,
 ) -> list[dict]:
     """Preserve every timed observation and order it by global provider time.
 
     Equal text and nearby timestamps do not prove that two observations are
-    the same utterance. Duplicated overlap text is preferable to deletion. If
-    the complete stable ordering is not globally monotone, validation fails and
-    the source recording stays available for retry.
+    the same utterance. Duplicated overlap text is preferable to deletion.
+
+    Two chunks hear the same few seconds with different sentence boundaries,
+    so a short sentence of one can lie inside a longer one of the other. That
+    is normal and must not fail a recording whose chunks were all transcribed.
     """
     ordered = []
     for chunk_index, segments in enumerate(chunk_segments):
@@ -341,9 +411,13 @@ def _merge_openai_asr_timed_chunks(
 def _validate_openai_asr_global_segments(
     segments: list[dict], duration_seconds: float,
 ) -> list[dict]:
-    """Reject, rather than reorder or clamp, uncertain global segment times."""
+    """Reject, rather than reorder or clamp, invalid global segment times.
+
+    Starts must be in order. Ends need not be: see the overlap note on
+    ``_merge_openai_asr_timed_chunks``. The order within one response was
+    already checked when it arrived.
+    """
     previous_start = 0.0
-    previous_end = 0.0
     for segment in segments:
         start = segment["start"]
         end = segment["end"]
@@ -356,11 +430,9 @@ def _validate_openai_asr_global_segments(
             or end < start
             or end > duration_seconds + OPENAI_ASR_TIMESTAMP_TOLERANCE_SECONDS
             or start < previous_start
-            or end < previous_end
         ):
             raise RuntimeError("openai-asr final segment times are not globally monotone")
         previous_start = start
-        previous_end = end
     return segments
 
 # Resolve a usable ffmpeg binary. Electron-spawned subprocesses don't inherit
@@ -2210,12 +2282,12 @@ class WhisperTranscriber:
                 )
             if requested == "whisper" and WHISPER_CPP_AVAILABLE:
                 self.backend = "whisper.cpp"
-                self._load_whisper_cpp()
+                self._load_main_whisper_unless_pinned(_cfg)
             elif PARAKEET_AVAILABLE:
                 self.backend = "parakeet-tdt-v3"
             else:
                 self.backend = "whisper.cpp"
-                self._load_whisper_cpp()
+                self._load_main_whisper_unless_pinned(_cfg)
             fallback = (self.backend == "whisper.cpp") != (requested == "whisper")
             logger.info(
                 "ASR engine selected: requested=%s using=%s fallback=%s",
@@ -2223,18 +2295,101 @@ class WhisperTranscriber:
             )
         self._ensure_ffmpeg_in_path()
 
-    def _load_whisper_cpp(self) -> None:
+    def _load_whisper_cpp(self, already_verified: bool = False) -> None:
         """Load the whisper.cpp model lazily for the Intel-Mac fallback path.
 
-        pywhispercpp auto-downloads the ggml weight on first construction;
-        ``self.model_size`` should be one of the entries in
-        ``src/whisper_models.py`` (large-v3-turbo is the default).
+        The weight is always loaded by file path after its SHA-256 has been
+        checked. Passing a model name would let pywhispercpp download an
+        unpinned, unverified copy itself. A missing model is fetched from the
+        pinned URL in ``src/whisper_models.py`` (large-v3-turbo is the
+        default); a damaged one is replaced the same way.
         """
         import multiprocessing
+        from src import whisper_models
+        if not already_verified:
+            def _log_progress(pct, _done, _total):
+                if pct % 10 == 0:
+                    logger.info("Downloading whisper.cpp model %s: %d%%", self.model_size, pct)
+            ok, _ = whisper_models.ensure_model(self.model_size, _log_progress)
+            if not ok:
+                raise RuntimeError(
+                    f"Whisper model {self.model_size!r} is missing or failed verification"
+                )
         n_threads = max(1, multiprocessing.cpu_count() - 2)
         logger.info("Loading whisper.cpp model: %s", self.model_size)
-        self.model = WhisperCppModel(self.model_size, n_threads=n_threads)
+        self.model = WhisperCppModel(
+            str(whisper_models.model_file_path(self.model_size)), n_threads=n_threads,
+        )
         logger.info("whisper.cpp model loaded (threads=%d)", n_threads)
+
+    def _load_main_whisper_unless_pinned(self, cfg) -> None:
+        """Load the main whisper.cpp model now, unless no recording will need it.
+
+        With the language pinned to one that has an installed fine-tune
+        (and language models on), that fine-tune decodes every recording and
+        language detection does not run, so the main model would only hold
+        about 1.6 GB for nothing (#660). It is then left unloaded, and
+        ``_ensure_main_whisper_model`` loads it on first real use: a call
+        with ``language="auto"``, a language without a fine-tune, or a
+        fine-tune that turns out damaged or fails to load. When in doubt
+        (no config, any error) the main model is loaded as before.
+        """
+        if self._main_whisper_model_needed(cfg):
+            self._load_whisper_cpp()
+        else:
+            logger.info(
+                "Not loading whisper.cpp model %s: the pinned language has its own model",
+                self.model_size,
+            )
+
+    @staticmethod
+    def _main_whisper_model_needed(cfg) -> bool:
+        try:
+            if cfg is None or not cfg.get_language_models_enabled():
+                return True
+            language = cfg.get_whisper_language()
+            if not language or language == "auto":
+                return True
+            from src import whisper_models
+            return whisper_models.language_model_for(language) is None
+        except Exception as e:
+            logger.warning("Could not check for a language-specific model; loading the main model: %s", e)
+            return True
+
+    def _ensure_main_whisper_model(self):
+        """Return the main whisper.cpp model, loading it on first use.
+
+        Only the whisper.cpp backend loads it here. On the Parakeet backend
+        the main model exists only as the crash-recovery fallback, which
+        ``_build_whisper_fallback`` loads under its own rules (never a
+        download in a failure path), so ``None`` is returned unchanged.
+
+        A failed load raises, so ``transcribe_audio`` records the recording
+        as ``transcription_failed`` (audio kept, retry offered) instead of
+        saving it as silence: before #660 the same failure stopped the job at
+        start. After a failure it is tried again only once the model file is
+        on disk, so the second channel of a diarised meeting does not start a
+        second 1.6 GB download, while a model installed in the meantime still
+        loads.
+        """
+        with _WHISPER_MODEL_LOCK:
+            if getattr(self, "model", None) is None and getattr(self, "backend", None) == "whisper.cpp":
+                failed = getattr(self, "_main_model_load_error", None)
+                if failed is not None:
+                    from src import whisper_models
+                    if not whisper_models.is_installed(self.model_size):
+                        raise RuntimeError(
+                            f"Whisper model {self.model_size!r} could not be loaded: {failed}"
+                        )
+                try:
+                    self._load_whisper_cpp()
+                except Exception as e:
+                    self._main_model_load_error = e
+                    self.model = None
+                    raise RuntimeError(
+                        f"Whisper model {self.model_size!r} could not be loaded: {e}"
+                    ) from e
+            return self.model
 
     def _whisper_decoder_for(self, language: Optional[str]):
         """Return the whisper.cpp model to transcribe ``language`` with.
@@ -2247,19 +2402,31 @@ class WhisperTranscriber:
         meeting pays the load for both channels only once. Any failure falls
         back to the main model rather than failing the transcription.
 
-        Memory: the main model stays loaded for detection, so a Hebrew
-        meeting holds both turbo models in this process (measured on Apple
-        Silicon: about 1.9 GB with the main model alone, 3.7 GB with both).
-        The second model is only loaded once a recording is routed to it.
+        Memory: with auto-detect the main model stays loaded for detection,
+        so a detected Hebrew meeting holds both turbo models in this process
+        (measured on Apple Silicon: about 1.9 GB with the main model alone,
+        3.7 GB with both). With the language pinned to Hebrew the main model
+        is not loaded at all (see ``_load_main_whisper_unless_pinned``); it
+        is loaded here only if the fine-tune can't be used; a failed load
+        raises (see ``_ensure_main_whisper_model``). Returns ``None`` only on
+        the Parakeet backend before its fallback model exists.
         """
+        with _WHISPER_MODEL_LOCK:
+            fine_tune = self._language_decoder_or_none(language)
+            if fine_tune is not None:
+                return fine_tune
+            return self._ensure_main_whisper_model()
+
+    def _language_decoder_or_none(self, language: Optional[str]):
+        """The loaded fine-tune for ``language``, or ``None`` to use the main model."""
         try:
             from src import whisper_models
             from src.config import get_config
             if not get_config().get_language_models_enabled():
-                return self.model
+                return None
             key = whisper_models.language_model_for(language)
             if key is None:
-                return self.model
+                return None
             cache = getattr(self, "_language_models", None)
             if cache is None:
                 cache = self._language_models = {}
@@ -2271,7 +2438,7 @@ class WhisperTranscriber:
                         "Language-specific whisper.cpp model %s failed verification; using %s",
                         key, self.model_size,
                     )
-                    return self.model
+                    return None
                 import multiprocessing
                 n_threads = max(1, multiprocessing.cpu_count() - 2)
                 logger.info("Loading language-specific whisper.cpp model: %s", key)
@@ -2286,18 +2453,18 @@ class WhisperTranscriber:
                 "Language-specific whisper.cpp model unavailable; using %s: %s",
                 self.model_size, e,
             )
-            return self.model
+            return None
 
     def _build_whisper_fallback(self) -> bool:
         """Try to stand up whisper.cpp as a crash-recovery fallback engine.
 
         Returns True only when a retry on whisper.cpp is actually possible:
-        the active backend is Parakeet, pywhispercpp is importable, and the
-        ggml weight for ``self.model_size`` is ALREADY on disk. The
-        is_installed gate is load-bearing — constructing pywhispercpp's
-        Model for a missing weight auto-downloads ~466 MB, which must never
-        happen implicitly in a failure path (offline machines, metered
-        connections). Any error means "no fallback", never a crash.
+        the active backend is Parakeet, pywhispercpp is importable, and a
+        verified ggml weight for ``self.model_size`` is ALREADY on disk. The
+        gate is load-bearing: a missing weight would otherwise be downloaded
+        (1.6 GB), which must never happen implicitly in a failure path
+        (offline machines, metered connections), and a damaged one would
+        crash the native loader. Any error means "no fallback", never a crash.
         """
         try:
             if self.backend != "parakeet-tdt-v3" or not WHISPER_CPP_AVAILABLE:
@@ -2307,13 +2474,13 @@ class WhisperTranscriber:
                 # diarised channel) — reuse it.
                 return True
             from src import whisper_models
-            if not whisper_models.is_installed(self.model_size):
+            if not whisper_models.verify_model(self.model_size):
                 logger.info(
-                    "whisper.cpp fallback unavailable: model %r not installed",
+                    "whisper.cpp fallback unavailable: model %r not installed or damaged",
                     self.model_size,
                 )
                 return False
-            self._load_whisper_cpp()
+            self._load_whisper_cpp(already_verified=True)
             return True
         except Exception as e:
             logger.warning("whisper.cpp fallback unavailable: %s", e)
@@ -2673,13 +2840,15 @@ class WhisperTranscriber:
                 )
         endpoint_parts = urllib.parse.urlsplit(endpoint)
         opener_handlers = [NoRedirectHandler]
-        if (
-            endpoint_parts.scheme == "http"
-            and endpoint_parts.hostname in {"localhost", "127.0.0.1", "::1"}
-        ):
-            # urllib otherwise inherits HTTP_PROXY/ALL_PROXY from the parent
-            # environment. Plain HTTP has no TLS layer, so sending a loopback
-            # API key and recording through such a proxy would disclose both.
+        if endpoint_parts.scheme == "http":
+            # Plain HTTP is only accepted for loopback and private-network
+            # endpoints (see config._is_private_http_host), and every
+            # connection is pinned to a checked private address.
+            opener_handlers.insert(0, _PrivateNetworkHTTPHandler)
+            # urllib otherwise inherits HTTP_PROXY/ALL_PROXY from the
+            # parent environment, and
+            # with no TLS layer, sending the API key and recording through
+            # such a proxy would disclose both.
             # An explicit empty ProxyHandler also avoids platform-dependent
             # proxy-bypass rules on macOS and Windows.
             opener_handlers.insert(0, urllib.request.ProxyHandler({}))
@@ -2776,7 +2945,19 @@ class WhisperTranscriber:
                     raise RuntimeError(
                         "openai-asr request metadata could not be serialized"
                     ) from None
-                except (urllib.error.URLError, http.client.HTTPException):
+                except (urllib.error.URLError, http.client.HTTPException) as transport_error:
+                    from src import tls_errors
+
+                    if tls_errors.is_certificate_error(transport_error):
+                        # A certificate failure will not pass on retry. Name it
+                        # with a fixed reason only (#601): the raw text can
+                        # carry the endpoint, a proxy name or a CA path.
+                        raise RuntimeError(
+                            "openai-asr "
+                            + tls_errors.describe_certificate_failure(
+                                transport_error, "the transcription endpoint"
+                            )
+                        ) from None
                     if attempt == 0:
                         time.sleep(min(2, max(0, request_deadline - time.monotonic())))
                         continue
@@ -2876,10 +3057,7 @@ class WhisperTranscriber:
                 # The bytes actually consumed are authoritative. Provider
                 # duration is validation metadata, never the returned duration.
                 result["duration_seconds"] = request_duration
-            if not result.get("text") and has_signal:
-                raise RuntimeError(
-                    "openai-asr returned empty transcription for audio with signal"
-                )
+            result["empty_despite_signal"] = not result.get("text") and has_signal
             return result
 
         def _transcribe_one(request_audio_path: Path) -> dict:
@@ -2906,10 +3084,10 @@ class WhisperTranscriber:
                         "openai-asr verbose_json response 'text' must be a string"
                     )
                 raw_text = data["text"].strip()
-                if not raw_text and data.get("segments") != []:
+                if not raw_text and data.get("segments") not in (None, []):
                     raise RuntimeError(
-                        "openai-asr verbose_json empty 'text' requires present-and-empty "
-                        "'segments'"
+                        "openai-asr verbose_json response has segments but an "
+                        "empty 'text'"
                     )
                 raw_segs = data.get("segments") or []
                 detected_lang = data.get("language") or (
@@ -3068,7 +3246,10 @@ class WhisperTranscriber:
             return _validate_response_for_request(_text_result(text), request_audio_path)
 
         if audio_filepath.stat().st_size <= OPENAI_ASR_CHUNK_THRESHOLD_BYTES:
-            return _transcribe_one(audio_filepath)
+            single_result = _transcribe_one(audio_filepath)
+            if single_result.pop("empty_despite_signal", False):
+                raise _OpenAIASREmptyError()
+            return single_result
 
         limit_error = (
             "openai-asr audio exceeds the 25 MB upload limit and is not a "
@@ -3112,6 +3293,7 @@ class WhisperTranscriber:
             ]
             saw_timed_chunk = False
             saw_untimed_chunk = False
+            empty_chunks_with_signal = 0
             detected_language = None
             duration_seconds = source_analysis[0]
 
@@ -3145,6 +3327,16 @@ class WhisperTranscriber:
                 finally:
                     _unlink_temporary_audio(chunk_path, "openai-asr chunk")
 
+                if chunk_result.get("empty_despite_signal"):
+                    # Ten minutes without a word (a break, music) are normal
+                    # in a long meeting. Whether the recording as a whole has
+                    # any text is decided after the last chunk.
+                    empty_chunks_with_signal += 1
+                    logger.warning(
+                        "openai-asr returned no text for chunk %d of %d although "
+                        "it is not silent",
+                        chunk_index + 1, total_chunks,
+                    )
                 chunk_text = (chunk_result.get("text") or "").strip()
                 chunk_segments = chunk_result.get("segments") or []
                 has_timed_segments = any(
@@ -3187,6 +3379,8 @@ class WhisperTranscriber:
                 if (
                     detected_language is None
                     and chunk_result.get("detected_language")
+                    # A provider names a language for pure noise, too.
+                    and chunk_text
                 ):
                     detected_language = chunk_result["detected_language"]
                 _emit_heartbeat(chunk_index + 1, total_chunks)
@@ -3198,12 +3392,17 @@ class WhisperTranscriber:
                 timed_chunk_segments, duration_seconds
             )
             merged_text_parts = [segment["text"] for segment in segments]
+        if empty_chunks_with_signal and not merged_text_parts:
+            raise _OpenAIASREmptyError()
         return {
             "text": " ".join(merged_text_parts) or None,
             "segments": segments,
             "duration_seconds": duration_seconds,
             "detected_language": detected_language,
             "detected_language_probability": None,
+            # Maybe the provider missed speech in them: the caller keeps the
+            # recording (see _batch_has_gaps in simple_recorder).
+            "unheard_audio": empty_chunks_with_signal > 0,
         }
 
     def _run_parakeet(self, audio_filepath: Path, language: str) -> dict:
@@ -3295,7 +3494,7 @@ class WhisperTranscriber:
                 except Exception as e:
                     logger.warning("Could not read duration from converted WAV: %s", e)
                 return converted_path, duration_seconds
-            logger.error("ffmpeg conversion failed: %s", result.stderr.decode())
+            logger.error("ffmpeg conversion failed: %s", result.stderr.decode(errors="replace"))
         except Exception as e:
             logger.error("Audio conversion error: %s", e)
         # Clean up the (empty or partial) temp output before falling back.
@@ -3316,10 +3515,12 @@ class WhisperTranscriber:
         whisper.cpp is known to emit canned phrases like ``"Thank you."``
         repeatedly on silent input.
         """
-        if self.model is None:
-            logger.error("whisper.cpp model not loaded")
-            return {"text": None, "segments": [], "duration_seconds": None,
-                    "detected_language": None, "detected_language_probability": None}
+        # Detection always runs on the main model; a pinned language may not
+        # need it at all (#660), so it is loaded only on this path or as the
+        # decoder below. A model that can't be loaded raises: an empty result
+        # here would be saved as silence.
+        if language == "auto" and self._ensure_main_whisper_model() is None:
+            raise RuntimeError("whisper.cpp model not loaded")
 
         converted_path, duration_seconds = self._convert_to_16khz(audio_filepath)
         cleanup_converted = converted_path != audio_filepath
@@ -3351,6 +3552,8 @@ class WhisperTranscriber:
             ):
                 routing_language = None
             decoder = self._whisper_decoder_for(routing_language)
+            if decoder is None:
+                raise RuntimeError("whisper.cpp model not loaded")
             transcribe_kwargs = {"media": str(converted_path)}
             if resolved_language and resolved_language != "auto":
                 transcribe_kwargs["language"] = resolved_language
@@ -3430,9 +3633,20 @@ class WhisperTranscriber:
     ) -> Optional[dict]:
         """Transcribe a single-channel (or mono-mixed) audio file.
 
-        Returns ``None`` if the file is missing or too small to transcribe;
-        otherwise a dict with ``text`` / ``segments`` / ``duration_seconds`` /
-        ``detected_language`` / ``detected_language_probability``.
+        Returns ``None`` only if the file is missing; otherwise a dict with
+        ``text`` / ``duration_seconds`` / ``detected_language`` /
+        ``detected_language_probability``, and ``segments`` when the file
+        was transcribed.
+
+        A file too small to transcribe returns a dict whose ``text`` is a
+        message, not a transcript, and ``audio_too_small: True`` (no
+        ``segments``); callers must check that flag rather than the text. On
+        the ``openai-asr`` backend a too-small file is reported as
+        ``transcription_failed`` instead. A crash that the whisper.cpp
+        fallback does not recover sets ``transcription_failed`` (with
+        ``error``), and an empty result sets ``transcription_empty``. An empty
+        ``openai-asr`` answer for audio that is not silent is reported as
+        ``transcription_failed`` with ``empty_despite_signal: True``.
 
         ``_preprocessed`` skips the cleaning pass only when the caller has
         already applied the complete high-pass + loudness-normalisation
@@ -3473,6 +3687,10 @@ class WhisperTranscriber:
                     "duration_seconds": None,
                     "detected_language": None,
                     "detected_language_probability": None,
+                    # Structural flag: the text above is a message, not a
+                    # transcript. A re-run must not save it over a meeting,
+                    # and a new recording prefers its live transcript.
+                    "audio_too_small": True,
                 }
 
             transcribe_path = audio_filepath
@@ -3537,6 +3755,9 @@ class WhisperTranscriber:
                 "detected_language_probability": None,
                 "transcription_failed": True,
                 "error": str(e),
+                # Lets transcribe_diarised tell a channel nobody spoke on
+                # from a crash.
+                "empty_despite_signal": isinstance(e, _OpenAIASREmptyError),
             }
         finally:
             if preprocess_temp is not None:
@@ -3649,7 +3870,7 @@ class WhisperTranscriber:
                         env=_non_asr_subprocess_env(),
                     )
                 if result.returncode != 0:
-                    logger.error(f"Channel {ch_idx} extraction failed: {result.stderr.decode()}")
+                    logger.error(f"Channel {ch_idx} extraction failed: {result.stderr.decode(errors='replace')}")
                     _discard_channel_temps()
                     return None, None, None
 
@@ -3759,10 +3980,15 @@ class WhisperTranscriber:
                     _preprocess_include_highpass=False,
                     _preprocess_timeout_s=preprocess_timeout,
                 )
-                if mic_result and mic_result.get("transcription_failed"):
+                if (
+                    mic_result
+                    and mic_result.get("transcription_failed")
+                    and not mic_result.get("empty_despite_signal")
+                ):
                     channel_failed = True
                     channel_error = channel_error or mic_result.get("error")
-                elif mic_result and not mic_result.get("transcription_empty") \
+                elif mic_result and not mic_result.get("transcription_failed") \
+                        and not mic_result.get("transcription_empty") \
                         and mic_result.get("text"):
                     mic_segments = mic_result.get("segments") or []
                     if not detected_language and mic_result.get("detected_language"):
@@ -3791,10 +4017,15 @@ class WhisperTranscriber:
                     _preprocess_include_highpass=False,
                     _preprocess_timeout_s=preprocess_timeout,
                 )
-                if sys_result and sys_result.get("transcription_failed"):
+                if (
+                    sys_result
+                    and sys_result.get("transcription_failed")
+                    and not sys_result.get("empty_despite_signal")
+                ):
                     channel_failed = True
                     channel_error = channel_error or sys_result.get("error")
-                elif sys_result and not sys_result.get("transcription_empty") \
+                elif sys_result and not sys_result.get("transcription_failed") \
+                        and not sys_result.get("transcription_empty") \
                         and sys_result.get("text"):
                     system_segments = sys_result.get("segments") or []
                     if not detected_language and sys_result.get("detected_language"):
@@ -3835,6 +4066,28 @@ class WhisperTranscriber:
             # real text and the other is just empty noise, the meeting is fine —
             # the empty channel is dropped, not treated as a failure.
             has_usable_text = bool(mic_segments) or bool(system_segments)
+            # A channel too small to transcribe returns a message as its text
+            # and no segments, and a tiny file's channels may both be skipped
+            # as silent. Either way the combined result would read as silence
+            # and lose the flag, so a re-run could save it over a meeting.
+            if not has_usable_text:
+                try:
+                    file_too_small = audio_filepath.stat().st_size < 1000
+                except OSError:
+                    file_too_small = False
+                if file_too_small or any(
+                    r and r.get("audio_too_small") for r in (mic_result, sys_result)
+                ):
+                    logger.warning("Audio file appears to be too small for transcription")
+                    return {
+                        "text": "Audio file too small or empty",
+                        "diarised_text": None,
+                        "is_diarised": False,
+                        "duration_seconds": None,
+                        "detected_language": None,
+                        "detected_language_probability": None,
+                        "audio_too_small": True,
+                    }
             if not has_usable_text and (mic_empty_on_energy or system_empty_on_energy):
                 logger.error(
                     "Diarised transcription: every energetic channel returned "
@@ -3981,6 +4234,12 @@ class WhisperTranscriber:
                 "window_coverage": _worst_window_coverage(
                     mic_result if mic_segments else None,
                     sys_result if system_segments else None,
+                ),
+                # The provider heard nothing in part of the audio, or on one
+                # whole channel, although it is not silent.
+                "unheard_audio": any(
+                    r and (r.get("unheard_audio") or r.get("empty_despite_signal"))
+                    for r in (mic_result, sys_result)
                 ),
             }
         finally:

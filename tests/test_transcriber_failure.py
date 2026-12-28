@@ -104,7 +104,7 @@ class WhisperFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             audio = _make_audio_file(tmp_dir)
             with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
-                 patch("src.whisper_models.is_installed", return_value=True), \
+                 patch("src.whisper_models.verify_model", return_value=True), \
                  patch.object(transcriber, "_load_whisper_cpp") as load_mock, \
                  patch.object(transcriber, "_run_backend",
                               side_effect=RuntimeError("metal abort")), \
@@ -124,7 +124,7 @@ class WhisperFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             audio = _make_audio_file(tmp_dir)
             with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
-                 patch("src.whisper_models.is_installed", return_value=False), \
+                 patch("src.whisper_models.verify_model", return_value=False), \
                  patch.object(transcriber, "_load_whisper_cpp") as load_mock, \
                  patch.object(transcriber, "_run_backend",
                               side_effect=RuntimeError("metal abort")):
@@ -152,7 +152,7 @@ class WhisperFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             audio = _make_audio_file(tmp_dir)
             with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
-                 patch("src.whisper_models.is_installed", return_value=True), \
+                 patch("src.whisper_models.verify_model", return_value=True), \
                  patch.object(transcriber, "_load_whisper_cpp"), \
                  patch.object(transcriber, "_run_backend",
                               side_effect=RuntimeError("metal abort")), \
@@ -203,7 +203,7 @@ class WhisperFallbackTests(unittest.TestCase):
             mic = _make_audio_file(tmp_dir, "stenoai_ch0_x.wav")
             system = _make_audio_file(tmp_dir, "stenoai_ch1_x.wav")
             with patch.object(transcriber_mod, "WHISPER_CPP_AVAILABLE", True), \
-                 patch("src.whisper_models.is_installed", return_value=True), \
+                 patch("src.whisper_models.verify_model", return_value=True), \
                  patch.object(transcriber, "_load_whisper_cpp"), \
                  patch.object(transcriber, "_split_stereo_to_channels",
                               return_value=(mic, system, 60.0)), \
@@ -605,6 +605,18 @@ class LiveTranscriptFallbackTests(unittest.TestCase):
         must never be read as bad, or every macOS meeting would be replaced."""
         import simple_recorder
         self.assertIsNone(simple_recorder._unusable_batch_reason("Real words.", False, None))
+
+    def test_a_recording_too_small_to_transcribe_is_unusable(self):
+        """Its "text" is the transcriber's message, not words: a live
+        transcript, when there is one, is the better note."""
+        import simple_recorder
+        self.assertEqual(
+            simple_recorder._unusable_batch_reason(
+                "Audio file too small or empty", False, None, audio_too_small=True),
+            "had no audio to read",
+        )
+        self.assertIsNone(simple_recorder._unusable_batch_reason(
+            "Audio file too small or empty", False, None))
 
     def test_fallback_overwrites_transcript_file(self):
         """Fix 6: when the live fallback fires, the _transcript.txt the batch

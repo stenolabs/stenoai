@@ -7,6 +7,9 @@ import { test, expect } from '../fixtures/electron';
  * (recipes-*); the real store is covered by recipes.t2.
  */
 test('Recipes: create one on Cookbooks, run it, and pick it from / in chat', async ({ launchApp }, testInfo) => {
+  // Long multi-step flow: 30-40 s locally, past T1's local 30 s budget.
+  // 90 s matches the CI budget, which stays as it is.
+  test.setTimeout(90_000);
   const { page } = await launchApp({ mockIpc: true, releaseHighlightsSeen: true });
   await page.evaluate(() => { window.location.hash = '#/chat'; });
   await page.getByRole('button', { name: /^Cookbooks/ }).click();

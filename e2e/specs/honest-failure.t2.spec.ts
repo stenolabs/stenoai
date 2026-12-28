@@ -73,9 +73,15 @@ test('@pipeline garbage audio fails honestly and preserves the source; real dir 
 
   // Failure surfaced honestly on the debug-log channel. main.js forwards the
   // raw TRANSCRIPTION_FAILED: protocol line as a humanized message
-  // ("Transcription failed (audio preserved): …"), so match on that.
-  const lines = await page.evaluate(() => (window as StenoWindow).__dl ?? []);
-  expect(lines.some((l) => /transcription failed/i.test(l))).toBe(true);
+  // ("Transcription failed (audio preserved): …"), so match on that. Poll:
+  // the backend writes the summary first and prints the line after it, and
+  // the line still has to cross stdout, main and IPC to reach this page.
+  await expect
+    .poll(
+      () => page.evaluate(() => ((window as StenoWindow).__dl ?? []).some((l) => /transcription failed/i.test(l))),
+      { timeout: 15_000 },
+    )
+    .toBe(true);
 
   // Summary marks the failure (not faked silence).
   expect(readFileSync(summaryPath, 'utf8')).toMatch(/transcription_failed:\s*true/i);

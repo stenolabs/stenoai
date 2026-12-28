@@ -8,10 +8,12 @@ wrap them, and the chat agent's adapter choice. No network: listing takes an
 injectable ``urlopen`` and the completion an injectable client factory.
 """
 
+import http.server
 import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -100,6 +102,11 @@ class GatewayUrlTests(unittest.TestCase):
             "http://localhost:4000": "http://localhost:4000/v1",
             "http://10.0.0.5:4000/models": "http://10.0.0.5:4000/v1",
             "https://gw.example.com/litellm": "https://gw.example.com/litellm/v1",
+            # The spelling the app's URL parser produces.
+            "https://LiteLLM.Example.com:443/v1": "https://litellm.example.com/v1",
+            "http://localhost:80": "http://localhost/v1",
+            "http://[::1]:4000": "http://[::1]:4000/v1",
+            "http://gpu-box:4000": "http://gpu-box:4000/v1",
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
@@ -119,6 +126,12 @@ class GatewayUrlTests(unittest.TestCase):
             "https://litellm.example.com/v1?x=1",
             "https://litellm.example.com/#frag",
             "https://",
+            "https://@litellm.example.com",
+            "https://litellm.example.com?",
+            "https://litellm.example.com#",
+            "https://litellm.example.com:port",
+            "http://litellm.example.com",
+            "http://8.8.8.8:4000",
         ):
             with self.subTest(raw=raw):
                 with self.assertRaises(ValueError):
@@ -152,7 +165,7 @@ class LiteLlmClientTests(unittest.TestCase):
             config, _ = _config(tmp, {
                 "ai_provider": "cloud",
                 "cloud_provider": "litellm",
-                "cloud_api_url": "https://gw.example.com",
+                "litellm_api_url": "https://gw.example.com",
                 "cloud_models": {"litellm": "team-claude"},
             })
             with mock.patch.dict(os.environ, _env_without_key(), clear=True), \
@@ -161,6 +174,33 @@ class LiteLlmClientTests(unittest.TestCase):
             self.assertEqual(s.cloud_provider, "litellm")
             self.assertEqual(s.model_name, "team-claude")
             fake_openai.assert_called_once_with(api_key=LITELLM_NO_KEY, base_url="https://gw.example.com/v1")
+
+    def test_summarizer_refuses_a_request_meant_for_another_service(self):
+        # The service was changed while a request (a chat waiting for an
+        # approval) was under way: its key is not used, and its content does
+        # not go to a gateway that would take it without one.
+        from src.summarizer import OllamaSummarizer
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {
+                "ai_provider": "cloud", "cloud_provider": "litellm", "litellm_api_url": "https://gw.example.com/v1",
+            })
+            for bound in (("openai", ""), ("litellm", "https://old.example.com/v1")):
+                env = {**_env_without_key(), "STENOAI_CLOUD_API_KEY": "sk-1",
+                       "STENOAI_CLOUD_API_KEY_PROVIDER": bound[0], "STENOAI_CLOUD_API_KEY_URL": bound[1]}
+                with self.subTest(bound=bound), mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch("openai.OpenAI") as fake_openai:
+                    with self.assertRaisesRegex(ValueError, "service was changed"):
+                        OllamaSummarizer(config=config)
+                    fake_openai.assert_not_called()
+
+    def test_custom_and_litellm_keep_their_own_address(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {"cloud_provider": "custom", "cloud_api_url": "http://vllm:8000"})
+            config.set_cloud_provider("litellm")
+            self.assertEqual(config.get_cloud_api_url(), "")
+            config.set_cloud_api_url("https://gw.example.com/v1")
+            config.set_cloud_provider("custom")
+            self.assertEqual(config.get_cloud_api_url(), "http://vllm:8000")
 
     def test_summarizer_still_requires_a_key_for_custom(self):
         from src.summarizer import OllamaSummarizer
@@ -240,6 +280,35 @@ class ModelListingTests(unittest.TestCase):
         self.assertEqual(out["error_code"], "invalid_key")
         self.assertIn("401", out["error"])
 
+    def test_a_key_repeated_by_the_gateway_is_left_out_of_the_message(self):
+        err = urllib.error.HTTPError(
+            "https://gw.example.com/v1/models", 401, "Unauthorized", {}, io.BytesIO(b"bad token sk-secret-1"))
+        out = list_gateway_models("https://gw.example.com", "sk-secret-1", urlopen=_urlopen(err))
+        self.assertNotIn("sk-secret-1", out["error"])
+
+    def test_a_redirect_is_not_followed(self):
+        hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            out = list_gateway_models(f"http://127.0.0.1:{server.server_port}", "sk-v")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertFalse(out["success"])
+        self.assertEqual(hits, ["/v1/models"])
+
     def test_unreachable_gateway_is_network(self):
         out = list_gateway_models(
             "https://gw.example.com", "", urlopen=_urlopen(urllib.error.URLError("[Errno 61] Connection refused")),
@@ -261,7 +330,7 @@ class ModelListingTests(unittest.TestCase):
 
 
 class CompletionCheckTests(unittest.TestCase):
-    def _factory(self, error=None):
+    def _factory(self, error=None, choices=("OK",)):
         made = {}
 
         def factory(**kwargs):
@@ -271,7 +340,7 @@ class CompletionCheckTests(unittest.TestCase):
                 made["body"] = body
                 if error:
                     raise error
-                return SimpleNamespace(choices=[])
+                return SimpleNamespace(choices=list(choices))
 
             return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
@@ -281,9 +350,21 @@ class CompletionCheckTests(unittest.TestCase):
         factory, made = self._factory()
         out = check_gateway_completion("https://gw.example.com", "sk-v", "team-gpt", client_factory=factory)
         self.assertEqual(out, {"success": True, "model": "team-gpt"})
-        self.assertEqual(made["kwargs"], {"api_key": "sk-v", "base_url": "https://gw.example.com/v1"})
+        self.assertEqual(made["kwargs"], {
+            "api_key": "sk-v", "base_url": "https://gw.example.com/v1", "timeout": 60.0, "max_retries": 0,
+        })
         self.assertEqual(made["body"]["model"], "team-gpt")
-        self.assertLessEqual(made["body"]["max_tokens"], 16)
+        # Reasoning models refuse max_tokens.
+        self.assertNotIn("max_tokens", made["body"])
+
+    def test_an_answer_without_choices_is_no_connection(self):
+        factory, _ = self._factory(choices=())
+        self.assertFalse(check_gateway_completion("https://gw.example.com", "", "m", client_factory=factory)["success"])
+
+    def test_the_key_is_left_out_of_an_error(self):
+        factory, _ = self._factory(RuntimeError("no access with sk-secret-1"))
+        out = check_gateway_completion("https://gw.example.com", "sk-secret-1", "m", client_factory=factory)
+        self.assertEqual(out["error"], "no access with [key]")
 
     def test_failure_is_classified(self):
         factory, _ = self._factory(RuntimeError("Error code: 401 - Authentication Error"))
@@ -322,10 +403,39 @@ class CliTests(unittest.TestCase):
             config, path = _config(tmp, {"cloud_provider": "litellm"})
             out = self._run(config, "set-cloud-api-url", "https://gw.example.com/")
             self.assertTrue(out["success"])
-            self.assertEqual(json.loads(path.read_text())["cloud_api_url"], "https://gw.example.com/v1")
+            self.assertEqual(json.loads(path.read_text())["litellm_api_url"], "https://gw.example.com/v1")
             out = self._run(config, "set-cloud-api-url", "ftp://gw.example.com")
             self.assertFalse(out["success"])
-            self.assertEqual(json.loads(path.read_text())["cloud_api_url"], "https://gw.example.com/v1")
+            self.assertEqual(json.loads(path.read_text())["litellm_api_url"], "https://gw.example.com/v1")
+
+    def test_set_cloud_api_url_writes_the_named_service_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, path = _config(tmp, {"cloud_provider": "openai", "cloud_api_url": "http://vllm:8000/v1"})
+            out = self._run(config, "set-cloud-api-url", "--provider", "litellm", "--", "https://gw.example.com")
+            self.assertEqual(out, {"success": True, "cloud_api_url": "https://gw.example.com/v1"})
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved["litellm_api_url"], "https://gw.example.com/v1")
+            self.assertEqual(saved["cloud_api_url"], "http://vllm:8000/v1")
+
+    def test_set_cloud_api_url_refuses_plain_http_to_a_public_gateway(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, path = _config(tmp, {"cloud_provider": "litellm"})
+            out = self._run(config, "set-cloud-api-url", "http://gw.example.com")
+            self.assertFalse(out["success"])
+            self.assertEqual(out["error_code"], "insecure_url")
+            self.assertEqual(config.get_cloud_api_url(), "")
+
+    def test_no_gateway_request_for_a_key_of_another_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {"cloud_provider": "litellm", "litellm_api_url": "https://gw.example.com/v1"})
+            env = {**_env_without_key(), "STENOAI_CLOUD_API_KEY": "sk-1",
+                   "STENOAI_CLOUD_API_KEY_PROVIDER": "openai", "STENOAI_CLOUD_API_KEY_URL": ""}
+            with mock.patch("src.cloud_providers.list_gateway_models") as listed, \
+                    mock.patch("src.cloud_providers.check_gateway_completion") as completion:
+                self.assertFalse(self._run(config, "list-cloud-models", env=env)["success"])
+                self.assertFalse(self._run(config, "test-cloud-api", env=env)["success"])
+            listed.assert_not_called()
+            completion.assert_not_called()
 
     def test_set_cloud_api_url_leaves_custom_urls_as_typed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -340,7 +450,7 @@ class CliTests(unittest.TestCase):
 
     def test_list_cloud_models_calls_the_configured_gateway(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config, _ = _config(tmp, {"cloud_provider": "litellm", "cloud_api_url": "https://gw.example.com/v1"})
+            config, _ = _config(tmp, {"cloud_provider": "litellm", "litellm_api_url": "https://gw.example.com/v1"})
             env = {**_env_without_key(), "STENOAI_CLOUD_API_KEY": "sk-v"}
             with mock.patch("src.cloud_providers.list_gateway_models",
                             return_value={"success": True, "models": ["a"]}) as listed:
@@ -351,16 +461,14 @@ class CliTests(unittest.TestCase):
     def test_test_cloud_api_runs_for_litellm_without_a_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             config, _ = _config(tmp, {
-                "cloud_provider": "litellm", "cloud_api_url": "https://gw.example.com/v1",
+                "cloud_provider": "litellm", "litellm_api_url": "https://gw.example.com/v1",
                 "cloud_models": {"litellm": "team-gpt"},
             })
             with mock.patch("src.cloud_providers.check_gateway_completion",
-                            return_value={"success": True, "model": "team-gpt"}) as completion, \
-                    mock.patch("src.cloud_providers.list_gateway_models",
-                               return_value={"success": False, "error": "x", "error_code": "network"}):
+                            return_value={"success": True, "model": "team-gpt"}) as completion:
                 out = self._run(config, "test-cloud-api", env=_env_without_key())
             completion.assert_called_once_with("https://gw.example.com/v1", "", "team-gpt")
-            self.assertEqual(out, {"success": True, "model": "team-gpt", "models": []})
+            self.assertEqual(out, {"success": True, "model": "team-gpt"})
 
 
 if __name__ == "__main__":

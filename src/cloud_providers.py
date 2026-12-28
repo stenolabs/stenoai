@@ -59,6 +59,10 @@ LITELLM_DEFAULT_MODEL = "gpt-4o-mini"
 _OPENAI_ENDPOINT_SUFFIXES = ("/chat/completions", "/completions", "/models")
 
 
+class InsecureGatewayUrl(ValueError):
+    """Plain http to a host outside this machine and private networks."""
+
+
 def normalize_gateway_url(url: str) -> str:
     """The OpenAI-compatible base for a gateway address.
 
@@ -66,17 +70,29 @@ def normalize_gateway_url(url: str) -> str:
     pasted ``.../v1/chat/completions`` and returns ``https://host[/prefix]/v1``.
     Raises ``ValueError`` for anything that is not a plain http(s) URL: another
     scheme, no host, credentials in the URL (the key has its own field), or a
-    query/fragment."""
+    query/fragment. Plain http is accepted for this machine and private
+    networks only, like the self-hosted transcription server: meeting text and
+    the key travel with every request."""
+    from src.config import _is_private_http_host
+
     raw = (url or "").strip()
     if not raw:
-        raise ValueError("Enter the gateway URL.")
-    parts = urllib.parse.urlsplit(raw)
+        raise ValueError("The gateway URL is not configured. Set it in Settings > AI.")
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        raise ValueError("The gateway URL is not valid.") from None
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         raise ValueError("The gateway URL must start with http:// or https://.")
     if parts.username is not None or parts.password is not None:
         raise ValueError("Put the virtual key in the key field, not in the URL.")
-    if parts.query or parts.fragment:
+    if parts.query or parts.fragment or "?" in raw or "#" in raw:
         raise ValueError("The gateway URL cannot have a query string or fragment.")
+    scheme = parts.scheme.lower()
+    host = parts.hostname
+    if scheme == "http" and not _is_private_http_host(host):
+        raise InsecureGatewayUrl("Use https:// for a gateway outside this computer and your private network.")
     path = parts.path.rstrip("/")
     for suffix in _OPENAI_ENDPOINT_SUFFIXES:
         if path.endswith(suffix):
@@ -84,13 +100,19 @@ def normalize_gateway_url(url: str) -> str:
             break
     if not path.endswith("/v1"):
         path = f"{path}/v1"
-    return urllib.parse.urlunsplit((parts.scheme.lower(), parts.netloc, path, "", ""))
+    # One spelling per address, the one the app's URL parser produces too: the
+    # stored key is bound to it.
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None and port != (443 if scheme == "https" else 80):
+        netloc = f"{netloc}:{port}"
+    return urllib.parse.urlunsplit((scheme, netloc, path, "", ""))
 
 
 def is_http_url(url: str) -> bool:
     """True for an http(s) URL with a host (the only kind a base URL may be)."""
     try:
         parts = urllib.parse.urlsplit((url or "").strip())
+        _ = parts.port  # raises for a port that is no number
     except ValueError:
         return False
     return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
@@ -136,6 +158,24 @@ def parse_models_payload(payload) -> list:
     return ids
 
 
+def _without_key(message: str, api_key: str) -> str:
+    """A gateway's error text, without the key some proxies repeat in it: the
+    message ends up in the window and the debug log."""
+    return message.replace(api_key, "[key]") if api_key else message
+
+
+def _open_without_redirect(request, timeout):
+    """``urlopen`` that refuses redirects: urllib would send the key along to
+    wherever the gateway's answer points."""
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    return urllib.request.build_opener(NoRedirect).open(request, timeout=timeout)
+
+
 def list_gateway_models(base_url: str, api_key: str, urlopen=None) -> dict:
     """``GET <base>/models`` on an OpenAI-compatible gateway.
 
@@ -146,7 +186,7 @@ def list_gateway_models(base_url: str, api_key: str, urlopen=None) -> dict:
     import urllib.error
     import urllib.request
 
-    open_url = urlopen or urllib.request.urlopen
+    open_url = urlopen or _open_without_redirect
     try:
         base = normalize_gateway_url(base_url)
     except ValueError as e:
@@ -165,10 +205,11 @@ def list_gateway_models(base_url: str, api_key: str, urlopen=None) -> dict:
         except Exception:
             # Best-effort detail; never mask the HTTP status being reported.
             pass
-        message = f"Gateway HTTP {he.code}: {detail or he.reason}"
+        message = _without_key(f"Gateway HTTP {he.code}: {detail or he.reason}", api_key)
         return {"success": False, "error": message, "error_code": classify_cloud_error(message)}
     except Exception as e:
-        return {"success": False, "error": str(e), "error_code": classify_cloud_error(str(e))}
+        message = _without_key(str(e), api_key)
+        return {"success": False, "error": message, "error_code": classify_cloud_error(message)}
     try:
         payload = json.loads(body or "{}")
     except ValueError:
@@ -190,14 +231,23 @@ def check_gateway_completion(base_url: str, api_key: str, model: str, client_fac
     try:
         if client_factory is None:
             from openai import OpenAI as client_factory
-        client = client_factory(**openai_client_kwargs("litellm", api_key, base_url))
-        client.chat.completions.create(
+        # One attempt with an end: the person is waiting next to the button.
+        client = client_factory(**openai_client_kwargs("litellm", api_key, base_url), timeout=60.0, max_retries=0)
+        # No token limit: reasoning models refuse max_tokens, or spend a small
+        # one before they answer.
+        response = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": "Reply with OK."}],
-            max_tokens=8,
         )
+        if not getattr(response, "choices", None):
+            return {
+                "success": False,
+                "error": "The address answered, but not like a LiteLLM gateway. Check the URL.",
+                "error_code": "unknown",
+            }
     except Exception as e:
-        return {"success": False, "error": str(e), "error_code": classify_cloud_error(str(e))}
+        message = _without_key(str(e), api_key)
+        return {"success": False, "error": message, "error_code": classify_cloud_error(message)}
     return {"success": True, "model": model}
 
 

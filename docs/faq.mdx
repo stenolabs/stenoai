@@ -23,6 +23,8 @@ Steno saves your notes as plain Markdown files under `~/Library/Application Supp
 
 <Accordion title="How do I back up or delete my data?">
 Everything Steno stores lives under `~/Library/Application Support/stenoai/` (macOS) or `%APPDATA%\stenoai\` (Windows) -- recordings, transcripts, and summaries. To back up your data, copy that folder. To delete it, remove that folder. Nothing is stored remotely, so there is no cloud copy to clear.
+
+A note you delete in Steno goes to your system trash (the Recycle Bin on Windows) with its recording and transcript once Undo is over; empty the trash to remove them for good. On a drive without a trash they are removed for good right away. If you quit Steno right after deleting a note, it waits up to five seconds for this; if that is not enough, the recording or transcript can stay in the folder above.
 </Accordion>
 
 ## Privacy and data

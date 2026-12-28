@@ -3,7 +3,7 @@ import { test, expect } from '../fixtures/electron';
 const ENV = { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' };
 
 test('general questions work with meeting context selected even without live transcription', async ({ launchApp }) => {
-  const { page, app } = await launchApp({ mockIpc: true, fakeAudio: true, env: { ...ENV, STENOAI_E2E_MOCK_ENGINE: 'whisper' } });
+  const { page, app } = await launchApp({ mockIpc: true, fakeAudio: true, env: { ...ENV, STENOAI_E2E_MOCK_ENGINE: 'whisper', STENOAI_E2E_MOCK_WHISPER_INSTALLED: '1' } });
   await page.evaluate(() => window.stenoai.recording.start('Note'));
   const composer = page.locator('[data-ask-bar]');
   await expect(composer.getByRole('button', { name: 'Context: This meeting' })).toBeVisible();

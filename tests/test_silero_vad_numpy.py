@@ -50,7 +50,10 @@ class NumpySileroTests(unittest.TestCase):
         # The reference must actually swing, or agreement proves little.
         self.assertGreater(ref.max() - ref.min(), 0.3)
         np.testing.assert_allclose(got, ref, atol=1e-4)
-        np.testing.assert_allclose(got_state, ref_state, atol=1e-4)
+        # The LSTM cell state is unbounded (values above 10 occur), so it gets a
+        # relative tolerance too: float32 on x86-64 differs from arm64 by about
+        # 1e-5 relative there, which an absolute 1e-4 alone does not allow.
+        np.testing.assert_allclose(got_state, ref_state, rtol=1e-4, atol=1e-4)
 
     def test_weights_match_bundled_onnx(self):
         import hashlib
