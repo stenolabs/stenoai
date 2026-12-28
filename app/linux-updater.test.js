@@ -12,9 +12,11 @@ function setUp(options) {
     app: { relaunch: () => assert.fail('with the old arguments') },
     isUpdaterActive: () => true,
     runCommandWithSudoIfNeeded: (command) => { seen.commands.push(command); },
+    doInstall: () => { seen.commands.push(['own']); return true; },
+    updateInfoAndProvider: { info: { version: '0.10.0' } },
     spawnLog: async (command, args) => { seen.spawned.push([command, args]); },
   };
-  setUpLinuxUpdater(updater, { app: { relaunch: (o) => seen.relaunched.push(o) }, ...options });
+  setUpLinuxUpdater(updater, { app: { relaunch: (o) => seen.relaunched.push(o) }, getInstalledVersion: () => '0.9.9', ...options });
   return { updater, seen };
 }
 
@@ -33,9 +35,22 @@ test('a .deb is installed with one prompt, and a cancelled one installs nothing'
 
 test('an .rpm is installed as before, and restarts without the old arguments', () => {
   const { updater, seen } = setUp({ packageType: 'rpm', execPath: INSTALLED_EXECUTABLE });
-  assert.equal(updater.doInstall, undefined);
+  assert.equal(updater.doInstall({}), true);
+  assert.deepEqual(seen.commands, [['own']]);
   updater.app.relaunch();
   assert.deepEqual(seen.relaunched, [{ args: [] }]);
+});
+
+test('what the system has updated meanwhile is only restarted', () => {
+  for (const packageType of ['deb', 'rpm']) {
+    for (const [version, installs] of [['0.9.10', true], [null, true], ['0.10.0', false], ['0.10.1', false]]) {
+      const { updater, seen } = setUp({ packageType, execPath: INSTALLED_EXECUTABLE, getInstalledVersion: () => version });
+      updater.installerPath = '/cache/steno';
+      assert.equal(updater.doInstall({ isForceRunAfter: true }), true);
+      assert.equal(seen.commands.length, installs ? 1 : 0, `${packageType} ${version}`);
+      if (!installs) assert.deepEqual(seen.relaunched, [{ args: [] }]);
+    }
+  }
 });
 
 test('only what the package manager installed is updated through it', () => {

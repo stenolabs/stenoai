@@ -9,8 +9,10 @@
 //   version once more and waits for it to exit.
 // - .deb: after a password prompt that was cancelled it asks for another one, for
 //   `apt-get install -f`. Once that is answered, the update counts as installed.
-// - .deb and .rpm: it restarts with the old arguments, so hidden after a login.
+// - .deb and .rpm: it restarts with the old arguments, so hidden after a login. And
+//   it goes back to an older version if the system has installed a newer one since.
 
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -29,11 +31,26 @@ function replaceFile(from, to) {
       fs.copyFileSync(from, next, fs.constants.COPYFILE_FICLONE);
       fs.chmodSync(next, 0o755);
       fs.renameSync(next, to);
-      fs.rmSync(from, { force: true });
     } catch (e) {
       fs.rmSync(next, { force: true });
       throw e;
     }
+    // The update is installed, whether or not this works.
+    try { fs.rmSync(from, { force: true }); } catch (_) { /* a leftover in the cache */ }
+  }
+}
+
+const PACKAGE_VERSION = {
+  deb: ['dpkg-query', '--show', '--showformat=${Version}', 'stenoai'],
+  rpm: ['rpm', '--query', '--queryformat', '%{VERSION}', 'stenoai'],
+};
+
+function installedVersion(packageType) {
+  const [command, ...args] = PACKAGE_VERSION[packageType];
+  try {
+    return execFileSync(command, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch (_) {
+    return null; // install as usual
   }
 }
 
@@ -52,7 +69,9 @@ function isWritable(dir) {
  * @param {string | null} o.packageType 'deb', 'rpm', or null for an AppImage
  * @param {{ relaunch: (options: object) => void }} o.app Electron's app
  */
-function setUpLinuxUpdater(updater, { packageType, app, env = process.env, execPath = process.execPath }) {
+function setUpLinuxUpdater(updater, {
+  packageType, app, env = process.env, execPath = process.execPath, getInstalledVersion = installedVersion,
+}) {
   const isActive = updater.isUpdaterActive.bind(updater);
 
   if (packageType) {
@@ -68,6 +87,14 @@ function setUpLinuxUpdater(updater, { packageType, app, env = process.env, execP
         return true;
       };
     }
+    const install = updater.doInstall.bind(updater);
+    updater.doInstall = (options) => {
+      const installed = getInstalledVersion(packageType);
+      const offered = updater.updateInfoAndProvider?.info.version;
+      if (!installed || !offered || installed.localeCompare(offered, 'en', { numeric: true }) < 0) return install(options);
+      if (options.isForceRunAfter) updater.app.relaunch();
+      return true;
+    };
     return;
   }
 
