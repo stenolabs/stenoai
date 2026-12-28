@@ -51,6 +51,8 @@ describe('splitCommandLine', () => {
     expect(splitCommandLine("echo 'a b'", win)).toEqual(['echo', "'a", "b'"]);
     // Two double quotes inside quotes are one literal quote, as in the MSVC runtime.
     expect(splitCommandLine('cmd "{""key"": 1}"', win)).toEqual(['cmd', '{"key": 1}']);
+    expect(splitCommandLine('cmd "a""b"', win)).toEqual(['cmd', 'a"b']);
+    // Elsewhere they close and open a quote again.
     expect(splitCommandLine('cmd "a""b"')).toEqual(['cmd', 'ab']);
   });
 });
