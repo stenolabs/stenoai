@@ -66,17 +66,24 @@ test('a quit cancelled in the quit dialog leaves meeting detection running', asy
     pendingCaptureStop: null,
     // A recording is running, so the quit asks first; the person cancels.
     workQuitWouldStop: () => ({ type: 'recording' }),
-    confirmQuit: async () => false,
+    // Answered only after every listener ran, as with the real dialog.
+    confirmQuit: () => answer,
   };
+  let cancel;
+  const answer = new Promise((resolve) => { cancel = () => resolve(false); });
   for (const name of TEARDOWN) sandbox[name] = () => calls.push(name);
   for (const handler of handlers) {
     vm.runInNewContext(`app.on('before-quit', ${handler.arguments[1].getText(file)});`, sandbox);
   }
+  // Electron calls every listener at once with one event and reads
+  // defaultPrevented as soon as they return, while the dialog is still open.
   let prevented = 0;
-  for (const listener of app.listeners('before-quit')) {
-    await listener({ preventDefault: () => { prevented++; } });
-  }
+  const event = { preventDefault: () => { prevented++; } };
+  const running = app.listeners('before-quit').map((listener) => listener(event));
   assert.ok(prevented > 0, 'the quit waits for the dialog');
+  assert.deepEqual(calls, [], 'nothing stopped while the dialog is open');
+  cancel();
+  await Promise.all(running);
   assert.deepEqual(calls, [], 'nothing stopped, and the app stays');
   assert.equal(sandbox.isQuitting, false);
 });
@@ -127,6 +134,7 @@ test('an auto-record or notification start that arrives after the quit was agree
     const refusedIds = [];
     let failed = 0;
     let notices = 0;
+    let gateEntered = 0;
     const sandbox = {
       ipcMain: { handle: (_name, fn) => { handler = fn; } },
       recordingRequestVersion: 0,
@@ -138,9 +146,11 @@ test('an auto-record or notification start that arrives after the quit was agree
       pendingRecordingStarts: 0,
       // The storage location is changing during the quit runs: the quit still
       // answers first, so no "storage is changing" notice shows while quitting.
-      storageGate: { tryEnter: () => (storageBusy ? null : () => {}) },
+      storageGate: { tryEnter: () => { gateEntered++; return storageBusy ? null : () => {}; } },
       STORAGE_CHANGING_ERROR: 'storage changing', STORAGE_CHANGING_NOTICE: [],
-      showRecordingFailedNotification: () => { notices++; }, mainWindow: null,
+      // The tap comes from a notification, not from the window: the storage
+      // notice would show for it.
+      showRecordingFailedNotification: () => { notices++; }, mainWindow: { webContents: {} },
       autoStartedSession: null,
       clearAutoStartedSession() {},
       autoStarts: { pendingId: () => 5, startRefused: (id) => { refusedIds.push(id); }, startFailed: () => { failed++; } },
@@ -150,7 +160,7 @@ test('an auto-record or notification start that arrives after the quit was agree
       classifyErrorReason: () => 'x',
     };
     vm.runInNewContext(`${handlerNode.getText(file)};`, sandbox);
-    return { result: await handler({}, 'Note', trigger), refusedIds, failed, notices };
+    return { result: await handler({ sender: {} }, 'Note', trigger), refusedIds, failed, notices, gateEntered };
   };
   const refused = await run('auto_record', true);
   assert.equal(refused.result.success, false);
@@ -168,15 +178,28 @@ test('an auto-record or notification start that arrives after the quit was agree
   assert.deepEqual(tapped.refusedIds, [null], 'no unattended start to drop');
   assert.equal(tapped.failed, 0);
   assert.equal(tapped.notices, 0, 'no storage notice while quitting');
+  assert.equal(tapped.gateEntered, 0, 'refused before the storage check');
   // isQuitting alone, with the storage location not changing, refuses as well.
   const agreed = await run('auto_record', false, { isQuitting: true, storageBusy: false });
   assert.equal(agreed.result.error, 'The app is quitting');
   assert.deepEqual(agreed.refusedIds, [5]);
   assert.equal(agreed.failed, 0);
-  // Before the agreement, and for a start by hand, the guard is not what answers.
-  assert.notEqual((await run('auto_record', false)).result.error, 'The app is quitting');
-  assert.notEqual((await run('notification_click', false)).result.error, 'The app is quitting');
-  assert.notEqual((await run('manual', true)).result.error, 'The app is quitting');
+  assert.equal((await run('notification_click', false, { isQuitting: true, storageBusy: false })).result.error,
+    'The app is quitting');
+  // Before the agreement, and for a start by hand, the guard lets the start
+  // through to the storage check.
+  for (const [trigger, quitting, opts] of [
+    ['auto_record', false, {}],
+    ['notification_click', false, {}],
+    ['manual', true, { storageBusy: false }],
+    ['manual', false, { isQuitting: true, storageBusy: false }],
+  ]) {
+    const passed = await run(trigger, quitting, opts);
+    assert.notEqual(passed.result.error, 'The app is quitting', `${trigger} passes the guard`);
+    assert.equal(passed.gateEntered, 1, `${trigger} reaches the storage check`);
+  }
+  // With the storage location changing, a manual start gets the storage notice.
+  assert.equal((await run('manual', true)).notices, 1);
 });
 
 test('will-quit keeps tearing down when stopping meeting detection throws', async () => {
