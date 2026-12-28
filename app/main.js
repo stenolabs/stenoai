@@ -198,7 +198,7 @@ const {
 // `spawn` (windowsHide wrapper) and `killProcessTree` now live in ./backend-cli
 // (imported above), with unit coverage in backend-cli.test.js.
 const fs = require('fs');
-const { createMainHttp } = require('./main-http');
+const { createMainHttp, declineClientCertificate } = require('./main-http');
 const http = require('http');
 const os = require('os');
 const { URL, URLSearchParams } = require('url');
@@ -1058,9 +1058,8 @@ function mainHttp() {
  * Cross-platform: Electron's setLoginItemSettings covers macOS and Windows
  * (Windows writes HKCU\...\Run under the hood). Hidden launch differs per OS:
  * on Windows we register with `--hidden` and detect it via argv at startup; on
- * macOS the deprecated openAsHidden no longer works (macOS 13+), so the window
- * suppression is driven by getLoginItemSettings().wasOpenedAtLogin instead —
- * openAsHidden is passed only as a legacy best-effort, never relied on.
+ * macOS there is no such argument, so the window suppression is driven by
+ * getLoginItemSettings().wasOpenedAtLogin instead.
  *
  * No-op under E2E and in dev (unpackaged), so tests and `npm start` never
  * register a login item on the developer's machine. Silent-fail — a login-item
@@ -1075,7 +1074,6 @@ function applyLoginItemSetting(enabled) {
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
-      openAsHidden: enabled, // macOS legacy best-effort; not relied on for correctness
       args: process.platform === 'win32' && enabled ? ['--hidden'] : [],
     });
   } catch (e) {
@@ -2786,6 +2784,7 @@ if (!gotSingleInstanceLock) {
   }
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
+  app.on('select-client-certificate', declineClientCertificate);
   app.on('second-instance', (event, argv) => {
     if (process.platform === 'darwin') {
       for (const arg of argv.slice(1)) meetingTransfer.openFile(arg);
@@ -2857,8 +2856,8 @@ if (!gotSingleInstanceLock) {
 
     // Resolve whether this launch was an OS login-item auto-launch BEFORE the
     // app_opened event and the first window show below. macOS reports it via
-    // wasOpenedAtLogin (the deprecated openAsHidden no longer works on 13+);
-    // Windows carries the `--hidden` arg we registered the login item with.
+    // wasOpenedAtLogin; Windows carries the `--hidden` arg we registered the
+    // login item with.
     // Only treat it as hidden if the setting isn't explicitly off, so a stale
     // OS login item (setting since disabled) doesn't wrongly hide the window.
     try {
