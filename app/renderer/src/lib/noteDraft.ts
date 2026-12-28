@@ -25,11 +25,6 @@ const STRUCTURAL_LINE = /^\s*#{1,6}\s/m;
 // close-tags. Validate the same representation without changing the draft.
 const REASONING_TAG_HEADER = /(<\/(?:think|thought|thinking|reasoning)>)\s*(#{1,6}\s)/gi;
 
-/** My notes permits Markdown; only the parser's H2 section boundaries are unsafe. */
-export function hasUserNotesSectionBoundary(value: string): boolean {
-  return /^## /m.test(value.replace(REASONING_TAG_HEADER, '$1\n$2'));
-}
-
 /**
  * Single-line fields only. `renderBulletList` writes one `- ` line per entry
  * and the parsers keep only lines starting with `- `, so an embedded newline

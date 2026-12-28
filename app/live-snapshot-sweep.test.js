@@ -274,3 +274,14 @@ test('returns empty result when tmpDir does not exist', () => {
   });
   assert.deepStrictEqual(result, { deleted: [], kept: [] });
 });
+
+test('an old per-job notes snapshot is swept too (a quit leaves it; the marker keeps the notes)', () => {
+  const dir = makeTmpDir();
+  const orphan = writeSnapshot(dir, 'stenoai-notes-1700000000000-a1b2c3.txt');
+  const wanted = writeSnapshot(dir, 'stenoai-notes-1700000000001-keepme.txt');
+
+  const result = sweepOrphanedLiveSnapshots({ tmpDir: dir, keepPaths: new Set([wanted]) });
+
+  assert.deepStrictEqual(result.deleted, [orphan]);
+  assert.strictEqual(fs.existsSync(wanted), true);
+});

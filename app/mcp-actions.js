@@ -20,7 +20,8 @@
  *     connection the user marked "Always allow" (autoApprove): its proposals
  *     go through the same approve() right away, and only when the org policy
  *     allows that, the connection is enabled and allowed, and the arguments
- *     validate; anything else still gets a card (see autoRunnable()).
+ *     validate; anything else still gets a card (see autoRunnable()), and so
+ *     does an action already dealt with (see alreadyHandled()).
  *   - approve() sends exactly the arguments it is given, after validating
  *     them against the tool's schema, to a tool the enabled connection
  *     actually listed. Dismiss sends nothing.
@@ -36,6 +37,7 @@
  * runs under node --test against the mock MCP server (mcp-actions.test.js).
  */
 
+const { isDeepStrictEqual } = require('node:util');
 const crypto = require('node:crypto');
 const nodeFs = require('node:fs');
 const nodePath = require('node:path');
@@ -59,6 +61,13 @@ const MAX_PROMPT_TOOLS = 60;
 const MAX_TOKEN_LENGTH = 8192;
 const MCP_PROTOCOL_PROBE_VERSION = '2025-06-18';
 const SIMPLE_ACTIONS_TTL_MS = 10 * 60 * 1000;
+const SHARE_TITLE_MAX = 200; // the create_page schema's limit (mcp-simple-actions.js)
+
+/** A string cut to `max` characters, with an ellipsis and never half a character. */
+function clip(value, max) {
+  if (typeof value !== 'string' || value.length <= max) return value;
+  return `${value.slice(0, max - 1).replace(/[\ud800-\udbff]$/, '').trimEnd()}…`;
+}
 
 class ActionError extends Error {
   constructor(code, message) {
@@ -163,6 +172,7 @@ function publicConnection(c, policy) {
     tools: (c.tools || []).map((t) => ({ name: t.name, title: t.title || null, description: t.description || '', readOnly: t.readOnly === true })),
     toolsFetchedAt: c.toolsFetchedAt || null,
     blockedByPolicy: !connectionAllowed(c, policy),
+    ...(c.kind === 'notion' ? { takesNotes: Boolean(simpleActions.notionPageTool(c.tools)) } : {}),
   };
 }
 
@@ -201,6 +211,9 @@ function createActionsService({
   const cardsDir = path.join(userDataDir, 'mcp-actions');
   const tokenManagers = new Map();
   const running = new Set();
+  /** Suggestion runs in progress, by the note's cards file. */
+  const suggesting = new Map();
+  const sharing = new Set(); // note + connection of each "Send to" under way
   const simpleCache = new Map(); // connection id -> { key, at, actions }
   let activeAuth = null;
 
@@ -872,22 +885,54 @@ function createActionsService({
   }
 
   /**
+   * Suggest actions for this note, one run at a time. The run after a note is
+   * generated and a click on "Suggest actions" can overlap, and with "Always
+   * allow" each would run the same action. A second call takes the result of
+   * the run already going, unless that one turns out to have been skipped.
+   */
+  async function suggest(summaryPath, { auto = false } = {}) {
+    const key = cardsFile(summaryPath);
+    while (suggesting.has(key)) {
+      const result = await suggesting.get(key);
+      if (auto || !result.skipped) return result;
+    }
+    const run = runSuggestion(summaryPath, { auto }).finally(() => suggesting.delete(key));
+    suggesting.set(key, run);
+    return run;
+  }
+
+  /**
+   * Whether the user or an earlier run already dealt with what this card
+   * proposes: the same app was used, or dismissed, for the same action item,
+   * or with the same arguments. A failed run counts too, since the app may
+   * have carried it out before the answer was lost.
+   */
+  function alreadyHandled(card, history) {
+    return history.some((c) => c.connectionId === card.connectionId
+      && ((card.actionItem && c.actionItem === card.actionItem)
+        || (c.tool === card.tool && isDeepStrictEqual(c.arguments, card.arguments))));
+  }
+
+  /**
    * Ask the summariser for up to five tool calls for this note. `auto` is the
    * after-generation path: it respects the auto-suggest setting and never
    * replaces cards the note already has.
    */
-  async function suggest(summaryPath, { auto = false } = {}) {
+  async function runSuggestion(summaryPath, { auto }) {
     const p = await policy();
     if (!p.actionsEnabled) throw new ActionError('disabled-by-org', 'Your organisation has turned off actions');
-    const existing = readCards(summaryPath);
-    if (auto && (!connections.getAutoSuggest() || existing.length > 0)) return { skipped: true, cards: existing.map((c) => enrichCard(c, p)) };
+    // Cards the user filed with "Send to" are not suggestions: they neither
+    // stop the first run after a note nor go when suggestions are replaced.
+    const all = readCards(summaryPath);
+    const existing = all.filter((c) => !c.share);
+    if (auto && (!connections.getAutoSuggest() || existing.length > 0)) return { skipped: true, cards: all.map((c) => enrichCard(c, p)) };
     if (!toolCatalogue(p).length) {
-      if (auto) return { skipped: true, cards: [] };
+      if (auto) return { skipped: true, cards: all.map((c) => enrichCard(c, p)) };
       throw new ActionError('no-connections', 'Connect a tool first');
     }
     // After each note, only when the user connected something: the built-in
     // Email drafts alone never start a model run nobody asked for.
-    if (auto && !usableConnections(p).some((c) => transportOf(c) !== 'builtin')) return { skipped: true, cards: [] };
+    if (auto && !usableConnections(p).some((c) => transportOf(c) !== 'builtin')) return { skipped: true, cards: all.map((c) => enrichCard(c, p)) };
     const catalogue = await suggestCatalogue(p);
 
     const tmpDir = path.join(userDataDir, 'tmp');
@@ -947,12 +992,18 @@ function createActionsService({
       });
     }
     // Keep the history (approved, failed, dismissed); replace open proposals.
-    const cards = [...existing.filter((c) => c.status !== 'proposed'), ...fresh];
-    writeCards(summaryPath, cards);
+    // Read again: the user may have approved or dismissed a card meanwhile.
+    const current = readCards(summaryPath);
+    // One whose approval is still being checked is on disk as proposed.
+    const history = (current.length ? current : all).filter((c) => c.share || c.status !== 'proposed' || running.has(c.id));
+    writeCards(summaryPath, [...history, ...fresh]);
     const droppedTotal = Object.values(dropped).reduce((a, b) => a + b, 0);
     log(`[actions] suggested ${fresh.length} action(s) from ${proposals.length} proposal(s)`
       + (droppedTotal ? `; dropped ${droppedTotal} (uncited ${dropped.uncited}, placeholder ${dropped.placeholder}, invented id ${dropped['ungrounded-id']}, invented email ${dropped['ungrounded-email']})` : ''));
-    await autoRun(summaryPath, fresh, p);
+    // Suggested again, an action that was already dealt with waits for a click.
+    await autoRun(summaryPath, fresh.filter((c, i) => !alreadyHandled(c, history)
+      && !fresh.slice(0, i).some((d) => d.connectionId === c.connectionId && d.tool === c.tool
+        && isDeepStrictEqual(d.arguments, c.arguments))), p);
     return { skipped: false, cards: await getCards(summaryPath) };
   }
 
@@ -969,8 +1020,19 @@ function createActionsService({
     const card = readCards(summaryPath).find((c) => c.id === cardId);
     if (!card) throw new ActionError('not-found', 'Action not found');
     if (card.status === 'running' || card.status === 'done') throw new ActionError('invalid-state', 'This action can no longer be dismissed');
-    updateCard(summaryPath, cardId, { status: 'dismissed' });
+    if (card.share) {
+      // A "Send to" card holds the whole note. Nothing refers to it once it is
+      // dismissed (a suggestion stays so it is not made again), so it goes.
+      writeCards(summaryPath, readCards(summaryPath).filter((c) => c.id !== cardId));
+    } else {
+      updateCard(summaryPath, cardId, { status: 'dismissed' });
+    }
     return getCards(summaryPath);
+  }
+
+  /** The note was deleted for good: its cards, which quote it, go with it. */
+  function forgetNote(summaryPath) {
+    fs.rmSync(cardsFile(summaryPath), { force: true });
   }
 
   /**
@@ -982,11 +1044,22 @@ function createActionsService({
    *   auto         internal: the run was started by autoRun(), so the card
    *                and the audit line say so.
    */
-  async function approve(summaryPath, cardId, args, { alwaysAllow = false, auto = false } = {}) {
+  async function approve(summaryPath, cardId, args, options = {}) {
+    // Claimed before anything is awaited: a click and an automatic run of the
+    // same card can come at the same moment.
+    if (running.has(cardId)) throw new ActionError('invalid-state', 'This action is already running');
+    running.add(cardId);
+    try {
+      return await approveClaimed(summaryPath, cardId, args, options);
+    } finally {
+      running.delete(cardId);
+    }
+  }
+
+  async function approveClaimed(summaryPath, cardId, args, { alwaysAllow = false, auto = false }) {
     const card = readCards(summaryPath).find((c) => c.id === cardId);
     if (!card) throw new ActionError('not-found', 'Action not found');
     if (card.status !== 'proposed' && card.status !== 'failed') throw new ActionError('invalid-state', 'This action has already run');
-    if (running.has(cardId)) throw new ActionError('invalid-state', 'This action is already running');
     const connection = getConnection(card.connectionId);
     if (!connection || !connection.enabled) throw new ActionError('connection-unavailable', 'The connection for this action is off or removed');
     await assertAllowed(connection);
@@ -1006,7 +1079,6 @@ function createActionsService({
     }
     if (alwaysAllow === true) await setAutoApprove(connection.id, true);
 
-    running.add(cardId);
     // A manual retry of a run that started automatically is the user's own approval.
     updateCard(summaryPath, cardId, { status: 'running', arguments: args, validationErrors: [], autoApproved: auto === true });
     let outcome;
@@ -1019,8 +1091,6 @@ function createActionsService({
       const status = classifyError(e);
       if (status === 'needs-auth' && transportOf(connection) === 'http') connections.update(connection.id, { status: 'needs-auth' });
       outcome = { status: 'failed', result: { status, link: null, text: '', detail: status === 'needs-auth' ? '' : failureDetail(e?.message) } };
-    } finally {
-      running.delete(cardId);
     }
     audit.append({
       connectionId: connection.id,
@@ -1129,8 +1199,10 @@ function createActionsService({
    * to ask the user) rather than shown as a card. On a connection marked
    * "Always allow" the card runs straight away (autoRun) and comes back
    * finished with `auto: true`; the caller then need not wait on it.
+   * `share` marks a "Send to" card (proposeShare); it replaces an earlier one
+   * for the same app that is still waiting.
    */
-  async function proposeChatAction(chatKey, { connectionId, tool: toolName, arguments: args, reason, simple: simpleId }) {
+  async function proposeChatAction(chatKey, { connectionId, tool: toolName, arguments: args, reason, simple: simpleId }, { share = false } = {}) {
     const p = await policy();
     if (!p.actionsEnabled) throw new ActionError('disabled-by-org', 'Your organisation has turned off actions');
     let connection;
@@ -1170,6 +1242,7 @@ function createActionsService({
       connectionName: connection.name,
       tool: tool.name,
       ...(simple ? { simple: simpleCardPart(simple) } : {}),
+      ...(share ? { share: true } : {}),
       arguments: safeArgs,
       reason: typeof reason === 'string' ? reason.slice(0, 300) : '',
       validationErrors: validateArguments(schema, safeArgs),
@@ -1177,7 +1250,8 @@ function createActionsService({
       createdAt: now(),
       updatedAt: now(),
     };
-    writeCards(chatKey, [...readCards(chatKey), card]);
+    const waiting = (c) => c.share && c.status === 'proposed' && c.connectionId === connection.id && !running.has(c.id);
+    writeCards(chatKey, [...readCards(chatKey).filter((c) => !(share && waiting(c))), card]);
     if (autoRunnable(connection, card, p)) {
       await autoRun(chatKey, [card], p);
       const ran = readCards(chatKey).find((c) => c.id === card.id);
@@ -1195,24 +1269,42 @@ function createActionsService({
    * the note, or run at once when the connection is marked "Always allow".
    */
   async function proposeShare(summaryPath, { target, connectionId, arguments: args } = {}) {
+    if (target !== 'notion' && target !== 'email') throw new ActionError('invalid-input', 'Unknown destination');
+    const id = target === 'email' ? email.EMAIL_CONNECTION_ID : connectionId;
+    // One at a time per note and app: on an "Always allow" app a second click
+    // while the first is under way would send the note twice.
+    const key = `${cardsFile(summaryPath)}\u0000${id}`;
+    if (sharing.has(key)) throw new ActionError('invalid-state', 'This note is already being sent');
+    sharing.add(key);
+    try {
+      return await proposeShareClaimed(summaryPath, target, id, args && typeof args === 'object' ? args : {});
+    } finally {
+      sharing.delete(key);
+    }
+  }
+
+  async function proposeShareClaimed(summaryPath, target, id, args) {
+    let call;
     if (target === 'notion') {
-      const connection = getConnection(connectionId);
+      const connection = getConnection(id);
       if (!connection || connection.kind !== 'notion') throw new ActionError('connection-unavailable', 'Connect Notion first');
-      const result = await proposeChatAction(summaryPath, { connectionId: connection.id, simple: 'create_page', arguments: args, reason: '' });
-      if (result.rejected) throw new ActionError('invalid-arguments', 'Give the note a title before sending it');
-      return result;
+      call = { simple: 'create_page', arguments: { ...args, title: clip(args.title, SHARE_TITLE_MAX) } };
+    } else {
+      // The card could never be approved, and a shortened note would go out
+      // unnoticed, so say that it does not fit.
+      if (typeof args.body === 'string' && args.body.length > email.MAX_BODY) {
+        throw new ActionError('note-too-long', 'The note is too long for an email draft');
+      }
+      call = { tool: email.EMAIL_TOOL_NAME, arguments: { ...args, subject: clip(args.subject, email.MAX_SUBJECT) } };
     }
-    if (target === 'email') {
-      const result = await proposeChatAction(summaryPath, { connectionId: email.EMAIL_CONNECTION_ID, tool: email.EMAIL_TOOL_NAME, arguments: args, reason: '' });
-      if (result.rejected) throw new ActionError('invalid-arguments', 'Give the note a title before sending it');
-      return result;
-    }
-    throw new ActionError('invalid-input', 'Unknown destination');
+    const result = await proposeChatAction(summaryPath, { connectionId: id, reason: '', ...call }, { share: true });
+    if (result.rejected) throw new ActionError('invalid-arguments', `Fill in: ${result.missing.join(', ')}`);
+    return result;
   }
 
   return {
     list, addCustom, addLocal, shutdown, connectConnector, authorize, cancelAuthorize, refreshTools, setEnabled, remove, setAutoSuggest, setAutoApprove,
-    getCards, suggest, approve, dismiss, recent, hasUsableConnections,
+    getCards, suggest, approve, dismiss, forgetNote, recent, hasUsableConnections,
     chatToolset, callReadTool, proposeChatAction, proposeShare,
     // exposed for tests
     _stores: { connections, secrets, audit, cardsFile, local },

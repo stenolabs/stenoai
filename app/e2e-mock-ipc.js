@@ -22,6 +22,7 @@
 
 const fs = require('fs');
 const { EXPORT_CANCELED } = require('./ipc-sentinels');
+const { NOTE_WRITE_CHANNELS } = require('./note-write-drain');
 
 // A real, silent, 16-bit mono 8kHz WAV -- valid enough for the renderer's
 // blob: URL + <audio> path to actually decode, unlike a placeholder string.
@@ -470,7 +471,18 @@ function callerIdSettings(state) {
   };
 }
 
-function install({ ipcMain }) {
+// One cloud key per service, by the rule of the real store. Null for a custom
+// service without a usable address.
+const { bindingFor } = require('./cloud-key-store');
+function cloudKeyId(state) {
+  return bindingFor({ provider: state.cloudProvider, url: state.cloudApiUrl || '' })?.id ?? null;
+}
+
+function cloudKeyOf(state) {
+  return (state.cloudKeys && state.cloudKeys[cloudKeyId(state)]) || '';
+}
+
+function install({ ipcMain, noteWrites }) {
   // Renderer tests can save and reopen chat turns without a backend or disk.
   let chatSessions = { sessions: [] };
   let privacyNoticeSeen = true;
@@ -495,12 +507,35 @@ function install({ ipcMain }) {
     everSignedIn: false,
     model: 'gemma4:e2b-it-qat', // local/remote Ollama model (config.model)
     cloudProvider: 'openai',
-    cloudModel: 'gpt-4o',
+    cloudApiUrl: '',
+    cloudModel: 'gpt-6-luna',
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
     callerIdEnabled: false, // caller recognition (opt-in, macOS)
+    obsidianEnabled: !!process.env.STENOAI_E2E_OBSIDIAN_VAULT,
+    obsidianVaultPath: process.env.STENOAI_E2E_OBSIDIAN_VAULT || '',
     transcriptionEngine: process.env.STENOAI_E2E_MOCK_ENGINE || 'parakeet',
     hebrewModelInstalled: false, // ivrit-large-v3-turbo; flipped by pull-whisper-model
+    // STENOAI_E2E_MOCK_WHISPER_CURRENT names the selected main Whisper model
+    // (the catalog default leaves it empty). Main models start uninstalled and
+    // a pull installs them, or with STENOAI_E2E_SETUP_PROGRESS=1 the current
+    // one reports 37% and holds. STENOAI_E2E_MOCK_WHISPER_INSTALLED=1 starts
+    // with that model (default large-v3-turbo) selected and installed, as a
+    // real Whisper user has it.
+    whisperCurrentModel:
+      process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT ||
+      (process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1' ? 'large-v3-turbo' : ''),
+    mainWhisperInstalled: new Set(
+      process.env.STENOAI_E2E_MOCK_WHISPER_INSTALLED === '1'
+        ? [process.env.STENOAI_E2E_MOCK_WHISPER_CURRENT || 'large-v3-turbo']
+        : [],
+    ),
+    // STENOAI_E2E_MOCK_WHISPER_PULL_RUNNING=1 starts the app with the
+    // large-v3-turbo download already running, as after leaving Settings
+    // mid-download; the test ends it with globalThis.__releaseWhisperPull().
+    mainWhisperPull: process.env.STENOAI_E2E_MOCK_WHISPER_PULL_RUNNING === '1'
+      ? { progress: 'Downloading 42%', select: { expectEngine: 'parakeet' }, waiters: [] }
+      : null,
     languageModelsEnabled: true, // config.language_models_enabled default
     diarizationEngine: 'sortformer',
     // STENOAI_E2E_SPEAKER_MODELS_MISSING=1 simulates an upgraded install whose
@@ -512,6 +547,22 @@ function install({ ipcMain }) {
     openAiAsrUrl: 'https://api.openai.com/v1',
     openAiAsrModel: 'whisper-1',
     openAiAsrKeySet: process.env.STENOAI_E2E_OAI_ASR_KEY_SET === '1',
+  };
+  // The select step of whisper-pull-registry.js: use large-v3-turbo unless the
+  // engine was changed away from what the requester saw.
+  function mockSelectWhisper(expectEngine) {
+    const engine = state.transcriptionEngine;
+    if (engine !== 'whisper' && engine !== expectEngine) return { selected: false, skipped: 'engine-changed' };
+    state.transcriptionEngine = 'whisper';
+    return { selected: true };
+  }
+  global.__releaseWhisperPull = () => {
+    const pull = state.mainWhisperPull;
+    if (!pull) return;
+    state.mainWhisperPull = null;
+    state.mainWhisperInstalled.add('large-v3-turbo');
+    const result = { success: true, model: 'large-v3-turbo', ...mockSelectWhisper(pull.select.expectEngine) };
+    for (const resolve of pull.waiters) resolve(result);
   };
 
   // In-memory recording state machine for the pill-dock T1: start/pause/
@@ -918,7 +969,7 @@ function install({ ipcMain }) {
   if (process.env.STENOAI_E2E_SEED_ACTIONS === 'notion') {
     const notion = mockConnection({
       name: 'Notion', url: 'https://mcp.notion.com/mcp', origin: 'https://mcp.notion.com', locality: 'internet',
-      kind: 'notion', auth: 'oauth', account: 'Acme workspace', tools: NOTION_TOOLS,
+      kind: 'notion', auth: 'oauth', account: 'Acme workspace', tools: NOTION_TOOLS, takesNotes: true,
     });
     actionsState.connections.push(notion);
     // A simple action (app/mcp-simple-actions.js): flat fields on the card,
@@ -952,7 +1003,7 @@ function install({ ipcMain }) {
     });
     const notion = mockConnection({
       name: 'Notion', url: 'https://mcp.notion.com/mcp', origin: 'https://mcp.notion.com', locality: 'internet',
-      kind: 'notion', auth: 'oauth', account: 'Larkspur', tools: NOTION_TOOLS,
+      kind: 'notion', auth: 'oauth', account: 'Larkspur', tools: NOTION_TOOLS, takesNotes: true,
     });
     actionsState.connections.push(linear, notion);
     actionsState.cards = [
@@ -1140,12 +1191,26 @@ function install({ ipcMain }) {
       const tool = input.target === 'email' ? 'draft_email' : 'notion-create-pages';
       const card = {
         ...mockCard(connection, tool, input.arguments, '', ''),
+        share: true,
         ...(input.target === 'email'
           ? { connectionKind: 'email', toolTitle: 'Draft email', inputSchema: emailTool.EMAIL_TOOL.inputSchema }
           : { connectionKind: 'notion', toolTitle: 'Create page', inputSchema: { type: 'object', properties: { title: { type: 'string', minLength: 1 }, content: { type: 'string' } }, required: ['title'], additionalProperties: false } }),
       };
       actionsState.cards.push(card);
       if (connection.autoApprove && actionsPolicy().autoApproveAllowed) {
+        if (typeof global.__actionsFailDetail === 'string') {
+          Object.assign(card, { status: 'failed', autoApproved: true, result: { status: 'tool-error', link: null, text: '', detail: global.__actionsFailDetail } });
+          return { success: true, card: enrichMockCard(card), auto: true };
+        }
+        if (input.target === 'email') {
+          // The real mailto builder and shell.openExternal, as in actions-approve.
+          const res = await emailTool.runDraftEmail(input.arguments, {
+            openMailto: (url) => require('electron').shell.openExternal(url),
+            writeClipboard: async (text) => require('electron').clipboard.writeText(text),
+          });
+          Object.assign(card, { status: 'done', autoApproved: true, result: { status: 'ok', link: null, text: res.text } });
+          return { success: true, card: enrichMockCard(card), auto: true };
+        }
         Object.assign(card, { status: 'done', autoApproved: true, result: { status: 'ok', link: 'https://mock.example/items/1', text: '' } });
         recordRun(card, { autoApproved: true });
         return { success: true, card: enrichMockCard(card), auto: true };
@@ -1154,8 +1219,28 @@ function install({ ipcMain }) {
     },
   };
 
+  // Launch on login, stateful so a spec can see what Setup/Settings write.
+  // STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN=0 seeds it off (default on, as on macOS);
+  // STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED=1 answers like a Flatpak
+  // (not offered, off); STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_DELAY_MS delays the
+  // read. Every write lands in global.__mockLaunchOnLoginWrites.
+  const launchUnsupported = process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED === '1';
+  let mockLaunchOnLogin = !launchUnsupported && process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN !== '0';
+  global.__mockLaunchOnLoginWrites = [];
+
   const MOCKS = {
     ...ACTIONS_MOCKS,
+    'get-launch-on-login': async () => {
+      const delay = Number(process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_DELAY_MS) || 0;
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+      return { success: true, launch_on_login: mockLaunchOnLogin, supported: !launchUnsupported };
+    },
+    'set-launch-on-login': async (_event, enabled) => {
+      global.__mockLaunchOnLoginWrites.push(enabled);
+      if (launchUnsupported) return { success: false, error: 'not available' };
+      mockLaunchOnLogin = Boolean(enabled);
+      return { success: true, launch_on_login: mockLaunchOnLogin };
+    },
     // Recipes: an in-memory list (the store itself is covered by recipes-store.test.js / recipes.t2).
     'recipes-list': async () => ({ success: true, recipes: global.__mockRecipes }),
     'recipes-save': async (_event, input) => {
@@ -1213,7 +1298,7 @@ function install({ ipcMain }) {
     // The permissive default ({success:true}) would leave sampleRate/channels
     // undefined, making the renderer's bytesPerFrame NaN. Mirror the real
     // handler's shape (main.js start-linux-loopback) instead.
-    'start-linux-loopback': async () => ({ success: true, sampleRate: 48000, channels: 2 }),
+    'start-linux-loopback': async () => ({ success: true, id: 1, sampleRate: 48000, channels: 2 }),
     // A spec sets global.__holdNextOpenSystemAudioFile (via app.evaluate) to
     // park a capture start mid-way, then calls global.__releaseOpenSystemAudioFile.
     'open-system-audio-file': async () => {
@@ -1390,25 +1475,58 @@ function install({ ipcMain }) {
     // go Download -> installed switch -> off (hebrew-model.t1). A pull of the
     // Hebrew model installs it at once; nothing is downloaded.
     'list-whisper-models': async () => {
+      if (process.env.STENOAI_E2E_MOCK_WHISPER_LIST_FAIL === '1') {
+        return { success: false, error: 'synthetic whisper model list failure' };
+      }
       const base = DEFAULTS['list-whisper-models'];
       const hebrew = base.language_models['ivrit-large-v3-turbo'];
+      const current = state.whisperCurrentModel;
       return {
         ...base,
+        ...(current ? { current_model: current } : {}),
+        supported_models: Object.fromEntries(
+          Object.entries({
+            ...base.supported_models,
+            ...(current && !base.supported_models[current] ? { [current]: { name: current } } : {}),
+          }).map(([id, info]) => [id, { ...info, installed: state.mainWhisperInstalled.has(id) }]),
+        ),
         language_models: {
           'ivrit-large-v3-turbo': { ...hebrew, installed: state.hebrewModelInstalled },
         },
         language_models_enabled: state.languageModelsEnabled,
       };
     },
-    'pull-whisper-model': async (_event, name) => {
-      if (name === 'ivrit-large-v3-turbo') state.hebrewModelInstalled = true;
-      return { success: true, model: name };
+    // Mirrors whisper-pull-registry.js: `select` uses the model after the
+    // download unless the engine changed away from `expectEngine`.
+    'pull-whisper-model': async (event, name, options) => {
+      if (name === 'ivrit-large-v3-turbo') {
+        state.hebrewModelInstalled = true;
+        return { success: true, model: name };
+      }
+      if (name === 'large-v3-turbo' && state.mainWhisperPull) {
+        return new Promise((resolve) => state.mainWhisperPull.waiters.push(resolve));
+      }
+      if (name && name === state.whisperCurrentModel && process.env.STENOAI_E2E_SETUP_PROGRESS === '1') {
+        event.sender.send('whisper-pull-progress', { model: name, progress: 'Downloading: 37%' });
+        return new Promise(() => {});
+      }
+      state.mainWhisperInstalled.add(name);
+      if (!(options && options.select === true)) return { success: true, model: name };
+      return { success: true, model: name, ...mockSelectWhisper(options.expectEngine ?? null) };
+    },
+    'join-whisper-pull': async (_event, name) => {
+      if (name !== 'large-v3-turbo' || !state.mainWhisperPull) {
+        return { success: false, error_code: 'not-running', error: 'No download is running for this model' };
+      }
+      return new Promise((resolve) => state.mainWhisperPull.waiters.push(resolve));
     },
     'set-language-models-enabled': async (_event, enabled) => {
       state.languageModelsEnabled = enabled === true;
       return { success: true, language_models_enabled: state.languageModelsEnabled };
     },
-    'get-active-whisper-pulls': async () => ({}),
+    'get-active-whisper-pulls': async () => (
+      state.mainWhisperPull ? { 'large-v3-turbo': state.mainWhisperPull.progress } : {}
+    ),
 
     'get-diarization-engine': async () => (
       process.env.STENOAI_E2E_DIARIZATION_ENGINE_READ_FAILURE === '1'
@@ -1479,10 +1597,11 @@ function install({ ipcMain }) {
       success: true,
       ai_provider: state.provider,
       cloud_provider: state.cloudProvider,
+      cloud_api_url: state.cloudApiUrl,
       cloud_model: state.cloudModel,
       model: state.model,
       remote_ollama_url: state.remoteUrl,
-      cloud_api_key_set: Boolean(state.cloudKey),
+      cloud_api_key_set: Boolean(cloudKeyOf(state)),
     }),
 
     // Mirror the real hard-lock: while a valid session exists the provider is
@@ -1503,7 +1622,7 @@ function install({ ipcMain }) {
     // global.__cloudKeyTests counts test calls.
     'set-cloud-provider': async (_event, provider) => {
       const defaults = {
-        openai: 'gpt-4o-mini',
+        openai: 'gpt-6-luna',
         anthropic: 'claude-haiku-4-5-20251001',
         bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
         custom: 'gpt-4o-mini',
@@ -1520,15 +1639,26 @@ function install({ ipcMain }) {
       state.cloudModel = model;
       return { success: true, cloud_model: model };
     },
-    'set-cloud-api-key': async (_event, key) => {
-      state.cloudKey = key || '';
+    'set-cloud-api-url': async (_event, url) => {
+      state.cloudApiUrl = String(url || '').trim();
+      return { success: true, cloud_api_url: state.cloudApiUrl };
+    },
+    'set-cloud-api-key': async (_event, key, service) => {
+      const custom = state.cloudProvider === 'custom';
+      if (service?.provider !== state.cloudProvider || (custom && service.url !== state.cloudApiUrl)) {
+        return { success: false, error: 'service changed', error_code: 'service_changed' };
+      }
+      if (!cloudKeyId(state)) {
+        return { success: false, error: 'address missing', error_code: 'address_missing' };
+      }
+      state.cloudKeys = { ...(state.cloudKeys || {}), [cloudKeyId(state)]: key || '' };
       return { success: true, cloud_api_key_set: Boolean(key) };
     },
     'test-cloud-api': async () => {
       const tests = global.__cloudKeyTests ||= { calls: 0, providers: [] };
       tests.calls++;
       tests.providers.push(state.cloudProvider);
-      const key = state.cloudKey || '';
+      const key = cloudKeyOf(state);
       if (!key) return { success: false, error: 'No API key configured' };
       if (key.includes('bad')) {
         return { success: false, error: "Error code: 401 - {'error': {'code': 'invalid_api_key'}}", error_code: 'invalid_key' };
@@ -1538,8 +1668,8 @@ function install({ ipcMain }) {
       }
       if (key.includes('offline')) return { success: false, error: 'Connection error.', error_code: 'network' };
       const models = {
-        openai: ['gpt-4o-mini', 'gpt-4o'],
-        anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-4-5-20250929'],
+        openai: ['gpt-6-luna', 'gpt-6.2-sol'],
+        anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6'],
         openrouter: ['google/gemini-2.5-flash', 'anthropic/claude-sonnet-4.5'],
       }[state.cloudProvider] || [];
       return { success: true, models };
@@ -1552,6 +1682,8 @@ function install({ ipcMain }) {
     'get-auto-install-when-idle': async () => ({
       success: true,
       auto_install_when_idle: state.autoInstallWhenIdle,
+      supported: true,
+      from_system: false,
     }),
     'set-auto-install-when-idle': async (_event, enabled) => {
       state.autoInstallWhenIdle = !!enabled;
@@ -1567,6 +1699,26 @@ function install({ ipcMain }) {
       state.callerIdEnabled = enabled === true;
       return callerIdSettings(state);
     },
+
+    'get-obsidian-sync': async () => ({ success: true, obsidian_sync_enabled: state.obsidianEnabled }),
+    'set-obsidian-sync': async (_event, enabled) => {
+      state.obsidianEnabled = !!enabled;
+      return { success: true, obsidian_sync_enabled: state.obsidianEnabled };
+    },
+    'get-obsidian-vault-path': async () => ({ success: true, obsidian_vault_path: state.obsidianVaultPath }),
+    'set-obsidian-vault-path': async (_event, vaultPath) => {
+      state.obsidianVaultPath = vaultPath;
+      return { success: true, obsidian_vault_path: vaultPath };
+    },
+    'get-obsidian-conflicts': async () => ({ success: true, conflicts: {} }),
+    'get-obsidian-note-state': async () => ({ success: true, state: null }),
+    // Keep the seeded error even after disable/clear to exercise the renderer's
+    // guard against stale query data, before its next polling refetch.
+    'get-obsidian-failures': async () => ({
+      success: true,
+      failures: process.env.STENOAI_E2E_OBSIDIAN_VAULT
+        ? [{ code: 'EACCES', at: '2026-11-15T10:00:00.000Z' }] : [],
+    }),
 
     // Seed meetings for the specs that need them, gated per env so the
     // org/shared-notes specs keep an empty Home. STENOAI_E2E_SEED_MEETING (one
@@ -1768,6 +1920,19 @@ function install({ ipcMain }) {
           ...(meetingOverlay[summaryFile] || {}),
           edited_fields: [...new Set([...existing, ...changed])],
         };
+      }
+      // STENOAI_E2E_NOTE_SAVE_DELAY_MS makes the write as slow as a storage
+      // folder that takes its time; STENOAI_E2E_NOTE_SAVE_LOG then gets one
+      // JSON line per write that finished, which a spec can still read after
+      // the app has quit (note-save-on-quit.t1).
+      const delayMs = Number(process.env.STENOAI_E2E_NOTE_SAVE_DELAY_MS) || 0;
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (process.env.STENOAI_E2E_NOTE_SAVE_LOG) {
+        fs.appendFileSync(
+          process.env.STENOAI_E2E_NOTE_SAVE_LOG,
+          JSON.stringify({ summaryFile, patch }) + '\n',
+          'utf-8',
+        );
       }
       return { success: true, message: 'ok', edited_fields: changed };
     },
@@ -2456,6 +2621,7 @@ function install({ ipcMain }) {
     // {success:true} default (no show_menu_bar_icon/premeeting_notifications_enabled
     // field), and GeneralTab's disabled={...data === undefined} leaves both
     // switches permanently disabled under mock IPC.
+    'get-system-audio': { success: true, system_audio_enabled: true },
     'get-menu-bar-icon': { success: true, show_menu_bar_icon: true },
     'get-premeeting-notifications': { success: true, premeeting_notifications_enabled: true },
     // Global record shortcut toggle (GeneralTab's "Global record shortcut"
@@ -2722,6 +2888,7 @@ function install({ ipcMain }) {
   const LOGGED_SENDS = new Set([
     'live-transcribe-stop',
     'recording-capture-error',
+    'recording-loopback-status',
     'system-audio-recording-state',
   ]);
   global.__mockIpcSends = [];
@@ -2826,9 +2993,12 @@ function install({ ipcMain }) {
       // never installed under mock IPC.
       fn = async () => ({ success: true });
     }
+    // Count the note write channels like main.js does for the real handlers,
+    // so a quit under mock IPC waits for them the same way.
+    const run = noteWrites && NOTE_WRITE_CHANNELS.includes(channel) ? noteWrites.track(fn) : fn;
     return originalHandle(channel, (...args) => {
       global.__mockIpcCalls.push(channel);
-      return fn(...args);
+      return run(...args);
     });
   };
 

@@ -3,7 +3,7 @@ import { describe, test, expect, beforeEach, vi } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import type { Meeting } from '@/lib/ipc';
-import { useDeleteMeeting, meetingsKeys } from '@/hooks/useMeetings';
+import { useDeleteMeeting, useUpdateUserNotes, meetingsKeys } from '@/hooks/useMeetings';
 
 /**
  * Cache-race coverage for useDeleteMeeting (#204 / "skip the backend re-scan on
@@ -18,11 +18,12 @@ import { useDeleteMeeting, meetingsKeys } from '@/hooks/useMeetings';
  * the cancel drops must not be PERMANENTLY lost (a later refetch reconciles it).
  */
 
-// ipc().meetings.delete is the only ipc call useDeleteMeeting makes; the list
+// The only ipc calls the two hooks make; the list
 // observer below uses an injected queryFn, so the rest of ipc is irrelevant.
 const deleteMock = vi.fn(async () => ({ success: true }));
+const updateMock = vi.fn(async () => ({ success: true, user_notes: 'A!\n\nadded' }));
 vi.mock('@/lib/ipc', () => ({
-  ipc: () => ({ meetings: { delete: deleteMock } }),
+  ipc: () => ({ meetings: { delete: deleteMock, update: updateMock } }),
 }));
 // useMeetings (same module) pulls these at import time; we never call it here,
 // so inert stubs keep the import graph off Electron/zustand internals.
@@ -188,4 +189,28 @@ describe('useDeleteMeeting cache races', () => {
     expect(files(rows)).toEqual(['b.json']);
     expect(rows?.[0].session_info.name).toBe('Beta (renamed)');
   });
+});
+
+test('a My notes save drops the refetch it overlaps, then runs it again for its other news', async () => {
+  const qc = makeClient();
+  const key = meetingsKeys.detail('a.json');
+  const note = (user_notes: string, transcript: string) => ({ ...A, user_notes, transcript }) as Meeting;
+  let next: () => Promise<Meeting> = () => Promise.resolve(note('A', 'old'));
+  const { result } = renderHook(
+    () => ({ detail: useQuery({ queryKey: key, queryFn: () => next() }), save: useUpdateUserNotes() }),
+    { wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> },
+  );
+  await waitFor(() => expect(result.current.detail.data?.transcript).toBe('old'));
+
+  const stale = defer<Meeting>();
+  next = () => stale.promise;
+  act(() => { void qc.invalidateQueries({ queryKey: key }); });
+  await waitFor(() => expect(qc.getQueryState(key)?.fetchStatus).toBe('fetching'));
+  next = () => Promise.resolve(note('A!\n\nadded', 'new'));
+  await act(async () => {
+    const stored = await result.current.save.mutateAsync({ summaryFile: 'a.json', userNotes: 'A!', baseNotes: 'A' });
+    expect(stored).toBe('A!\n\nadded');
+    stale.resolve(note('A', 'new'));
+  });
+  await waitFor(() => expect(result.current.detail.data).toMatchObject({ user_notes: 'A!\n\nadded', transcript: 'new' }));
 });

@@ -11,6 +11,7 @@ import { useLanguageSetting, useSetLanguage } from '@/hooks/useSettings';
 import { PARAKEET_LANGUAGES } from '@/lib/transcription-languages';
 import { useLiveTranscriptOpen } from '@/hooks/liveTranscriptOpenStore';
 import { formatElapsed } from '@/lib/utils';
+import { t } from '@/i18n';
 
 // Format a segment's start offset (seconds since recording start): MM:SS under
 // an hour, H:MM:SS beyond it. The live pipeline already emits per-segment
@@ -201,8 +202,7 @@ export function LiveTranscriptBar() {
             page without crowding the notes area above. */}
         <div
           ref={bodyRef}
-          className="scrollbar-clean overflow-auto px-3 pb-2"
-          style={{ height: 200 }}
+          className="mv-live-body scrollbar-clean overflow-auto px-3 pb-2"
         >
           <LiveTranscriptBodyState
             status={status}
@@ -438,7 +438,11 @@ const SegmentRows = React.memo(function SegmentRows({
                   : 'bg-neutral-200/80 text-neutral-900 rounded-bl-md dark:bg-neutral-700/60 dark:text-neutral-100'
               )}
             >
-              {seg.text}
+              {seg.unclear ? (
+                <span className="italic opacity-70">{t('liveTranscript.unclear')}</span>
+              ) : (
+                seg.text
+              )}
             </div>
           </li>
         );

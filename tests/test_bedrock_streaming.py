@@ -21,6 +21,7 @@ from src.summarizer import (
     BEDROCK_STREAM_FALLBACK_STATUSES,
     BedrockStreamingUnsupported,
     OllamaSummarizer,
+    SummaryTruncatedError,
     bedrock_converse_stream_events,
 )
 
@@ -41,12 +42,12 @@ def _exception(exception_type, obj):
     )
 
 
-def _text_stream(pieces):
+def _text_stream(pieces, stop_reason="end_turn"):
     frames = [_event("messageStart", {"role": "assistant"})]
     frames += [_event("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": p}}) for p in pieces]
     frames += [
         _event("contentBlockStop", {"contentBlockIndex": 0}),
-        _event("messageStop", {"stopReason": "end_turn"}),
+        _event("messageStop", {"stopReason": stop_reason}),
         _event("metadata", {"usage": {"inputTokens": 1, "outputTokens": 2}, "metrics": {"latencyMs": 3}}),
     ]
     return b"".join(frames)
@@ -160,6 +161,32 @@ class SummarizerBedrockStreamTests(unittest.TestCase):
         self.assertTrue(req.full_url.endswith("/anthropic.claude-haiku-4-5-20251001-v1%3A0/converse-stream"))
         self.assertEqual(uo.call_args.kwargs["timeout"], 300)
         self.assertEqual(json.loads(req.data.decode())["messages"][0]["content"][0]["text"], "question")
+
+    def test_stream_completion_rejects_a_summary_cut_off_at_the_limit(self):
+        s = _make_summarizer()
+        for reason in ("max_tokens", "model_context_window_exceeded"):
+            with self.subTest(reason=reason):
+                data = _text_stream(["## Summary\n", "- hal"], stop_reason=reason)
+                with mock.patch("urllib.request.urlopen", return_value=FakeResponse(data)):
+                    with self.assertRaises(SummaryTruncatedError):
+                        list(s._stream_completion("summarise"))
+
+    def test_converse_fallback_rejects_a_truncated_summary_without_retrying(self):
+        s = _make_summarizer()
+        body = json.loads(_converse_json("half"))
+        body["stopReason"] = "max_tokens"
+        replies = [_http_error("u", 400, "ValidationException"),
+                   FakeResponse(json.dumps(body).encode())]
+        with mock.patch("urllib.request.urlopen", side_effect=replies) as uo:
+            with self.assertRaises(SummaryTruncatedError):
+                list(s._stream_completion("summarise"))
+        self.assertEqual(uo.call_count, 2)
+
+    def test_chat_keeps_an_answer_cut_off_at_the_limit(self):
+        s = _make_summarizer()
+        data = _text_stream(["part"], stop_reason="max_tokens")
+        with mock.patch("urllib.request.urlopen", return_value=FakeResponse(data)):
+            self.assertEqual(list(s.stream_chat_prompt("q")), ["part"])
 
     def test_stream_completion_summary_path_streams_with_long_timeout(self):
         s = _make_summarizer()

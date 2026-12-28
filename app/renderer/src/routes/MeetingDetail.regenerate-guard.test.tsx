@@ -133,6 +133,7 @@ vi.mock('@/lib/ipc', () => ({
     on: {
       summaryChunk: h.noop,
       summaryComplete: h.noop,
+      summaryDiscarded: h.noop,
       processingComplete: h.noop,
       noteUpdated: h.noop,
       processingProgress: h.noop,
@@ -172,13 +173,13 @@ function makeMeeting(overrides: Partial<Meeting> = {}): Meeting {
 function renderDetail(meeting: Meeting, summaryFile = SUMMARY_FILE) {
   h.meeting = meeting;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={qc}>
-      <TooltipProvider>
-        <MeetingDetail summaryFile={summaryFile} />
-      </TooltipProvider>
-    </QueryClientProvider>
-  );
+  return render(<MeetingDetail summaryFile={summaryFile} />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 const headerRegenerate = () => screen.getByRole('button', { name: 'Generate notes' });
@@ -211,7 +212,7 @@ beforeEach(() => {
     status: 'idle', isLoading: false,
     reprocessingSummaryFiles: new Set(), recordingSummaryFile: null,
   };
-  h.userNotesSave.mockReset().mockResolvedValue(undefined);
+  h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
 });
 
 afterEach(() => vi.useRealTimers());
@@ -232,7 +233,7 @@ describe('My notes autosave', () => {
     expect(h.userNotesSave).toHaveBeenCalledTimes(1);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
     expect(h.userNotesSave).toHaveBeenCalledTimes(2);
-    expect(h.userNotesSave).toHaveBeenLastCalledWith({ summaryFile: SUMMARY_FILE, userNotes: 'Keep this draft.' });
+    expect(h.userNotesSave).toHaveBeenLastCalledWith({ summaryFile: SUMMARY_FILE, userNotes: 'Keep this draft.', baseNotes: '' });
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.blur(input);
     expect(h.userNotesSave).toHaveBeenCalledTimes(2);
@@ -240,7 +241,7 @@ describe('My notes autosave', () => {
 
   test('persists the latest draft after unmount, even when it returns to the confirmed value', async () => {
     let release!: () => void;
-    h.userNotesSave.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    h.userNotesSave.mockImplementationOnce(() => new Promise<string>((resolve) => { release = () => resolve('First edit'); }));
     const view = renderDetail(makeMeeting({ user_notes: 'Original' }));
     fireEvent.click(screen.getByTestId('tab-notes'));
     const input = screen.getByTestId('my-notes-input');
@@ -253,8 +254,8 @@ describe('My notes autosave', () => {
     view.unmount();
     await act(async () => release());
     expect(h.userNotesSave.mock.calls).toEqual([
-      [{ summaryFile: SUMMARY_FILE, userNotes: 'First edit' }],
-      [{ summaryFile: SUMMARY_FILE, userNotes: 'Original' }],
+      [{ summaryFile: SUMMARY_FILE, userNotes: 'First edit', baseNotes: 'Original' }],
+      [{ summaryFile: SUMMARY_FILE, userNotes: 'Original', baseNotes: 'First edit' }],
     ]);
     expect(h.userNotesSave).toHaveBeenCalledTimes(2);
   });
@@ -269,17 +270,54 @@ describe('My notes autosave', () => {
     expect(h.userNotesSave).not.toHaveBeenCalled();
     await act(async () => view.unmount());
     expect(h.userNotesSave).toHaveBeenCalledTimes(1);
-    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: SUMMARY_FILE, userNotes: 'A new note.' });
+    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: SUMMARY_FILE, userNotes: 'A new note.', baseNotes: '' });
   });
 
-  test('keeps H2 headings valid for a JSON note', async () => {
-    const jsonFile = '/tmp/output/quarterly_summary.json';
-    renderDetail(makeMeeting({ user_notes: '' }), jsonFile);
+  test('shows notes a continued recording added, but not while someone types', async () => {
+    h.userNotesSave.mockResolvedValueOnce('Edited\n\nAdded');
+    renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    const input = screen.getByTestId('my-notes-input') as HTMLTextAreaElement;
+    act(() => input.focus());
+    vi.useFakeTimers();
+    fireEvent.change(input, { target: { value: 'Edited' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(input.value).toBe('Edited');
+    await act(async () => { input.blur(); await vi.advanceTimersByTimeAsync(10); });
+    expect(input.value).toBe('Edited\n\nAdded');
+    fireEvent.change(input, { target: { value: 'Edited' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(h.userNotesSave).toHaveBeenLastCalledWith({
+      summaryFile: SUMMARY_FILE, userNotes: 'Edited', baseNotes: 'Edited\n\nAdded',
+    });
+  });
+
+  test('shows the added notes after a save failed and the edit was taken back', async () => {
+    let fail!: () => void;
+    h.userNotesSave.mockImplementationOnce(() => new Promise<string>((_, reject) => { fail = () => reject(new Error('EIO')); }));
+    const view = renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    const input = screen.getByTestId('my-notes-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Edited' } });
+    fireEvent.blur(input);
+    expect(h.userNotesSave).toHaveBeenCalledTimes(1);
+    // The continued recording adds its notes while the save runs.
+    h.meeting = makeMeeting({ user_notes: 'Original\n\nAdded' });
+    view.rerender(<MeetingDetail summaryFile={SUMMARY_FILE} />);
+    fireEvent.change(input, { target: { value: 'Original' } });
+    fireEvent.blur(input);
+    await act(async () => fail());
+    expect(input.value).toBe('Original\n\nAdded');
+    expect(h.userNotesSave).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([SUMMARY_FILE, '/tmp/output/quarterly_summary.json'])('saves H2 headings in %s', async (file) => {
+    renderDetail(makeMeeting({ user_notes: '' }), file);
     fireEvent.click(screen.getByTestId('tab-notes'));
     const input = screen.getByTestId('my-notes-input');
     fireEvent.change(input, { target: { value: '## My heading' } });
     await act(async () => { fireEvent.blur(input); });
-    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: jsonFile, userNotes: '## My heading' });
+    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: file, userNotes: '## My heading', baseNotes: '' });
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
@@ -296,6 +334,21 @@ test('an idle markdown note is editable in place', () => {
   renderDetail(makeMeeting());
   expect(screen.getByRole('textbox', { name: 'Summary' })).toBeTruthy();
   expect(screen.queryByTestId('note-readonly-hint')).toBeNull();
+});
+
+test('a note with no transcript (a recording never processed) offers Re-transcribe, not Generate notes', () => {
+  // The note the next launch gives a recording the app quit before processing
+  // (pending-recordings.js): reprocess needs a transcript and would only fail.
+  h.recordingAvailable = { data: true };
+  renderDetail(makeMeeting({
+    session_info: {
+      name: 'Weekly sync', summary_file: SUMMARY_FILE, date: '2026-07-28T10:00:00', notes_generated: false,
+    },
+    summary: '', key_points: [], action_items: [], discussion_areas: [], participants: [], transcript: '',
+  } as Partial<Meeting>));
+  expect(screen.queryByRole('button', { name: 'Generate notes' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /more options/i }));
+  expect(screen.getByTestId('retranscribe-action')).toBeTruthy();
 });
 
 describe('the regenerate guard', () => {

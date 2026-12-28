@@ -167,13 +167,62 @@ class EmptyResultEnvelopeTests(unittest.TestCase):
         self.assertIsNone(result["duration_seconds"])
 
 
+class TokenSpanTests(unittest.TestCase):
+    """onnx-asr reports floats: starts in ``timestamps`` and, in newer
+    releases, ends in a parallel ``end_timestamps`` list."""
+
+    def _spans(self, timestamps, **extra):
+        spans = onnx_backend._token_spans(SimpleNamespace(timestamps=timestamps, **extra))
+        return [(round(start, 2), round(end, 2)) for start, end in spans]
+
+    def test_uses_the_reported_end_times(self):
+        self.assertEqual(
+            self._spans([1.0, 1.24], end_timestamps=[1.24, 1.4]),
+            [(1.0, 1.24), (1.24, 1.4)],
+        )
+
+    def test_without_end_times_a_token_ends_at_the_next_one(self):
+        # ... but does not stretch over a pause, and the last one is one frame.
+        self.assertEqual(
+            self._spans([1.0, 1.24, 9.0]),
+            [(1.0, 1.24), (1.24, 1.56), (9.0, 9.08)],
+        )
+
+    def test_a_token_without_duration_still_gets_one_frame(self):
+        # A 0.0-0.0 segment would mark the whole channel as untimed.
+        self.assertEqual(self._spans([0.0], end_timestamps=[0.0]), [(0.0, 0.08)])
+
+    def test_spans_pass_through_and_missing_timestamps_are_empty(self):
+        self.assertEqual(self._spans([(1.0, 1.5)]), [(1.0, 1.5)])
+        self.assertEqual(self._spans(None), [])
+
+    def test_result_from_the_real_library(self):
+        try:
+            from onnx_asr.asr import TimestampedResult
+        except ImportError:
+            self.skipTest("onnx-asr is not installed (macOS uses parakeet-mlx)")
+        out = onnx_backend._result_to_dict(
+            TimestampedResult(
+                text="Hello. Bye.",
+                timestamps=[0.4, 0.8, 5.0, 5.2],
+                tokens=[" Hello", ".", " Bye", "."],
+            ),
+            language=None,
+        )
+        self.assertEqual(
+            [(s["text"], s["start"]) for s in out["segments"]],
+            [("Hello.", 0.4), ("Bye.", 5.0)],
+        )
+
+
 class _FakeTsModel:
     """Drives ``_transcribe_windows`` with a scripted token stream per window.
 
-    Each ``recognize`` call returns the next ``(tokens, local_timestamps)``
-    entry as a result object with ``.text`` / ``.tokens`` / ``.timestamps``,
-    so the offset + overlap-dedup bookkeeping can be exercised without
-    onnxruntime. A ``RuntimeError`` entry simulates a window that crashes.
+    Each ``recognize`` call returns the next ``(tokens, local_timestamps)`` or
+    ``(tokens, local_timestamps, end_timestamps)`` entry as a result object
+    with ``.text`` / ``.tokens`` / ``.timestamps``, so the offset +
+    overlap-dedup bookkeeping can be exercised without onnxruntime.
+    A ``RuntimeError`` entry simulates a window that crashes.
     """
 
     def __init__(self, per_window):
@@ -185,11 +234,12 @@ class _FakeTsModel:
         self.calls += 1
         if isinstance(entry, Exception):
             raise entry
-        tokens, timestamps = entry
+        tokens, timestamps, *ends = entry
         return SimpleNamespace(
             text="".join(tokens),
             tokens=list(tokens),
             timestamps=list(timestamps),
+            end_timestamps=ends[0] if ends else None,
         )
 
 
@@ -224,6 +274,189 @@ class TranscribeWindowsMergeTests(unittest.TestCase):
         # Through the normal shaping path the text is whole and ordered.
         out = onnx_backend._result_to_dict(merged, language=None)
         self.assertEqual(out["text"], "Hello world. Foo. Bar.")
+
+    def test_float_timestamps_dedupe_the_overlap(self):
+        # What onnx-asr really returns: one float per token. Read as 0.0, every
+        # token of a window got the window's start and the overlap was kept twice.
+        model = _FakeTsModel([
+            (["Hello", " world.", " Foo", "."], [0.0, 1.0, 50.0, 50.4]),
+            ([" Foo", ".", " Bar", "."], [5.0, 5.4, 20.0, 20.4]),
+        ])
+        merged = onnx_backend._transcribe_windows(model, self._eighty_seconds())
+        out = onnx_backend._result_to_dict(merged, language=None)
+
+        self.assertEqual(out["text"], "Hello world. Foo. Bar.")
+        self.assertEqual([s["start"] for s in out["segments"]], [0.0, 50.0, 65.0])
+        self.assertAlmostEqual(out["duration_seconds"], 65.48)
+
+    def test_overlap_heard_slightly_differently_is_kept_once(self):
+        # Continuous speech with 4 or 6 words a second. The second window hears
+        # every word a little earlier or later, and garbles the one its start cuts.
+        for gap in (0.25, 0.16):
+            for shift in (-0.12, -0.04, 0.0, 0.04, 0.12):
+                with self.subTest(gap=gap, shift=shift):
+                    ids = range(int(80 / gap))
+                    head = [i for i in ids if i * gap < 60]
+                    tail = [i for i in ids if i * gap >= 45.2]
+                    tail_words = [" garbled", *(f" w{i}" for i in tail[1:])]
+                    model = _FakeTsModel([
+                        ([f" w{i}" for i in head], [i * gap for i in head]),
+                        (tail_words, [i * gap - 45.0 + shift for i in tail]),
+                    ])
+                    merged = onnx_backend._transcribe_windows(model, self._eighty_seconds())
+                    self.assertEqual(merged.tokens, [f" w{i}" for i in ids])
+                    for times in zip(*merged.timestamps):
+                        self.assertEqual(list(times), sorted(times))
+
+    def _merged_text(self, first, second):
+        merged = onnx_backend._transcribe_windows(
+            _FakeTsModel([first, second]), self._eighty_seconds()
+        )
+        return merged.text
+
+    def test_overlap_speech_only_the_later_window_heard_is_kept(self):
+        for first in ([], []), ([" Hello."], [1.0]):
+            with self.subTest(first=first):
+                text = self._merged_text(first, ([" Yes."], [1.0]))
+                self.assertEqual(text, "".join([*first[0], " Yes."]).strip())
+
+    def test_overlap_speech_only_the_earlier_window_heard_is_kept(self):
+        # The later window hears speech, but after the overlap ...
+        self.assertEqual(
+            self._merged_text(([" Yes."], [56.0]), ([" No."], [15.2])), "Yes. No."
+        )
+        # ... or only part of what the earlier one heard.
+        self.assertEqual(
+            self._merged_text(([" a", " b", " c"], [46.0, 57.0, 58.0]), ([" a"], [1.0])),
+            "a b c",
+        )
+
+    def test_word_cut_off_at_the_end_of_a_window_is_not_repeated(self):
+        # The model places the last words of a window too early, and may hear only
+        # the beginning of the very last one.
+        self.assertEqual(
+            self._merged_text(
+                ([" wished", " to", " be"], [58.96, 59.28, 59.44]),
+                ([" wished", " to", " be", " one."], [14.24, 14.44, 15.12, 15.44]),
+            ),
+            "wished to be one.",
+        )
+        self.assertEqual(
+            self._merged_text(
+                ([" and", " had", " wit"], [59.2, 59.44, 59.7]),
+                ([" and", " had", " witnessed"], [14.64, 14.88, 15.04]),
+            ),
+            "and had witnessed",
+        )
+
+    def test_word_only_one_window_understood_is_kept(self):
+        for first, second, expected in (
+            (([" Yes."], [44.56]), ([" No."], [0.16]), "Yes. No."),
+            (([" delete."], [48.48]), ([" Not", " delete."], [3.04, 3.44]), "Not delete."),
+            (
+                ([" It", " does", " not."], [55.04, 55.28, 55.6]),
+                ([" It", " does."], [10.08, 10.32]),
+                "It does. not.",
+            ),
+            # Next to the edge of a window, but not cut off by it.
+            (
+                ([" Do", " delete."], [45.12, 45.92]),
+                ([" Do", " not", " delete."], [0.16, 0.56, 0.88]),
+                "Do not delete.",
+            ),
+            (
+                ([" It", " does", " not", " work."], [58.72, 58.96, 59.36, 59.68]),
+                ([" It", " does", " work."], [13.76, 14.0, 14.72]),
+                "It does not work.",
+            ),
+            # The windows start half a frame apart, so words that only touch
+            # overlap by 0.04 s: half of the shortest word.
+            (
+                ([" It", " does", " work."], [49.6, 49.84, 50.08]),
+                ([" It", " does", " not", " work."], [4.64, 4.88, 5.04, 5.12]),
+                "It does not work.",
+            ),
+            (
+                ([" It", " will", " be", " done."], [49.6, 49.76, 50.24, 50.32]),
+                ([" It", " will", " not", " be", " done."], [4.64, 4.8, 5.04, 5.28, 5.36]),
+                "It will not be done.",
+            ),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(self._merged_text(first, second), expected)
+
+    def test_word_understood_differently_is_kept_once(self):
+        for shift in (-0.12, -0.04, 0.04, 0.12):
+            with self.subTest(shift=shift):
+                starts = [49.6, 49.84, 50.0, 50.08]
+                text = self._merged_text(
+                    ([" we", " are", " in", " here"], starts),
+                    ([" we", " are", " on", " here"], [s - 45.0 + shift for s in starts]),
+                )
+                self.assertIn(text, ("we are in here", "we are on here"))
+
+    def test_speech_after_a_long_pause_does_not_depend_on_what_was_before(self):
+        # Usual on a single channel of a call. The first window cuts off the word
+        # with which the speaker resumes.
+        resumed = ([" We'll", " do", " it", " now."], [14.8, 15.04, 15.2, 15.52])
+        self.assertEqual(
+            self._merged_text(([" Okay.", " We."], [44.16, 59.68]), resumed),
+            "Okay. We'll do it now.",
+        )
+        self.assertEqual(
+            self._merged_text(
+                ([" okay", " We."], [50.0, 59.68]),
+                ([" ok", *resumed[0]], [5.04, *resumed[1]]),
+            ),
+            "okay We'll do it now.",
+        )
+
+    def test_late_full_stop_does_not_hide_other_speech(self):
+        self.assertEqual(
+            self._merged_text(([" Yes", "."], [50.0, 58.0]), ([" No"], [7.0])),
+            "Yes. No",
+        )
+
+    def test_late_full_stop_does_not_turn_the_times_back(self):
+        model = _FakeTsModel([
+            ([" Yes", "."], [42.5, 48.0]),
+            ([" No", "."], [1.0, 1.32]),
+        ])
+        merged = onnx_backend._transcribe_windows(model, self._eighty_seconds())
+        self.assertEqual(merged.text, "Yes. No.")
+        for times in zip(*merged.timestamps):
+            self.assertEqual(list(times), sorted(times))
+
+    def test_missing_space_does_not_join_or_hide_words(self):
+        self.assertEqual(
+            self._merged_text(([" Hello"], [37.6]), (["Yes", "."], [4.96, 5.2])),
+            "Hello Yes.",
+        )
+        self.assertEqual(
+            self._merged_text(([" Yes", ".", "No"], [42.5, 42.8, 55.0]), ([" so"], [4.0])),
+            "Yes. so No",
+        )
+
+    def test_fluent_speech_survives_when_one_window_hears_nothing(self):
+        # Words of one window must not push out their own neighbours.
+        ids = range(180, 240)
+        words = [f" w{i}" for i in ids]
+        speech = [i / 4 for i in ids]
+        in_later = [start - 45.0 for start in speech]
+        for first, second in (
+            ((words, speech), ([], [])),
+            ((words, speech), ([" end"], [20.0])),
+            (([], []), (words, in_later)),
+            (([" start"], [40.0]), (words, in_later)),
+        ):
+            with self.subTest(first=len(first[0]), second=len(second[0])):
+                expected = "".join([*first[0], *second[0]]).strip()
+                self.assertEqual(self._merged_text(first, second), expected)
+
+    def test_empty_window_keeps_what_the_previous_one_heard(self):
+        model = _FakeTsModel([([" Foo", "."], [58.0, 58.4]), ([], [])])
+        merged = onnx_backend._transcribe_windows(model, self._eighty_seconds())
+        self.assertEqual(merged.tokens, [" Foo", "."])
 
     def test_failed_window_is_skipped_not_fatal(self):
         # Window 1 crashes; window 0's tokens must still survive.

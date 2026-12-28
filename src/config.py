@@ -5,8 +5,10 @@ Handles storing and loading user preferences like model selection.
 """
 
 import copy
+import errno
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -14,6 +16,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -94,6 +97,107 @@ def _redact_url_credentials(value: object) -> str:
     return "[redacted-url]"
 
 
+# Plain HTTP is accepted only for endpoints on this machine or a private
+# network (LAN, VPN, Tailscale's 100.64.0.0/10), where a self-hosted
+# Whisper server often has no certificate (#584). Public hosts keep the HTTPS
+# requirement: the request carries the recording and an API key. Link-local
+# (169.254.0.0/16, fe80::/10) stays excluded, it is where cloud metadata
+# services live. app/openai-asr-key-store.js mirrors this list.
+_PRIVATE_HTTP_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+_PRIVATE_HTTP_SUFFIXES = (".local", ".home.arpa", ".internal", ".lan")
+_DNS_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def is_private_http_address(value: str) -> bool:
+    """True for an IP address plain HTTP may reach: loopback or a private network.
+
+    Used both for the configured host and, at connect time, for every address
+    a host name resolves to (src/transcriber.py), so a name can only ever
+    reach these networks. Link-local, IPv4-mapped and scoped addresses fail.
+    """
+    if "%" in value:
+        return False
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in net for net in _PRIVATE_HTTP_NETWORKS)
+
+
+def _is_numeric_host_form(hostname: str) -> bool:
+    """True for anything a resolver reads as an IPv4 number.
+
+    inet_aton-style parsers accept 0x08080808, 127.1, 0177.0.0.1 and
+    2130706433 as addresses. Only canonical dotted-quad is allowed, so treat
+    every other numeric spelling as ambiguous: a label that is all digits or
+    starts with 0x makes the whole host numeric to such a parser.
+    """
+    return any(
+        label.isdigit() or re.fullmatch(r"0x[0-9a-f]*", label)
+        for label in hostname.split(".")
+    )
+
+
+def _is_private_http_host(hostname: str) -> bool:
+    """True for a host that plain HTTP may be configured for.
+
+    ``hostname`` is urlsplit's lowercase hostname (IPv6 without brackets).
+    An IP literal must be canonical (as ``ipaddress`` prints it) and private.
+    A name must be ``localhost``, a single label (``gpu-box``) or end in a
+    private-use suffix, with valid DNS labels. The form is only the first
+    gate: every connection re-checks each address the name resolves to and
+    connects to that checked address (see is_private_http_address).
+    """
+    if hostname == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None:
+        return str(address) == hostname and is_private_http_address(hostname)
+    if _is_numeric_host_form(hostname):
+        return False
+    labels = hostname.split(".")
+    if not all(_DNS_LABEL.match(label) for label in labels):
+        return False
+    if len(labels) == 1:
+        return True
+    # Every label is non-empty, so a match always has a name before the suffix.
+    return hostname.endswith(_PRIVATE_HTTP_SUFFIXES)
+
+
+def _is_plausible_a_label(label: str) -> bool:
+    """False for an xn-- label that is not real Punycode (xn--a, xn--).
+
+    Python's idna codec encodes such labels unchecked, while WHATWG URL in
+    Electron rejects them. The full IDNA2008 rules stay with Electron; this
+    only refuses labels that cannot decode to non-ASCII text.
+    """
+    if not label.startswith("xn--"):
+        return True
+    try:
+        decoded = label[4:].encode("ascii").decode("punycode")
+    except UnicodeError:
+        return False
+    return (
+        bool(decoded)
+        and any(ord(char) > 0x7F for char in decoded)
+        and all(ord(char) >= 0xA0 or char.isalnum() or char == "-" for char in decoded)
+    )
+
+
 def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     """Return a safe endpoint or None; legacy config must fail closed."""
     if not isinstance(value, str) or not value.strip():
@@ -119,11 +223,36 @@ def _normalise_openai_asr_api_url(value: object) -> Optional[str]:
     hostname = (parsed.hostname or "").lower()
     if not hostname or parsed.username is not None or parsed.password is not None:
         return None
+    # Brackets are only for IPv6 literals; urlsplit would also unwrap an
+    # IPvFuture form such as [v1.local], which Electron rejects.
+    if "[" in parsed.netloc:
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return None
+    # Electron and _openai_asr_api_origin both need a valid IDNA host.
+    try:
+        hostname.encode("idna")
+    except UnicodeError:
+        return None
+    if not all(_is_plausible_a_label(label) for label in hostname.split(".")):
+        return None
+    # Characters WHATWG percent-encodes in a path (newer parsers include '^')
+    # would make Electron's copy of the URL differ from this one.
+    if any(char in '"<>`{}^' for char in parsed.path):
+        return None
+    # WHATWG URL resolves dot segments (/a/../v1, %2e) and urllib does not, so
+    # reject them rather than let the stored and the requested path differ.
+    if any(
+        segment.lower().replace("%2e", ".") in (".", "..")
+        for segment in parsed.path.split("/")
+    ):
+        return None
     try:
         port = parsed.port
     except ValueError:
         return None
-    if scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}:
+    if scheme == "http" and _is_private_http_host(hostname):
         pass
     elif scheme != "https":
         return None
@@ -188,6 +317,52 @@ def _openai_asr_api_origin(value: object) -> Optional[str]:
     return f"{parsed.scheme}://{host}:{port}"
 
 
+# On Windows a file mode is only the read-only flag. Copying that onto the temp
+# file would leave it undeletable when the replace fails, so POSIX only.
+_PRESERVE_FILE_MODE = os.name == 'posix'
+
+
+# listxattr errors that mean the file cannot carry an ACL at all.
+_NO_XATTR_ERRNOS = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
+def _has_access_acl(path: Path) -> bool:
+    """Whether the file carries a POSIX access ACL. Checked on Linux only.
+
+    Any other error counts as an ACL, so the rewritten file stays 0600 rather
+    than taking group bits that may be an ACL mask."""
+    try:
+        return 'system.posix_acl_access' in os.listxattr(path, follow_symlinks=False)
+    except AttributeError:
+        return False
+    except OSError as e:
+        return e.errno not in _NO_XATTR_ERRNOS
+
+
+def _copy_mode_from_destination(path: Path, fd: int) -> None:
+    """Give the open 0600 temp file the permission bits of the file it replaces.
+
+    Rewriting a note in place then keeps the access the user gave it. Only
+    for a regular file (os.replace swaps a symlink for a new file, so the
+    link target's mode says nothing about it), only the rwx bits (never
+    setuid, setgid or sticky), and only when the temp file has the same owner
+    and group: the same bits under another owner or group would grant access
+    to other people. With an access ACL the group bits are the ACL mask, so
+    copying them would give the owning group the mask's access. In every other
+    case, a new file included, it stays 0600.
+    Works on the open file so the change is covered by the following fsync.
+    """
+    try:
+        old = os.lstat(path)
+        if not stat.S_ISREG(old.st_mode) or _has_access_acl(path):
+            return
+        new = os.fstat(fd)
+        if (old.st_uid, old.st_gid) == (new.st_uid, new.st_gid):
+            os.fchmod(fd, stat.S_IMODE(old.st_mode) & 0o777)
+    except OSError:
+        pass
+
+
 def _atomic_write(path: Path, render, encoding: str = 'utf-8') -> None:
     """Durably replace `path` with whatever `render(fh)` writes.
 
@@ -217,6 +392,8 @@ def _atomic_write(path: Path, render, encoding: str = 'utf-8') -> None:
     try:
         render(tmp)
         tmp.flush()
+        if _PRESERVE_FILE_MODE:
+            _copy_mode_from_destination(path, tmp.fileno())
         os.fsync(tmp.fileno())
         tmp.close()
         # Windows can transiently refuse the replace while another
@@ -510,6 +687,7 @@ class Config:
         self._transaction_dirty = False
         self._transaction_lock = None
         self._migrate_cloud_model_map()
+        self._migrate_retired_models()
         self._migrate_whisper_model()
         self._migrate_summary_model()
         self._migrate_transcription_engine()
@@ -778,6 +956,125 @@ class Config:
         self._config["cloud_models"] = {current_provider: legacy.strip()}
         self._save()
 
+    # Models their provider has switched off, mapped to a current successor.
+    # Applies to the direct OpenAI and Anthropic APIs only: Bedrock, OpenRouter
+    # and custom endpoints use other ids and have their own retirement dates.
+    # Claude Opus moves to 5.5, not 5.6: 5.6 refuses organisations without
+    # 30-day data retention. OpenAI shut GPT-5, GPT-5 mini and nano down on
+    # 11 December 2026 and shuts GPT-4o, GPT-4o mini, GPT-4.1 and GPT-4.1 mini
+    # down on 14 January 2027.
+    _RETIRED_MODELS = {
+        "anthropic": {
+            "claude-sonnet-4-5-20250929": "claude-sonnet-5-6",
+            "claude-sonnet-4-5": "claude-sonnet-5-6",
+            "claude-opus-4-1-20250805": "claude-opus-5-5",
+            "claude-opus-4-1": "claude-opus-5-5",
+        },
+        "openai": {
+            "gpt-5": "gpt-6.1-terra",
+            "gpt-5-mini": "gpt-6.1-terra",
+            "gpt-5-nano": "gpt-6-luna",
+            "gpt-4o": "gpt-6-luna",
+            "gpt-4o-mini": "gpt-6-luna",
+            "gpt-4.1": "gpt-6-luna",
+            "gpt-4.1-mini": "gpt-6-luna",
+        },
+    }
+    # OpenAI's dated snapshots (gpt-4o-mini-2024-07-18) retire with their alias.
+    _OPENAI_SNAPSHOT_DATE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+
+    def _migrate_retired_models(self) -> None:
+        """Move a saved cloud model that no longer answers to its successor.
+
+        Without this the connection test still passes, because it only checks
+        the key, and every request after it fails. Only the listed ids move;
+        any other saved model is left alone. Both providers are handled in one
+        locked pass so the cloud_model mirror always matches the map.
+        """
+        if self._load_failed:
+            return  # never persist defaults over a corrupt-but-recoverable file
+        if not self._retired_successors(self._config):
+            return
+        on_disk = self._persist_retired_model_migration()
+        if on_disk is not None:
+            # The file is authoritative: a choice saved since our load wins.
+            disk_models = on_disk["cloud_models"]
+            models = {p: disk_models.get(p) for p in self._RETIRED_MODELS}
+            mirror = on_disk.get("cloud_model")
+        else:
+            # Not saved (lock busy, file unreadable). Use the successors in
+            # this process anyway; the next load tries to save them again.
+            current = self._config.get("cloud_models")
+            current = current if isinstance(current, dict) else {}
+            models = {p: current.get(p) for p in self._RETIRED_MODELS}
+            successors = self._retired_successors(self._config)
+            models.update(successors)
+            mirror = self._config.get("cloud_model")
+            active = self.get_cloud_provider()
+            if active in successors:
+                mirror = successors[active]
+        for state in (self._config, self._snapshot):
+            # Updating the snapshot too keeps an ordinary later _save() from
+            # writing these values without the check made under the lock.
+            state_models = state.get("cloud_models")
+            if not isinstance(state_models, dict):
+                continue
+            for provider, model in models.items():
+                if model is None:
+                    state_models.pop(provider, None)
+                else:
+                    state_models[provider] = model
+            state["cloud_model"] = mirror
+
+    @classmethod
+    def _retired_successors(cls, config: Dict[str, Any]) -> Dict[str, str]:
+        """Provider -> successor, for each saved model in `config` that retired."""
+        models = config.get("cloud_models")
+        if not isinstance(models, dict):
+            return {}
+        successors = {}
+        for provider, retired in cls._RETIRED_MODELS.items():
+            current = models.get(provider)
+            if not isinstance(current, str):
+                continue
+            current = current.strip()
+            if provider == "openai":
+                current = cls._OPENAI_SNAPSHOT_DATE.sub("", current)
+            if current in retired:
+                successors[provider] = retired[current]
+        return successors
+
+    def _persist_retired_model_migration(self) -> Optional[Dict[str, Any]]:
+        """Locked compare-and-set write. Returns the config now on disk, or
+        None when nothing could be read or written."""
+        lock_path = str(self.config_path) + ".lock"
+        try:
+            with filelock.FileLock(lock_path, timeout=self._SAVE_LOCK_TIMEOUT):
+                base = self._read_disk_for_merge()
+                if base is None or not isinstance(base.get("cloud_models"), dict):
+                    return None
+                successors = self._retired_successors(base)
+                if not successors:
+                    return base  # another process changed the models first
+                base["cloud_models"].update(successors)
+                # set_cloud_model mirrors the active provider's model here. A
+                # config without cloud_provider is OpenAI (see get_cloud_provider).
+                active = base.get("cloud_provider") or "openai"
+                if active not in self.VALID_CLOUD_PROVIDERS:
+                    active = "openai"
+                if active in successors:
+                    base["cloud_model"] = successors[active]
+                _atomic_write_json(self.config_path, base)
+                return base
+        except filelock.Timeout:
+            logger.warning(
+                "Timed out acquiring config lock for the retired model "
+                "migration; will retry on next load"
+            )
+        except Exception as e:
+            logger.error(f"Error persisting retired model migration: {e}")
+        return None
+
     def _load(self) -> Dict[str, Any]:
         """Load configuration from file.
 
@@ -794,7 +1091,7 @@ class Config:
         last_error = None
         for attempt in range(2):
             try:
-                with open(self.config_path, 'r') as f:
+                with open(self.config_path, 'r', encoding='utf-8') as f:
                     config = json.load(f)
                     if not isinstance(config, dict):
                         # `null` / `[]` parse fine but crash every get/set
@@ -878,7 +1175,7 @@ class Config:
         if not self.config_path.exists():
             return None
         try:
-            with open(self.config_path, 'r') as f:
+            with open(self.config_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
         except Exception:
             return None
@@ -892,7 +1189,7 @@ class Config:
         a malformed or inaccessible one must instead fail the transaction.
         """
         try:
-            with open(self.config_path, "r") as file_handle:
+            with open(self.config_path, "r", encoding="utf-8") as file_handle:
                 data = json.load(file_handle)
         except FileNotFoundError:
             return True, None
@@ -1129,7 +1426,7 @@ class Config:
             "remote_ollama_url": "",
             "cloud_api_url": "",
             "cloud_provider": "openai",
-            "cloud_model": "gpt-4o-mini",
+            "cloud_model": "gpt-6-luna",
             "anonymous_id": str(uuid.uuid4()),
             "storage_path": "",
             "keep_recordings": False,
@@ -1506,8 +1803,31 @@ class Config:
         """All stored person profiles, each `{person_id, display_name,
         created_at, updated_at, prototypes, hard_negatives}`. See
         `add_speaker_prototype` for the `SpeakerPrototype` shape."""
+        return self._usable_person_profiles(self._config.get("person_profiles", []))
+
+    def read_person_profiles(self) -> list:
+        """`get_person_profiles`, but from the file as it is now, for a long
+        run whose loaded config may be out of date. Only reads: a new Config
+        would create a missing file and replace an existing .corrupt backup.
+        Raises OSError or ValueError when the file cannot be read."""
+        for attempt in range(2):
+            try:
+                data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                break
+            except FileNotFoundError:
+                raise
+            except (OSError, ValueError):
+                # As in _load: Windows refuses a read while a writer replaces
+                # the file, which is over in milliseconds.
+                if attempt == 1:
+                    raise
+                time.sleep(0.2)
+        if not isinstance(data, dict):
+            raise ValueError("config.json root is not an object")
+        return self._usable_person_profiles(data.get("person_profiles", []))
+
+    def _usable_person_profiles(self, raw) -> list:
         profiles = []
-        raw = self._config.get("person_profiles", [])
         if not isinstance(raw, list):
             return []
         for profile in raw:
@@ -2570,7 +2890,7 @@ class Config:
         clean_url = _normalise_openai_asr_api_url(url)
         if clean_url is None:
             logger.error(
-                "openai_asr_api_url URL must be HTTPS (or loopback HTTP) without "
+                "openai_asr_api_url URL must be HTTPS (or HTTP to a private network) without "
                 "credentials, queries, or fragments: %s",
                 _redact_url_credentials(url),
             )
@@ -2866,9 +3186,28 @@ class Config:
         return self._save()
 
     def get_cloud_api_key(self) -> str:
-        """Get the cloud API key from env var (set by Electron via safeStorage)."""
+        """Get the cloud API key from env var (set by Electron via safeStorage).
+
+        Electron keeps one key per service and names the service this one
+        belongs to. The provider and the custom address are read from
+        config.json here, later than Electron read them, so a key whose
+        service is no longer the configured one is not used: it must never
+        reach a party it was not entered for. Without that name (a key set by
+        hand for the CLI) the key is used as it is.
+        """
         import os
-        return os.environ.get("STENOAI_CLOUD_API_KEY", "")
+        key = os.environ.get("STENOAI_CLOUD_API_KEY", "")
+        bound_provider = os.environ.get("STENOAI_CLOUD_API_KEY_PROVIDER")
+        if not key or bound_provider is None:
+            return key
+        provider = self.get_cloud_provider()
+        if bound_provider != provider:
+            logger.error("Cloud API key belongs to another service than the configured one; not using it")
+            return ""
+        if provider == "custom" and os.environ.get("STENOAI_CLOUD_API_KEY_URL", "") != self.get_cloud_api_url():
+            logger.error("Cloud API key belongs to another address than the configured one; not using it")
+            return ""
+        return key
 
     def get_adapter_url(self) -> str:
         """Get the org adapter base URL (set by Electron when a session is
@@ -2886,7 +3225,7 @@ class Config:
     # Per-provider sensible defaults. Used when the user switches provider for
     # the first time and we have no remembered model for that provider yet.
     CLOUD_MODEL_DEFAULTS = {
-        "openai": "gpt-4o-mini",
+        "openai": "gpt-6-luna",
         "anthropic": "claude-haiku-4-5-20251001",
         "bedrock": "anthropic.claude-haiku-4-5-20251001-v1:0",
         "custom": "gpt-4o-mini",

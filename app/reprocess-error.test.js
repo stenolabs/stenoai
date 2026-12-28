@@ -8,6 +8,7 @@ const { EventEmitter } = require('node:events');
 const ts = require('typescript');
 const { makeLineReader } = require('./backend-stream');
 const { classifyReprocessError } = require('./reprocess-error');
+const { createStorageGate } = require('./storage-gate');
 
 const cases = [
   ['Connection error.', 'generation_connection_failed'],
@@ -19,6 +20,7 @@ const cases = [
   ['API rejected the request (401)', 'generation_auth_failed'],
   ['ReadTimeout: timed out', 'generation_timeout'],
   ['model requires more system memory than is available', 'generation_out_of_memory'],
+  ['The model reached its output length limit before the text was finished', 'generation_truncated'],
   ['Remote Ollama URL is not configured.', 'generation_not_configured'],
   ['RETRANSCRIBE_NO_AUDIO', 'retranscribe_no_audio'],
   ['RETRANSCRIBE_UNLINKED_SEGMENTS', 'retranscribe_unlinked_segments'],
@@ -60,10 +62,12 @@ async function start(validationError) {
   vm.runInNewContext(watchdogDeclaration.getText(file) + '\n' + registration.getText(file), {
     ipcMain: { handle: (_channel, fn) => { handler = fn; } },
     classifyReprocessError, makeLineReader, Buffer,
+    storageGate: createStorageGate(),
     validateMeetingFilePath: async () => validationError ? { error: validationError } : { realPath: '/synthetic/meeting.md' },
     activeReprocessJobs: jobs, getAiEnv: () => ({}),
     getBackendEnv: () => ({}), getTranscriptionEnv: async () => ({}),
     spawn: () => proc, getBackendPath: () => '/synthetic/backend', getBackendCwd: () => '/synthetic',
+    backendJobs: { track: (child) => child },
     TRANSCRIBE_INACTIVITY_MS: 1000,
     activeInactivityWatchdogs: new Set(), systemSuspendedForWatchdogs: false,
     setTimeout: callback => { const id = ++nextTimer; timers.set(id, callback); return id; },

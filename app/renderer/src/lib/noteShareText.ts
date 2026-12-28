@@ -3,10 +3,13 @@
  * "Copy notes" puts on the clipboard beside its Markdown, and email (plain
  * text). Pure and fed the same decomposed note, so each always carries
  * whichever note is on screen: the open report when there is one, otherwise
- * the Standard note.
+ * the Standard note. Section headings follow the note's own language, as in
+ * the Markdown and PDF exports.
  */
 
 import type { StructuredNoteSections } from '@/lib/notesCopy';
+import { noteExportHeadings } from '@/lib/notesExportHeadings';
+import { t } from '@/i18n';
 
 /** An open template report, frontmatter already split off its body. */
 export interface ShareTextReport {
@@ -15,22 +18,9 @@ export interface ShareTextReport {
   properties: [string, unknown][];
 }
 
-/** Section headings, passed in so the caller can translate them. */
-export interface ShareTextLabels {
-  summary: string;
-  keyTopics: string;
-  keyPoints: string;
-  actionItems: string;
-  participants: string;
-}
-
-export const DEFAULT_SHARE_LABELS: ShareTextLabels = {
-  summary: 'Summary',
-  keyTopics: 'Key topics',
-  keyPoints: 'Key points',
-  actionItems: 'Action items',
-  participants: 'Participants',
-};
+// Labels a summariser puts before a colon that look like a name and are not one.
+const NOT_AN_OWNER =
+  /^(notes?|to ?do|tb[dc]|updates?|next( steps?)?|follow[- ]up|actions?|action items?|reminder|fyi|decisions?|re|deadline|due( date)?|dates?|risks?|blockers?|issues?|questions?|open questions?|goals?|status|topics?|tasks?|context|background|outcome|result|priority|important|optional|agenda|summary|owner|everyone|team|all)$/i;
 
 /**
  * Split an action item into owner and task. The summariser writes owned items
@@ -46,7 +36,7 @@ export function splitOwner(item: string): { owner?: string; text: string } {
   const nameLike =
     words.length <= 4 &&
     !/[.!?;,()[\]{}<>*_`#]/.test(owner) &&
-    !/^(note|notes|todo|to do|tbd|update|next steps?|follow[- ]up|action|reminder|fyi|decision|re)$/i.test(owner) &&
+    !NOT_AN_OWNER.test(owner) &&
     words.every((w) => /^[\p{Lu}@&]/u.test(w) || /^(and|&|de|van|von|der|da|di|la|le)$/i.test(w));
   return nameLike ? { owner, text: m[2].trim() } : { text: item.trim() };
 }
@@ -54,34 +44,106 @@ export function splitOwner(item: string): { owner?: string; text: string } {
 function propertyText(value: unknown): string {
   if (Array.isArray(value)) return value.map(propertyText).join(', ');
   if (value === null || value === undefined) return '';
+  if (typeof value === 'boolean') return value ? t('report.properties.yes') : t('report.properties.no');
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
-// ── Slack ────────────────────────────────────────────────────────────────
+// ── URLs ─────────────────────────────────────────────────────────────────
 
 /**
- * GitHub-flavoured Markdown to Slack mrkdwn, for the constructs a report
- * actually uses. Fenced code passes through untouched; a table becomes a code
- * block, since Slack has no tables and a monospace grid still lines up.
+ * Split text at its bare http(s) URLs. Punctuation that closes the sentence
+ * around a URL is not part of it: a trailing full stop, emphasis marks, or a
+ * bracket the URL itself never opened ("(see https://x/Foo_(bar))").
  */
-export function markdownToMrkdwn(markdown: string): string {
+function splitUrls(text: string): { text: string; url: boolean }[] {
+  const out: { text: string; url: boolean }[] = [];
+  let last = 0;
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
+    let url = m[0];
+    for (;;) {
+      const end = url[url.length - 1];
+      const open = end === ')' ? '(' : end === ']' ? '[' : null;
+      const unopened = open !== null && url.split(end).length > url.split(open).length;
+      if (!unopened && !/[.,;:!?*_~]/.test(end)) break;
+      url = url.slice(0, -1);
+    }
+    if (/^https?:\/*$/.test(url)) continue;
+    out.push({ text: text.slice(last, m.index), url: false }, { text: url, url: true });
+    last = m.index + url.length;
+  }
+  out.push({ text: text.slice(last), url: false });
+  return out;
+}
+
+// ── Markdown to Slack and to plain text ──────────────────────────────────
+
+/** How a target writes the constructs a report uses. */
+interface TextStyle {
+  bold: string;
+  italic: string;
+  strike: string;
+  code: string;
+  fence: string | null;
+  bullet: string;
+  task: (done: boolean) => string;
+  heading: (text: string) => string;
+  tableRow: (row: string) => string;
+}
+
+const SLACK_STYLE: TextStyle = {
+  bold: '*',
+  italic: '_',
+  strike: '~',
+  code: '`',
+  fence: '```',
+  bullet: '• ',
+  task: (done) => (done ? '☑ ' : '☐ '),
+  heading: (text) => bold(text),
+  tableRow: (row) => row,
+};
+
+const PLAIN_STYLE: TextStyle = {
+  bold: '',
+  italic: '',
+  strike: '',
+  code: '',
+  fence: null,
+  bullet: '- ',
+  task: (done) => (done ? '- [x] ' : '- [ ] '),
+  heading: (text) => text.toLocaleUpperCase(),
+  tableRow: (row) => row.replace(/^\|\s*|\s*\|$/g, ''),
+};
+
+/**
+ * GitHub-flavoured Markdown to the target's own text, for the constructs a
+ * report actually uses. Fenced code passes through untouched; for Slack, which
+ * has no tables, a table becomes a code block, since a monospace grid still
+ * lines up.
+ */
+function convertMarkdown(markdown: string, style: TextStyle): string {
   const out: string[] = [];
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
-  let inFence = false;
+  let fence: string | null = null;
   let table: string[] = [];
+  const pushFence = () => {
+    if (style.fence) out.push(style.fence);
+  };
   const flushTable = () => {
     if (!table.length) return;
-    out.push('```', ...table.filter((l) => !/^[\s|:-]*-[\s|:-]*$/.test(l)), '```');
+    pushFence();
+    out.push(...table.filter((l) => !/^[\s|:-]*-[\s|:-]*$/.test(l)).map(style.tableRow));
+    pushFence();
     table = [];
   };
   for (const raw of lines) {
-    if (/^\s*```/.test(raw)) {
+    const marker = /^\s*(```|~~~)/.exec(raw)?.[1];
+    if (marker && (fence === null || fence === marker)) {
       flushTable();
-      inFence = !inFence;
-      out.push('```');
+      fence = fence === null ? marker : null;
+      pushFence();
       continue;
     }
-    if (inFence) {
+    if (fence !== null) {
       out.push(raw);
       continue;
     }
@@ -90,22 +152,37 @@ export function markdownToMrkdwn(markdown: string): string {
       continue;
     }
     flushTable();
-    let line = raw;
-    const heading = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    // A closing run of # needs a space before it, so "C#" keeps its own.
+    const heading = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/.exec(raw);
     if (heading) {
-      out.push(`*${inline(heading[1]).replace(/\*/g, '')}*`);
+      out.push(style.heading(convertInline(heading[1], { ...style, bold: '' })));
       continue;
     }
-    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(raw)) {
       out.push('───');
       continue;
     }
-    line = line.replace(/^(\s*)[-*+]\s+\[( |x|X)\]\s+/, (_m, ind: string, c: string) => `${ind}${c.trim() ? '☑' : '☐'} `);
-    line = line.replace(/^(\s*)[-*+]\s+/, (_m, ind: string) => `${ind}• `);
-    out.push(inline(line));
+    const item = /^(\s*)[-*+]\s+(?:\[( |x|X)\]\s+)?(.*)$/.exec(raw);
+    if (item) {
+      const [, indent, box, text] = item;
+      const lead = box === undefined ? style.bullet : style.task(box !== ' ');
+      out.push(`${indent}${lead}${convertInline(text, style)}`);
+      continue;
+    }
+    out.push(convertInline(raw, style));
   }
   flushTable();
   return out.join('\n');
+}
+
+/** A report's Markdown as Slack mrkdwn. */
+export function markdownToMrkdwn(markdown: string): string {
+  return convertMarkdown(markdown, SLACK_STYLE);
+}
+
+/** A report's Markdown as plain text for an email body. */
+export function markdownToPlainText(markdown: string): string {
+  return convertMarkdown(markdown, PLAIN_STYLE);
 }
 
 // [label](url "title"): a URL may hold one level of balanced parentheses
@@ -114,34 +191,44 @@ const URL_PART = String.raw`((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?`;
 const MD_IMAGE = new RegExp(String.raw`!\[([^\]]*)\]\(` + URL_PART + String.raw`\)`, 'g');
 const MD_LINK = new RegExp(String.raw`\[([^\]]+)\]\(` + URL_PART + String.raw`\)`, 'g');
 
-function linkText(label: string, url: string): string {
-  const text = label.trim();
-  return !text || text === url ? url : `${text} (${url})`;
-}
-
-function inline(text: string): string {
-  // Code spans are protected first so their contents are never reformatted.
-  const spans: string[] = [];
-  let s = text.replace(/`[^`]+`/g, (m) => {
-    spans.push(m);
-    return `\uE000${spans.length - 1}\uE000`;
-  });
-  s = s
-    // The text is pasted into Slack's composer, not sent through the API, so
-    // <url|label> would arrive literally. A link reads as "label (url)", and
-    // the composer turns the URL into a link itself.
-    .replace(MD_IMAGE, (_m, alt: string, url: string) => linkText(alt, url))
-    .replace(MD_LINK, (_m, label: string, url: string) => linkText(label, url))
+function convertInline(text: string, style: TextStyle): string {
+  // What must come through unchanged (code, URLs, escaped characters) is set
+  // aside first, so the emphasis rules below never see an _ or * inside it.
+  const kept: string[] = [];
+  const keep = (value: string) => `\uE000${kept.push(value) - 1}\uE000`;
+  const linkText = (label: string, url: string) => {
+    const name = label.trim();
+    return !name || name === url ? keep(url) : `${name} (${keep(url)})`;
+  };
+  const s = splitUrls(
+    text
+      .replace(/`([^`]+)`/g, (_m, code: string) => keep(`${style.code}${code}${style.code}`))
+      .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_m, ch: string) => keep(ch))
+      // Slack's composer, like a mail body, takes no link markup: <url|label>
+      // would arrive literally. A link reads as "label (url)", and the URL
+      // becomes a link by itself.
+      .replace(MD_IMAGE, (_m, alt: string, url: string) => linkText(alt, url))
+      .replace(MD_LINK, (_m, label: string, url: string) => linkText(label, url)),
+  )
+    .map((part) => (part.url ? keep(part.text) : part.text))
+    .join('')
     // Italic first, into a placeholder, so the bold rewrite below cannot be
     // read back as italic.
-    .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\*)/g, '$1\uE001$2\uE001')
-    .replace(/(^|[^_\w])_(?!\s)([^_\n]+?)_(?!_)/g, '$1\uE001$2\uE001')
-    .replace(/\*\*(.+?)\*\*/g, '*$1*')
-    .replace(/__(.+?)__/g, '*$1*')
-    .replace(/~~(.+?)~~/g, '~$1~')
-    .replace(/\uE001/g, '_');
-  return s.replace(/\uE000(\d+)\uE000/g, (_m, i: string) => spans[Number(i)]);
+    .replace(/(^|[^*\w])\*(?![\s*])([^*\n]+?)\*(?!\*)/g, '$1\uE001$2\uE001')
+    .replace(/(^|[^_\w])_(?![\s_])([^_\n]+?)_(?!\w)/g, '$1\uE001$2\uE001')
+    .replace(/\*\*(.+?)\*\*/g, `${style.bold}$1${style.bold}`)
+    .replace(/(^|[^\w])__(.+?)__(?!\w)/g, `$1${style.bold}$2${style.bold}`)
+    .replace(/~~(.+?)~~/g, `${style.strike}$1${style.strike}`)
+    .replace(/\uE001/g, style.italic);
+  // A link label can hold code, so what was kept may itself refer to more.
+  let restored = s;
+  while (/\uE000\d+\uE000/.test(restored)) {
+    restored = restored.replace(/\uE000(\d+)\uE000/g, (_m, i: string) => kept[Number(i)] ?? '');
+  }
+  return restored;
 }
+
+// ── Slack ────────────────────────────────────────────────────────────────
 
 /** Bold in mrkdwn breaks on an asterisk inside it, so one is dropped. */
 const bold = (text: string) => `*${text.replace(/\*/g, '').trim()}*`;
@@ -154,16 +241,15 @@ const bold = (text: string) => `*${text.replace(/\*/g, '').trim()}*`;
 export function buildSlackMrkdwn(
   sections: StructuredNoteSections,
   report: ShareTextReport | null,
-  labels: ShareTextLabels = DEFAULT_SHARE_LABELS,
 ): string {
   const blocks: string[] = [];
   const title = sections.name.trim();
-  blocks.push([bold(title || 'Untitled note'), sections.meta?.trim() ? `_${sections.meta.trim()}_` : '']
+  blocks.push([bold(title || t('pdf.untitled')), sections.meta?.trim() ? `_${sections.meta.trim()}_` : '']
     .filter(Boolean)
     .join('\n'));
 
   if (report) {
-    const head = [bold(report.templateName || 'Report')];
+    const head = [bold(report.templateName || t('pdf.reportFallback'))];
     for (const [key, value] of report.properties) head.push(`${bold(key)} ${propertyText(value)}`);
     blocks.push(head.join('\n'));
     const body = markdownToMrkdwn(report.body.trim());
@@ -171,12 +257,13 @@ export function buildSlackMrkdwn(
     return blocks.join('\n\n');
   }
 
+  const { labels } = noteExportHeadings(sections.outputLanguage);
   const summary = sections.summary?.trim();
   if (summary) blocks.push(summary);
   if (sections.discussionAreas.length) {
     blocks.push(
       [
-        bold(labels.keyTopics),
+        bold(labels.discussionAreas),
         ...sections.discussionAreas.map((a) =>
           a.analysis?.trim() ? `• ${bold(a.title)} — ${a.analysis.trim()}` : `• ${bold(a.title)}`,
         ),
@@ -220,21 +307,17 @@ function escapeHtml(value: string): string {
  * the href is escaped like any other attribute value.
  */
 function textWithLinks(text: string): string {
-  const out: string[] = [];
-  let last = 0;
-  for (const m of text.matchAll(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g)) {
-    const index = m.index ?? 0;
-    out.push(escapeHtml(text.slice(last, index)));
-    const url = escapeHtml(m[0]);
-    out.push(`<a href="${url}">${url}</a>`);
-    last = index + m[0].length;
-  }
-  out.push(escapeHtml(text.slice(last)));
-  return out.join('');
+  return splitUrls(text)
+    .map((part) => {
+      const value = escapeHtml(part.text);
+      return part.url ? `<a href="${value}">${value}</a>` : value;
+    })
+    .join('');
 }
 
 // What survives into the pasted HTML: structure only. Everything else is
-// unwrapped to its text, and every attribute but a link's http(s) href goes,
+// unwrapped to its text, and every attribute but a link's http(s) href and an
+// ordered list's start goes,
 // so no class, inline style or app token fights the target app's own look.
 const KEEP_TAGS = new Set([
   'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'BR', 'HR', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I',
@@ -261,10 +344,22 @@ export function cleanClipboardHtml(html: string): string {
         continue;
       }
       const href = child.tagName === 'A' ? child.getAttribute('href') : null;
+      const start = child.tagName === 'OL' ? child.getAttribute('start') : null;
       for (const attr of Array.from(child.attributes)) child.removeAttribute(attr.name);
       if (href && /^https?:\/\//i.test(href)) child.setAttribute('href', href);
+      if (start && /^\d+$/.test(start)) child.setAttribute('start', start);
     }
   };
+  // A list value of a report's properties is one <div> per entry; unwrapped,
+  // the entries would run together.
+  for (const dd of Array.from(doc.querySelectorAll('dd'))) {
+    const entries = Array.from(dd.querySelectorAll(':scope > div > div'));
+    if (entries.length) dd.textContent = entries.map((e) => e.textContent ?? '').join(', ');
+  }
+  // A task's checkbox says whether it is done; mail and docs drop <input>.
+  for (const box of Array.from(doc.querySelectorAll('input[type="checkbox"]'))) {
+    box.replaceWith(box.hasAttribute('checked') ? '☑' : '☐');
+  }
   walk(doc.body);
   return doc.body.innerHTML;
 }
@@ -285,25 +380,25 @@ export interface ClipboardHtmlReport {
 export function buildNotesClipboardHtml(
   sections: StructuredNoteSections,
   report: ClipboardHtmlReport | null,
-  labels: ShareTextLabels = DEFAULT_SHARE_LABELS,
 ): string {
-  const parts: string[] = [`<h1>${escapeHtml(sections.name.trim() || 'Untitled note')}</h1>`];
+  const parts: string[] = [`<h1>${escapeHtml(sections.name.trim() || t('pdf.untitled'))}</h1>`];
   if (sections.meta?.trim()) parts.push(`<p><em>${escapeHtml(sections.meta.trim())}</em></p>`);
 
   if (report) {
-    parts.push(`<h2>${escapeHtml(report.templateName.trim() || 'Report')}</h2>`);
+    parts.push(`<h2>${escapeHtml(report.templateName.trim() || t('pdf.reportFallback'))}</h2>`);
     const content = cleanClipboardHtml(report.contentHtml);
     if (content.trim()) parts.push(content);
     return parts.join('\n');
   }
 
+  const { language, labels } = noteExportHeadings(sections.outputLanguage);
   const summary = sections.summary?.trim();
   if (summary) {
     parts.push(`<h2>${escapeHtml(labels.summary)}</h2>`);
     for (const p of summary.split(/\n\s*\n/)) parts.push(`<p>${textWithLinks(p.trim())}</p>`);
   }
   if (sections.discussionAreas.length) {
-    parts.push(`<h2>${escapeHtml(labels.keyTopics)}</h2>`, '<ul>');
+    parts.push(`<h2>${escapeHtml(labels.discussionAreas)}</h2>`, '<ul>');
     for (const a of sections.discussionAreas) {
       const head = `<strong>${escapeHtml(a.title.trim())}</strong>`;
       parts.push(a.analysis?.trim() ? `<li>${head} — ${textWithLinks(a.analysis.trim())}</li>` : `<li>${head}</li>`);
@@ -326,7 +421,8 @@ export function buildNotesClipboardHtml(
   if (sections.participants.length) {
     parts.push(`<h2>${escapeHtml(labels.participants)}</h2>`, `<p>${escapeHtml(sections.participants.join(', '))}</p>`);
   }
-  return parts.join('\n');
+  const html = parts.join('\n');
+  return language === 'ar' || language === 'he' ? `<div dir="rtl">\n${html}\n</div>` : html;
 }
 
 // ── Email ────────────────────────────────────────────────────────────────
@@ -334,31 +430,31 @@ export function buildNotesClipboardHtml(
 /**
  * The note as plain text for an email body: no markup characters, headings in
  * capitals with a blank line around each section, so it reads cleanly in any
- * mail client. A report keeps its own Markdown body, which already reads as
- * plain text.
+ * mail client. A report's Markdown is converted the same way.
  */
 export function buildEmailText(
   sections: StructuredNoteSections,
   report: ShareTextReport | null,
-  labels: ShareTextLabels = DEFAULT_SHARE_LABELS,
 ): string {
   const blocks: string[] = [];
-  blocks.push([sections.name.trim() || 'Untitled note', sections.meta?.trim() ?? ''].filter(Boolean).join('\n'));
+  blocks.push([sections.name.trim() || t('pdf.untitled'), sections.meta?.trim() ?? ''].filter(Boolean).join('\n'));
 
   if (report) {
-    const head = [report.templateName.toUpperCase()];
+    const head = [(report.templateName.trim() || t('pdf.reportFallback')).toLocaleUpperCase()];
     for (const [key, value] of report.properties) head.push(`${key}: ${propertyText(value)}`);
     blocks.push(head.join('\n'));
-    if (report.body.trim()) blocks.push(report.body.trim());
+    const body = markdownToPlainText(report.body.trim()).trim();
+    if (body) blocks.push(body);
     return blocks.join('\n\n');
   }
 
+  const { language, labels } = noteExportHeadings(sections.outputLanguage);
   const summary = sections.summary?.trim();
-  if (summary) blocks.push(`${labels.summary.toUpperCase()}\n${summary}`);
+  if (summary) blocks.push(`${labels.summary.toLocaleUpperCase(language)}\n${summary}`);
   if (sections.discussionAreas.length) {
     blocks.push(
       [
-        labels.keyTopics.toUpperCase(),
+        labels.discussionAreas.toLocaleUpperCase(language),
         ...sections.discussionAreas.map((a) =>
           a.analysis?.trim() ? `- ${a.title.trim()}: ${a.analysis.trim()}` : `- ${a.title.trim()}`,
         ),
@@ -366,12 +462,12 @@ export function buildEmailText(
     );
   }
   if (sections.keyPoints.length) {
-    blocks.push([labels.keyPoints.toUpperCase(), ...sections.keyPoints.map((p) => `- ${p.trim()}`)].join('\n'));
+    blocks.push([labels.keyPoints.toLocaleUpperCase(language), ...sections.keyPoints.map((p) => `- ${p.trim()}`)].join('\n'));
   }
   if (sections.actionItems.length) {
     blocks.push(
       [
-        labels.actionItems.toUpperCase(),
+        labels.actionItems.toLocaleUpperCase(language),
         ...sections.actionItems.map((item) => {
           const { owner, text } = splitOwner(item);
           return owner ? `- [ ] ${owner}: ${text}` : `- [ ] ${text}`;
@@ -380,7 +476,7 @@ export function buildEmailText(
     );
   }
   if (sections.participants.length) {
-    blocks.push(`${labels.participants.toUpperCase()}\n${sections.participants.join(', ')}`);
+    blocks.push(`${labels.participants.toLocaleUpperCase(language)}\n${sections.participants.join(', ')}`);
   }
   return blocks.join('\n\n');
 }
@@ -388,9 +484,14 @@ export function buildEmailText(
 // ── Titles for connected apps ────────────────────────────────────────────
 
 // Titles that read as "no title yet". The actions path refuses these as
-// placeholders (they are what a model writes when it has no value), so a note
-// really called "TBD" gets the date added instead of being refused.
-const PLACEHOLDER_TITLES = /^(tbd|tbc|todo|n\/a|na|none|null|unknown|untitled( note| meeting)?|new (note|meeting)|placeholder|\?+|\.{3}|…|-+)$/i;
+// placeholders (they are what a model writes when it has no value; the first
+// two patterns mirror app/mcp-proposals.js), so a note really called "TBD" or
+// "Test" gets the date added instead of being refused.
+const PLACEHOLDER_TITLES = [
+  /^(not[ _-]specified|unspecified|unknown|tb[dc]|n\/a|na|none|null|nil|undefined|todo|placeholder|\?+|\.{3}|…|-+)$/i,
+  /^(<[^>]*>|\{\{?[^}]*\}?\}|\[[^\]]*\]|your[_-][\w-]*|(example|sample|dummy|fake|test)([_-]?(id|page|item|issue|value|\d+))?|x{3,}|0{8}-0{4}-0{4}-0{4}-0{12}|123|1234|12345|123456|abc123|abcdef)$/i,
+  /^(untitled( note| meeting)?|new (note|meeting))$/i,
+];
 
 /**
  * The title a Notion page or email subject gets: the note's own name, unless
@@ -399,9 +500,10 @@ const PLACEHOLDER_TITLES = /^(tbd|tbc|todo|n\/a|na|none|null|unknown|untitled( n
  */
 export function shareTitle(name: string, date: string | undefined, untitled: string): string {
   const base = name.trim();
-  if (base && !PLACEHOLDER_TITLES.test(base)) return base;
+  if (base && !PLACEHOLDER_TITLES.some((re) => re.test(base))) return base;
   const head = base || untitled;
-  return date?.trim() ? `${head} — ${date.trim()}` : `${head} — ${untitled}`;
+  const suffix = date?.trim() || (head === untitled ? '' : untitled);
+  return suffix ? `${head} — ${suffix}` : head;
 }
 
 /** An open report back as Markdown: its properties as lines, then the body. */

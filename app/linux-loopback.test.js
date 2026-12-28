@@ -9,7 +9,9 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { createFrameAligner, createSerialQueue } = require('./linux-loopback');
+const { PassThrough } = require('node:stream');
+const { createSerialQueue, loopbackArgs } = require('./linux-loopback');
+const { createFrameAligner } = require('./linux-loopback-mixer');
 
 const FRAME = 4; // stereo s16 = 2 channels * 2 bytes
 
@@ -104,4 +106,116 @@ test('queues are independent', async () => {
   assert.strictEqual(await b(async () => 'b ran'), 'b ran');
   released();
   await blocked;
+});
+
+// The real relinking is checked against PipeWire by
+// scripts/linux-loopback-switch-check.js; this guards the arguments it rests on.
+test('the capture follows the default output instead of pinning one device', () => {
+  const args = loopbackArgs({ sampleRate: 48000, channels: 2 });
+  assert.ok(!args.some((a) => a.startsWith('--target')), 'a target would pin the capture');
+  assert.ok(
+    args.includes('--properties={ stream.capture.sink = true, state.restore-props = false, state.restore-target = false, target.object = -1 }'),
+    'captures the output, not the mic, and ignores a remembered device',
+  );
+  assert.ok(args.includes('--media-role=StenoSystemAudio'), 'shares no remembered settings with other recordings');
+  assert.ok(args.includes('--rate=48000') && args.includes('--channels=2'));
+  assert.strictEqual(args.at(-1), '-', 'PCM goes to stdout');
+});
+
+test('a capture of one device does not move to another when that goes away', () => {
+  const [properties] = loopbackArgs({ sampleRate: 48000, channels: 2, output: 'my "headset"' });
+  assert.match(properties, /target\.object = "my \\"headset\\"", node\.dont-reconnect = true, node\.dont-fallback = true \}$/);
+});
+
+// A real capture is checked by the linux-loopback-pipewire job in e2e.yml.
+test('pw-record is told to write raw samples when it knows the option', async (t) => {
+  const childProcess = require('node:child_process');
+  const { EventEmitter } = require('node:events');
+  const { startLoopbackCapture } = require('./linux-loopback');
+  const dump = JSON.stringify([{
+    type: 'PipeWire:Interface:Metadata',
+    props: { 'metadata.name': 'default' },
+    metadata: [{ key: 'default.audio.sink', value: { name: 'sink' } }],
+  }]);
+  let help;
+  let recordArgs;
+  t.mock.method(childProcess, 'spawnSync', (bin, args) => {
+    if (bin === 'pw-dump') return { status: 0, stdout: Buffer.from(dump) };
+    assert.deepStrictEqual([bin, ...args], ['pw-record', '--help']);
+    return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), ...help };
+  });
+  t.mock.method(childProcess, 'spawn', (bin, args) => {
+    if (bin === 'pw-record') recordArgs = args;
+    const proc = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.stdout = new PassThrough();
+    queueMicrotask(() => proc.emit('spawn'));
+    return proc;
+  });
+  const usesRaw = async (output) => {
+    help = output;
+    await startLoopbackCapture();
+    return recordArgs.includes('--raw');
+  };
+  const newer = Buffer.from('  -a, --raw                             RAW mode\n');
+  assert.strictEqual(await usesRaw({ stdout: newer }), true);
+  assert.strictEqual(await usesRaw({ stderr: newer }), true);
+  assert.strictEqual(await usesRaw({ stdout: Buffer.from('  -h, --help   Show this help\n') }), false);
+  // Not knowing must not pass for "no such option": that would record noise.
+  await assert.rejects(async () => usesRaw({ error: new Error('ETIMEDOUT'), status: null }), /ETIMEDOUT/);
+  await assert.rejects(async () => usesRaw({ status: 1 }), /exit 1/);
+});
+
+test('PipeWire helpers run without the backend credentials', async (t) => {
+  const childProcess = require('node:child_process');
+  const { EventEmitter } = require('node:events');
+  const loopback = require('./linux-loopback');
+  // Every name withoutBackendCredentials() drops (backend-cli.js).
+  const credentials = [
+    'STENOAI_OAI_API_KEY',
+    'STENOAI_OAI_API_ORIGIN',
+    'STENOAI_OAI_API_URL',
+    'STENOAI_CLOUD_API_KEY',
+    'STENOAI_ADAPTER_TOKEN',
+  ];
+  const names = [...credentials, 'STENOAI_TEST_KEEP'];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  for (const name of credentials) process.env[name] = 'secret';
+  process.env.STENOAI_TEST_KEEP = '1'; // an ordinary name passes through
+  t.after(() => {
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  const envs = [];
+  const dump = JSON.stringify([{
+    type: 'PipeWire:Interface:Metadata',
+    props: { 'metadata.name': 'default' },
+    metadata: [{ key: 'default.audio.sink', value: { name: 'sink' } }],
+  }]);
+  t.mock.method(childProcess, 'spawnSync', (bin, args, opts) => {
+    envs.push(opts?.env);
+    return { status: 0, stdout: Buffer.from(bin === 'pw-dump' && !args.length ? dump : '') };
+  });
+  t.mock.method(childProcess, 'spawn', (bin, args, opts) => {
+    envs.push(opts?.env);
+    const proc = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.stdout = new PassThrough();
+    queueMicrotask(() => proc.emit('spawn'));
+    return proc;
+  });
+  assert.strictEqual(loopback.isLinuxLoopbackSupported(), true);
+  await loopback.startLoopbackCapture();
+  // two --version probes, pw-dump, pw-record --help, pw-record, pw-dump --monitor
+  assert.strictEqual(envs.length, 6);
+  for (const env of envs) {
+    assert.ok(env);
+    for (const name of credentials) assert.ok(!(name in env), `${name} must not reach a helper`);
+    assert.strictEqual(env.STENOAI_TEST_KEEP, '1');
+  }
 });

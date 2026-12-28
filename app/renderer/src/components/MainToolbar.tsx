@@ -67,7 +67,7 @@ export function MainToolbar({
 
   return (
     <div
-      className="flex h-10 items-center justify-between gap-2 px-5 pt-2.5"
+      className="main-toolbar flex h-10 items-center justify-between gap-2 px-5 pt-2.5"
       style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
     >
       <div

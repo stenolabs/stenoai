@@ -2,11 +2,50 @@ import * as React from 'react';
 import { ChevronUp, Play, Square } from 'lucide-react';
 import { AudioWave } from '@/components/AudioWave';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
-import { useRecording } from '@/hooks/useRecording';
+import { useRecording, type RecordingStatus } from '@/hooks/useRecording';
 import { useLiveTranscriptStatus } from '@/hooks/useLiveTranscript';
 import { useLiveTranscriptOpen } from '@/hooks/liveTranscriptOpenStore';
 import { useLiveTranscriptAvailable } from '@/hooks/useModels';
 import { t } from '@/i18n';
+
+/**
+ * Announces Recording / Paused to screen readers. PrimaryDock keeps it mounted
+ * at all times, outside the dock row, which the open live transcript hides.
+ *
+ * The region mounts empty and only a change of status writes to it: a live
+ * region that mounts with its text is often not announced, and one that is
+ * remounted would repeat itself.
+ */
+export function RecordingStatusAnnouncer({
+  status,
+  isLoading,
+}: {
+  status: RecordingStatus;
+  isLoading: boolean;
+}) {
+  const [heard, setHeard] = React.useState<{ status: RecordingStatus | null; text: string }>({
+    status: null,
+    text: '',
+  });
+  // Adjusted during render, not in an effect. Until the first answer the status
+  // reads as idle, which is not a change to announce later.
+  if (!isLoading && status !== heard.status) {
+    const text =
+      heard.status === null
+        ? ''
+        : status === 'recording'
+          ? t('liveDock.recording')
+          : status === 'paused'
+            ? t('liveDock.paused')
+            : '';
+    setHeard({ status, text });
+  }
+  return (
+    <span className="sr-only" role="status" aria-live="polite">
+      {heard.text}
+    </span>
+  );
+}
 
 /**
  * Compact (Granola-style) transcription pill shown whenever a recording is

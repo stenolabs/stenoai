@@ -3,6 +3,7 @@ import { startMockAdapter } from '../fixtures/mock-adapter';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
+import { settleSetupGate } from '../fixtures/setup-gate';
 
 /**
  * T2 — real bundled backend (no mock IPC), real org-login through a mock
@@ -51,6 +52,8 @@ test('real org sign-in persists session + config into the temp dir, real dir unt
     }
     test.skip(!encryptionAvailable, 'safeStorage unavailable on this runner');
 
+    // Settle the setup redirect before leaving '#/', or it can replace Settings.
+    await settleSetupGate(page);
     await page.evaluate(() => {
       window.location.hash = '#/settings?tab=organisation';
     });

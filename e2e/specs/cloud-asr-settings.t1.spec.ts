@@ -73,6 +73,21 @@ test('cloud ASR save failures stay visible and restore the committed endpoint', 
   await expect(endpoint).toHaveValue('https://api.openai.com/v1');
 });
 
+test('an http:// endpoint shows the private-network hint', async ({ launchApp }) => {
+  const { page } = await launchApp({ mockIpc: true });
+  await openAiSettings(page);
+  await chooseCloudApi(page);
+  await page.locator('[data-confirm-dialog]').getByRole('button', { name: 'Use cloud ASR' }).click();
+
+  const config = page.getByTestId('openai-asr-config');
+  const endpoint = config.getByLabel('API base URL');
+  await expect(config).not.toContainText('private networks');
+  await endpoint.fill('http://192.168.1.20:9000/v1');
+  await expect(config).toContainText('Plain HTTP works only for this computer and private networks');
+  await expect(config).toContainText('the API key are sent unencrypted');
+  await expect(endpoint).toHaveAttribute('aria-describedby', 'openai-asr-api-url-http');
+});
+
 test('clearing a saved key wins over the replacement queued by input blur', async ({ launchApp }) => {
   const { page } = await launchApp({
     mockIpc: true,

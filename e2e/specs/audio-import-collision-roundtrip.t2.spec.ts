@@ -2,8 +2,10 @@ import { test, expect } from '../fixtures/electron';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { selectEngine, isEngineModelReady, E2E_ENGINE } from '../fixtures/engine';
+import { selectEngine, isEngineModelReady, E2E_ENGINE, ENGINE_TIME_FACTOR } from '../fixtures/engine';
 import { killOllama } from '../fixtures/kill-ollama';
+import { expectSuccessfulNote, PIPELINE_SUMMARY_REPLY } from '../fixtures/pipeline-note';
+import { writeUserConfig } from '../fixtures/user-config';
 import { mkdirSync, existsSync, readFileSync, rmSync } from 'fs';
 import path from 'path';
 
@@ -47,12 +49,21 @@ test('@pipeline a re-import of a same-basename file is deduped end-to-end and ke
   // Two full transcribe+summarise passes plus two completion polls and an unlink
   // poll; budget well above double the single-run @pipeline spec (180 s) so a
   // cold CI runner (whisper, no Metal) has headroom and doesn't flake.
-  test.setTimeout(480_000);
+  test.setTimeout(480_000 * ENGINE_TIME_FACTOR);
 
   // Mock Ollama on 11434 so summarisation never reaches a real LLM (kill any
   // stray real one first so the successful bind proves the port is ours).
   killOllama();
-  const ollama = await startMockOllama();
+  const ollama = await startMockOllama({ chatReply: PIPELINE_SUMMARY_REPLY });
+
+  // Auto-summarize is off by default: without it the run stops at a
+  // transcript-only note. The engine is seeded too, because the backend reads a
+  // config without one as an upgrade and moves it to whisper.
+  writeUserConfig(userDataDir, {
+    auto_summarize_enabled: true,
+    transcription_engine: E2E_ENGINE,
+    privacy_notice_seen: true,
+  });
 
   const realDirBefore = fileSig(realUserDataDir());
 
@@ -104,7 +115,7 @@ test('@pipeline a re-import of a same-basename file is deduped end-to-end and ke
     // the copied audio is unlinked. This is the trap — the stem is now free in
     // recordings/ but the durable note exists in output/.
     await expect
-      .poll(() => existsSync(firstNote), { timeout: 150_000, intervals: [1000] })
+      .poll(() => existsSync(firstNote), { timeout: 150_000 * ENGINE_TIME_FACTOR, intervals: [1000] })
       .toBe(true);
     await expect
       .poll(() => existsSync(path.join(recordingsDir!, 'imported.wav')), {
@@ -112,8 +123,8 @@ test('@pipeline a re-import of a same-basename file is deduped end-to-end and ke
         intervals: [500],
       })
       .toBe(false);
+    expectSuccessfulNote(firstNote);
     const firstNoteBody = readFileSync(firstNote, 'utf8');
-    expect(firstNoteBody.length).toBeGreaterThan(0);
 
     // Second import: a DIFFERENT file that happens to share the basename.
     const srcDir2 = path.join(userDataDir, 'import-src-2');
@@ -131,8 +142,10 @@ test('@pipeline a re-import of a same-basename file is deduped end-to-end and ke
     // imported. On the pre-fix code JS checked the wrong (empty) output dir, so
     // the second import reused "imported" and overwrote the first note.
     await expect
-      .poll(() => existsSync(secondNote), { timeout: 150_000, intervals: [1000] })
+      .poll(() => existsSync(secondNote), { timeout: 150_000 * ENGINE_TIME_FACTOR, intervals: [1000] })
       .toBe(true);
+
+    expectSuccessfulNote(secondNote);
 
     // The first import's note is byte-for-byte intact — nothing overwrote it.
     expect(readFileSync(firstNote, 'utf8')).toBe(firstNoteBody);

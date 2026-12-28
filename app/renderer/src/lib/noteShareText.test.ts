@@ -1,9 +1,13 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, test, expect } from 'vitest';
+import { NoteMarkdown, ReportProperties } from '@/lib/markdown';
 import {
   buildEmailText,
   buildNotesClipboardHtml,
   buildSlackMrkdwn,
   markdownToMrkdwn,
+  markdownToPlainText,
   reportAsMarkdown,
   shareTitle,
   splitOwner,
@@ -27,6 +31,7 @@ describe('splitOwner', () => {
   });
 
   test('labels, sentences and owner-less items stay whole', () => {
+    expect(splitOwner('Deadline: Friday')).toEqual({ text: 'Deadline: Friday' });
     expect(splitOwner('Note: the venue changed')).toEqual({ text: 'Note: the venue changed' });
     expect(splitOwner('the team decided: ship it')).toEqual({ text: 'the team decided: ship it' });
     expect(splitOwner('Book the venue')).toEqual({ text: 'Book the venue' });
@@ -45,14 +50,14 @@ describe('buildSlackMrkdwn', () => {
         '',
         'We agreed to ship v2 in July.',
         '',
-        '*Key topics*',
+        '*Key Topics*',
         '• *Roadmap* — Q3 priorities agreed.',
         '• *Hiring*',
         '',
-        '*Key points*',
+        '*Key Points*',
         '• Ship v2 in July',
         '',
-        '*Action items*',
+        '*Action Items*',
         '☐ *Casey Example* — draft the announcement',
         '☐ Book the venue',
         '',
@@ -95,6 +100,23 @@ describe('buildSlackMrkdwn', () => {
     expect(markdownToMrkdwn('a & b <c> d')).toBe('a & b <c> d');
   });
 
+  test('emphasis never reaches into a URL, and a name like C# keeps its sign', () => {
+    expect(markdownToMrkdwn('**Spec** [doc](https://x.test/a__b__c) and https://x.test/_d_e')).toBe(
+      '*Spec* doc (https://x.test/a__b__c) and https://x.test/_d_e',
+    );
+    expect(markdownToMrkdwn('**https://x.test/a**')).toBe('*https://x.test/a*');
+    expect(markdownToMrkdwn('## C#\n### Next ##')).toBe('*C#*\n*Next*');
+    expect(markdownToMrkdwn('snake_case_name, 2 * 3 * 4, \\*kept\\*')).toBe('snake_case_name, 2 * 3 * 4, *kept*');
+  });
+
+  test('headings follow the language of the note', () => {
+    const german = { ...note, outputLanguage: 'de' };
+    expect(buildSlackMrkdwn(german, null)).toContain('*Aufgaben*');
+    expect(buildEmailText(german, null)).toContain('AUFGABEN\n');
+    expect(buildNotesClipboardHtml(german, null)).toContain('<h2>Aufgaben</h2>');
+    expect(buildNotesClipboardHtml({ ...note, outputLanguage: 'he' }, null)).toMatch(/^<div dir="rtl">[\s\S]*<\/div>$/);
+  });
+
   test('leaves code untouched', () => {
     expect(markdownToMrkdwn('Use `**raw**` here\n```\n**x**\n```')).toBe('Use `**raw**` here\n```\n**x**\n```');
   });
@@ -128,6 +150,18 @@ describe('buildEmailText', () => {
   });
 });
 
+describe('markdownToPlainText', () => {
+  test('a report body reads as plain text', () => {
+    expect(
+      markdownToPlainText(
+        '## Outcome\n\nWe ship **Friday**, *maybe*; see [plan](https://x.test/p).\n\n- [x] `done`\n- open\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```\n**x**\n```',
+      ),
+    ).toBe(
+      'OUTCOME\n\nWe ship Friday, maybe; see plan (https://x.test/p).\n\n- [x] done\n- open\n\nA | B\n1 | 2\n\n**x**',
+    );
+  });
+});
+
 describe('shareTitle', () => {
   test('keeps a real title', () => {
     expect(shareTitle('Weekly sync', 'Tue, 9 Dec 2026', 'Untitled note')).toBe('Weekly sync');
@@ -138,6 +172,10 @@ describe('shareTitle', () => {
     expect(shareTitle('Untitled', 'Tue, 9 Dec 2026', 'Untitled note')).toBe('Untitled — Tue, 9 Dec 2026');
     expect(shareTitle('  ', 'Tue, 9 Dec 2026', 'Untitled note')).toBe('Untitled note — Tue, 9 Dec 2026');
     expect(shareTitle('TBD', undefined, 'Untitled note')).toBe('TBD — Untitled note');
+    expect(shareTitle('', undefined, 'Untitled note')).toBe('Untitled note');
+    for (const name of ['not_specified', 'Test', '[title]', 'xxx']) {
+      expect(shareTitle(name, 'Tue', 'Untitled note')).toBe(`${name} — Tue`);
+    }
   });
 });
 
@@ -162,7 +200,7 @@ describe('buildNotesClipboardHtml', () => {
       '<p>Plan is at <a href="https://example.com/plan">https://example.com/plan</a>. Ship it.</p>',
     );
     expect(html).toContain('<li><strong>Roadmap</strong> — Q3 priorities agreed.</li>');
-    expect(html).toContain('<h2>Action items</h2>');
+    expect(html).toContain('<h2>Action Items</h2>');
     expect(html).toContain('<li><strong>Casey Example</strong> — draft the announcement</li>');
     expect(html).toContain('<li>Book the venue</li>');
     expect(html).toContain('<h2>Participants</h2>\n<p>Casey Example, Morgan Example</p>');
@@ -207,5 +245,25 @@ describe('buildNotesClipboardHtml', () => {
     expect(html).toContain('<table>');
     expect(html).not.toMatch(/style=|class=|onclick|target=|data-x|<script|<img|<div|<span|javascript:/);
     expect(html).not.toContain('Ship v2 in July');
+  });
+
+  test('a report keeps list numbering, task state and separate list values', () => {
+    const contentHtml = renderToStaticMarkup(
+      createElement('div', null,
+        createElement(ReportProperties, { properties: [['tags', ['alpha', 'beta']]] }),
+        createElement(NoteMarkdown, null, '3. third\n4. fourth\n\ntext\n\n- [x] done\n- [ ] open'),
+      ),
+    );
+    const html = buildNotesClipboardHtml(note, { templateName: 'R', contentHtml });
+    expect(html).toContain('<dd>alpha, beta</dd>');
+    expect(html).toContain('<ol start="3">');
+    expect(html).toContain('<li>☑ done</li>');
+    expect(html).toContain('<li>☐ open</li>');
+  });
+
+  test('links end where the URL does', () => {
+    const link = (summary: string) => buildNotesClipboardHtml({ ...note, summary }, null);
+    expect(link('(see https://x.test/Foo_(bar)).')).toContain('>https://x.test/Foo_(bar)</a>).');
+    expect(link('at http://x now')).toContain('<a href="http://x">http://x</a> now');
   });
 });

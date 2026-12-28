@@ -72,6 +72,10 @@ _MEDIA_SUFFIXES = frozenset(
 # subtitles and anything under recordings/ or transcripts/ are still rejected.
 _WEBSITE_VIDEO_DIR = ("website", "public", "video")
 _WEBSITE_VIDEO_SUFFIXES = frozenset({".mp4", ".webm"})
+# Public speech samples the app ships, one per language (THIRD_PARTY_NOTICES.md).
+_SPEECH_SAMPLES = frozenset(
+    f"src/data/lead_in_{language}.wav" for language in ("de", "en", "es", "fr", "it", "nl", "pt", "ru")
+)
 
 
 def normalize_candidate(value: str) -> str:
@@ -163,7 +167,9 @@ def scan_path(
     lowered_parts = {part.casefold() for part in path.parts}
     if lowered_parts.intersection({"recordings", "transcripts"}):
         violations.append(Violation(path, 0, "user-data-artifact"))
-    if path.suffix.casefold() in _MEDIA_SUFFIXES and not _is_website_video(path):
+    if path.suffix.casefold() in _MEDIA_SUFFIXES and not (
+        _is_website_video(path) or path.as_posix() in _SPEECH_SAMPLES
+    ):
         violations.append(Violation(path, 0, "media-artifact"))
 
     path_matches = scan_text(

@@ -159,7 +159,7 @@ test('Send to Notion files a page card under the note for approval', async ({ la
   expect(call.arguments.title).toBe('Epsilon Planning');
   expect(call.arguments.content).toContain('The team agreed to ship on Friday');
   // The page title is the Notion title; the body does not repeat it as a heading.
-  expect(call.arguments.content).not.toMatch(/^# /);
+  expect(call.arguments.content).not.toMatch(/^# /m);
 
   await page.keyboard.press('Escape');
   const actions = page.getByTestId('suggested-actions');
@@ -183,6 +183,7 @@ test('Email draft sends the note through the built-in email action', async ({ la
   const calls = await app.evaluate(
     () => (global as unknown as { __actionsProposedShare?: unknown[] }).__actionsProposedShare ?? [],
   );
+  expect(calls).toHaveLength(1);
   const call = calls[0] as { target: string; arguments: { subject: string; body: string } };
   expect(call.target).toBe('email');
   expect(call.arguments.subject).toBe('Epsilon Planning');
@@ -237,6 +238,52 @@ test('Send to Notion sends the open report, properties and body, like the PDF an
   expect(content).not.toContain('---\ntitle:');
   // The Standard note's summary did not ride along.
   expect(content).not.toContain('The team agreed to ship on Friday');
+});
+
+test('a sent report leaves its card under the report, and the menu closes', async ({ launchApp }) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_SEED_MEETING: '1',
+      STENOAI_E2E_SEED_REPORT: 'frontmatter',
+      STENOAI_E2E_SEED_ACTIONS: 'notion',
+    },
+  });
+  await openDetail(page);
+  await page.getByTestId('note-view-menu-trigger').click();
+  await page.getByTestId('note-view-menu').getByRole('button', { name: /^Client Call/ }).click();
+  // Suggestions belong to the note, so the report shows none.
+  await expect(page.getByTestId('suggested-actions')).toHaveCount(0);
+
+  const menu = await openShareMenu(page);
+  await expect(menu.getByText('Send “Client Call” to', { exact: true })).toBeVisible();
+  const send = menu.getByRole('button', { name: 'Send to Notion' });
+  await send.click();
+  await expect(menu.getByRole('button', { name: 'Review it below the note' })).toBeDisabled();
+  await expect(menu).toBeHidden({ timeout: 5_000 });
+  await expect(page.getByTestId('suggested-actions').getByRole('listitem')).toHaveCount(1);
+});
+
+test('on an "Always allow" app a failed send is not called sent', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_SEED_MEETING: '1', STENOAI_E2E_SEED_ACTIONS: 'notion' },
+  });
+  await app.evaluate(() => {
+    (global as unknown as { __actionsFailDetail?: string }).__actionsFailDetail = 'workspace is read-only';
+  });
+  await page.evaluate(async () => {
+    const bridge = (window as unknown as {
+      stenoai: { actions: { list: () => Promise<{ connections: { id: string; kind: string }[] }>; setAutoApprove: (id: string, value: boolean) => Promise<unknown> } };
+    }).stenoai.actions;
+    const notion = (await bridge.list()).connections.find((c) => c.kind === 'notion')!;
+    await bridge.setAutoApprove(notion.id, true);
+  });
+  await openDetail(page);
+  const menu = await openShareMenu(page);
+  await menu.getByRole('button', { name: 'Send to Notion' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: "Couldn't send the note: workspace is read-only" })).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Sent to Notion' })).toHaveCount(0);
 });
 
 test('when the PDF falls back to text, the note view says so', async ({ launchApp }) => {

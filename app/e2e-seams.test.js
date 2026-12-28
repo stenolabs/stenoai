@@ -28,3 +28,7 @@ test('the forced PDF render failure seam is gated on ALLOW_E2E_PATH_SEAMS', () =
   assert.match(source, /ALLOW_E2E_PATH_SEAMS && process\.env\.STENOAI_E2E_FORCE_PDF_RENDER_FAIL === '1'/);
   assert.equal(source.match(/STENOAI_E2E_FORCE_PDF_RENDER_FAIL/g).length, 1, 'read in exactly one place');
 });
+
+test('the mock IPC seam requires an unpackaged app', () => {
+  assert.match(source, /const IS_E2E_MOCK_IPC = !app\.isPackaged && process\.env\.STENOAI_E2E_MOCK_IPC === '1';/);
+});

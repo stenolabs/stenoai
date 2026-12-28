@@ -8,7 +8,7 @@ Thank you for your interest in contributing to Steno! This guide will help you g
 
 - macOS (required for development and testing)
 - Python 3.8+
-- Node.js 18+
+- Node.js 22.12+
 - Git
 
 ### Local Development Setup

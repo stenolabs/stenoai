@@ -24,12 +24,14 @@ import { OVO_FONT_WOFF2_BASE64, STENO_LOGO_SVG_BASE64 } from '@/lib/brandAssets'
 import { INTER_VARIABLE_WOFF2_BASE64, JETBRAINS_MONO_WOFF2_BASE64 } from '@/lib/pdfFonts';
 import type { StructuredNoteSections } from '@/lib/notesCopy';
 import { splitOwner } from '@/lib/noteShareText';
+import { noteExportHeadings } from '@/lib/notesExportHeadings';
+import { UI_LOCALE } from '@/lib/locale';
 import { t } from '@/i18n';
 
 // The PDF builder consumes the same decomposed Standard-note shape as the
 // clipboard export (one source of truth, see notesCopy.ts). `meta` is a
-// pre-formatted "date · duration" line, used when the options below do not
-// carry the date and duration separately.
+// pre-formatted "date · duration" line, the fallback when the caller passes no
+// `metaLine`.
 export type NotesPdfInput = StructuredNoteSections;
 
 /**
@@ -53,13 +55,12 @@ export interface NotesPdfReport {
 
 /** Everything about the document that is not the note's own text. */
 export interface NotesPdfOptions {
-  /** BCP 47 locale of the OS, for the paper size and the export date. */
+  /** Locale of the OS, for the paper size and the day-month order of the export date. */
   locale?: string;
   exportedAt?: Date;
   /**
-   * The line under the title, exactly as the note view shows it (date ·
-   * duration · space · participant count), built by the caller with the
-   * view's own formatters. Falls back to the note's `meta`.
+   * The line under the title (date · duration · participant count), built by
+   * the caller with the view's own formatters. Falls back to the note's `meta`.
    */
   metaLine?: string;
 }
@@ -93,11 +94,26 @@ export function cssString(value: string): string {
 // Regions that print on US Letter; everywhere else uses A4.
 const LETTER_REGIONS = new Set(['US', 'CA', 'MX', 'PH', 'PR', 'CL', 'CO', 'VE', 'GT', 'CR', 'PA', 'DO', 'SV', 'NI']);
 
+/** The region of a locale, POSIX spellings included ("en_US.UTF-8" is US). */
+function regionOf(locale: string | undefined): string | undefined {
+  return /^[A-Za-z]{2,3}(?:[-_][A-Za-z]{4})?[-_]([A-Za-z]{2})(?![A-Za-z0-9])/
+    .exec(locale ?? '')?.[1]
+    .toUpperCase();
+}
+
 /** The paper size for a locale: Letter for en-US and the other Letter regions, A4 elsewhere. */
 export function paperSizeForLocale(locale: string | undefined): 'Letter' | 'A4' {
-  if (!locale) return 'A4';
-  const region = /^[A-Za-z]{2,3}(?:[-_][A-Za-z]{4})?[-_]([A-Za-z]{2})\b/.exec(locale)?.[1];
-  return region && LETTER_REGIONS.has(region.toUpperCase()) ? 'Letter' : 'A4';
+  const region = regionOf(locale);
+  return region && LETTER_REGIONS.has(region) ? 'Letter' : 'A4';
+}
+
+/**
+ * The export date: its words in the language of the interface, like the footer
+ * around it (see lib/locale.ts), its order as the region writes it.
+ */
+function exportDate(date: Date, locale: string | undefined): string {
+  const region = regionOf(locale);
+  return new Intl.DateTimeFormat(region ? `${UI_LOCALE}-${region}` : UI_LOCALE, { dateStyle: 'long' }).format(date);
 }
 
 // True when there is at least one note section worth exporting. Callers disable
@@ -138,12 +154,13 @@ export function buildNotesHtml(
       input,
       options,
       kicker: name,
-      body: `  <section class="report">
+      body: `  <section class="report" dir="auto">
 ${reportHtml}
   </section>`,
     });
   }
 
+  const { language, labels } = noteExportHeadings(input.outputLanguage);
   const sections: string[] = [];
   let n = 0;
   const summary = input.summary?.trim();
@@ -153,7 +170,7 @@ ${reportHtml}
       .map((p) => `    <p class="lead">${escapeHtml(p.trim())}</p>`)
       .join('\n');
     sections.push(`  <section class="summary">
-    ${heading(++n, t('meeting.summary'))}
+    ${heading(++n, labels.summary)}
 ${paragraphs}
   </section>`);
   }
@@ -169,7 +186,7 @@ ${paragraphs}
       })
       .join('\n');
     sections.push(`  <section>
-    ${heading(++n, t('meeting.keyTopics'))}
+    ${heading(++n, labels.discussionAreas)}
     <ul class="topics">
 ${rows}
     </ul>
@@ -178,7 +195,7 @@ ${rows}
 
   if (input.keyPoints.length) {
     sections.push(`  <section>
-    ${heading(++n, t('meeting.keyPoints'))}
+    ${heading(++n, labels.keyPoints)}
     <ul class="points">
 ${input.keyPoints.map((p) => `      <li>${escapeHtml(p)}</li>`).join('\n')}
     </ul>
@@ -194,7 +211,7 @@ ${input.keyPoints.map((p) => `      <li>${escapeHtml(p)}</li>`).join('\n')}
       })
       .join('\n');
     sections.push(`  <section class="actions">
-    ${heading(++n, t('meeting.actionItems'))}
+    ${heading(++n, labels.actionItems)}
     <ul class="checklist">
 ${rows}
     </ul>
@@ -206,7 +223,7 @@ ${rows}
   const people = input.participants.map((p) => p.trim()).filter(Boolean);
   if (people.length) {
     sections.push(`  <section>
-    ${heading(++n, t('meeting.participantsTitle'))}
+    ${heading(++n, labels.participants)}
     <p>${escapeHtml(people.join(', '))}</p>
   </section>`);
   }
@@ -215,6 +232,7 @@ ${rows}
     title,
     input,
     options,
+    language,
     body: sections.join('\n'),
   });
 }
@@ -225,6 +243,8 @@ interface DocumentParts {
   options: NotesPdfOptions;
   /** Above the title: the cookbook's name for a report (the masthead already says "Meeting Notes"). */
   kicker?: string;
+  /** Language of the note's headings; a report brings its own and is not labelled. */
+  language?: string;
   body: string;
 }
 
@@ -239,16 +259,9 @@ function metaLine(parts: DocumentParts): string {
  * drift apart on chrome, fonts or layout.
  */
 function renderDocument(parts: DocumentParts): string {
-  const { title, options, kicker, body } = parts;
+  const { title, options, kicker, body, language = 'en' } = parts;
   const paper = paperSizeForLocale(options.locale);
-  let exported: string;
-  try {
-    exported = new Intl.DateTimeFormat(options.locale || undefined, { dateStyle: 'long' }).format(
-      options.exportedAt ?? new Date(),
-    );
-  } catch {
-    exported = (options.exportedAt ?? new Date()).toISOString().slice(0, 10);
-  }
+  const exported = exportDate(options.exportedAt ?? new Date(), options.locale);
   // "Page {{page}} of {{pages}}" split around its counters, so the sentence
   // stays translatable while the numbers come from the print engine.
   const [beforePage = '', between = '', afterPages = ''] = t('pdf.footer.page', {
@@ -258,10 +271,10 @@ function renderDocument(parts: DocumentParts): string {
   const pageContent = `${cssString(beforePage)} counter(page) ${cssString(between)} counter(pages) ${cssString(afterPages)}`;
   const exportedContent = cssString(t('pdf.footer.exported', { date: exported }));
   const tagline = cssString(t('pdf.footer.tagline'));
-  const lang = /^[A-Za-z]{2,3}$/.exec((options.locale || 'en').split(/[-_]/)[0])?.[0] ?? 'en';
+  const direction = language === 'ar' || language === 'he' ? ' dir="rtl"' : '';
 
   return `<!doctype html>
-<html lang="${lang}">
+<html lang="${escapeHtml(language)}"${direction}>
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'">
@@ -321,6 +334,9 @@ function renderDocument(parts: DocumentParts): string {
   p { margin: 0; }
   ul, ol { margin: 0; padding: 0; }
 
+  /* Letter-spacing breaks the joined letters of Arabic. */
+  [dir='rtl'] h1, [dir='rtl'] h2 { letter-spacing: 0; }
+
   /* Masthead: the mark and wordmark left, "Meeting Notes" and the site right,
      over an ink rule. */
   .masthead {
@@ -330,7 +346,7 @@ function renderDocument(parts: DocumentParts): string {
   .brand { display: flex; align-items: center; gap: 2.5mm; }
   .brand img { width: 7.5mm; height: 7.5mm; display: block; }
   .brand .wordmark { font-family: 'Ovo', Georgia, serif; font-size: 17pt; letter-spacing: 0.01em; line-height: 1; }
-  .masthead-meta { text-align: right; }
+  .masthead-meta { text-align: end; }
   .masthead-meta .label {
     font-size: 6.5pt; font-weight: 600; letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-500);
   }
@@ -376,18 +392,18 @@ function renderDocument(parts: DocumentParts): string {
   li { list-style: none; break-inside: avoid; overflow-wrap: anywhere; }
 
   /* Key topics: the topic is a run-in head over its analysis. */
-  .topics li { margin: 0 0 3mm; padding-left: 5mm; position: relative; }
+  .topics li { margin: 0 0 3mm; padding-inline-start: 5mm; position: relative; }
   .topics li::before {
-    content: ''; position: absolute; left: 0; top: 0.8em; width: 2.4mm; height: 0.75pt;
+    content: ''; position: absolute; inset-inline-start: 0; top: 0.8em; width: 2.4mm; height: 0.75pt;
     background: var(--ink-900);
   }
   .topics .topic { display: block; font-weight: 600; }
   .topics .analysis { display: block; color: var(--ink-700); }
 
   /* Key points: hanging bullets. */
-  .points li { margin: 0 0 2mm; padding-left: 5mm; position: relative; }
+  .points li { margin: 0 0 2mm; padding-inline-start: 5mm; position: relative; }
   .points li::before {
-    content: ''; position: absolute; left: 0.4mm; top: 0.62em; width: 1.3mm; height: 1.3mm;
+    content: ''; position: absolute; inset-inline-start: 0.4mm; top: 0.62em; width: 1.3mm; height: 1.3mm;
     border-radius: 50%; background: var(--ink-900);
   }
 
@@ -427,19 +443,22 @@ function renderDocument(parts: DocumentParts): string {
     letter-spacing: 0.16em; text-transform: uppercase; color: var(--ink-500);
   }
   .report p { margin: 0 0 3mm; }
-  .report ul, .report ol { margin: 0 0 3.5mm; padding-left: 5mm; }
+  .report ul, .report ol { margin: 0 0 3.5mm; padding-inline-start: 5mm; }
   .report ul > li { list-style: none; position: relative; margin: 0 0 1.6mm; }
   .report ul > li::before {
-    content: ''; position: absolute; left: -4.6mm; top: 0.62em; width: 1.3mm; height: 1.3mm;
+    content: ''; position: absolute; inset-inline-start: -4.6mm; top: 0.62em; width: 1.3mm; height: 1.3mm;
     border-radius: 50%; background: var(--ink-900);
   }
-  .report ol > li { list-style: decimal; margin: 0 0 1.6mm; padding-left: 1mm; }
+  /* A task list item has its checkbox for a marker. */
+  .report li.task-list-item::before { content: none; }
+  .report li.task-list-item > input:first-child, .report li.task-list-item > p > input:first-child { margin-inline-start: -4.6mm; }
+  .report ol > li { list-style: decimal; margin: 0 0 1.6mm; padding-inline-start: 1mm; }
   .report ol > li::marker { font-size: 8pt; font-weight: 600; color: var(--ink-500); }
   .report li > ul, .report li > ol { margin: 1.6mm 0 0; }
   .report strong { font-weight: 600; }
   .report a { color: var(--ink-900); text-decoration: underline; text-decoration-thickness: 0.5pt; }
   .report blockquote {
-    margin: 0 0 3.5mm; padding: 0.5mm 0 0.5mm 4.5mm; border-left: 1.5pt solid var(--ink-900);
+    margin: 0 0 3.5mm; padding-block: 0.5mm; padding-inline: 4.5mm 0; border-inline-start: 1.5pt solid var(--ink-900);
     font-family: 'Ovo', Georgia, serif; font-size: 11pt; color: var(--ink-700);
   }
   .report blockquote p:last-child { margin-bottom: 0; }
@@ -460,17 +479,17 @@ function renderDocument(parts: DocumentParts): string {
   .report thead { display: table-header-group; }
   .report tr { break-inside: avoid; }
   .report th {
-    text-align: left; font-size: 6.75pt; font-weight: 600; letter-spacing: 0.12em;
+    text-align: start; font-size: 6.75pt; font-weight: 600; letter-spacing: 0.12em;
     text-transform: uppercase; color: var(--ink-500);
-    padding: 0 3mm 2mm 0; border-bottom: 0.75pt solid var(--ink-900); vertical-align: bottom;
+    padding-block: 0 2mm; padding-inline: 0 3mm; border-bottom: 0.75pt solid var(--ink-900); vertical-align: bottom;
   }
-  .report th + th, .report td + td { padding-left: 3mm; }
+  .report th + th, .report td + td { padding-inline-start: 3mm; }
   .report td {
-    padding: 2mm 3mm 2mm 0; border-bottom: 0.5pt solid var(--rule); vertical-align: top;
+    padding-block: 2mm; padding-inline: 0 3mm; border-bottom: 0.5pt solid var(--rule); vertical-align: top;
     overflow-wrap: anywhere;
   }
   .report hr { border: none; border-top: 0.5pt solid var(--rule); margin: 6mm 0; }
-  .report input[type='checkbox'] { margin: 0 2mm 0 0; }
+  .report input[type='checkbox'] { margin-block: 0; margin-inline: 0 2mm; }
   /* A report that opens with YAML frontmatter puts its properties first, as
      the same <dl> the detail view shows (ReportProperties in markdown.tsx).
      Its Tailwind classes do nothing here, so the layout is restated in the

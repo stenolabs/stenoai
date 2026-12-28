@@ -21,6 +21,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { withoutBackendCredentials } = require('./backend-cli');
 
 const IMCP_DOWNLOAD_URL = 'https://imcp.app/download';
 const IMCP_HOMEBREW = 'brew install --cask mattt/tap/iMCP';
@@ -62,10 +63,10 @@ function findImcpServer({ env = process.env, exists = fs.existsSync, home = os.h
 }
 
 /** Whether the iMCP app is running. With a test bridge configured, assume so. */
-function isImcpRunning({ env = process.env } = {}) {
+function isImcpRunning({ env = process.env, execFile: run = execFile } = {}) {
   if (env.STENOAI_IMCP_SERVER) return Promise.resolve(true);
   return new Promise((resolve) => {
-    execFile('/usr/bin/pgrep', ['-x', IMCP_PROCESS_NAME], (error) => resolve(!error));
+    run('/usr/bin/pgrep', ['-x', IMCP_PROCESS_NAME], { env: withoutBackendCredentials(env) }, (error) => resolve(!error));
   });
 }
 
@@ -75,6 +76,17 @@ function toolJson(result) {
   if (result?.isError) throw new Error(text || 'iMCP tool error');
   if (typeof text !== 'string') throw new Error('iMCP returned no text');
   return JSON.parse(text);
+}
+
+/**
+ * The schema.org Persons in a `contacts_search` result. iMCP 1.8.3 and later
+ * return a JSON-LD graph, `{"@context": "https://schema.org", "@graph": [...]}`;
+ * earlier versions a bare array.
+ */
+function contactPeople(json) {
+  if (Array.isArray(json)) return json;
+  if (Array.isArray(json?.['@graph'])) return json['@graph'];
+  return json && typeof json === 'object' ? [json] : [];
 }
 
 /** A display name from one schema.org Person as iMCP encodes contacts. */
@@ -90,13 +102,24 @@ function defaultCreateClient(clientInfo) {
   return new Client(clientInfo, { capabilities: {} });
 }
 
-function defaultCreateTransport(command, env = process.env) {
-  const { StdioClientTransport } = require('@modelcontextprotocol/client/stdio');
+/**
+ * The real imcp-server gets the SDK's minimal default environment (undefined
+ * here). A test bridge (STENOAI_IMCP_SERVER) inherits the environment for its
+ * fixture settings, minus the backend credentials.
+ */
+function transportEnv(env = process.env) {
+  return env.STENOAI_IMCP_SERVER ? withoutBackendCredentials(env) : undefined;
+}
+
+function defaultCreateTransport(
+  command,
+  env = process.env,
+  Transport = require('@modelcontextprotocol/client/stdio').StdioClientTransport,
+) {
   const options = { command, args: [], stderr: 'ignore' };
-  // The real imcp-server gets the SDK's minimal default environment. A test
-  // bridge (STENOAI_IMCP_SERVER) gets everything, for its fixture settings.
-  if (env.STENOAI_IMCP_SERVER) options.env = { ...env };
-  return new StdioClientTransport(options);
+  const bridgeEnv = transportEnv(env);
+  if (bridgeEnv) options.env = bridgeEnv;
+  return new Transport(options);
 }
 
 class ImcpClient extends EventEmitter {
@@ -166,8 +189,7 @@ class ImcpClient extends EventEmitter {
     const client = this._readyClient();
     const json = toolJson(await client.callTool(
       { name: TOOL_CONTACTS, arguments: { phone: number } }, { timeout: TOOL_TIMEOUT_MS }));
-    const people = Array.isArray(json) ? json : [json];
-    for (const person of people) {
+    for (const person of contactPeople(json)) {
       const name = personName(person);
       if (name) return name;
     }
@@ -298,6 +320,9 @@ module.exports = {
   IMCP_HOMEBREW,
   findImcpServer,
   isImcpRunning,
+  contactPeople,
   personName,
   toolJson,
+  transportEnv,
+  defaultCreateTransport,
 };

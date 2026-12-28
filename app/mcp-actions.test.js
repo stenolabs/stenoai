@@ -495,9 +495,9 @@ test('always allow: approve with alwaysAllow trusts the app; later suggestions a
   assert.equal(stored.connections[0].autoApprove, true);
   assert.equal(svc.recent()[0].autoApproved, undefined, 'a user approval is not marked automatic');
 
-  // Next suggestions: a valid one runs at once; one with a validation problem still asks.
+  // Next suggestions: a valid one for another action item runs at once; one with a validation problem still asks.
   proposals = (id) => [
-    { connection_id: id, tool: 'create_issue', arguments: { title: 'Second' }, action_item: 1 },
+    { connection_id: id, tool: 'create_issue', arguments: { title: 'Second' }, action_item: 2 },
     { connection_id: id, tool: 'create_issue', arguments: { title: 'Bad', priority: 'urgent' }, action_item: 1 },
   ];
   const second = (await svc.suggest(summary)).cards;
@@ -583,13 +583,54 @@ test('share to Notion / email: a card under the note, run at once only on an "Al
 
   // The Notion shape is pinned to a Notion connection; placeholders and unknown targets are refused.
   await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: other.id, arguments: { title: 'x' } }), /Connect Notion/);
-  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'TBD' } }), /Give the note a title/);
+  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'TBD' } }), /Fill in: title/);
   await assert.rejects(svc.proposeShare(summary, { target: 'linear', arguments: {} }), /Unknown destination/);
 
   // Email: the built-in draft, proposed (Email is not trusted by default).
   const mail = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'Release sync', body: 'Ship Friday.' } });
   assert.equal(mail.card.status, 'proposed');
   assert.equal(mail.card.tool, 'draft_email');
+});
+
+test('share cards: one per app, kept apart from suggestions, gone when dismissed or the note is deleted', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  const send = (body) => svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S'.repeat(250), body } });
+  await send('First');
+  const { card } = await send('Second');
+  assert.equal(card.arguments.subject.length, 200);
+  assert.deepEqual(card.validationErrors, []);
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.arguments.body), ['Second'], 'the newer one replaces the waiting one');
+
+  // The run after a note still happens, and neither run drops the card.
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  assert.equal((await svc.suggest(summary, { auto: true })).skipped, false);
+  await svc.suggest(summary);
+  assert.deepEqual((await svc.getCards(summary)).map((c) => Boolean(c.share)), [true, false]);
+
+  await svc.dismiss(summary, card.id);
+  const file = svc._stores.cardsFile(summary);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Second/);
+  await send('Third');
+  svc.forgetNote(summary);
+  assert.equal(fs.existsSync(file), false);
+
+  await assert.rejects(send('x'.repeat(20001)), { code: 'note-too-long' });
+});
+
+test('share on an "Always allow" app: a double click sends once', async () => {
+  const { NOTION_LIKE_TOOLS } = require('../e2e/fixtures/mock-mcp-server');
+  mock = await startMockMcpServer({ auth: 'none', tools: NOTION_LIKE_TOOLS });
+  const svc = service();
+  const notion = svc._stores.connections.add({ name: 'Notion', url: mock.url, kind: 'notion', auth: 'none' });
+  await svc.refreshTools(notion.id);
+  assert.equal((await svc.list()).connections.find((c) => c.id === notion.id).takesNotes, true);
+  await svc.setAutoApprove(notion.id, true);
+  const send = () => svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship.' } });
+  const results = await Promise.allSettled([send(), send()]);
+  assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected']);
+  assert.equal(mock.calls().length, 1);
 });
 
 test('share respects the org policy: actions off, or email drafts off', async () => {
@@ -607,4 +648,115 @@ test('share respects the org policy: actions off, or email drafts off', async ()
   policy = { actionsEnabled: true, endpointAllowlist: null, managed: false, emailDraftsAllowed: true };
   const ok = await svc.proposeShare(summary, { target: 'email', arguments: args });
   assert.equal(ok.card.status, 'proposed');
+});
+
+/** A service with one connection on "Always allow", whose proposals the test sets. */
+async function trustedService() {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const state = { proposals: [], runs: 0, gate: Promise.resolve() };
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      state.runs += 1;
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      await state.gate;
+      return { success: true, note: NOTE, proposals: state.proposals.map((p) => ({ connection_id: id, tool: 'create_issue', ...p })) };
+    },
+  });
+  const { id } = await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  await svc.setAutoApprove(id, true);
+  return { svc, state };
+}
+const titles = () => mock.calls().map((c) => c.args.title);
+
+test('always allow: overlapping suggestion runs for a note run its action once', async () => {
+  const { svc, state } = await trustedService();
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const results = await Promise.all([svc.suggest(summary, { auto: true }), svc.suggest(summary), svc.suggest(summary)]);
+  assert.equal(state.runs, 1);
+  assert.deepEqual(titles(), ['Prep release notes']);
+  for (const r of results) assert.deepEqual(r.cards.map((c) => c.status), ['done']);
+});
+
+test('a click during a run that is skipped still gets its suggestions', async () => {
+  const { svc, state } = await trustedService();
+  svc.setAutoSuggest(false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const [auto, clicked] = await Promise.all([svc.suggest(summary, { auto: true }), svc.suggest(summary)]);
+  assert.equal(auto.skipped, true);
+  assert.equal(clicked.cards.length, 1);
+});
+
+test('always allow: suggesting again asks before repeating an action', async () => {
+  const { svc, state } = await trustedService();
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  await svc.suggest(summary);
+  // The model words the same action item differently, and proposes the second twice.
+  state.proposals = [
+    { arguments: { title: 'Prepare the release notes' }, action_item: 1 },
+    { arguments: { title: 'Tell support' }, action_item: 2 },
+    { arguments: { title: 'Tell support' }, action_item: 2 },
+  ];
+  const { cards } = await svc.suggest(summary);
+  assert.deepEqual(titles(), ['Prep release notes', 'Tell support']);
+  assert.deepEqual(cards.map((c) => c.status), ['done', 'proposed', 'done', 'proposed']);
+  // It is still one click away.
+  await svc.approve(summary, cards[1].id, cards[1].arguments);
+  assert.equal(titles().length, 3);
+});
+
+test('always allow: a dismissed action does not run when suggested again', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const { cards } = await svc.suggest(summary);
+  await svc.dismiss(summary, cards[0].id);
+  await svc.setAutoApprove(id, true);
+  await svc.suggest(summary);
+  assert.deepEqual(titles(), []);
+});
+
+test('an action approved while suggestions are being made keeps its card', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const { cards } = await svc.suggest(summary);
+  let open;
+  state.gate = new Promise((resolve) => { open = resolve; });
+  const again = svc.suggest(summary);
+  await svc.approve(summary, cards[0].id, cards[0].arguments);
+  open();
+  assert.deepEqual((await again).cards.map((c) => c.status), ['done', 'proposed']);
+});
+
+test('an approval that is still being checked when new suggestions arrive goes through', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const { cards } = await svc.suggest(summary);
+  let approval;
+  // Called when the answer of the model is read, right before the cards are written.
+  Object.defineProperty(state.proposals[0], 'reason', {
+    enumerable: true,
+    get: () => { approval ??= svc.approve(summary, cards[0].id, cards[0].arguments); return ''; },
+  });
+  const again = await svc.suggest(summary);
+  await approval;
+  assert.deepEqual(titles(), ['Prep release notes']);
+  assert.equal(again.cards.length, 2);
+});
+
+test('two approvals of one card at the same moment run it once', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  const { cards } = await svc.suggest(summary);
+  const approve = () => svc.approve(summary, cards[0].id, cards[0].arguments);
+  const [first, second] = await Promise.allSettled([approve(), approve()]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(second.reason?.code, 'invalid-state');
+  assert.deepEqual(titles(), ['Prep release notes']);
 });

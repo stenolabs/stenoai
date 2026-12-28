@@ -1,4 +1,5 @@
 import type { ElectronApplication } from '@playwright/test';
+import { mainWindow } from './main-window';
 
 /**
  * Drive the Linux loopback bridge from a test, pushing PCM on the real
@@ -22,9 +23,7 @@ export async function emitLoopbackChunks(
   app: ElectronApplication,
   chunks: number[][],
 ): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, payload: number[][]) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (!win) throw new Error('no BrowserWindow to emit into');
+  await (await mainWindow(app)).evaluate((win, payload: number[][]) => {
     for (const bytes of payload) {
       win.webContents.send('linux-loopback-chunk', Buffer.from(bytes));
     }
@@ -35,12 +34,8 @@ export async function emitLoopbackEnded(
   app: ElectronApplication,
   detail: { code: number | null; signal: string | null } = { code: 1, signal: null },
 ): Promise<void> {
-  await app.evaluate(
-    ({ BrowserWindow }, payload) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) throw new Error('no BrowserWindow to emit into');
-      win.webContents.send('linux-loopback-ended', payload);
-    },
+  await (await mainWindow(app)).evaluate(
+    (win, payload) => win.webContents.send('linux-loopback-ended', payload),
     detail,
   );
 }

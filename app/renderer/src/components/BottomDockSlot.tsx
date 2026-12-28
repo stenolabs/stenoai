@@ -1,10 +1,14 @@
 import * as React from 'react';
-import { useSidebarCollapsed, useSidebarWidth } from '@/components/Sidebar';
+import { sidebarCssWidth, useSidebarCollapsed, useSidebarWidth } from '@/components/Sidebar';
 
 interface BottomDockSlotProps {
   children: React.ReactNode;
   /** Distance from bottom in px. 0 for the primary dock, 72 for the floater above it. */
   bottomOffset?: number;
+  /** Paint the primary dock's fade backdrop (default true). A full-page route
+   *  that keeps its own content on the bottom edge turns it off while nothing
+   *  is docked; see App.tsx. */
+  fade?: boolean;
 }
 
 /**
@@ -13,17 +17,17 @@ interface BottomDockSlotProps {
  * between recording → processing → meeting feel like a content swap, not a
  * layout reshuffle. Width tracks the sidebar like AskBar does today.
  */
-export function BottomDockSlot({ children, bottomOffset = 0 }: BottomDockSlotProps) {
+export function BottomDockSlot({ children, bottomOffset = 0, fade = true }: BottomDockSlotProps) {
   const { sidebarCollapsed } = useSidebarCollapsed();
   const { width: sidebarWidth } = useSidebarWidth();
   // Match AppShell's main-pane left edge: 0 when sidebar is collapsed (main
   // has marginLeft:0), sidebarWidth when expanded. Anything else shifts the
   // dock's centerline off the notes column's centerline.
-  const left = sidebarCollapsed ? 0 : sidebarWidth;
+  const left = sidebarCollapsed ? 0 : sidebarCssWidth(sidebarWidth);
 
   // Only the primary dock (bottomOffset === 0, sitting at the screen bottom)
   // gets the fade backdrop — the floater above it would double-stack.
-  const showFade = bottomOffset === 0;
+  const showFade = bottomOffset === 0 && fade;
 
   return (
     <div
@@ -47,6 +51,7 @@ export function BottomDockSlot({ children, bottomOffset = 0 }: BottomDockSlotPro
         <>
           <div
             aria-hidden
+            data-dock-fade
             className="absolute inset-x-0"
             style={{
               top: -80,

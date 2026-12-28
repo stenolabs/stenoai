@@ -1,4 +1,6 @@
-sounddevice>=0.4.6
+# Only for `stenoai spike-parakeet`, the microphone check of the macOS bundle
+# before a release. The app itself records in the renderer.
+sounddevice>=0.4.6; sys_platform == 'darwin'
 # parakeet-mlx pulls librosa/scipy which require NumPy 2.x; the previous
 # numpy<2.0 pin was tied to pywhispercpp. Tests pass under NumPy 2.3 so
 # the floor is the only real constraint now.

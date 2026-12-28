@@ -8,7 +8,7 @@ import {
   paperSizeForLocale,
   type NotesPdfInput,
 } from '@/lib/notesPdf';
-import { ReportProperties } from '@/lib/markdown';
+import { NoteMarkdown, ReportProperties } from '@/lib/markdown';
 
 /**
  * Unit coverage for the branded-PDF HTML builder. Load-bearing cases: it must
@@ -40,12 +40,12 @@ describe('buildNotesHtml', () => {
     // Numbered serif section heads.
     expect(html).toContain('<span class="idx">01</span>Summary</h2>');
     expect(html).toContain('<p class="lead">We discussed the roadmap.</p>');
-    expect(html).toContain('<span class="idx">02</span>Key topics</h2>');
+    expect(html).toContain('<span class="idx">02</span>Key Topics</h2>');
     expect(html).toContain('<span class="topic">Roadmap</span><span class="analysis">Q3 priorities agreed.</span>');
     expect(html).toContain('<span class="topic">Hiring</span>');
-    expect(html).toContain('>Key points</h2>');
+    expect(html).toContain('>Key Points</h2>');
     expect(html).toContain('<li>Ship v2 in July</li>');
-    expect(html).toContain('>Action items</h2>');
+    expect(html).toContain('>Action Items</h2>');
     // Action items are checkbox rows with the owner bolded.
     expect(html).toContain(
       '<li><span class="box"></span><span><strong class="owner">Casey Example</strong> — draft the announcement</span></li>',
@@ -81,6 +81,32 @@ describe('buildNotesHtml', () => {
     // The masthead names the site as text; nothing is fetched or linked.
     expect(html).not.toMatch(/https?:\/\//);
     expect(html).not.toMatch(/<a\s/);
+  });
+
+  test('renders Standard headings in the saved language and preserves template headings', () => {
+    const input = { ...full, outputLanguage: 'de-CH' };
+    const standard = buildNotesHtml(input);
+    expect(standard).toContain('<html lang="de">');
+    expect([...standard.matchAll(/<h2>(?:<span class="idx">\d+<\/span>)?(.*?)<\/h2>/g)].map((match) => match[1])).toEqual([
+      'Zusammenfassung', 'Hauptthemen', 'Kernaussagen', 'Aufgaben', 'Teilnehmende',
+    ]);
+
+    const report = buildNotesHtml(input, {
+      templateName: 'Status Report',
+      contentHtml: '<h2>Action Items</h2><p>Publish draft</p>',
+    });
+    expect(report).toContain('<div class="kicker">Status Report</div>');
+    expect(report).toContain('<h2>Action Items</h2>');
+    expect(report).not.toContain('Aufgaben');
+  });
+
+  test.each([
+    ['ar', 'المهام'],
+    ['he', 'משימות'],
+  ])('renders %s Standard notes right to left', (language, actionItems) => {
+    const html = buildNotesHtml({ ...full, outputLanguage: language });
+    expect(html).toContain(`<html lang="${language}" dir="rtl">`);
+    expect(html).toContain(`${actionItems}</h2>`);
   });
 
   test('escapes HTML in every dynamic field (no markup injection)', () => {
@@ -126,6 +152,7 @@ describe('buildNotesHtml', () => {
   test('picks Letter for US-region locales and A4 elsewhere', () => {
     expect(paperSizeForLocale('en-US')).toBe('Letter');
     expect(paperSizeForLocale('en_CA')).toBe('Letter');
+    expect(paperSizeForLocale('en_US.UTF-8')).toBe('Letter');
     expect(paperSizeForLocale('es-MX')).toBe('Letter');
     expect(paperSizeForLocale('en-GB')).toBe('A4');
     expect(paperSizeForLocale('de-DE')).toBe('A4');
@@ -141,6 +168,12 @@ describe('buildNotesHtml', () => {
     expect(html).toContain(
       'content: "Exported 10 December 2026" "   \\00b7   " "Page " counter(page) " of " counter(pages) "";',
     );
+    // Linux reports a POSIX name; the words stay in the language of the interface.
+    const footer = (locale: string) =>
+      /"Exported ([^"]*)"/.exec(buildNotesHtml(full, null, { locale, exportedAt: new Date('2026-12-10T12:00:00Z') }))?.[1];
+    expect(footer('en_US.UTF-8')).toBe('December 10, 2026');
+    expect(footer('de_DE.UTF-8@euro')).toBe('10 December 2026');
+    expect(footer('C.UTF-8')).toBe('December 10, 2026');
     expect(cssString('a"b\\c</style>')).toBe('"a\\22 b\\5c c\\3c \\2f style\\3e "');
   });
 
@@ -154,9 +187,9 @@ describe('buildNotesHtml', () => {
       participants: [],
     });
     expect(html).toContain('>Summary</h2>');
-    expect(html).not.toContain('>Key topics</h2>');
-    expect(html).not.toContain('>Key points</h2>');
-    expect(html).not.toContain('>Action items</h2>');
+    expect(html).not.toContain('>Key Topics</h2>');
+    expect(html).not.toContain('>Key Points</h2>');
+    expect(html).not.toContain('>Action Items</h2>');
     expect(html).not.toContain('>Participants</h2>');
     expect(html).not.toContain('class="meta"');
   });
@@ -223,7 +256,7 @@ describe('buildNotesHtml with an open template report', () => {
     // …labelled with the cookbook it came from, as the kicker over the title…
     expect(html).toContain('<div class="kicker">Shareable summary</div>');
     // …and the Standard note's sections are NOT along for the ride.
-    expect(html).not.toContain('>Key topics</h2>');
+    expect(html).not.toContain('>Key Topics</h2>');
     expect(html).not.toContain('Ship v2 in July');
     expect(html).not.toContain('Casey Example: draft the announcement');
   });
@@ -281,4 +314,12 @@ describe('buildNotesHtml with report properties', () => {
   test('lays the list out as a grid', () => {
     expect(html).toMatch(/\.report dl \{[^}]*display: grid/);
   });
+});
+
+test('a task item in a report has its checkbox for a marker, not a bullet as well', () => {
+  const contentHtml = renderToStaticMarkup(NoteMarkdown({ children: '- [x] done\n- open' }));
+  expect(contentHtml).toContain('class="task-list-item"');
+  expect(buildNotesHtml(full, { templateName: 'R', contentHtml })).toMatch(
+    /\.report li\.task-list-item::before \{ content: none; \}/,
+  );
 });

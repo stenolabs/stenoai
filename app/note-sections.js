@@ -54,14 +54,50 @@ function canonicalRank(heading) {
   return i === -1 ? SECTION_ORDER.length : i;
 }
 
+// The line of the '## User Notes' heading that opens My notes, or -1. My notes
+// is the last section and runs to the end of the note, so a '## ' line below
+// this one is the user's own text, not a section. One above the transcript is
+// not it (a model wrote it into the summary). Mirrors user_notes_line in
+// src/note_sections.py and userNotesLine in steno-mcp/store.mjs.
+function userNotesLine(lines) {
+  const headings = lines.map((line) => (line.startsWith('## ') ? line.slice(3).trim().toLowerCase() : ''));
+  // The last transcript that has a '## User Notes' below it: one above it was
+  // written by a model, one below it by the user, in My notes.
+  const above = headings.slice(0, headings.lastIndexOf('user notes') + 1).lastIndexOf('transcript');
+  const transcript = above === -1 ? headings.lastIndexOf('transcript') : above;
+  return headings.indexOf('user notes', transcript + 1);
+}
+
+const RESERVED_HEADING = /(^|<\/(?:think|thought|thinking|reasoning)>\s*)##(?=(?:[^\S\n]|\x85)+(?:transcript|user notes)(?:[^\S\n]|\x85)*$)/gim;
+
+// My notes as every writer stores them: a '## Transcript' or '## User Notes'
+// the user typed goes one level down, because the readers could not tell it
+// from the note's own section. Mirrors my_notes_text in src/note_sections.py.
+function myNotesText(text) {
+  return text.replace(RESERVED_HEADING, '$1###');
+}
+
+// What to store when an editor saves `next`, having last seen `base`: `next`,
+// followed by what was added below `base` in the `stored` My notes meanwhile
+// (the notes typed while the recording was continued).
+function withAddedNotes(next, base, stored) {
+  const seen = base.trim();
+  const now = stored.trim();
+  if (now === seen || !now.startsWith(seen && `${seen}\n\n`)) return next;
+  const added = now.slice(seen.length).trim();
+  return next.trim() ? `${next.trimEnd()}\n\n${added}` : added;
+}
+
 // Split the body into ordered blocks. The first block carries any preamble
 // before the first '## ' heading and has heading === null.
 function splitSections(body) {
   const blocks = [{ heading: null, lines: [] }];
-  for (const line of normalizeMarkdownForParsing(String(body ?? '')).split('\n')) {
+  const lines = normalizeMarkdownForParsing(String(body ?? '')).split('\n');
+  const notesAt = userNotesLine(lines);
+  for (const [i, line] of lines.entries()) {
     // '### Topic' does NOT match: index 2 is '#', not a space. Same rule as
     // parseMeetingMarkdown, so topics stay inside their parent section.
-    if (line.startsWith('## ')) {
+    if (line.startsWith('## ') && (notesAt === -1 || i <= notesAt)) {
       blocks.push({ heading: line.slice(3).trim(), lines: [] });
     } else {
       blocks[blocks.length - 1].lines.push(line);
@@ -172,6 +208,9 @@ const setDiscussionAreas = (body, areas) => setSection(body, 'Key Topics', rende
 module.exports = {
   SECTION_ORDER,
   normalizeMarkdownForParsing,
+  userNotesLine,
+  myNotesText,
+  withAddedNotes,
   containsStructuralLine,
   setSection,
   setSummary,

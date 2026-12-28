@@ -22,6 +22,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { splitFrontmatter } from './frontmatter.mjs';
+
 export const SUMMARY_MD = '_summary.md';
 export const SUMMARY_JSON = '_summary.json';
 export const TRANSCRIPT_TXT = '_transcript.txt';
@@ -175,28 +177,63 @@ function parseScalar(raw) {
   return value;
 }
 
+// Mirrors trimAscii in app/meeting-markdown.js (Python's strip(' \\t\\n\\r\\f\\v')).
+// ' ' or one of \t \n \v \f \r (U+0009..U+000D).
+const isAsciiSpace = (code) => code === 32 || (code >= 9 && code <= 13);
+export function trimAscii(text) {
+  // Index scan instead of /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g: that regex retried
+  // its trailing alternative at every position of an inner whitespace run,
+  // which is quadratic in the run length.
+  let start = 0;
+  let end = text.length;
+  while (start < end && isAsciiSpace(text.charCodeAt(start))) start++;
+  while (end > start && isAsciiSpace(text.charCodeAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
+// The '## User Notes' heading that opens My notes, or -1: they run to the end
+// of the note, '## ' lines included. Mirrors userNotesLine in
+// app/note-sections.js.
+function userNotesLine(lines) {
+  const headings = lines.map((line) => (line.startsWith('## ') ? line.slice(3).trim().toLowerCase() : ''));
+  // The last transcript that has a '## User Notes' below it: one above it was
+  // written by a model, one below it by the user, in My notes.
+  const above = headings.slice(0, headings.lastIndexOf('user notes') + 1).lastIndexOf('transcript');
+  const transcript = above === -1 ? headings.lastIndexOf('transcript') : above;
+  return headings.indexOf('user notes', transcript + 1);
+}
+
 export function parseMarkdownNote(content) {
   let meta = {};
-  let body = content;
-  if (content.startsWith('---')) {
-    const end = content.indexOf('---', 3);
-    if (end !== -1) {
-      for (const line of content.slice(3, end).trim().split('\n')) {
-        const idx = line.indexOf(':');
-        if (idx === -1) continue;
-        meta[line.slice(0, idx).trim()] = parseScalar(line.slice(idx + 1));
-      }
-      body = content.slice(end + 3).trim();
+  // The app's own frontmatter boundaries (frontmatter.mjs mirrors
+  // app/frontmatter.js): a search for the next '---' anywhere cut a title such
+  // as "A---B" in half and dropped the rest of the frontmatter into the body.
+  const split = splitFrontmatter(content);
+  let body = split.body;
+  if (split.frontmatter !== null) {
+    for (const line of split.frontmatter.trim().split('\n')) {
+      const idx = line.indexOf(':');
+      if (idx === -1) continue;
+      meta[line.slice(0, idx).trim()] = parseScalar(line.slice(idx + 1));
     }
+    // ASCII whitespace only, like the app's parsers (app/meeting-markdown.js).
+    body = trimAscii(body);
   }
   const sections = [];
   let current = null;
-  for (const line of body.split(/\r?\n/)) {
-    if (line.startsWith('## ')) {
-      current = { heading: line.slice(3).trim(), lines: [] };
+  const lines = body.split(/\r?\n/);
+  const notesAt = userNotesLine(lines);
+  // A '## Transcript' below the My notes heading (in an older note, or below
+  // headings a model wrote) stays out of My notes: it can be the recorded one.
+  let inTranscript = false;
+  for (const [i, line] of lines.entries()) {
+    const heading = line.startsWith('## ') ? line.slice(3).trim() : null;
+    if (heading !== null && (notesAt === -1 || i <= notesAt)) {
+      current = { heading, lines: [] };
       sections.push(current);
     } else if (current) {
-      current.lines.push(line);
+      if (heading !== null) inTranscript = heading.toLowerCase() === 'transcript';
+      if (!inTranscript) current.lines.push(line);
     }
   }
   return {

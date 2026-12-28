@@ -13,6 +13,10 @@ export const isMac = bridgePlatform
   : typeof navigator !== 'undefined'
     && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 
+export const isWindows = bridgePlatform
+  ? bridgePlatform === 'win32'
+  : typeof navigator !== 'undefined' && /win/i.test(navigator.platform || '');
+
 export const isLinux = bridgePlatform
   ? bridgePlatform === 'linux'
   : typeof navigator !== 'undefined' && /linux/i.test(navigator.platform || navigator.userAgent);

@@ -1,0 +1,77 @@
+---
+title: "Use Steno on a managed network"
+description: "Make model downloads, cloud transcription and calendar sync work behind a corporate proxy or HTTPS inspection."
+icon: "shield-check"
+---
+
+Most networks need no setup. On a managed network that inspects HTTPS traffic, the proxy presents its own certificate, and anything that does not trust your organisation's root certificate fails. In Steno that shows up as a model download or a cloud transcription that stops with **TLS certificate verification failed**.
+
+Steno has two parts that reach the network, and they trust certificates differently.
+
+| Part | What it does online | Trusts | Proxy |
+| --- | --- | --- | --- |
+| The app | Calendar sync, update checks, organisation sign-in | The operating system's certificate store | The system proxy, including PAC files |
+| The backend | Downloading transcription models, cloud transcription, cloud summaries | Its bundled public CA list, or the CA you name below | The `HTTPS_PROXY` environment variable |
+
+## Trust your organisation's root certificate
+
+**For the app**, install the root certificate in the operating system's store, the way your IT department does for browsers. On a managed Mac or Windows PC it is usually there already.
+
+**For the backend**, point one of these variables at the certificate:
+
+| Variable | Takes |
+| --- | --- |
+| `SSL_CERT_FILE` | A PEM file with the root certificate (or a bundle that includes it) |
+| `SSL_CERT_DIR` | A folder of certificates prepared with `c_rehash` |
+| `REQUESTS_CA_BUNDLE` | Either of the above |
+
+Steno passes a single variable on to the other HTTP clients it uses, so one is enough. If a variable points at a path that does not exist, model downloads stop and name the variable instead of quietly ignoring it.
+
+## Set the variable for an app started from the Dock or Start menu
+
+Variables in your shell profile only reach apps started from that shell. Set them for your login session instead, then quit and reopen Steno.
+
+<Tabs>
+  <Tab title="macOS">
+    ```bash
+    launchctl setenv SSL_CERT_FILE /Library/Certificates/company-root.pem
+    ```
+    This lasts until you log out. To keep it, ask IT for a configuration profile, or add a LaunchAgent that runs the same command at login.
+  </Tab>
+  <Tab title="Windows">
+    ```powershell
+    setx SSL_CERT_FILE "C:\Certificates\company-root.pem"
+    ```
+    `setx` stores a user variable. Sign out and back in so the Start menu passes it on.
+  </Tab>
+  <Tab title="Linux">
+    Create `~/.config/environment.d/steno.conf`:
+    ```ini
+    SSL_CERT_FILE=/etc/ssl/certs/company-root.pem
+    ```
+    Log out and back in. Desktop sessions under systemd read this folder.
+  </Tab>
+</Tabs>
+
+If your network requires an explicit proxy for the backend, set `HTTPS_PROXY` the same way.
+
+## What the proxy has to allow
+
+| Feature | Hosts |
+| --- | --- |
+| Transcription models (Parakeet, Whisper) | `huggingface.co` and its download hosts under `hf.co` |
+| Local summary models | `ollama.com` and `registry.ollama.ai`, plus the storage hosts they redirect to |
+| Cloud transcription and summaries | The provider or endpoint you configured |
+| Google Calendar | `oauth2.googleapis.com`, `www.googleapis.com` |
+| Outlook Calendar | `login.microsoftonline.com`, `graph.microsoft.com` |
+| Update checks | `api.github.com`, `github.com` |
+
+Recording, transcription with a downloaded model and local summaries work offline once the models are on your computer.
+
+## Check that it works
+
+Open **Settings → Transcribe** and download a model, or re-download the one you use. If it still reports a certificate failure, the reason in brackets tells you what to look at:
+
+- **certificate issuer is not trusted**: the backend does not have your root certificate yet.
+- **certificate hostname mismatch**: the proxy is presenting a certificate for a different host.
+- **certificate expired** or **not yet valid**: the proxy's certificate, or your computer's clock, is wrong.

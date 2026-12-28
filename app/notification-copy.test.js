@@ -5,6 +5,8 @@ const {
   buildNoteReadyNotificationOptions,
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
+  buildMicOnlyBody,
+  buildMicrophoneChangedNotificationOptions,
 } = require('./notification-copy');
 
 // Bug C regression guard: the note's real title must reach the notification body.
@@ -177,4 +179,21 @@ test('failure states ignore the action-item count', () => {
   assert.strictEqual(hard.title, 'Processing failed');
   assert.strictEqual(failed.detail, undefined);
   assert.strictEqual(hard.detail, undefined);
+});
+
+test('the mic-only notice points at System Settings only for a denied permission on macOS (#694)', () => {
+  const generic = 'System audio could not be captured. Continuing with the microphone only.';
+  assert.match(buildMicOnlyBody({ permissionDenied: true, platform: 'darwin' }), /System Settings/);
+  assert.equal(buildMicOnlyBody({ permissionDenied: false, platform: 'darwin' }), generic);
+  assert.equal(buildMicOnlyBody({ platform: 'darwin' }), generic);
+  assert.equal(buildMicOnlyBody({ permissionDenied: true, platform: 'win32' }), generic);
+  assert.equal(buildMicOnlyBody(), generic);
+});
+
+test('the microphone notice names the new microphone, or says what is missing', () => {
+  const body = (payload) => buildMicrophoneChangedNotificationOptions(payload).body;
+  assert.strictEqual(body({ label: 'Default - Built-in Microphone' }), 'Built-in Microphone');
+  assert.strictEqual(body({ label: '' }), 'Recording with another microphone');
+  assert.strictEqual(body({ label: null, systemAudio: true }), 'Connect a mic to record your voice');
+  assert.strictEqual(body({ label: null, systemAudio: false }), 'Connect a mic to keep recording');
 });
