@@ -65,6 +65,7 @@ import {
   useSetCloudApiUrl,
 } from '@/hooks/useAi';
 import { ipc, type CloudProvider } from '@/lib/ipc';
+import { connectionTarget, isConnectionCurrent } from '@/lib/setupConnection';
 import { unwrap } from '@/lib/result';
 import {
   cloudErrorKind,
@@ -141,12 +142,14 @@ function cloudErrorMessage(kind: CloudErrorKind, provider: string, message: stri
 }
 
 /** Result of the live key test on the "How Steno thinks" screen. A success is
- *  only valid for the exact key + provider it was made with. */
+ *  only valid for the exact key, provider and target (see connectionTarget)
+ *  it was made with. */
+type Tested = { key: string; provider: CloudProvider; url: string; target: string };
 type Connection =
   | { state: 'idle' }
-  | { state: 'testing'; key: string; provider: CloudProvider; url: string }
-  | { state: 'ok'; key: string; provider: CloudProvider; url: string; model: string; warning?: 'no_credit' }
-  | { state: 'error'; key: string; provider: CloudProvider; url: string; message: string };
+  | ({ state: 'testing' } & Tested)
+  | ({ state: 'ok'; model: string; warning?: 'no_credit' } & Tested)
+  | ({ state: 'error'; message: string } & Tested);
 
 /** Real byte-progress bar for the local summarization-model download. Ollama
  *  streams per-blob progress, so `pct` can step back toward 0 as each new layer
@@ -646,9 +649,7 @@ export function Setup() {
   const trimmedKey = cloudApiKey.trim();
   const connectionCurrent =
     connection.state !== 'idle' &&
-    connection.key === trimmedKey &&
-    connection.provider === cloudProvider &&
-    (cloudProvider !== 'custom' || connection.url === apiUrl.trim());
+    isConnectionCurrent(connection, trimmedKey, cloudProvider, { apiUrl, bedrockRegion, bedrockProfile });
   const connected = connection.state === 'ok' && connectionCurrent;
   const cloudFieldsReady = (() => {
     if (!trimmedKey) return false;
@@ -820,7 +821,8 @@ export function Setup() {
     if (provider === 'bedrock' && !bedrockRegion.trim()) return;
     if (provider === 'custom' && !apiUrl.trim()) return;
     const url = provider === 'custom' ? apiUrl.trim() : '';
-    setConnection({ state: 'testing', key, provider, url });
+    const target = connectionTarget(provider, { apiUrl, bedrockRegion, bedrockProfile });
+    setConnection({ state: 'testing', key, provider, url, target });
     try {
       await setCloudProviderMut.mutateAsync(provider);
       if (provider === 'bedrock') {
@@ -843,7 +845,7 @@ export function Setup() {
         await setCloudModelMut.mutateAsync(model);
       }
       void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
-      setConnection({ state: 'ok', key, provider, url, model, warning: result.warning });
+      setConnection({ state: 'ok', key, provider, url, target, model, warning: result.warning });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setConnection({
@@ -851,6 +853,7 @@ export function Setup() {
         key,
         provider,
         url,
+        target,
         message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
       });
     }
