@@ -978,6 +978,11 @@ function createActionsService({
         updatedAt: now(),
       });
     }
+    // Deleted while the model ran: its cards went with it and stay gone.
+    if (!fs.existsSync(summaryPath)) {
+      log('[actions] the note was deleted while suggestions ran; they are dropped');
+      return { skipped: true, cards: [] };
+    }
     // Keep the history (approved, failed, dismissed); replace open proposals.
     // Read again: the user may have approved or dismissed a card meanwhile.
     const current = readCards(summaryPath);

@@ -690,3 +690,20 @@ test('a deleted note takes its action cards along; other notes and the audit log
   assert.equal(removeNoteCards(dir, summary), true, 'nothing left is fine');
   assert.equal((await svc.getCards(summary)).length, 0);
 });
+
+test('a suggestion still running when its note is deleted writes no cards', async () => {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      // The user deletes the note while the model works.
+      fs.rmSync(summary);
+      removeNoteCards(dir, summary);
+      return { success: true, note: NOTE, proposals: [{ connection_id: id, tool: 'create_issue', arguments: { title: 'Prep release notes' }, action_item: 1 }] };
+    },
+  });
+  await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  const result = await svc.suggest(summary);
+  assert.equal(result.skipped, true);
+  assert.equal(fs.existsSync(svc._stores.cardsFile(summary)), false);
+});

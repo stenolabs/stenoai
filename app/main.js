@@ -1929,6 +1929,17 @@ function transferMediaStillOwned(entry) {
 }
 
 const noteRemover = createNoteRemover({ fs, trashItem: trashForDeletedNotes(), log: logDelete });
+// A deleted note's action cards hold text from it, so a delete that failed
+// (a lock, a scanner holding the file) is tried again a few times.
+function removeCardsOfDeletedNote(summaryPath, attempt = 1) {
+  if (removeNoteCards(getUserDataDir(), summaryPath)) return;
+  if (attempt >= 4) {
+    logDelete('delete: action cards of the note stayed behind');
+    return;
+  }
+  setTimeout(() => removeCardsOfDeletedNote(summaryPath, attempt + 1), 10_000 * attempt).unref?.();
+}
+
 const deleteCommit = createDeleteCommit({
   fs,
   remover: noteRemover,
@@ -1941,9 +1952,7 @@ const deleteCommit = createDeleteCommit({
   onNoteGone: (entry) => {
     try { obsidianSync.removeNoteBySummaryPath(entry.originalSummaryPath); } catch (_) {}
     // Its action cards too (the audit log of sent actions stays).
-    if (!removeNoteCards(getUserDataDir(), entry.originalSummaryPath)) {
-      logDelete('delete: action cards of the note stayed behind');
-    }
+    removeCardsOfDeletedNote(entry.originalSummaryPath);
   },
   mayRemove: (entry, p) => {
     if (!entry.transferMediaDir || path.dirname(p) !== entry.transferMediaDir) return true;
