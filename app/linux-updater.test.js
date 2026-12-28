@@ -16,7 +16,7 @@ function setUp(options) {
     updateInfoAndProvider: { info: { version: '0.10.0' } },
     spawnLog: async (command, args, env) => { seen.spawned.push([command, args, env.APPIMAGE_SILENT_INSTALL]); },
   };
-  setUpLinuxUpdater(updater, { app: { relaunch: (o) => seen.relaunched.push(o) }, getInstalledVersion: () => '0.9.9', ...options });
+  setUpLinuxUpdater(updater, { app: { relaunch: (o) => seen.relaunched.push(o) }, getInstalledVersion: () => '0.9.9', hasRepository: () => false, ...options });
   return { updater, seen };
 }
 
@@ -65,6 +65,8 @@ test('only what the package manager installed is updated through it', () => {
   for (const packageType of ['deb', 'rpm']) {
     assert.equal(setUp({ packageType, execPath: INSTALLED_EXECUTABLE }).updater.isUpdaterActive(), true);
     assert.equal(setUp({ packageType, execPath: '/home/me/Steno/stenoai' }).updater.isUpdaterActive(), false);
+    const byDnf = setUp({ packageType, execPath: INSTALLED_EXECUTABLE, hasRepository: () => true });
+    assert.equal(byDnf.updater.isUpdaterActive(), false);
   }
 });
 
