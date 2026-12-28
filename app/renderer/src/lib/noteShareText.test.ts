@@ -162,6 +162,22 @@ describe('markdownToPlainText', () => {
   });
 });
 
+describe('details of a report as plain text', () => {
+  test('a URL in a heading keeps its case', () => {
+    expect(markdownToPlainText('## Plan https://x.test/AbC [doc](https://x.test/Q1)')).toBe(
+      'PLAN https://x.test/AbC DOC (https://x.test/Q1)',
+    );
+  });
+  test('struck-out words stay marked', () => {
+    expect(markdownToPlainText('~~Monday~~ Wednesday')).toBe('~Monday~ Wednesday');
+  });
+  test('table cells carry no markup', () => {
+    const table = '| **Approval** | [Plan](https://x.test/p) |\n| - | - |\n| `a` | b |';
+    expect(markdownToPlainText(table)).toBe('Approval | Plan (https://x.test/p)\na | b');
+    expect(markdownToMrkdwn(table)).toBe('```\n| Approval | Plan (https://x.test/p) |\n| a | b |\n```');
+  });
+});
+
 describe('shareTitle', () => {
   test('keeps a real title', () => {
     expect(shareTitle('Weekly sync', 'Tue, 9 Dec 2026', 'Untitled note')).toBe('Weekly sync');

@@ -213,6 +213,9 @@ function createActionsService({
   const running = new Set();
   /** Suggestion runs in progress, by the note's cards file. */
   const suggesting = new Map();
+  // How often a note's cards were deleted for good, so that a suggestion run
+  // still under way does not bring them back.
+  const forgets = new Map();
   const sharing = new Set(); // note + connection of each "Send to" under way
   const simpleCache = new Map(); // connection id -> { key, at, actions }
   let activeAuth = null;
@@ -924,6 +927,7 @@ function createActionsService({
     // Cards the user filed with "Send to" are not suggestions: they neither
     // stop the first run after a note nor go when suggestions are replaced.
     const all = readCards(summaryPath);
+    const forgetsBefore = forgets.get(cardsFile(summaryPath)) || 0;
     const existing = all.filter((c) => !c.share);
     if (auto && (!connections.getAutoSuggest() || existing.length > 0)) return { skipped: true, cards: all.map((c) => enrichCard(c, p)) };
     if (!toolCatalogue(p).length) {
@@ -991,11 +995,12 @@ function createActionsService({
         updatedAt: now(),
       });
     }
+    // Deleted for good meanwhile: nothing that quotes the note is written again.
+    if ((forgets.get(cardsFile(summaryPath)) || 0) !== forgetsBefore) return { skipped: true, cards: [] };
     // Keep the history (approved, failed, dismissed); replace open proposals.
     // Read again: the user may have approved or dismissed a card meanwhile.
-    const current = readCards(summaryPath);
     // One whose approval is still being checked is on disk as proposed.
-    const history = (current.length ? current : all).filter((c) => c.share || c.status !== 'proposed' || running.has(c.id));
+    const history = readCards(summaryPath).filter((c) => c.share || c.status !== 'proposed' || running.has(c.id));
     writeCards(summaryPath, [...history, ...fresh]);
     const droppedTotal = Object.values(dropped).reduce((a, b) => a + b, 0);
     log(`[actions] suggested ${fresh.length} action(s) from ${proposals.length} proposal(s)`
@@ -1032,7 +1037,9 @@ function createActionsService({
 
   /** The note was deleted for good: its cards, which quote it, go with it. */
   function forgetNote(summaryPath) {
-    fs.rmSync(cardsFile(summaryPath), { force: true });
+    const file = cardsFile(summaryPath);
+    forgets.set(file, (forgets.get(file) || 0) + 1);
+    fs.rmSync(file, { force: true });
   }
 
   /**
@@ -1199,8 +1206,9 @@ function createActionsService({
    * to ask the user) rather than shown as a card. On a connection marked
    * "Always allow" the card runs straight away (autoRun) and comes back
    * finished with `auto: true`; the caller then need not wait on it.
-   * `share` marks a "Send to" card (proposeShare); it replaces an earlier one
-   * for the same app that is still waiting.
+   * `share` marks a "Send to" card (proposeShare). Sending the same content
+   * to the same app again brings up the card that is still waiting; other
+   * content gets a card of its own, since the user may have edited the first.
    */
   async function proposeChatAction(chatKey, { connectionId, tool: toolName, arguments: args, reason, simple: simpleId }, { share = false } = {}) {
     const p = await policy();
@@ -1236,7 +1244,9 @@ function createActionsService({
     }
     const missing = placeholderArguments(schema, safeArgs);
     if (missing.length) return { rejected: 'placeholder', missing };
-    const card = {
+    const waiting = !share ? null : readCards(chatKey).find((c) => c.share && c.status === 'proposed'
+      && c.connectionId === connection.id && !running.has(c.id) && isDeepStrictEqual(c.arguments, safeArgs));
+    const card = waiting || {
       id: crypto.randomUUID(),
       connectionId: connection.id,
       connectionName: connection.name,
@@ -1250,8 +1260,7 @@ function createActionsService({
       createdAt: now(),
       updatedAt: now(),
     };
-    const waiting = (c) => c.share && c.status === 'proposed' && c.connectionId === connection.id && !running.has(c.id);
-    writeCards(chatKey, [...readCards(chatKey).filter((c) => !(share && waiting(c))), card]);
+    if (!waiting) writeCards(chatKey, [...readCards(chatKey), card]);
     if (autoRunnable(connection, card, p)) {
       await autoRun(chatKey, [card], p);
       const ran = readCards(chatKey).find((c) => c.id === card.id);

@@ -482,6 +482,7 @@ function renderDocument(parts: DocumentParts): string {
     text-align: start; font-size: 6.75pt; font-weight: 600; letter-spacing: 0.12em;
     text-transform: uppercase; color: var(--ink-500);
     padding-block: 0 2mm; padding-inline: 0 3mm; border-bottom: 0.75pt solid var(--ink-900); vertical-align: bottom;
+    overflow-wrap: anywhere;
   }
   .report th + th, .report td + td { padding-inline-start: 3mm; }
   .report td {

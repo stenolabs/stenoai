@@ -155,7 +155,7 @@ test('IPC: note paths are validated, ids type-checked, errors carry a code and n
   assert.equal(await share('ok.json', 'notion'), 'invalid-input');
   assert.equal(await share('ok.json', { ...page, target: 'linear' }), 'invalid-input');
   assert.equal(await share('ok.json', { ...page, connectionId: '../x' }), 'invalid-id');
-  assert.equal(await share('ok.json', { ...page, arguments: { title: 'T', content: 'x'.repeat(256 * 1024) } }), 'invalid-arguments');
+  assert.equal(await share('ok.json', { ...page, arguments: { title: 'T', content: 'x'.repeat(256 * 1024) } }), 'note-too-long');
   assert.deepEqual(shares, []);
   assert.equal(await share('ok.json', { ...page, extra: 1 }), undefined);
   assert.deepEqual(shares, [['/real/ok.json', page]]);

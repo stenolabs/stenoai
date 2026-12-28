@@ -86,6 +86,8 @@ interface TextStyle {
   fence: string | null;
   bullet: string;
   task: (done: boolean) => string;
+  /** Applied to a heading's words, not to a URL or code in it. */
+  headingWords: (text: string) => string;
   heading: (text: string) => string;
   tableRow: (row: string) => string;
 }
@@ -98,6 +100,7 @@ const SLACK_STYLE: TextStyle = {
   fence: '```',
   bullet: '• ',
   task: (done) => (done ? '☑ ' : '☐ '),
+  headingWords: (text) => text,
   heading: (text) => bold(text),
   tableRow: (row) => row,
 };
@@ -105,12 +108,14 @@ const SLACK_STYLE: TextStyle = {
 const PLAIN_STYLE: TextStyle = {
   bold: '',
   italic: '',
-  strike: '',
+  // Struck-out words must not read as if they still stood.
+  strike: '~',
   code: '',
   fence: null,
   bullet: '- ',
   task: (done) => (done ? '- [x] ' : '- [ ] '),
-  heading: (text) => text.toLocaleUpperCase(),
+  headingWords: (text) => text.toLocaleUpperCase(),
+  heading: (text) => text,
   tableRow: (row) => row.replace(/^\|\s*|\s*\|$/g, ''),
 };
 
@@ -118,7 +123,7 @@ const PLAIN_STYLE: TextStyle = {
  * GitHub-flavoured Markdown to the target's own text, for the constructs a
  * report actually uses. Fenced code passes through untouched; for Slack, which
  * has no tables, a table becomes a code block, since a monospace grid still
- * lines up.
+ * lines up; no markup works inside one, so its cells become plain text.
  */
 function convertMarkdown(markdown: string, style: TextStyle): string {
   const out: string[] = [];
@@ -131,7 +136,7 @@ function convertMarkdown(markdown: string, style: TextStyle): string {
   const flushTable = () => {
     if (!table.length) return;
     pushFence();
-    out.push(...table.filter((l) => !/^[\s|:-]*-[\s|:-]*$/.test(l)).map(style.tableRow));
+    out.push(...table.filter((l) => !/^[\s|:-]*-[\s|:-]*$/.test(l)).map((l) => style.tableRow(convertInline(l, PLAIN_STYLE))));
     pushFence();
     table = [];
   };
@@ -155,7 +160,7 @@ function convertMarkdown(markdown: string, style: TextStyle): string {
     // A closing run of # needs a space before it, so "C#" keeps its own.
     const heading = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/.exec(raw);
     if (heading) {
-      out.push(style.heading(convertInline(heading[1], { ...style, bold: '' })));
+      out.push(style.heading(convertInline(heading[1], { ...style, bold: '' }, style.headingWords)));
       continue;
     }
     if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(raw)) {
@@ -191,7 +196,7 @@ const URL_PART = String.raw`((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?`;
 const MD_IMAGE = new RegExp(String.raw`!\[([^\]]*)\]\(` + URL_PART + String.raw`\)`, 'g');
 const MD_LINK = new RegExp(String.raw`\[([^\]]+)\]\(` + URL_PART + String.raw`\)`, 'g');
 
-function convertInline(text: string, style: TextStyle): string {
+function convertInline(text: string, style: TextStyle, words = (value: string) => value): string {
   // What must come through unchanged (code, URLs, escaped characters) is set
   // aside first, so the emphasis rules below never see an _ or * inside it.
   const kept: string[] = [];
@@ -221,7 +226,7 @@ function convertInline(text: string, style: TextStyle): string {
     .replace(/~~(.+?)~~/g, `${style.strike}$1${style.strike}`)
     .replace(/\uE001/g, style.italic);
   // A link label can hold code, so what was kept may itself refer to more.
-  let restored = s;
+  let restored = words(s);
   while (/\uE000\d+\uE000/.test(restored)) {
     restored = restored.replace(/\uE000(\d+)\uE000/g, (_m, i: string) => kept[Number(i)] ?? '');
   }

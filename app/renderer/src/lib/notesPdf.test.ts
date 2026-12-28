@@ -164,13 +164,13 @@ describe('buildNotesHtml', () => {
   });
 
   test('footer: page X of Y and the export date, as CSS strings that cannot break out', () => {
-    const html = buildNotesHtml(full, null, { locale: 'en-GB', exportedAt: new Date('2026-12-10T12:00:00Z') });
+    const html = buildNotesHtml(full, null, { locale: 'en-GB', exportedAt: new Date(2026, 11, 10, 12) });
     expect(html).toContain(
       'content: "Exported 10 December 2026" "   \\00b7   " "Page " counter(page) " of " counter(pages) "";',
     );
     // Linux reports a POSIX name; the words stay in the language of the interface.
     const footer = (locale: string) =>
-      /"Exported ([^"]*)"/.exec(buildNotesHtml(full, null, { locale, exportedAt: new Date('2026-12-10T12:00:00Z') }))?.[1];
+      /"Exported ([^"]*)"/.exec(buildNotesHtml(full, null, { locale, exportedAt: new Date(2026, 11, 10, 12) }))?.[1];
     expect(footer('en_US.UTF-8')).toBe('December 10, 2026');
     expect(footer('de_DE.UTF-8@euro')).toBe('10 December 2026');
     expect(footer('C.UTF-8')).toBe('December 10, 2026');

@@ -592,16 +592,18 @@ test('share to Notion / email: a card under the note, run at once only on an "Al
   assert.equal(mail.card.tool, 'draft_email');
 });
 
-test('share cards: one per app, kept apart from suggestions, gone when dismissed or the note is deleted', async () => {
+test('share cards: one per content, kept apart from suggestions, gone when dismissed or the note is deleted', async () => {
   const { svc, state } = await trustedService();
   const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
   await svc.setAutoApprove(id, false);
   const send = (body) => svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S'.repeat(250), body } });
-  await send('First');
+  const first = await send('First');
+  assert.equal((await send('First')).card.id, first.card.id, 'the same again brings up the waiting card');
   const { card } = await send('Second');
   assert.equal(card.arguments.subject.length, 200);
   assert.deepEqual(card.validationErrors, []);
-  assert.deepEqual((await svc.getCards(summary)).map((c) => c.arguments.body), ['Second'], 'the newer one replaces the waiting one');
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.arguments.body), ['First', 'Second'], 'the first may hold edits');
+  await svc.dismiss(summary, first.card.id);
 
   // The run after a note still happens, and neither run drops the card.
   state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
@@ -617,6 +619,26 @@ test('share cards: one per app, kept apart from suggestions, gone when dismissed
   assert.equal(fs.existsSync(file), false);
 
   await assert.rejects(send('x'.repeat(20001)), { code: 'note-too-long' });
+});
+
+test('a share card dismissed, or its note deleted, while suggestions are made does not come back', async () => {
+  const { svc, state } = await trustedService();
+  const file = svc._stores.cardsFile(summary);
+  state.proposals = [];
+  for (const gone of ['dismiss', 'forget']) {
+    const { card } = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S', body: 'Whole note' } });
+    let release;
+    state.gate = new Promise((resolve) => { release = resolve; });
+    const runs = state.runs;
+    const run = svc.suggest(summary);
+    while (state.runs === runs) await new Promise((resolve) => setImmediate(resolve));
+    if (gone === 'dismiss') await svc.dismiss(summary, card.id);
+    else svc.forgetNote(summary);
+    release();
+    await run;
+    if (gone === 'dismiss') assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Whole note/);
+    else assert.equal(fs.existsSync(file), false);
+  }
 });
 
 test('share on an "Always allow" app: a double click sends once', async () => {

@@ -1194,6 +1194,10 @@ function DetailContent({
 
   // Which send is in flight, and what the last one did: ran ('sent', the app
   // is "Always allow") or is waiting for approval as a card under the note.
+  const myNotesUnsaved = React.useRef(false);
+  const onMyNotesUnsaved = React.useCallback((unsaved: boolean) => {
+    myNotesUnsaved.current = unsaved;
+  }, []);
   const [sendingTo, setSendingTo] = React.useState<string | null>(null);
   const [sentTo, setSentTo] = React.useState<{ key: string; outcome: 'sent' | 'review' } | null>(null);
   const sendToApp = async (
@@ -1212,7 +1216,7 @@ function DetailContent({
           t('noteShare.sendFailed', {
             error:
               res.error_code === 'note-too-long'
-                ? t('noteShare.tooLongForEmail')
+                ? t('noteShare.tooLong')
                 : res.error_code === 'invalid-arguments'
                   ? t('noteShare.needsTitleAndText')
                   : actionErrorMessage(new ResultError(res.error || '', res.error_code)),
@@ -1226,7 +1230,12 @@ function DetailContent({
       const outcome = res.card.status === 'done' ? 'sent' : 'review';
       if (failed) {
         setExportError(
-          t('noteShare.sendFailed', { error: res.card.result?.detail || t('meeting.unknownError') })
+          t('noteShare.sendFailed', {
+            error:
+              res.card.result?.status === 'needs-auth'
+                ? t('actions.error.needsAuth')
+                : res.card.result?.detail || t('meeting.unknownError'),
+          })
         );
       }
       setSentTo({ key, outcome });
@@ -1236,7 +1245,8 @@ function DetailContent({
       closeShareAfterCopy(epoch);
       if (outcome === 'review') {
         // The card waits under the note: bring it into view once it renders.
-        setTab('summary');
+        // Not from My notes that could not be saved: they are only on screen.
+        if (!myNotesUnsaved.current) setTab('summary');
         setTimeout(() => {
           document
             .querySelector('[data-testid="suggested-actions"]')
@@ -2375,7 +2385,11 @@ function DetailContent({
       )}
 
       {tab === 'notes' && (
-        <MyNotesEditor summaryFile={routeSummaryFile} initialNotes={meeting.user_notes ?? ''} />
+        <MyNotesEditor
+          summaryFile={routeSummaryFile}
+          initialNotes={meeting.user_notes ?? ''}
+          onUnsaved={onMyNotesUnsaved}
+        />
       )}
 
       <Dialog open={unshareOpen} onOpenChange={setUnshareOpen}>
@@ -2741,13 +2755,20 @@ function ViewMenuItem({
 function MyNotesEditor({
   summaryFile,
   initialNotes,
+  onUnsaved,
 }: {
   summaryFile: string;
   initialNotes: string;
+  /** True while a save failed, so what is typed exists only here. */
+  onUnsaved: (unsaved: boolean) => void;
 }) {
   const [value, setValue] = React.useState(initialNotes);
   const [saveFailed, setSaveFailed] = React.useState(false);
   // mutateAsync is stable; the mutation wrapper changes on every render.
+  React.useEffect(() => {
+    onUnsaved(saveFailed);
+    return () => onUnsaved(false);
+  }, [saveFailed, onUnsaved]);
   const { mutateAsync: save } = useUpdateUserNotes();
   const timerRef = React.useRef<number | null>(null);
   const savedRef = React.useRef(initialNotes);

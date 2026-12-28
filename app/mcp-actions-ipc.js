@@ -118,7 +118,7 @@ function registerMcpActionsIpc({ ipcMain, getService, validateMeetingFilePath, l
     if (target !== 'notion' && target !== 'email') throw new ActionError('invalid-input', 'Unknown destination');
     if (target === 'notion') requireId(connectionId);
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new ActionError('invalid-arguments', 'Arguments must be an object');
-    if (Buffer.byteLength(JSON.stringify(args)) > MAX_ARGS_BYTES) throw new ActionError('invalid-arguments', 'Arguments are too large');
+    if (Buffer.byteLength(JSON.stringify(args)) > MAX_ARGS_BYTES) throw new ActionError('note-too-long', 'The note is too long to send');
     return getService().proposeShare(realPath, { target, connectionId, arguments: args });
   }));
 

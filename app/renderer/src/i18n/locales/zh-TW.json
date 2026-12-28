@@ -110,7 +110,7 @@
   "noteShare.notesPdfHint": "Slack、郵件、訊息等",
   "noteShare.sendTo": "傳送至",
   "noteShare.sendReportTo": "將「{{name}}」傳送至",
-  "noteShare.tooLongForEmail": "內容太長，無法放入電子郵件草稿。請改為分享 PDF 或複製。",
+  "noteShare.tooLong": "內容太長，無法傳送。請改為分享 PDF 或複製。",
   "noteShare.needsTitleAndText": "請先加上標題與內容。",
   "noteShare.copyForSlack": "複製為 Slack 格式",
   "noteShare.copiedForSlack": "已複製，可貼到 Slack",

@@ -221,7 +221,7 @@
   "noteShare.notesPdfHint": "Slack, Mail, Messages and more",
   "noteShare.sendTo": "Send to",
   "noteShare.sendReportTo": "Send “{{name}}” to",
-  "noteShare.tooLongForEmail": "it is too long for an email draft. Share it as a PDF or copy it instead.",
+  "noteShare.tooLong": "it is too long to send. Share it as a PDF or copy it instead.",
   "noteShare.needsTitleAndText": "it needs a title and some text first.",
   "noteShare.copyForSlack": "Copy for Slack",
   "noteShare.copiedForSlack": "Copied — paste into Slack",

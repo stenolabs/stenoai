@@ -406,7 +406,7 @@ test('Share notes as PDF shares the open template report, like the save entry', 
     expect(html).toContain('<li>Pipeline healthy</li>');
     expect(html).toContain('<div class="kicker">Status Report</div>');
     // The Standard note's sections did NOT ride along instead.
-    expect(html).not.toContain('>Key topics</h2>');
+    expect(html).not.toContain('>Key Topics</h2>');
     // Reasoning stays stripped on the way into an outbound channel.
     expect(html).not.toContain('secret chain of thought');
     // Brand chrome is the save path's, unchanged.

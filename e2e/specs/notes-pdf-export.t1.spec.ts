@@ -154,7 +154,7 @@ test('Save notes as PDF exports the open template report, not the Standard note'
     // Labelled with the template it came from.
     expect(html).toContain('<div class="kicker">Status Report</div>');
     // The Standard note's sections did NOT ride along.
-    expect(html).not.toContain('>Key topics</h2>');
+    expect(html).not.toContain('>Key Topics</h2>');
     expect(html).not.toContain('The team agreed to ship on Friday');
     // The view's meta line heads the report too, participant count included.
     expect(html).toMatch(/<p class="meta">[^<]* · 25m · 2 people<\/p>/);
