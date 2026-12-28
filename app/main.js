@@ -8069,7 +8069,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
       liveTranscriptState.summaryFile === currentRecordingAppendTarget
         ? [
             ...(liveTranscriptState.priorSegments || []),
-            ...(liveTranscriptState.segments || []).filter((s) => s && s.isFinal && s.text),
+            ...(liveTranscriptState.segments || []).filter((s) => s && s.isFinal && (s.text || s.unclear)),
           ]
         : [];
     liveTranscriptState = {
