@@ -21,6 +21,10 @@ const INSTALLED_EXECUTABLE = '/opt/Steno/stenoai';
 // With it, Steno is updated along with the rest of the system (website/public/rpm).
 const DNF_REPOSITORY = '/etc/yum.repos.d/steno.repo';
 
+function isUpdatedByDnf(packageType) {
+  return packageType === 'rpm' && fs.existsSync(DNF_REPOSITORY);
+}
+
 /** Puts the new file in the old one's place, which stays complete until then. */
 function replaceFile(from, to) {
   try {
@@ -69,7 +73,7 @@ function isWritable(dir) {
  */
 function setUpLinuxUpdater(updater, {
   packageType, app, env = process.env, execPath = process.execPath, getInstalledVersion = installedVersion,
-  hasRepository = () => packageType === 'rpm' && fs.existsSync(DNF_REPOSITORY),
+  hasRepository = () => isUpdatedByDnf(packageType),
 }) {
   const isActive = updater.isUpdaterActive.bind(updater);
 
@@ -109,4 +113,4 @@ function setUpLinuxUpdater(updater, {
   };
 }
 
-module.exports = { INSTALLED_EXECUTABLE, setUpLinuxUpdater };
+module.exports = { INSTALLED_EXECUTABLE, isUpdatedByDnf, setUpLinuxUpdater };

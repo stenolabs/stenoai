@@ -3,7 +3,7 @@
 # of a Fedora container install from the result, update, and refuse changed
 # metadata. A release is the only other time that script runs.
 #
-# Needs: docker, rpmbuild, rpmsign, createrepo_c, gpg, python3
+# Needs: docker, rpmbuild, rpmsign, createrepo_c, gpg, openssl, python3
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
