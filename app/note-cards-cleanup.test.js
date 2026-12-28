@@ -13,12 +13,13 @@ const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const fn = file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === 'removeCardsOfDeletedNote');
 
-function load(results) {
+function load(results, { exists = () => false } = {}) {
   const timers = [];
   const logs = [];
   const calls = [];
   const sandbox = {
     getUserDataDir: () => '/data',
+    fs: { existsSync: (p) => exists(p) },
     removeNoteCards: (dir, p) => { calls.push([dir, p]); return results.shift(); },
     logDelete: (m) => logs.push(m),
     setTimeout: (cb, ms) => { timers.push({ cb, ms }); return {}; },
@@ -44,4 +45,13 @@ test('after four failures it is logged and left', () => {
   while (t.timers.length) t.timers.shift().cb();
   assert.equal(t.calls.length, 4);
   assert.deepEqual(t.logs, ['delete: action cards of the note stayed behind']);
+});
+
+test('a note of the same name made before the next try keeps its cards', () => {
+  let made = false;
+  const t = load([false, true], { exists: () => made });
+  t.run('/out/a_summary.json');
+  made = true;
+  t.timers.shift().cb();
+  assert.equal(t.calls.length, 1);
 });
