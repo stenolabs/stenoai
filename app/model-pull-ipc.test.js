@@ -67,6 +67,17 @@ test('an exit without any result line is not a success', async () => {
   assert.equal(stored.success, false);
 });
 
+// Only a real true counts: a string or a number from a changed CLI is not a
+// finished download.
+for (const value of ['"true"', '1', '"yes"']) {
+  test(`a result with success: ${value} is not a success`, async () => {
+    const { result, complete, stored } = await pull(['pulling manifest\n', `{"success": ${value}}\n`]);
+    assert.equal(result.success, false);
+    assert.equal(complete.success, false);
+    assert.equal(stored.success, false);
+  });
+}
+
 test('a non-zero exit is a failure', async () => {
   const { result } = await pull(['pulling manifest\n'], 1);
   assert.equal(result.success, false);
