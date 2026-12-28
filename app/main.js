@@ -10069,6 +10069,8 @@ ipcMain.handle('setup-ollama-and-model', async () => {
         timeout: 600000
       }, (res) => {
         let lastStatus = '';
+        // Ollama closes a finished pull with { status: 'success' }.
+        let sawSuccess = false;
         // Ollama streams newline-delimited JSON. A single socket chunk can end
         // mid-record, so buffer across chunks and only parse complete lines -
         // splitting each chunk in isolation would corrupt a split record.
@@ -10102,6 +10104,7 @@ ipcMain.handle('setup-ollama-and-model', async () => {
             return true;
           }
           const status = json.status || '';
+          if (status === 'success') sawSuccess = true;
           if (json.total) {
             // Key by digest so each blob is tracked independently; fall back to
             // the status label when a record carries no digest.
@@ -10182,8 +10185,9 @@ ipcMain.handle('setup-ollama-and-model', async () => {
               settle({ success: false, error: 'Failed to download AI model', details: json.error });
               return;
             }
+            if (json && json.status === 'success') sawSuccess = true;
           }
-          if (res.statusCode === 200) {
+          if (res.statusCode === 200 && sawSuccess) {
             sendDebugLog('AI model download completed successfully');
             try {
               await runPythonScript('simple_recorder.py', ['set-model', DEFAULT_AI_MODEL], true);
@@ -10193,10 +10197,22 @@ ipcMain.handle('setup-ollama-and-model', async () => {
             trackEvent('setup_completed', { step: 'ollama_and_model' });
             settle({ success: true, message: 'Ollama and AI model ready' });
           } else {
-            sendDebugLog(`AI model download failed with status: ${res.statusCode}`);
+            const details = res.statusCode === 200 ? 'The download ended before it was complete' : `HTTP ${res.statusCode}`;
+            sendDebugLog(`AI model download failed: ${details}`);
             trackEvent('setup_failed', { step: 'ollama_and_model' });
-            settle({ success: false, error: 'Failed to download AI model', details: `HTTP ${res.statusCode}` });
+            settle({ success: false, error: 'Failed to download AI model', details });
           }
+        });
+
+        // If Ollama dies mid-download, the response gets no 'end' and the
+        // request no 'error', only 'close'. `complete` tells that apart from the
+        // 'close' after a whole answer, whose 'end' handler may still be busy.
+        res.on('close', () => {
+          if (res.complete || settled) return;
+          const details = 'The connection closed before the download finished';
+          sendDebugLog(`Pull error: ${details}`);
+          trackEvent('setup_failed', { step: 'ollama_and_model' });
+          settle({ success: false, error: 'Failed to download AI model', details });
         });
       });
 
