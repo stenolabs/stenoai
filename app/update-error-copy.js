@@ -94,12 +94,13 @@ function updateErrorPhase({ downloadInFlight = false, installing = false } = {})
  * @param {'check'|'download'|'install'} [o.phase]
  * @param {string} [o.platform] defaults to the running platform; injectable so
  *   the platform-specific copy is testable on either OS
+ * @param {boolean} [o.canRetry] a failed install is still on offer
  * @returns {{ message: string, sticky: boolean }} one sentence for the About
  *   tab, plus whether a later successful check leaves it standing
  */
 function describeUpdateError(
   rawMessage,
-  { phase = PHASE_CHECK, platform = process.platform } = {}
+  { phase = PHASE_CHECK, platform = process.platform, canRetry = false } = {}
 ) {
   const msg = typeof rawMessage === 'string' ? rawMessage : String(rawMessage || '');
 
@@ -178,6 +179,12 @@ function describeUpdateError(
     };
   }
 
+  if (phase === PHASE_INSTALL && canRetry) {
+    return {
+      message: "The update couldn't be installed. Try again, or install the new version yourself.",
+      sticky: true,
+    };
+  }
   if (phase === PHASE_INSTALL) {
     return {
       message: "The update couldn't be installed. Restart Steno to try again.",
