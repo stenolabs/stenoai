@@ -1406,8 +1406,10 @@ export interface UpdateDownloadedEvent {
 }
 export interface UpdateErrorEvent {
   message: string;
-  // The restart failed, so it is not on offer until the update is found again.
+  // The restart failed, so it is not on offer until the update is found again,
+  // unless it can be tried again right away.
   installFailed: boolean;
+  canRetry: boolean;
 }
 export interface ShortcutStartRecordingEvent {
   sessionName: string | null;

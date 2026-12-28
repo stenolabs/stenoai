@@ -178,6 +178,8 @@ function updaterOn(platform, state = {}) {
     app: { isPackaged: true },
     isFlatpakInstall: () => false,
     installAsksForPassword: () => false,
+    linuxPackageType: () => null,
+    setUpLinuxUpdater() {},
     autoUpdateOSEligible: () => true,
     autoUpdater: new EventEmitter(),
     nativeUpdater: new EventEmitter(),
@@ -324,6 +326,18 @@ test('the app counts as quitting once the updater closes it, and no longer when 
   assert.strictEqual(main.isQuitting, true);
   assert.strictEqual(main.pendingUpdateVersion, '9.9.9');
   assert.strictEqual(sent.at(-1)[1].installFailed, false);
+});
+
+test('an install whose password prompt was cancelled can be tried again right away', () => {
+  const { main, sent } = updaterOn('linux', {
+    installAsksForPassword: () => true, installingUpdate: true, updateDownloadedReady: true, pendingUpdateVersion: '9.9.9',
+  });
+  main.autoUpdater.emit('error', new Error('Command pkexec exited with code 126'));
+  assert.strictEqual(main.installingUpdate, false);
+  assert.strictEqual(main.updateDownloadedReady, true);
+  assert.strictEqual(main.pendingUpdateVersion, '9.9.9');
+  assert.strictEqual(sent.at(-1)[1].installFailed, true);
+  assert.strictEqual(sent.at(-1)[1].canRetry, true);
 });
 
 test('a failed restart into an update gives the queue back that the restart held', () => {

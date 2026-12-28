@@ -36,6 +36,7 @@ on:
       - 'scripts/diarize_bundle_guard.py'
       - 'scripts/license_bundle_guard.py'
       - 'scripts/check-linux-setup-output.js'
+      - 'scripts/check-linux-update-feed.js'
       - 'stenoai.spec'
       - 'THIRD_PARTY_NOTICES.md'
       - 'requirements.txt'
@@ -520,11 +521,14 @@ jobs:
               # leaving them half-uploaded ("starter"). The build already
               # fails for a package over the limit; this is the safety net.
               LIMIT=2147483648
+              # On a second run, the feed of the first one has the checksums of
+              # the packages that are replaced now.
+              gh release delete-asset "$TAG" latest-linux.yml --yes 2>/dev/null || true
               for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
                 size=$(stat -c %s "$f")
                 if [ "$size" -ge "$LIMIT" ]; then
-                  echo "::warning::Skipping $(basename "$f"): $size bytes exceeds GitHub's 2 GiB release asset limit."
-                  continue
+                  echo "::error::$(basename "$f"): $size bytes exceeds GitHub's 2 GiB release asset limit."
+                  exit 1
                 fi
                 gh release upload "$TAG" "$f" --clobber
               done

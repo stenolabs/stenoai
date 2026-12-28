@@ -1336,6 +1336,7 @@
   "home.start.calendar.body": "See today’s meetings here and start each note in one click.",
   "home.start.chat.title": "Ask anything",
   "home.start.chat.body": "Chat works before your first note, too.",
+  "updateToast.notInstalled": "Update v{{version}} wasn't installed",
   "home.start.chat.action": "Open Chat",
   "home.start.cookbooks.title": "Pick a cookbook",
   "home.start.cookbooks.body": "Choose the kind of notes Steno writes, from 1:1s to interviews.",

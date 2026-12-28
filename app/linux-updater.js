@@ -1,0 +1,83 @@
+'use strict';
+
+// How electron-updater installs an update on Linux, where its own way can lose
+// the installed app or surprises the user (electron-updater 6):
+//
+// - AppImage: it deletes the old file before it has the new one in place. It gives
+//   a file with the version in its name a new name, which leaves launch on login
+//   and other launchers behind. And after an update on quit, it runs the new
+//   version once more and waits for it to exit.
+// - .deb: after a password prompt that was cancelled it asks for another one, for
+//   `apt-get install -f`. Once that is answered, the update counts as installed.
+// - .deb and .rpm: it restarts with the old arguments, so hidden after a login.
+
+const fs = require('fs');
+const path = require('path');
+
+// Where the .deb and .rpm install Steno (package.json).
+const INSTALLED_EXECUTABLE = '/opt/Steno/stenoai';
+
+/** Puts the new file in the old one's place, which stays complete until then. */
+function replaceFile(from, to) {
+  try {
+    fs.renameSync(from, to);
+  } catch (error) {
+    if (error.code !== 'EXDEV') throw error;
+    // On another file system: next to it first.
+    const next = `${to}.update`;
+    try {
+      fs.copyFileSync(from, next, fs.constants.COPYFILE_FICLONE);
+      fs.chmodSync(next, 0o755);
+      fs.renameSync(next, to);
+    } catch (e) {
+      fs.rmSync(next, { force: true });
+      throw e;
+    }
+  }
+}
+
+function isWritable(dir) {
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * @param {object} updater electron-updater's autoUpdater
+ * @param {object} o
+ * @param {string | null} o.packageType 'deb', 'rpm', or null for an AppImage
+ * @param {{ relaunch: (options: object) => void }} o.app Electron's app
+ */
+function setUpLinuxUpdater(updater, { packageType, app, env = process.env, execPath = process.execPath }) {
+  const isActive = updater.isUpdaterActive.bind(updater);
+
+  if (packageType) {
+    // A copy that was only unpacked is not what the package manager would update.
+    updater.isUpdaterActive = () => execPath === INSTALLED_EXECUTABLE && isActive();
+    updater.app.relaunch = () => app.relaunch({ args: [] });
+    if (packageType === 'deb') {
+      updater.doInstall = ({ isForceRunAfter }) => {
+        // Gets new dependencies too. Throws if it fails or the prompt is cancelled.
+        updater.runCommandWithSudoIfNeeded(
+          ['env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '-y', updater.installerPath]);
+        if (isForceRunAfter) updater.app.relaunch();
+        return true;
+      };
+    }
+    return;
+  }
+
+  const appImage = env.APPIMAGE;
+  updater.isUpdaterActive = () => isActive() && isWritable(path.dirname(appImage));
+  updater.doInstall = ({ isForceRunAfter }) => {
+    // Not installerPath, which is escaped for a shell.
+    replaceFile(updater.downloadedUpdateHelper.file, appImage);
+    if (isForceRunAfter) void updater.spawnLog(appImage, [], { ...env, APPIMAGE_SILENT_INSTALL: 'true' });
+    return true;
+  };
+}
+
+module.exports = { INSTALLED_EXECUTABLE, setUpLinuxUpdater };
