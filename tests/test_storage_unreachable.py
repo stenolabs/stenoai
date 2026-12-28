@@ -51,6 +51,8 @@ class StorageUnreachableTests(unittest.TestCase):
         (chosen / "output").mkdir(parents=True)
         dirs = self.dirs_for(chosen)
         self.assertEqual(dirs["recordings"], chosen / "recordings")
+        self.assertEqual(dirs["transcripts"], chosen / "transcripts")
+        self.assertEqual(dirs["output"], chosen / "output")
         for d in dirs.values():
             self.assertTrue(d.is_dir())
 

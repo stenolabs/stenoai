@@ -27,11 +27,19 @@ function load(custom, userData, { fsImpl = fs, timeoutMs = 5000 } = {}) {
     fs: fsImpl, path, setTimeout, clearTimeout, Promise,
     process: { env: {} },
     getUserDataDir: () => userData,
+    getOutputDir: () => path.join(custom || userData, 'output'),
+    userNotesFilePath: (dir, name) => path.join(dir, `${name}_notes.txt`),
+    runPythonScript: async () => JSON.stringify({ storage_path: custom }),
+    console: { error() {} },
     ipcMain: { handle: (name, fn) => { handlers[name] = fn; } },
   };
   const status = find(file, (n) => ts.isCallExpression(n) && n.expression.getText(file) === 'ipcMain.handle'
     && n.arguments[0]?.text === 'get-storage-status');
-  assert.ok(decl('unreachableStorageLocation') && decl('resolveRecordingsDir') && status);
+  const handlerOf = (name) => find(file, (n) => ts.isCallExpression(n) && n.expression.getText(file) === 'ipcMain.handle'
+    && n.arguments[0]?.text === name);
+  const recordingsDir = handlerOf('get-recordings-dir');
+  const saveNotes = handlerOf('save-meeting-notes');
+  assert.ok(decl('unreachableStorageLocation') && decl('resolveRecordingsDir') && status && recordingsDir && saveNotes);
   vm.runInNewContext([
     `let _cachedCustomStoragePath = ${JSON.stringify(custom)};`,
     `const STORAGE_PROBE_TIMEOUT_MS = ${timeoutMs};`,
@@ -41,6 +49,8 @@ function load(custom, userData, { fsImpl = fs, timeoutMs = 5000 } = {}) {
     decl('StorageUnreachableError').getText(file),
     decl('resolveRecordingsDir').getText(file),
     `${status.getText(file)};`,
+    `${recordingsDir.getText(file)};`,
+    `${saveNotes.getText(file)};`,
     'this.resolveRecordingsDir = resolveRecordingsDir;',
   ].join('\n'), sandbox);
   return { sandbox, handlers };
@@ -59,6 +69,9 @@ test('a missing storage folder is not created and the recording has nowhere to g
     assert.throws(() => sandbox.resolveRecordingsDir(), (e) => e.code === 'STORAGE_UNREACHABLE' && e.path === gone);
     assert.equal(fs.existsSync(gone), false);
     assert.deepEqual({ ...(await handlers['get-storage-status']()) }, { success: true, reachable: false, path: gone });
+    assert.equal((await handlers['get-recordings-dir']()).unreachable, true);
+    assert.equal((await handlers['save-meeting-notes']({}, 'Weekly', 'typed')).unreachable, true);
+    assert.equal(fs.existsSync(gone), false);
   } finally { t.cleanup(); }
 });
 
@@ -71,6 +84,9 @@ test('an empty mount point (none of the folders choosing it created) counts as m
     assert.throws(() => sandbox.resolveRecordingsDir(), /Storage location not reachable/);
     assert.deepEqual(fs.readdirSync(mount), []);
     assert.equal((await handlers['get-storage-status']()).reachable, false);
+    assert.equal((await handlers['get-recordings-dir']()).unreachable, true);
+    assert.equal((await handlers['save-meeting-notes']({}, 'Weekly', 'typed')).unreachable, true);
+    assert.deepEqual(fs.readdirSync(mount), []);
   } finally { t.cleanup(); }
 });
 
@@ -83,6 +99,8 @@ test('a chosen folder that is there is used as before', async () => {
     assert.equal(sandbox.resolveRecordingsDir(), path.join(chosen, 'recordings'));
     assert.equal(fs.existsSync(path.join(chosen, 'recordings')), true);
     assert.deepEqual({ ...(await handlers['get-storage-status']()) }, { success: true, reachable: true, path: chosen });
+    assert.equal((await handlers['save-meeting-notes']({}, 'Weekly', 'typed')).success, true);
+    assert.equal(fs.readFileSync(path.join(chosen, 'output', 'Weekly_notes.txt'), 'utf8'), 'typed');
   } finally { t.cleanup(); }
 });
 

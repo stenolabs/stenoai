@@ -21,6 +21,8 @@ export function StorageUnreachableNotice({ hidden = false }: { hidden?: boolean 
   const status = useQuery({
     queryKey: settingsKeys.storageStatus(),
     queryFn: async () => unwrap(await ipc().settings.getStorageStatus()),
+    // Every focus asks again, not only once the default 30 s are over.
+    staleTime: 0,
     refetchOnWindowFocus: true,
     retry: false,
   });

@@ -5108,6 +5108,10 @@ ipcMain.handle('save-meeting-notes', async (event, sessionName, notes) => {
     // INSIDE the app bundle: read-only in a packaged/signed app (so saving notes
     // failed for real users on macOS + Windows), and a dir the Python pipeline
     // never reads notes from, so reprocess's _load_user_notes couldn't find them.
+    // Not on a chosen storage folder that is gone (unreachableStorageLocation):
+    // the folder made here would put the draft on the empty mount point.
+    const gone = unreachableStorageLocation();
+    if (gone) return { success: false, error: new StorageUnreachableError(gone).message, unreachable: true };
     const outputDir = getOutputDir();
     if (!fs.existsSync(outputDir)) fs.mkdirSync(outputDir, { recursive: true });
     const notesFile = userNotesFilePath(outputDir, sessionName);
