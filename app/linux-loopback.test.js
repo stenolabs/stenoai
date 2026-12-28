@@ -9,7 +9,9 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { createFrameAligner, createSerialQueue, loopbackArgs } = require('./linux-loopback');
+const { PassThrough } = require('node:stream');
+const { createSerialQueue, loopbackArgs } = require('./linux-loopback');
+const { createFrameAligner } = require('./linux-loopback-mixer');
 
 const FRAME = 4; // stereo s16 = 2 channels * 2 bytes
 
@@ -120,6 +122,11 @@ test('the capture follows the default output instead of pinning one device', () 
   assert.strictEqual(args.at(-1), '-', 'PCM goes to stdout');
 });
 
+test('a capture of one device does not move to another when that goes away', () => {
+  const [properties] = loopbackArgs({ sampleRate: 48000, channels: 2, output: 'my "headset"' });
+  assert.match(properties, /target\.object = "my \\"headset\\"", node\.dont-reconnect = true, node\.dont-fallback = true \}$/);
+});
+
 // A real capture is checked by the linux-loopback-pipewire job in e2e.yml.
 test('pw-record is told to write raw samples when it knows the option', async (t) => {
   const childProcess = require('node:child_process');
@@ -138,9 +145,10 @@ test('pw-record is told to write raw samples when it knows the option', async (t
     return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), ...help };
   });
   t.mock.method(childProcess, 'spawn', (bin, args) => {
-    recordArgs = args;
+    if (bin === 'pw-record') recordArgs = args;
     const proc = new EventEmitter();
     proc.stderr = new EventEmitter();
+    proc.stdout = new PassThrough();
     queueMicrotask(() => proc.emit('spawn'));
     return proc;
   });
@@ -197,12 +205,14 @@ test('PipeWire helpers run without the backend credentials', async (t) => {
     envs.push(opts?.env);
     const proc = new EventEmitter();
     proc.stderr = new EventEmitter();
+    proc.stdout = new PassThrough();
     queueMicrotask(() => proc.emit('spawn'));
     return proc;
   });
   assert.strictEqual(loopback.isLinuxLoopbackSupported(), true);
   await loopback.startLoopbackCapture();
-  assert.strictEqual(envs.length, 5); // two --version probes, pw-dump, pw-record --help, pw-record
+  // two --version probes, pw-dump, pw-record --help, pw-record, pw-dump --monitor
+  assert.strictEqual(envs.length, 6);
   for (const env of envs) {
     assert.ok(env);
     for (const name of credentials) assert.ok(!(name in env), `${name} must not reach a helper`);

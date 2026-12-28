@@ -85,4 +85,10 @@ node scripts/linux-loopback-tone-check.js "$work/captured.pcm"
 kill "$PLAY_PID" 2>/dev/null || true
 wait "$PLAY_PID" 2>/dev/null || true
 paplay "$work/tone.wav" &
+PLAY_PID=$!
 node scripts/linux-loopback-switch-check.js steno_test
+
+# A meeting app can play on a device of its own choice, past the default output.
+kill "$PLAY_PID" 2>/dev/null || true
+wait "$PLAY_PID" 2>/dev/null || true
+node scripts/linux-loopback-other-output-check.js steno_test "$work/tone.wav"
