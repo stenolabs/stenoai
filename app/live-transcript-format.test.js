@@ -6,7 +6,7 @@ const {
   formatTimestamp,
   finalLiveSegments,
   formatLiveTranscript,
-  hasUnclearSpeech,
+  hasLiveSpeech,
   buildLiveSnapshot,
 } = require('./live-transcript-format');
 
@@ -82,11 +82,13 @@ test('the snapshot is versioned JSON carrying the structured segments', () => {
   assert.strictEqual(parsed.format, LIVE_SNAPSHOT_FORMAT);
   assert.strictEqual(LIVE_SNAPSHOT_FORMAT, 'stenoai-live-transcript/v1');
   assert.deepStrictEqual(parsed.segments, finals);
-  assert.ok(!('unclear' in parsed));
+  assert.ok(!('heard' in parsed));
 });
 
-test('the snapshot says when somebody spoke unclearly', () => {
-  assert.strictEqual(hasUnclearSpeech(STATE_SEGMENTS), false);
-  assert.strictEqual(hasUnclearSpeech([{ isFinal: true, text: '', unclear: true }]), true);
-  assert.strictEqual(JSON.parse(buildLiveSnapshot([], true)).unclear, true);
+test('the snapshot says when the live model heard somebody', () => {
+  assert.strictEqual(hasLiveSpeech([{ isFinal: true, text: 'Hi.' }]), true);
+  assert.strictEqual(hasLiveSpeech([{ isFinal: true, text: '', unclear: true }]), true);
+  assert.strictEqual(hasLiveSpeech([{ isFinal: false, text: 'Hi' }, { isFinal: true, text: ' ' }]), false);
+  assert.strictEqual(hasLiveSpeech(undefined), false);
+  assert.strictEqual(JSON.parse(buildLiveSnapshot([], true)).heard, true);
 });
