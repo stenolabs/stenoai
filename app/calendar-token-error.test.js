@@ -22,9 +22,11 @@ const constText = (name) => file.statements.find((s) => ts.isVariableStatement(s
 
 // provider: 'google' | 'outlook'; reply: what the token endpoint answers (an
 // Error is a network failure). The refresh goes through the real main-http.
-async function fetchWith(provider, reply) {
+async function fetchWith(provider, reply, { outlookValid = false } = {}) {
   const stored = { google: null, outlook: null };
   stored[provider] = { access_token: 'old', refresh_token: 'r', expires_at: 0 };
+  // A second calendar whose token needs no refresh.
+  if (outlookValid) stored.outlook = { access_token: 'ok', refresh_token: 'r', expires_at: Date.now() + 3600_000 };
   const http = createMainHttp({
     fetch: async () => {
       if (reply instanceof Error) throw reply;
@@ -44,7 +46,7 @@ async function fetchWith(provider, reply) {
     loadOutlookTokens: () => stored.outlook, saveOutlookTokens: (t) => { stored.outlook = t; },
     deleteOutlookTokens: () => { stored.outlook = null; },
     refreshAccessToken: refreshFn, refreshOutlookAccessToken: refreshFn,
-    fetchCalendarEvents: async () => [], fetchOutlookCalendarEvents: async () => [],
+    fetchCalendarEvents: async () => [], fetchOutlookCalendarEvents: async () => [{ id: 'outlook' }],
     normalizeCalendarEvent: (e) => e,
   };
   vm.runInNewContext([
@@ -84,6 +86,11 @@ for (const provider of ['google', 'outlook']) {
 
   test(`${provider}: a refresh that works fetches the events`, async () => {
     const { result } = await fetchWith(provider, OK);
-    assert.deepEqual(result, []);
+    assert.deepEqual(result, provider === 'google' ? [] : [{ id: 'outlook' }]);
   });
 }
+
+test('a Google refresh that fails for a moment still lets a connected Outlook calendar through', async () => {
+  const { result } = await fetchWith('google', new Error('getaddrinfo ENOTFOUND'), { outlookValid: true });
+  assert.deepEqual(result, [{ id: 'outlook' }]);
+});

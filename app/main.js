@@ -14776,10 +14776,11 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
   try {
     // A token getter returns null both when nothing is connected and when a
     // refresh failed for a moment; only in the second case are tokens still
-    // stored. That is a fetch blip, not a disconnect, so the reminders stay.
+    // stored. That is a fetch blip, not a disconnect, so the reminders stay,
+    // unless the other calendar gives a token.
     const googleToken = await getValidAccessToken();
     if (generation !== calendarConnectionGeneration) return null;
-    if (!googleToken && loadGoogleTokens()) return SCHEDULER_FETCH_FAILED;
+    const googleBlip = !googleToken && Boolean(loadGoogleTokens());
     if (googleToken) {
       const raw = await fetchCalendarEvents(googleToken, 50, controller.signal);
       if (generation !== calendarConnectionGeneration) return null;
@@ -14793,7 +14794,7 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
       if (generation !== calendarConnectionGeneration) return null;
       return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
-    return null; // no calendar connected
+    return googleBlip ? SCHEDULER_FETCH_FAILED : null; // null: no calendar connected
   } catch (err) {
     if (generation !== calendarConnectionGeneration) return null;
     sendDebugLog(`[premeeting] calendar fetch failed: ${err.message}`);
