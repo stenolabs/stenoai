@@ -119,7 +119,7 @@ const {
   createAutoStarts,
 } = require('./auto-record');
 const { buildTrayRecordingTitle, buildTrayTooltip } = require('./tray-indicator');
-const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
+const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, isMonitorListening, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
 const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = require('./linux-loopback');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
@@ -7925,6 +7925,9 @@ function abandonCaptureForRenderer(webContents) {
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
 ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
+  if (meetingId && meetingId <= stoppedMeetingCount) {
+    return { success: false, cancelled: true, error: 'Recording start cancelled' };
+  }
   const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
   // The detected meeting this start was requested for (requestAutoRecord),
@@ -8289,6 +8292,10 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Not once the meeting has ended: another call may have begun since.
   if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
+    // An automatic start that has not become a recording yet ends here. The
+    // renderer may drop it without a word, and it would hold back the next one.
+    autoStarts.startRefused(autoStarts.pendingId());
+    stoppedMeetingCount = detectedMeetingCount;
   }
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
@@ -9072,6 +9079,9 @@ const browserRechecks = new Map();
 // brief mic drop (a device switch) for this long.
 const BROWSER_RESUME_OVERRUN_MS = 15 * 60 * 1000;
 let detectedMeetingCount = 0;
+// The meetings detected up to this one were stopped by hand: a start still on its
+// way for one of them no longer counts.
+let stoppedMeetingCount = 0;
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
@@ -10086,6 +10096,8 @@ ipcMain.handle('setup-ollama-and-model', async () => {
         timeout: 600000
       }, (res) => {
         let lastStatus = '';
+        // Ollama closes a finished pull with { status: 'success' }.
+        let sawSuccess = false;
         // Ollama streams newline-delimited JSON. A single socket chunk can end
         // mid-record, so buffer across chunks and only parse complete lines -
         // splitting each chunk in isolation would corrupt a split record.
@@ -10119,6 +10131,7 @@ ipcMain.handle('setup-ollama-and-model', async () => {
             return true;
           }
           const status = json.status || '';
+          if (status === 'success') sawSuccess = true;
           if (json.total) {
             // Key by digest so each blob is tracked independently; fall back to
             // the status label when a record carries no digest.
@@ -10199,8 +10212,9 @@ ipcMain.handle('setup-ollama-and-model', async () => {
               settle({ success: false, error: 'Failed to download AI model', details: json.error });
               return;
             }
+            if (json && json.status === 'success') sawSuccess = true;
           }
-          if (res.statusCode === 200) {
+          if (res.statusCode === 200 && sawSuccess) {
             sendDebugLog('AI model download completed successfully');
             try {
               await runPythonScript('simple_recorder.py', ['set-model', DEFAULT_AI_MODEL], true);
@@ -10210,10 +10224,22 @@ ipcMain.handle('setup-ollama-and-model', async () => {
             trackEvent('setup_completed', { step: 'ollama_and_model' });
             settle({ success: true, message: 'Ollama and AI model ready' });
           } else {
-            sendDebugLog(`AI model download failed with status: ${res.statusCode}`);
+            const details = res.statusCode === 200 ? 'The download ended before it was complete' : `HTTP ${res.statusCode}`;
+            sendDebugLog(`AI model download failed: ${details}`);
             trackEvent('setup_failed', { step: 'ollama_and_model' });
-            settle({ success: false, error: 'Failed to download AI model', details: `HTTP ${res.statusCode}` });
+            settle({ success: false, error: 'Failed to download AI model', details });
           }
+        });
+
+        // If Ollama dies mid-download, the response gets no 'end' and the
+        // request no 'error', only 'close'. `complete` tells that apart from the
+        // 'close' after a whole answer, whose 'end' handler may still be busy.
+        res.on('close', () => {
+          if (res.complete || settled) return;
+          const details = 'The connection closed before the download finished';
+          sendDebugLog(`Pull error: ${details}`);
+          trackEvent('setup_failed', { step: 'ollama_and_model' });
+          settle({ success: false, error: 'Failed to download AI model', details });
         });
       });
 
@@ -14875,8 +14901,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
             platform: process.platform,
             supported: isAutoDetectSupported(),
             enabled: loadAutoDetectMeetingsEnabled(),
-            monitorRunning: Boolean(micMonitorProc && Number.isInteger(micMonitorProc.pid)
-              && micMonitorProc.exitCode === null && !micMonitorProc.killed),
+            monitorRunning: isMonitorListening(micMonitorProc, linuxMicTracker),
           })
       ),
       recordingOther: Boolean(currentRecordingSessionName),

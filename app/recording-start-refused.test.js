@@ -26,7 +26,7 @@ function load() {
   const sandbox = {
     storageGate: gate, STORAGE_CHANGING_ERROR, mainWindow,
     ipcMain: { handle: (_name, f) => { handler = f; } },
-    recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null,
+    recordingRequestVersion: 0, stoppedMeetingCount: 0, pendingRecordingStarts: 0, pendingCaptureStop: null,
     currentRecordingProcess: null, systemAudioRecordingActive: false,
     isQuitting: false, backendJobs: { quitting: false },
     autoStarts: {
