@@ -49,6 +49,7 @@ function load() {
     withTimeout: async () => null, getCalendarEventForNow: async () => null, calendarMeetingProvider: noop,
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
     pausedBySleep: false, linuxMicTracker: null, isBrowserApp: () => false, classifyErrorReason: noop,
+    isQuitting: false, backendJobs: { quitting: false },
   };
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),

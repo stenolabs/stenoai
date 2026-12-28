@@ -3263,6 +3263,7 @@ if (!gotSingleInstanceLock) {
     if (!installingUpdate && quitHold.holdExit(event)) return;
     globalShortcut.unregisterAll();
     destroyTray();
+    try { stopMeetingDetection(); } catch (_) {}
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
     // computer): kill each process tree so none outlives the app.
     try { if (mcpActionsService) mcpActionsService.shutdown(); } catch (_) {}
@@ -7967,6 +7968,11 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     if (systemAudioRecordingActive) {
       return refuse({ error: 'Recording already in progress' });
     }
+    // An auto-record request or a notification tap (Take Notes, Join) that
+    // arrives after the person agreed to quit.
+    if ((trigger === 'auto_record' || trigger === 'notification_click') && (isQuitting || backendJobs.quitting)) {
+      return refuse({ cancelled: true, error: 'The app is quitting' });
+    }
     // Not while the storage location changes: the recording would be split
     // between the old one and the new one. Refused instead of kept waiting, so
     // that a Stop or the end of a detected meeting has no waiting start to deal
@@ -9622,6 +9628,13 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
     if (focus) exposeMainWindow();
     return false;
   }
+  // Detection runs until will-quit. Once the person has agreed to quit, a
+  // start (unattended, or a tap on a toast left on screen) would begin a
+  // recording the quit then cuts off.
+  if (isQuitting || backendJobs.quitting) {
+    sendDebugLog('[auto-detect] auto-record not started: the app is quitting');
+    return false;
+  }
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   sendDebugLog(
     `[auto-detect] ${focus ? 'user requested record' : 'auto-record starting'} ` +
@@ -9792,14 +9805,18 @@ function setupAutoMeetingDetector() {
   else micMonitorAwaitsRenderer = true;
 }
 
-app.on('before-quit', () => {
+// The mic monitor and the pre-meeting timers stop in will-quit, not in
+// before-quit: before-quit also runs for a quit the person then cancels in the
+// quit dialog, and nothing would start them again (stopMicMonitor also forgets
+// the auto-started session that auto-stop follows).
+function stopMeetingDetection() {
   stopMicMonitor();
   if (premeetingRescheduleTimer) {
     clearInterval(premeetingRescheduleTimer);
     premeetingRescheduleTimer = null;
   }
   clearPreMeetingTimers();
-});
+}
 
 // sendDebugLog now comes from ./debug-log via createDebugLog(...) wired near the
 // top of this file (the main-window sink is injected as an accessor).
