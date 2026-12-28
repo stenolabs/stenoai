@@ -9,7 +9,8 @@ the batch transcription comes back unusable (#207).
 Two on-disk shapes are accepted:
 
 * **v1 (JSON)** -- ``{"format": "stenoai-live-transcript/v1", "segments":
-  [{"start", "end", "speaker", "text"}, ...]}``. Speakers and timestamps are
+  [{"start", "end", "speaker", "text"}, ...]}``, with ``"unclear": true`` if
+  there was speech the live model could not make out. Speakers and timestamps are
   kept and rendered in the same ``[MM:SS] [Speaker] text`` shape the batch
   pipeline saves a diarised transcript in.
 * **legacy plain text** -- the old snapshot (final segment texts joined by
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 LIVE_SNAPSHOT_FORMAT = "stenoai-live-transcript/v1"
@@ -37,6 +38,8 @@ class LiveSnapshot:
     duration_seconds: Optional[float] = None
     """End of the last segment; None for the legacy format (no timestamps)."""
     segments: list = field(default_factory=list)
+    unclear: bool = False
+    """Somebody also said something that the live model could not make out."""
 
     @property
     def text_for_note(self) -> str:
@@ -116,7 +119,7 @@ def format_live_segments(segments: list[dict]) -> LiveSnapshot:
 
 
 def parse_live_snapshot(raw: Optional[str]) -> Optional[LiveSnapshot]:
-    """Parse snapshot file contents; None when there is no usable text."""
+    """Parse snapshot file contents; None without text or unclear speech."""
     if raw is None:
         return None
     stripped = raw.strip()
@@ -129,5 +132,6 @@ def parse_live_snapshot(raw: Optional[str]) -> Optional[LiveSnapshot]:
             data = None
         if isinstance(data, dict) and data.get("format") == LIVE_SNAPSHOT_FORMAT:
             snapshot = format_live_segments(_clean_segments(data.get("segments")))
-            return snapshot if snapshot.transcript_text else None
+            snapshot = replace(snapshot, unclear=data.get("unclear") is True)
+            return snapshot if snapshot.transcript_text or snapshot.unclear else None
     return LiveSnapshot(transcript_text=stripped, diarised_text=None, is_diarised=False)

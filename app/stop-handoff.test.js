@@ -91,6 +91,7 @@ function snapshotSandbox(tmp, writeFileSync) {
     waitForLiveTranscribeDrain: async () => {},
     finalLiveSegments: (segments) => segments,
     formatLiveTranscript: () => ({ plainText: 'what was said' }),
+    hasUnclearSpeech: () => false,
     buildLiveSnapshot: () => 'what was said',
     LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS: 1,
     loadTranscriptionEngine: () => 'parakeet',
@@ -114,6 +115,20 @@ test('the live transcript snapshot is private and never overwrites a file', asyn
   try {
     assert.equal(await snapshot(sandbox), writes[0]?.target);
     assertPrivate(writes[0]);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('too little live text is only passed on with unclear speech, and then without the text', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-snapshot-'));
+  const sandbox = snapshotSandbox(tmp, fs.writeFileSync);
+  sandbox.LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS = 100;
+  sandbox.liveTranscriptState.segments = [{ text: 'what was said' }];
+  sandbox.buildLiveSnapshot = (finals, unclear) => JSON.stringify({ finals, unclear });
+  try {
+    assert.equal(await snapshot(sandbox), null);
+    sandbox.hasUnclearSpeech = () => true;
+    const file = await snapshot(sandbox);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { finals: [], unclear: true });
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

@@ -1341,5 +1341,6 @@
   "home.start.chat.action": "Open Chat",
   "home.start.cookbooks.title": "Pick a cookbook",
   "home.start.cookbooks.body": "Choose the kind of notes Steno writes, from 1:1s to interviews.",
-  "home.start.cookbooks.action": "Browse cookbooks"
+  "home.start.cookbooks.action": "Browse cookbooks",
+  "liveTranscript.unclear": "Unclear"
 }

@@ -78,6 +78,17 @@ function toolJson(result) {
   return JSON.parse(text);
 }
 
+/**
+ * The schema.org Persons in a `contacts_search` result. iMCP 1.8.3 and later
+ * return a JSON-LD graph, `{"@context": "https://schema.org", "@graph": [...]}`;
+ * earlier versions a bare array.
+ */
+function contactPeople(json) {
+  if (Array.isArray(json)) return json;
+  if (Array.isArray(json?.['@graph'])) return json['@graph'];
+  return json && typeof json === 'object' ? [json] : [];
+}
+
 /** A display name from one schema.org Person as iMCP encodes contacts. */
 function personName(person) {
   if (!person || typeof person !== 'object') return null;
@@ -178,8 +189,7 @@ class ImcpClient extends EventEmitter {
     const client = this._readyClient();
     const json = toolJson(await client.callTool(
       { name: TOOL_CONTACTS, arguments: { phone: number } }, { timeout: TOOL_TIMEOUT_MS }));
-    const people = Array.isArray(json) ? json : [json];
-    for (const person of people) {
+    for (const person of contactPeople(json)) {
       const name = personName(person);
       if (name) return name;
     }
@@ -310,6 +320,7 @@ module.exports = {
   IMCP_HOMEBREW,
   findImcpServer,
   isImcpRunning,
+  contactPeople,
   personName,
   toolJson,
   transportEnv,
