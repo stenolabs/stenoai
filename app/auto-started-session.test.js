@@ -271,6 +271,7 @@ test('turned off while a recording is on its way that never comes, the monitor s
   assert.equal(t.sandbox.monitorStopped, undefined);
   c.mock.timers.tick(1);
   assert.equal(t.sandbox.monitorStopped, true);
+  assert.equal((await t.start('auto_record')).cancelled, true, 'nothing would end it');
 });
 
 test('a detection being looked up when it is turned off comes to nothing', async () => {
