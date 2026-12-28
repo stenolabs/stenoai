@@ -223,6 +223,7 @@ class RetiredAnthropicModelTests(unittest.TestCase):
             on_disk = json.loads(path.read_text())
             self.assertEqual(on_disk["cloud_models"],
                              {"bedrock": "anthropic.claude-sonnet-4-5-20250929-v1:0"})
+            self.assertEqual(on_disk["cloud_model"], "anthropic.claude-sonnet-4-5-20250929-v1:0")
 
     def test_bedrock_list_offers_sonnet_45_by_its_bedrock_id(self):
         self.assertIn("anthropic.claude-sonnet-4-5-20250929-v1:0", Config.SUPPORTED_BEDROCK_MODELS)
