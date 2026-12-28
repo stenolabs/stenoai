@@ -957,8 +957,10 @@ class Config:
         self._save()
 
     # Models their provider has switched off, mapped to a current successor.
-    # Applies to the direct OpenAI and Anthropic APIs only: Bedrock, OpenRouter
-    # and custom endpoints use other ids and have their own retirement dates.
+    # Applies to the direct OpenAI and Anthropic APIs: Bedrock, OpenRouter and
+    # custom endpoints use other ids and have their own retirement dates. The
+    # one Bedrock entry is no retirement but a wrong id: the curated list once
+    # offered Sonnet 4.5 as "-v2:0", and Bedrock only serves "-v1:0".
     # Claude Opus moves to 5.5, not 5.6: 5.6 refuses organisations without
     # 30-day data retention. OpenAI shut GPT-5, GPT-5 mini and nano down on
     # 11 December 2026 and shuts GPT-4o, GPT-4o mini, GPT-4.1 and GPT-4.1 mini
@@ -969,6 +971,9 @@ class Config:
             "claude-sonnet-4-5": "claude-sonnet-5-6",
             "claude-opus-4-1-20250805": "claude-opus-5-5",
             "claude-opus-4-1": "claude-opus-5-5",
+        },
+        "bedrock": {
+            "anthropic.claude-sonnet-4-5-20250929-v2:0": "anthropic.claude-sonnet-4-5-20250929-v1:0",
         },
         "openai": {
             "gpt-5": "gpt-6.1-terra",
@@ -3143,7 +3148,7 @@ class Config:
     # time when set. Keep this list small and current; users who want a model
     # not on the list can paste it into the "Custom…" entry.
     SUPPORTED_BEDROCK_MODELS = (
-        "anthropic.claude-sonnet-4-5-20250929-v2:0",
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "anthropic.claude-haiku-4-5-20251001-v1:0",
         "anthropic.claude-opus-4-1-20250805-v1:0",
         "anthropic.claude-3-5-sonnet-20241022-v2:0",
