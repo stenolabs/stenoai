@@ -992,7 +992,7 @@ async function handleShortcutUrl(incomingUrl) {
   }
 
   // A start that is not through yet is stopped too: stopRecordingUi cancels it.
-  if (!recording && pendingRecordingStarts === 0) {
+  if (!recording && pendingRecordingStarts === 0 && !waitingMeeting()) {
     await showShortcutNotification('Recording already stopped');
     launchedByShortcut = false;
     return;
@@ -7914,6 +7914,7 @@ function abandonCaptureForRenderer(webContents) {
   }
   captureClaimedRecordingId = null;
   captureOwnerWebContents = null;
+  if (autoStartedSession?.recording) clearAutoStartedSession();
   if (systemAudioRecordingActive && String(recordingRuntimeState.startedAtMs) === abandonedId) {
     systemAudioRecordingActive = false;
     currentRecordingSessionName = null;
@@ -7931,10 +7932,12 @@ function abandonCaptureForRenderer(webContents) {
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
 ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
-  if (meetingId && meetingId <= stoppedMeetingCount) {
+  const requestVersion = recordingRequestVersion;
+  const isCancelled = () => requestVersion !== recordingRequestVersion
+    || Boolean(meetingId && meetingId <= stoppedMeetingCount);
+  if (isCancelled()) {
     return { success: false, cancelled: true, error: 'Recording start cancelled' };
   }
-  const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
   // The detected meeting this start was requested for (requestAutoRecord),
   // unless another one has taken its place since.
@@ -7955,7 +7958,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
   try {
     if (pendingCaptureStop) {
       await pendingCaptureStop.promise;
-      if (requestVersion !== recordingRequestVersion) {
+      if (isCancelled()) {
         return refuse({ cancelled: true, error: 'Recording start cancelled' });
       }
       if (pendingCaptureStop) {
@@ -8004,7 +8007,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
         sendDebugLog('[append] invalid or missing append target; recording as a new note');
       }
     }
-    if (requestVersion !== recordingRequestVersion) {
+    if (isCancelled()) {
       return refuse({ cancelled: true, error: 'Recording start cancelled' });
     }
     // A second start can pass the first guard while the append-path check is
@@ -8067,6 +8070,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     // hook to fire startCapture. reportSystemAudioState then re-affirms it on
     // success / clears it on failure.
     systemAudioRecordingActive = true;
+    if (meeting?.endedBy && meeting === autoStartedSession) handleMicStop(meeting.endedBy);
     applyRecordingBackgroundThrottling();
     // Reset the live transcript buffer before the sidecar starts emitting.
     // On a resume/continue into the SAME note, preserve the previous session's
@@ -9065,6 +9069,10 @@ let linuxMicTracker = null;
 // Linux: set until the renderer listens. A call that is already on when Steno
 // starts is reported at once, and its recording request would be lost before that.
 let micMonitorAwaitsRenderer = false;
+let detectionOffTimer = null; // set-auto-detect-meetings: waits for a recording on its way
+// Detection was turned off while a detected meeting is recorded or about to be:
+// nothing new is detected, but the monitor still has to tell when it ends.
+let micMonitorEndsWithMeeting = false;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9231,6 +9239,8 @@ function isOwnLinuxAudioStream(stream) {
 }
 
 function stopMicMonitor() {
+  clearTimeout(detectionOffTimer);
+  micMonitorEndsWithMeeting = false;
   micMonitorAwaitsRenderer = false;
   if (micMonitorRespawnTimer) {
     clearTimeout(micMonitorRespawnTimer);
@@ -9248,6 +9258,9 @@ function stopMicMonitor() {
   clearBrowserRechecks();
   lastNotifiedAt.clear();
   micActiveApps.clear();
+  // A detected recording that starts only now would not end by itself.
+  autoStarts.startRefused(autoStarts.pendingId());
+  stoppedMeetingCount = detectedMeetingCount;
   clearAutoStartedSession();
 }
 
@@ -9406,9 +9419,11 @@ async function handleMicEvent(line) {
   pendingMicStarts.start(evt);
 
   if (ownMeeting() && evt.app_id === autoStartedSession.app_id) {
+    autoStartedSession.endedBy = null;
     await resumeAutoStartedSession(evt);
     return;
   }
+  if (micMonitorEndsWithMeeting) return;
 
   if (evt.held) {
     sendDebugLog(`[auto-detect] ignoring start (${humanizeAppName(evt)}): its recording was stopped by hand`);
@@ -9449,7 +9464,7 @@ async function evaluateMicStart(evt) {
   pendingMicStarts.prune();
   const current = pendingMicStarts.isCurrent(startToken);
   pendingMicStarts.done(startToken);
-  if (!current) {
+  if (!current || micMonitorEndsWithMeeting) {
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
     return;
   }
@@ -9517,6 +9532,11 @@ function handleMicStop(evt) {
   // Its recording has not begun yet (it waits for the previous one to close):
   // only its own app can end it.
   if (!autoStartedSession.recording && !matches) return;
+  // It is over before its recording begins: the start handler ends that one then.
+  if (waitingMeeting()) {
+    autoStartedSession.endedBy = evt;
+    return;
+  }
   // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
   // stop-recording-ui, which already cleared the session (#652). This guard
   // covers a recording that ended any other way (say, its recorder exited):
@@ -9731,6 +9751,12 @@ function clearAutoStartedSession() {
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
   if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
   autoStartedSession = null;
+  // Not at once: this can run inside the tracker's own report of what ended.
+  if (micMonitorEndsWithMeeting) {
+    setImmediate(() => {
+      if (micMonitorEndsWithMeeting && !autoStartedSession) stopMicMonitor();
+    });
+  }
 }
 
 // Opt-in dev tool: global shortcuts to fire each completion notification on
@@ -11763,6 +11789,7 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
     // doesn't accidentally start the watcher.
     if (parsed.success) {
       if (enabled) {
+        micMonitorEndsWithMeeting = false;
         if (IS_E2E) {
           sendDebugLog('[auto-detect] E2E mode; setting saved but watcher not started');
         } else if (!app.isPackaged && !process.env[AUTO_DETECT_ENV]) {
@@ -11772,6 +11799,14 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         } else {
           startMicMonitor();
         }
+      } else if (ownMeeting()) {
+        micMonitorEndsWithMeeting = true;
+        clearBrowserRechecks();
+        // Unless its recording never comes.
+        clearTimeout(detectionOffTimer);
+        detectionOffTimer = setTimeout(() => {
+          if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
+        }, MEETING_START_WAIT_MS);
       } else {
         stopMicMonitor();
       }
@@ -13004,6 +13039,7 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     // to the recording that is still running, so it is left alone.
     autoStarts.startFailed();
     if (!currentRecordingProcess) currentRecordingSessionName = null;
+    if (autoStartedSession?.recording) clearAutoStartedSession();
   }
   if (phase === 'request' && message === STORAGE_CHANGING_ERROR) {
     showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
