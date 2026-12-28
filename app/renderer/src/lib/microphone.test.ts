@@ -282,6 +282,49 @@ describe('keepMicrophoneAlive', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
+    test('one that comes back soon after the second failure is tried once more', async () => {
+      const [webcam, headset] = [mic('Webcam'), mic('Headset')];
+      wanted = 'Headset';
+      getUserMedia.mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing())
+        .mockResolvedValueOnce(headset.stream);
+      keep(webcam.stream, prefer);
+      await advance(7_000);
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      devices.dispatchEvent(new Event('devicechange'));
+      await advance(2_000);
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      await advance(1_000);
+      expect(attach.mock.calls).toEqual([[headset.stream]]);
+    });
+
+    test('the failure of one no longer wanted does not hold back the next wish', async () => {
+      const [webcam, headset] = [mic('Webcam'), mic('Headset')];
+      let fail: (e: unknown) => void = () => {};
+      getUserMedia.mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }))
+        .mockResolvedValueOnce(headset.stream);
+      wanted = 'Headset';
+      const { checkPreferred } = keep(webcam.stream, prefer);
+      await advance(0);
+      checkPreferred();
+      fail(missing());
+      await advance(0);
+      expect(attach.mock.calls).toEqual([[headset.stream]]);
+      expect(onChange.mock.calls).toEqual([[{ kind: 'preferred' }]]);
+    });
+
+    test('one that is no longer wanted once it is found is not opened', async () => {
+      const [webcam, second] = [mic('Webcam'), mic('Second')];
+      let resolve: (id: string | null) => void = () => {};
+      const slow = vi.fn().mockReturnValueOnce(new Promise<string | null>((r) => { resolve = r; }))
+        .mockResolvedValue('Second');
+      getUserMedia.mockResolvedValueOnce(second.stream);
+      const { checkPreferred } = keep(webcam.stream, slow);
+      checkPreferred();
+      resolve('First');
+      await advance(0);
+      expect(opened()).toEqual(['Second']);
+    });
+
     test('the old one stays when the new one ends while opening', async () => {
       const [webcam, headset] = [mic('Webcam'), mic('Headset')];
       headset.track.readyState = 'ended';

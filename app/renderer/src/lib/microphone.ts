@@ -14,6 +14,8 @@ export const SYSTEM_DEFAULT_MICROPHONE = 'system';
 /** A preferred microphone that did not open is left alone for this long. Trying
  *  can itself make devices come and go. */
 const PREFERRED_RETRY_MS = 5_000;
+/** Device changes this soon after a failed try are taken for its own. */
+const PREFERRED_SETTLE_MS = 1_000;
 
 const RECORDING_AUDIO: MediaTrackConstraints = {
   echoCancellation: true,
@@ -160,7 +162,7 @@ export function keepMicrophoneAlive(opts: {
     const old = current;
     const wish = wishes;
     const deviceId = await preferredDevice?.();
-    if (!deviceId || current !== old || !isActive()) return;
+    if (!deviceId || wish !== wishes || current !== old || !isActive()) return;
     if (!old) {
       // Otherwise replace() is at work and looks for it itself.
       if (waitingForDevice) {
@@ -170,7 +172,12 @@ export function keepMicrophoneAlive(opts: {
       return;
     }
     if (deviceId === deviceIdOf(old)) return;
-    if (failed?.deviceId === deviceId && Date.now() < failed.retryAt) return;
+    if (failed?.deviceId === deviceId && Date.now() < failed.retryAt) {
+      // It may have come back since: try once more when the time is up.
+      const wait = failed.retryAt - Date.now();
+      if (wait <= PREFERRED_RETRY_MS - PREFERRED_SETTLE_MS) retryIn(wait);
+      return;
+    }
     try {
       const stream = await requestMicrophone(deviceId);
       if (wish !== wishes || !isActive() || current !== old) {
@@ -185,15 +192,18 @@ export function keepMicrophoneAlive(opts: {
       watch(stream);
       onChange({ kind: 'preferred' });
     } catch (error) {
-      if (!isActive()) return;
+      if (!isActive() || wish !== wishes || current !== old) return;
       const isFirst = failed?.deviceId !== deviceId;
       failed = { deviceId, retryAt: Date.now() + PREFERRED_RETRY_MS };
       if (!isFirst) return;
       onChange({ kind: 'preferredFailed', error });
       // It may only need a moment. After that, when a device appears.
-      clearTimeout(retryTimer);
-      retryTimer = setTimeout(() => { void checkPreferred(); }, PREFERRED_RETRY_MS);
+      retryIn(PREFERRED_RETRY_MS);
     }
+  };
+  const retryIn = (ms: number) => {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => { void checkPreferred(); }, ms);
   };
 
   // One at a time, so that the latest wish wins.

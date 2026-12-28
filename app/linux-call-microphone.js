@@ -94,8 +94,10 @@ function getCallMicrophone(isOwn) {
  * than before, and null once the call is over. `update` takes the graph whenever it changed.
  */
 function watchCallMicrophone({ isOwn, onChange }) {
-  let candidate = null;
-  let reported = null;
+  // Not null: a call that was on when the recording started may be over by the
+  // first graph, and that is to be reported too.
+  let candidate;
+  let reported;
   let timer = null;
   return {
     update(graph) {

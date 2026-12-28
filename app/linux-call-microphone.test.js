@@ -81,6 +81,18 @@ test('what an output plays, a level meter and a virtual device are no microphone
   assert.equal(find(node(10, 'Stream/Input/Audio', { ...by('zoom'), 'node.link-group': 'echo' }), link(110, HEADSET, 10)), null);
 });
 
+test('a call that ended just as the recording started is reported as over', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reported = [];
+  const watcher = watchCallMicrophone({ isOwn, onChange: (label) => reported.push(label) });
+  watcher.update(graphOf(recorder(10, 'steno', WEBCAM)));
+  t.mock.timers.tick(END_MS - 1);
+  assert.deepEqual(reported, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(reported, [null]);
+  watcher.stop();
+});
+
 test('during a recording a change is reported once, after it has settled', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const reported = [];
