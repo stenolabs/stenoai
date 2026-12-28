@@ -172,15 +172,12 @@ function referencedAttachmentIds(blob) {
  * The attachment ids the saved chat sessions file refers to. Returns null when
  * the file cannot be read or parsed: callers then skip cleanup, because
  * "nothing is referenced" and "we could not tell" must not be confused (a
- * corrupt sessions file would otherwise delete every attachment). The same goes
- * for a damaged history that was set aside next to it (chat-sessions-store.js):
- * someone may still restore it. No file at all means no chat was ever saved.
+ * corrupt sessions file would otherwise delete every attachment). No file at
+ * all means no chat was ever saved.
  */
 function readSavedAttachmentIds(sessionsPath) {
   let raw;
   try {
-    const setAside = `${path.basename(sessionsPath)}.corrupt-`;
-    if (fs.readdirSync(path.dirname(sessionsPath)).some((name) => name.startsWith(setAside))) return null;
     raw = fs.readFileSync(sessionsPath, 'utf8');
   } catch (err) {
     return err.code === 'ENOENT' ? new Set() : null;
@@ -194,13 +191,37 @@ function readSavedAttachmentIds(sessionsPath) {
   }
 }
 
-/** Delete the text of attachments a save dropped: referenced before, not after. Skipped when "before" is unknown. */
-function pruneUnreferenced(dir, beforeIds, afterIds) {
+/**
+ * When the newest damaged history that was set aside next to the sessions file
+ * (chat-sessions-store.js) was last written, or 0 without one. Someone may
+ * still restore it, so attachments it can refer to, the ones stored by then,
+ * are not cleaned up. Infinity when that cannot be told.
+ */
+function damagedHistoryTime(sessionsPath) {
+  const dir = path.dirname(sessionsPath);
+  const setAside = `${path.basename(sessionsPath)}.corrupt-`;
+  try {
+    const times = fs.readdirSync(dir)
+      .filter((name) => name.startsWith(setAside))
+      .map((name) => fs.statSync(path.join(dir, name)).mtimeMs);
+    return Math.max(0, ...times);
+  } catch (err) {
+    return err.code === 'ENOENT' ? 0 : Infinity;
+  }
+}
+
+/**
+ * Delete the text of attachments a save dropped: referenced before, not after.
+ * Skipped when "before" is unknown, and for texts stored up to `protectedUntil`
+ * (damagedHistoryTime).
+ */
+function pruneUnreferenced(dir, beforeIds, afterIds, { protectedUntil = 0 } = {}) {
   const removed = [];
   if (!beforeIds || !afterIds) return removed;
   for (const id of beforeIds) {
     if (afterIds.has(id)) continue;
     try {
+      if (protectedUntil && fs.statSync(attachmentTextPath(dir, id)).mtimeMs <= protectedUntil) continue;
       if (removeAttachment(dir, id)) removed.push(id);
     } catch (_) {
       // Best effort: a locked file is retried by the next sweep.
@@ -214,7 +235,7 @@ function pruneUnreferenced(dir, beforeIds, afterIds) {
  * of a crash between attaching and sending. A fresh file may belong to a
  * composer that has not sent yet, so it is kept.
  */
-function sweepOrphans(dir, referencedIds, { now = Date.now(), maxAgeMs = ORPHAN_MAX_AGE_MS } = {}) {
+function sweepOrphans(dir, referencedIds, { now = Date.now(), maxAgeMs = ORPHAN_MAX_AGE_MS, protectedUntil = 0 } = {}) {
   // Unknown references (unreadable sessions file): sweep nothing.
   if (!referencedIds) return [];
   let names;
@@ -230,7 +251,7 @@ function sweepOrphans(dir, referencedIds, { now = Date.now(), maxAgeMs = ORPHAN_
     if (!isValidAttachmentId(id) || referencedIds.has(id)) continue;
     try {
       const stat = fs.statSync(path.join(dir, name));
-      if (now - stat.mtimeMs < maxAgeMs) continue;
+      if (now - stat.mtimeMs < maxAgeMs || stat.mtimeMs <= protectedUntil) continue;
       fs.unlinkSync(path.join(dir, name));
       removed.push(id);
     } catch (_) {
@@ -359,6 +380,7 @@ module.exports = {
   EXTRACT_TIMEOUT_MS,
   ORPHAN_MAX_AGE_MS,
   readSavedAttachmentIds,
+  damagedHistoryTime,
   makeRunExtract,
   cleanName,
   isValidAttachmentId,

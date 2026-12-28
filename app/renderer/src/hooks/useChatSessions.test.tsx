@@ -83,3 +83,30 @@ test('nothing is saved while the history cannot be loaded', async () => {
   await act(() => result.current.renameSession('saved', 'Renamed'));
   expect(h.save).toHaveBeenCalledWith({ sessions: [{ ...saved, name: 'Renamed', updatedAt: expect.any(Number) }] });
 });
+
+test('a save that fails takes only its own change with it', async () => {
+  h.load.mockReset();
+  h.save.mockReset();
+  h.load.mockResolvedValue({ success: true, data: { sessions: [saved] } });
+  let failFirst!: (value: { success: false; error: string }) => void;
+  h.save.mockReturnValueOnce(new Promise((resolve) => { failFirst = resolve; })).mockResolvedValue({ success: true });
+  const { result } = harness();
+  await waitFor(() => expect(result.current.isLoading).toBe(false));
+  const message = (content: string) => ({ role: 'user' as const, content, ts: 1 });
+  let first!: Promise<void>;
+  let second!: Promise<void>;
+  act(() => {
+    first = result.current.appendMessage('saved', message('one'));
+    second = result.current.appendMessage('saved', message('two'));
+  });
+  const contents = () => result.current.sessions[0].messages.map((m) => m.content);
+  await waitFor(() => expect(contents()).toEqual(['one', 'two']));
+  await act(async () => {
+    failFirst({ success: false, error: 'disk full' });
+    await expect(first).rejects.toThrow('disk full');
+    await second;
+  });
+  await waitFor(() => expect(contents()).toEqual(['two']));
+  const last = h.save.mock.calls[h.save.mock.calls.length - 1][0] as ChatSessionsBlob;
+  expect(last.sessions[0].messages.map((m) => m.content)).toEqual(['two']);
+});

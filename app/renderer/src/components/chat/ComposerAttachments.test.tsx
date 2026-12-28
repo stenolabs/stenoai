@@ -93,3 +93,21 @@ test('the trace says when documents were shortened or left out', () => {
   expect(stepLabel({ ...step, documentsOmitted: 1 })).toBe('Read 3 notes · 1 document left out, too long for the model');
   expect(stepLabel({ ...step, tool: 'none', count: undefined, documentsOmitted: 2 })).toBe('2 documents left out, too long for the model');
 });
+
+test('an error stays when the next file, already waiting, is fine', async () => {
+  chat.attachFiles
+    .mockResolvedValueOnce({ success: true, attachments: [], errors: [{ name: 'locked.pdf', code: 'encrypted', error: 'Password-protected.' }] })
+    .mockResolvedValueOnce(ok('b'))
+    .mockResolvedValueOnce(ok('c'));
+  const { result } = setup();
+  act(() => {
+    result.current.addFiles([file('locked.pdf')]);
+    result.current.addFiles([file('b.txt')]);
+  });
+  await waitFor(() => expect(result.current.busy).toBe(false));
+  expect(ids(result.current.pending)).toEqual(['b']);
+  expect(result.current.error).toContain('locked.pdf');
+  // The next thing the user does starts afresh.
+  await act(async () => result.current.addFiles([file('c.txt')]));
+  expect(result.current.error).toBeNull();
+});

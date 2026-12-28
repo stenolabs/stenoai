@@ -69,7 +69,8 @@ def _load_attachments(attachments):
             text = Path(attachment['path']).read_text(encoding='utf-8', errors='replace')
         except OSError:
             continue
-        text = _neutralise_markers(text[:MAX_TEXT_CHARS]).strip()
+        # Leading tabs stay: they are a table's empty first cell.
+        text = _neutralise_markers(text[:MAX_TEXT_CHARS]).strip('\r\n').rstrip()
         if text:
             docs.append({'name': safe_name(attachment['name']), 'text': text, 'truncated': attachment.get('truncated') is True})
     return docs

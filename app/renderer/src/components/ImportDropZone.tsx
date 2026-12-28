@@ -46,9 +46,10 @@ export function ImportDropZone() {
     // react to OS file drags, which carry the 'Files' type.
     // A drag of documents only (PDF, Word, text, CSV) is headed for the chat
     // composer's attachments, not the audio importer: no overlay for it. File
-    // names are not readable until the drop, only MIME types. Audio always has
-    // one, so on a page that takes attachments a file without a type (most .md
-    // files) counts as a document. Not on macOS, where it may be a meeting package.
+    // names are not readable until the drop, only MIME types. Audio nearly
+    // always has one, so on a page that takes attachments a file without a type (most .md
+    // files) counts as a document: no overlay, though the drop still imports it
+    // when its name says audio. Not on macOS, where it may be a meeting package.
     const DOCUMENT_TYPES = new Set([
       'application/pdf',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -62,6 +63,8 @@ export function ImportDropZone() {
       const items = Array.from(e.dataTransfer?.items ?? []);
       return items.length > 0 && items.every((i) => i.kind === 'file' && (DOCUMENT_TYPES.has(i.type) || (i.type === '' && !isMac && onChat())));
     };
+    // A drop whose files could be audio after all: only the drop itself names them.
+    const untyped = (e: DragEvent) => Array.from(e.dataTransfer?.items ?? []).some((i) => i.kind === 'file' && i.type === '');
     const hasFiles = (e: DragEvent) =>
       !documentsOnly(e) &&
       !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
@@ -81,10 +84,10 @@ export function ImportDropZone() {
       if (depth === 0) setDragging(false);
     };
     const onOver = (e: DragEvent) => {
-      if (hasFiles(e)) e.preventDefault(); // required to allow the drop
+      if (hasFiles(e) || untyped(e)) e.preventDefault(); // required to allow the drop
     };
     const onDrop = (e: DragEvent) => {
-      if (!hasFiles(e)) return;
+      if (!hasFiles(e) && !untyped(e)) return;
       e.preventDefault();
       depth = 0;
       setDragging(false);

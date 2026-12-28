@@ -2273,6 +2273,8 @@ function createWindow(options = {}) {
       contextIsolation: true,
       sandbox: true,
       preload: path.join(__dirname, 'preload.js'),
+      // Lets preload.js offer attaching by path; never in a packaged app.
+      ...(ALLOW_E2E_PATH_SEAMS ? { additionalArguments: ['--steno-e2e-paths'] } : {}),
       scrollBounce: true,
       // backgroundThrottling is left at its default (true) and toggled at
       // runtime instead — see applyRecordingBackgroundThrottling(). We only
@@ -5106,7 +5108,9 @@ ipcMain.handle('save-chat-sessions', async (event, data) => {
   const before = savedChatAttachmentIds();
   const result = getChatSessionsStore().save(data);
   if (result.success) {
-    chatAttachments.pruneUnreferenced(chatAttachmentsDir(), before, chatAttachments.referencedAttachmentIds(data));
+    chatAttachments.pruneUnreferenced(chatAttachmentsDir(), before, chatAttachments.referencedAttachmentIds(data), {
+      protectedUntil: chatAttachments.damagedHistoryTime(chatSessionsV2Path()),
+    });
   }
   return result;
 });
@@ -10557,7 +10561,7 @@ registerChatAttachmentsIpc({
 // attaching and sending), are swept once per launch. With no readable sessions
 // file the references are unknown and the sweep does nothing.
 // Only by the instance that keeps running: a second one quits right away.
-if (gotSingleInstanceLock) try { chatAttachments.sweepOrphans(chatAttachmentsDir(), savedChatAttachmentIds()); } catch (_) {}
+if (gotSingleInstanceLock) try { chatAttachments.sweepOrphans(chatAttachmentsDir(), savedChatAttachmentIds(), { protectedUntil: chatAttachments.damagedHistoryTime(chatSessionsV2Path()) }); } catch (_) {}
 
 registerObsidianIpc({
   ipcMain,

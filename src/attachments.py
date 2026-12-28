@@ -54,10 +54,16 @@ _CONTROL_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 _NAME_NOISE = re.compile(r'[\x00-\x1f\x7f\u2028\u2029]+')
 
 
+def _encodable(text: str) -> str:
+    """Text that can be written as UTF-8: a damaged PDF font map, or a file name
+    that is not UTF-8, yields lone surrogates, which nothing downstream takes."""
+    return text.encode('utf-16', 'surrogatepass').decode('utf-16', 'replace')
+
+
 def safe_name(name) -> str:
     """A file name fit for a card and a prompt header: one line, no control
     characters, bounded length. Also strips path separators a caller forgot."""
-    text = str(name or '')
+    text = _encodable(str(name or ''))
     text = text.replace('\\', '/').rsplit('/', 1)[-1]
     text = _NAME_NOISE.sub(' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
@@ -77,7 +83,7 @@ def supported_extensions() -> list[str]:
 
 
 def _clean(text: str) -> str:
-    text = _CONTROL_CHARS.sub('', text.replace('\r\n', '\n').replace('\r', '\n'))
+    text = _CONTROL_CHARS.sub('', _encodable(text).replace('\r\n', '\n').replace('\r', '\n'))
     # Collapse runs of blank lines so page breaks and empty paragraphs do not
     # eat the character budget. Leading tabs and spaces stay: they are a
     # table's empty first cell or an indent.
@@ -92,12 +98,14 @@ def _read_text(path: Path) -> str:
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError:
         pass
-    # Not clean UTF-8. With some valid non-ASCII UTF-8 in it, it is a UTF-8
-    # file with a few bad bytes; with none, it is a file in the old Windows
+    # Not clean UTF-8. When most of its non-ASCII text is valid, it is a UTF-8
+    # file with a few bad bytes; otherwise it is a file in the old Windows
     # encoding (Excel's plain "CSV" export), whose umlauts would all be lost.
-    if raw.decode('utf-8', errors='ignore').isascii():
-        return raw.decode('cp1252', errors='replace')
-    return raw.decode('utf-8-sig', errors='replace')
+    # Two Windows characters in a row can look like one valid UTF-8 character.
+    text = raw.decode('utf-8-sig', errors='replace')
+    bad = text.count('\ufffd')
+    valid = sum(1 for ch in text if ch > '\x7f') - bad
+    return raw.decode('cp1252', errors='replace') if bad > valid else text
 
 
 def _read_csv(path: Path) -> str:

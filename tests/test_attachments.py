@@ -160,6 +160,21 @@ class ExtractAttachmentTests(unittest.TestCase):
             path.write_bytes('Müller;漢字'.encode(encoding))
             self.assertEqual(extract_attachment(path)['text'], 'Müller;漢字')
 
+    def test_windows_text_with_a_pair_that_looks_like_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'old.txt'
+            text = 'Café “CAFÉ” für Müller'
+            path.write_bytes(text.encode('cp1252'))
+            self.assertEqual(extract_attachment(path)['text'], text)
+            # Real UTF-8 with one bad byte stays UTF-8.
+            path.write_bytes('Müller, Größe'.encode('utf-8') + b' \xff')
+            self.assertEqual(extract_attachment(path)['text'], 'Müller, Größe \ufffd')
+
+    def test_damaged_characters_can_still_be_written(self):
+        from src.attachments import _clean
+        self.assertEqual(_clean('a\ud800b \ud83d\ude00'), 'a\ufffdb \U0001f600')
+        safe_name('caf\udce9.pdf').encode('utf-8')
+
     def test_file_names_are_sanitised(self):
         self.assertEqual(safe_name('line one\nline two.pdf'), 'line one line two.pdf')
         self.assertEqual(safe_name('a\x00b\x1f\x7fc.txt'), 'a b c.txt')
@@ -393,6 +408,14 @@ class AttachmentPromptTests(unittest.TestCase):
             parts = build_prompt_parts({'scope': 'general', 'question': 'Q', 'attachments': docs}, self.config, Mock(), Mock())
         self.assertEqual(parts['step']['documentsShortened'], 1)
         self.assertNotIn('did not fit', parts['instructions'])
+
+    def test_an_empty_first_cell_reaches_the_prompt(self):
+        from src.chat_query import _load_attachments
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'a.txt'
+            path.write_text('\tQ1\tQ2\nAnna\t1\t2\n', encoding='utf-8')
+            docs = _load_attachments([{'id': 'a', 'name': 'a.csv', 'path': str(path)}])
+        self.assertEqual(docs[0]['text'], '\tQ1\tQ2\nAnna\t1\t2')
 
     def test_missing_text_file_is_skipped_not_fatal(self):
         docs = [{'id': 'att-9', 'name': 'gone.pdf', 'path': str(self.dir / 'gone.txt')},

@@ -324,6 +324,7 @@ export function useComposerAttachments({ enabled = true, owner = '' }: { enabled
   const pendingRef = React.useRef(pendingByOwner);
   const heldRef = React.useRef(new Set<string>());
   const mountedRef = React.useRef(true);
+  const waitingRef = React.useRef<Record<string, number>>({});
   const queueRef = React.useRef<Promise<void>>(Promise.resolve());
 
   const deleteText = (id: string) => void ipc().chat.removeAttachment(id).catch(() => {});
@@ -356,6 +357,11 @@ export function useComposerAttachments({ enabled = true, owner = '' }: { enabled
       const who = owner;
       const tooMany = () => t('chat.attach.tooMany', { max: MAX_CHAT_ATTACHMENTS });
       const roomNow = () => Math.max(0, MAX_CHAT_ATTACHMENTS - (pendingRef.current[who] ?? NO_ATTACHMENTS).length);
+      // A new request clears the last message, but one that waits behind another
+      // leaves what that one is about to say.
+      const waiting = waitingRef.current;
+      if (!waiting[who]) setError(who, null);
+      waiting[who] = (waiting[who] ?? 0) + 1;
       setBusyByOwner((prev) => ({ ...prev, [who]: (prev[who] ?? 0) + 1 }));
       queueRef.current = queueRef.current.then(async () => {
         try {
@@ -380,10 +386,10 @@ export function useComposerAttachments({ enabled = true, owner = '' }: { enabled
           const failed = res.errors.find((e) => e.code !== 'too-many');
           if (failed) setError(who, t('chat.attach.failed', { name: failed.name, error: failed.error }));
           else if (over || res.errors.length > 0) setError(who, tooMany());
-          else setError(who, null);
         } catch (err) {
           setError(who, err instanceof Error ? err.message : String(err));
         } finally {
+          waiting[who] -= 1;
           setBusyByOwner((prev) => ({ ...prev, [who]: Math.max(0, (prev[who] ?? 0) - 1) }));
         }
       });

@@ -19,6 +19,7 @@ const {
   extractFiles,
   validatePaths,
   readSavedAttachmentIds,
+  damagedHistoryTime,
   makeRunExtract,
   cleanName,
   MAX_ATTACHMENTS_PER_REQUEST,
@@ -128,12 +129,17 @@ test('a corrupt or set-aside sessions file keeps every attachment (prune and swe
   fs.utimesSync(attachmentTextPath(dir, a.id), old, old);
   fs.utimesSync(attachmentTextPath(dir, b.id), old, old);
 
-  // Set aside as damaged: someone may still restore it.
+  // Set aside as damaged: someone may still restore it, so what it can refer
+  // to stays, while a document added later goes with its chat as usual.
+  assert.equal(damagedHistoryTime(sessions), 0);
   const aside = `${sessions}.corrupt-1`;
   fs.writeFileSync(aside, '{');
-  assert.equal(readSavedAttachmentIds(sessions), null);
-  assert.deepEqual(sweepOrphans(dir, readSavedAttachmentIds(sessions)), []);
-  assert.deepEqual(pruneUnreferenced(dir, readSavedAttachmentIds(sessions), new Set()), []);
+  const wentBad = new Date(Date.now() - ORPHAN_MAX_AGE_MS - 60_000);
+  fs.utimesSync(aside, wentBad, wentBad);
+  const protection = { protectedUntil: damagedHistoryTime(sessions) };
+  const later = storeAttachment(dir, extracted());
+  assert.deepEqual(sweepOrphans(dir, new Set(), protection), []);
+  assert.deepEqual(pruneUnreferenced(dir, new Set([a.id, later.id]), new Set(), protection), [later.id]);
 
   fs.rmSync(aside);
   // No file at all: no chat was ever saved, so nothing is referenced.
