@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { BACKEND, runBackend } from '../fixtures/backend';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, MODEL_FREE_ASR } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 import { makeWav } from '../fixtures/make-wav';
@@ -70,16 +70,10 @@ test('empty batch transcription is rescued by the live transcript, marked, and t
 
   // Local provider so the summariser talks to the mock Ollama on 11434.
   //
-  // Model-free without pinning an engine: the batch path builds WhisperTranscriber
-  // lazily (self.model = None at construction — src/transcriber.py:452) and only
-  // loads the ggml weight inside transcribe_audio (transcriber.py:734). A silent
-  // stereo file fails the RMS energy gate on BOTH channels, so transcribe_diarised
-  // returns the silence sentinel and transcribe_audio is never reached — no model
-  // load or download in the fast t2 lane.
   // auto_summarize_enabled is off by default (#468 made summarisation a
   // post-transcription choice), so this spec — which asserts the summariser ran
   // and embedded the LIVE transcript in its prompt — must opt in explicitly.
-  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true });
+  writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: true, ...MODEL_FREE_ASR });
 
   // Silent STEREO wav -> both channels skip the RMS gate -> batch transcription
   // returns the silence sentinel with no model loaded.

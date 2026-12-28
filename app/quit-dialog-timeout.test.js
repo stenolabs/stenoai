@@ -8,6 +8,8 @@ const { EventEmitter } = require('node:events');
 const ts = require('typescript');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
+const { createWindowBuilds } = require('./window-builds');
+const { createQuitHold } = require('./quit-hold');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -31,6 +33,7 @@ const parts = {
   workQuitWouldStop: functionNamed('workQuitWouldStop'),
   confirmQuit: functionNamed('confirmQuit'),
   askBeforeClosing: functionNamed('askBeforeClosing'),
+  quitAgain: functionNamed('quitAgain'),
   'before-quit': handlerOf('app.on', 'before-quit'),
   'install-update': handlerOf('ipcMain.on', 'install-update'),
   installUpdateNow: functionNamed('installUpdateNow'),
@@ -70,6 +73,8 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {}, cra
     app,
     ipcMain,
     isQuitting: false,
+    windowBuilds: createWindowBuilds(),
+    quitHold: createQuitHold({ quit: () => app.quit() }),
     installingUpdate: false,
     updateHoldsQueue: false,
     autoUpdateOSEligible: () => true,
@@ -272,6 +277,7 @@ test('a recording that ends while its dialog is open is handed over and not aske
   assert.deepEqual(t.quits, [], 'the quit waits for the handover');
 
   t.sandbox.processingQueue.push({});
+  t.sandbox.pendingCaptureStop = null;
   handedOver();
   await settle();
   assert.deepEqual(t.channels(), ['show-quit-dialog']);
@@ -292,6 +298,7 @@ test('a recording started and stopped while the processing dialog is open is han
   assert.deepEqual(t.quits, [], 'the quit waits for the handover');
 
   t.sandbox.processingQueue.push({});
+  t.sandbox.pendingCaptureStop = null;
   handedOver();
   await settle();
   assert.deepEqual(t.quits, [], 'then it asks about the recording as well');
@@ -312,22 +319,34 @@ test('a renderer that never finishes the Stop does not keep the app from quittin
   assert.deepEqual(t.quits, [true]);
 });
 
-test('a handover that never finishes does not keep the app from quitting', async () => {
-  const t = load({ jobs: 1 });
-  // Stop pressed just before the quit: still handing the recording over.
-  t.sandbox.pendingCaptureStop = { promise: new Promise(() => {}) };
-  t.quit();
-  await settle();
-  assert.deepEqual(t.channels(), [], 'no question while it hands over');
-  t.expire();
-  await settle();
-  assert.deepEqual(t.channels(), ['show-quit-dialog'], 'then it asks about the queued work');
-  t.answer(true);
-  await settle();
-  assert.deepEqual(t.quits, [true], 'without waiting for the same handover again');
+test('a handover that never finishes is asked about, and does not keep the app from quitting', async () => {
+  for (const jobs of [0, 1]) {
+    const t = load({ jobs });
+    // Stop pressed just before the quit: still handing the recording over.
+    t.sandbox.pendingCaptureStop = { promise: new Promise(() => {}) };
+    assert.equal(t.quit(), true);
+    await settle();
+    assert.deepEqual(t.channels(), [], 'no question while it hands over');
+    t.expire();
+    await settle();
+    assert.deepEqual(t.sent.map(([, question]) => question.type), ['recording']);
+    assert.equal(t.sent[0][1].jobCount, jobs || undefined, 'queued work is named as well');
+    t.answer(false);
+    await settle();
+    assert.deepEqual(t.quits, [], 'Cancel keeps the app');
+
+    assert.equal(t.quit(), true);
+    t.expire();
+    await settle();
+    assert.equal(t.sent.length, 2, 'a quit after Cancel asks again');
+    t.answer(true);
+    await settle();
+    assert.equal(t.stops.length, 0, 'it is stopped already');
+    assert.deepEqual(t.quits, [true], 'without waiting for the same handover again');
+  }
 });
 
-test('a handover started while the processing dialog is open and never finishing does not keep the app', async () => {
+test('a handover started while the processing dialog is open and never finishing is asked about too', async () => {
   const t = load({ jobs: 1 });
   t.quit();
   t.sandbox.pendingCaptureStop = { promise: new Promise(() => {}) };
@@ -335,6 +354,10 @@ test('a handover started while the processing dialog is open and never finishing
   await settle();
   assert.deepEqual(t.quits, [], 'it waits for the handover');
   t.expire();
+  await settle();
+  assert.deepEqual(t.sent.map(([, question]) => question.type), ['processing', 'recording']);
+  assert.deepEqual(t.quits, []);
+  t.answer(true);
   await settle();
   assert.deepEqual(t.quits, [true]);
 });
@@ -344,6 +367,27 @@ test('a quit with nothing running goes through without asking', () => {
   assert.equal(t.quit(), false);
   assert.equal(t.sandbox.isQuitting, true);
   assert.deepEqual(t.channels(), []);
+});
+
+test('a quit while the exit waits for the last writes is held, and asks nothing', async () => {
+  const t = load();
+  assert.equal(t.quit(), false);
+  assert.equal(t.sandbox.isQuitting, true);
+  t.sandbox.quitHold.register('writes', { hasWork: () => true, finish: () => new Promise(() => {}) });
+  assert.equal(t.sandbox.quitHold.holdExit({ preventDefault() {} }), true);
+  assert.equal(t.quit(), true);
+  await settle();
+  assert.deepEqual(t.sent, []);
+  assert.deepEqual(t.quits, []);
+});
+
+test('the quit of an update that starts meanwhile is not held', async () => {
+  const t = load();
+  assert.equal(t.quit(), false);
+  t.sandbox.quitHold.register('writes', { hasWork: () => true, finish: () => new Promise(() => {}) });
+  t.sandbox.quitHold.holdExit({ preventDefault() {} });
+  t.sandbox.installingUpdate = true;
+  assert.equal(t.quit(), false);
 });
 
 test('the extracted quit flow declares all the state it uses', async () => {
@@ -537,4 +581,87 @@ test('a second click on Restart while it installs does nothing', async () => {
   t.restart();
   await settle();
   assert.equal(t.sent.length, 2);
+});
+
+// Electron crashes on macOS when the windows close while one is still being
+// constructed, and that constructor lets a quit through (window-builds.js).
+test('a quit while a window is being constructed waits for the constructor', async () => {
+  const t = load();
+  t.sandbox.windowBuilds.build(() => {
+    assert.equal(t.quit(), true, 'held back');
+    assert.equal(t.quit(), true, 'and so is a second one');
+    assert.equal(t.sandbox.isQuitting, false);
+  });
+  assert.deepEqual(t.quits, [], 'the caller first sets up its window');
+  await settle();
+  assert.deepEqual(t.quits, [false], 'asked for again, once');
+  assert.equal(t.quit(), false);
+  assert.equal(t.sandbox.isQuitting, true);
+});
+
+test('a quit that was already confirmed waits for the constructor too', async () => {
+  const t = load();
+  t.sandbox.isQuitting = true;
+  t.sandbox.windowBuilds.build(() => assert.equal(t.quit(), true));
+  await settle();
+  assert.deepEqual(t.quits, [true]);
+  assert.equal(t.quit(), false);
+});
+
+test('a recording that starts while the quit is held back is asked about', async () => {
+  const t = load();
+  t.sandbox.windowBuilds.build(() => t.quit());
+  t.sandbox.systemAudioRecordingActive = true;
+  await settle();
+  assert.deepEqual(t.quits, [false]);
+  assert.equal(t.quit(), true);
+  assert.deepEqual(t.channels(), ['show-quit-dialog']);
+});
+
+test('installing an update waits for the constructor', async () => {
+  const t = load();
+  t.sandbox.windowBuilds.build(() => {
+    t.sandbox.installUpdateNow(false, true);
+    assert.deepEqual(t.installs, []);
+  });
+  await settle();
+  assert.deepEqual(t.installs, [[false, true]]);
+});
+
+// Both reasons to hold a quit at once: the exit already waits for a note write
+// (quit-hold.js) when another quit arrives inside a window's constructor.
+test('a quit during a construction does not cut off the last note write', async () => {
+  const t = load();
+  const hold = t.sandbox.quitHold;
+  let written;
+  let writing = true;
+  hold.register('note writes', {
+    hasWork: () => writing,
+    finish: () => new Promise((resolve) => { written = resolve; }),
+  });
+  assert.equal(t.quit(), false);
+  assert.equal(hold.holdExit({ preventDefault() {} }), true, 'will-quit waits for the write');
+
+  t.sandbox.windowBuilds.build(() => assert.equal(t.quit(), true));
+  await settle();
+  assert.deepEqual(t.quits, [true], 'asked for again after the constructor');
+  assert.equal(t.quit(), true, 'and held for the write that still runs');
+
+  writing = false;
+  written();
+  await settle();
+  await settle();
+  assert.deepEqual(t.quits, [true, true]);
+  assert.equal(t.quit(), false);
+  assert.equal(hold.holdExit({ preventDefault() {} }), false);
+});
+
+test('a quit on the way into an update waits for the constructor too', async () => {
+  const t = load();
+  t.sandbox.installingUpdate = true;
+  t.sandbox.isQuitting = true; // before-quit-for-update
+  t.sandbox.windowBuilds.build(() => assert.equal(t.quit(), true));
+  await settle();
+  assert.deepEqual(t.quits, [true]);
+  assert.equal(t.quit(), false);
 });

@@ -12,7 +12,7 @@ import { useUndoDeleteStore } from '@/hooks/undoDeleteStore';
  * is gone. The contract asserted here:
  *   - Undo calls undoDelete(id) and, on success, removes the toast entry.
  *   - Undo failure (rare no-clobber) LEAVES the toast up (main's timer backstops).
- *   - Dismiss (X) removes the entry and commits the permanent delete.
+ *   - Dismiss (X) removes the entry and commits the delete.
  * jsdom + real zustand store; only ipc() + the transitive useMeetings deps are
  * mocked, so useUndoDeleteMeeting/useCommitDeleteMeeting run for real.
  */
@@ -111,15 +111,28 @@ describe('UndoDeleteToast — tombstone Undo flow', () => {
     await waitFor(() => expect(entries().find((x) => x.id === 'd-fail')).toBeTruthy());
   });
 
-  test('dismiss (X) removes the entry and commits the permanent delete', async () => {
+  test('dismiss (X) removes the entry and commits the delete', async () => {
     useUndoDeleteStore.getState().add(mkEntry('d-dismiss', 'a.json', 'Alpha'));
 
     const { getByRole } = renderToast();
     await act(async () => {
-      fireEvent.click(getByRole('button', { name: /dismiss and delete permanently/i }));
+      fireEvent.click(getByRole('button', { name: /dismiss and delete now/i }));
     });
 
     await waitFor(() => expect(commitMock).toHaveBeenCalled());
     await waitFor(() => expect(entries().find((x) => x.id === 'd-dismiss')).toBeUndefined());
+  });
+
+  test('a delete that failed reads the list again, as the note is back on disk', async () => {
+    commitMock.mockResolvedValueOnce({ success: false, error: 'locked' } as never);
+    useUndoDeleteStore.getState().add(mkEntry('d-locked', 'a.json', 'Alpha'));
+
+    const { qc, getByRole } = renderToast();
+    const invalidate = vi.spyOn(qc, 'invalidateQueries');
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: /dismiss and delete now/i }));
+    });
+
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['meetings', 'list'] }));
   });
 });

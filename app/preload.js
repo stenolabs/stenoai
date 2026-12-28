@@ -133,9 +133,9 @@ const stenoai = {
   },
 
   recording: {
-    start: (name, trigger, appendTo) =>
-      invoke('start-recording-ui', name, trigger, appendTo),
-    stop: () => invoke('stop-recording-ui'),
+    start: (name, trigger, appendTo, meetingId) =>
+      invoke('start-recording-ui', name, trigger, appendTo, meetingId),
+    stop: (options) => invoke('stop-recording-ui', options),
     pause: () => invoke('pause-recording-ui'),
     resume: () => invoke('resume-recording-ui'),
     reportSystemAudioState: (active, recordingId) => send('system-audio-recording-state', active, recordingId),
@@ -365,6 +365,7 @@ const stenoai = {
     showTranscriptReadyNotification: (payload) => invoke('show-transcript-ready-notification', payload),
     showSystemAudioMicOnlyNotification: (payload) => invoke('show-system-audio-mic-only-notification', payload),
     showSystemAudioOnlyNotification: () => invoke('show-system-audio-only-notification'),
+    showMicrophoneChangedNotification: (payload) => invoke('show-microphone-changed-notification', payload),
     // Design-for-test seam: the production fire path is the main-side scheduler
     // timer; this lets e2e drive the gate + suppression deterministically.
     showPremeetingNotification: (payload) => invoke('show-premeeting-notification', payload),
@@ -436,7 +437,7 @@ const stenoai = {
     setRemoteOllamaUrl: (url) => invoke('set-remote-ollama-url', url),
     testRemoteOllama: (url) => invoke('test-remote-ollama', url),
     setCloudApiUrl: (url) => invoke('set-cloud-api-url', url),
-    setCloudApiKey: (key) => invoke('set-cloud-api-key', key),
+    setCloudApiKey: (key, service) => invoke('set-cloud-api-key', key, service),
     setCloudProvider: (p) => invoke('set-cloud-provider', p),
     setCloudModel: (m) => invoke('set-cloud-model', m),
     setBedrockRegion: (region) => invoke('set-bedrock-region', region),
@@ -522,6 +523,7 @@ const stenoai = {
     setupFlowTriggered: (cb) => subscribe('trigger-setup-flow', cb),
     toggleRecordingHotkey: (cb) => subscribe('toggle-recording-hotkey', cb),
     summaryChunk: (cb) => subscribe('summary-chunk', cb),
+    summaryDiscarded: (cb) => subscribe('summary-discarded', cb),
     summaryTitle: (cb) => subscribe('summary-title', cb),
     summaryComplete: (cb) => subscribe('summary-complete', cb),
     processingComplete: (cb) => subscribe('processing-complete', cb),
@@ -559,9 +561,9 @@ const stenoai = {
     trayStopRecording: (cb) => subscribe('tray-stop-recording', cb),
     autoRecordRequested: (cb) => subscribe('auto-record-requested', cb),
     openLiveNote: (cb) => subscribe('open-live-note', cb),
-    autoPauseRequested: (cb) => subscribe('auto-pause-requested', cb),
+    autoPaused: (cb) => subscribe('auto-paused', cb),
+    autoResumed: (cb) => subscribe('auto-resumed', cb),
     recordingStopRequested: (cb) => subscribe('recording-stop-requested', cb),
-    autoResumeRequested: (cb) => subscribe('auto-resume-requested', cb),
     autoSummariseRequested: (cb) => subscribe('auto-summarise-requested', cb),
     generateNotesRequested: (cb) => subscribe('generate-notes-requested', cb),
     navigateToMeeting: (cb) => subscribe('navigate-to-meeting', cb),

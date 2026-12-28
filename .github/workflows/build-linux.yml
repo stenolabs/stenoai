@@ -1,10 +1,10 @@
 name: Build Linux installer
 
 # End-to-end Linux build: PyInstaller backend (onnx-asr Parakeet + whisper.cpp,
-# same CPU backend as Windows) + Electron .deb/AppImage. Mirrors
+# same CPU backend as Windows) + Electron .deb/.rpm/AppImage. Mirrors
 # build-windows.yml's shape and trigger, including its release-attach step: on
 # a tag push this waits for build-release.yml to publish the release, then
-# uploads the .deb/AppImage alongside the macOS DMG. On pushes to main it stops
+# uploads the packages alongside the macOS DMG. On pushes to main it stops
 # at CI artifacts.
 #
 # The install smoke test below is the reason this can publish at all: a .deb
@@ -35,6 +35,7 @@ on:
       - 'scripts/thin-macos-bin.sh'
       - 'scripts/diarize_bundle_guard.py'
       - 'scripts/license_bundle_guard.py'
+      - 'scripts/check-linux-setup-output.js'
       - 'stenoai.spec'
       - 'THIRD_PARTY_NOTICES.md'
       - 'requirements.txt'
@@ -53,7 +54,10 @@ permissions:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    # The oldest Ubuntu the packages support, not ubuntu-latest: PyInstaller
+    # bundles this runner's system libraries, and they need its glibc or newer.
+    # Built on 26.04, bundled libraries did not load on Ubuntu 24.04 and Debian 13.
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.package_version.outputs.version }}
 
@@ -83,13 +87,8 @@ jobs:
         working-directory: app
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
-      # sounddevice (used by setup-check to enumerate audio devices) loads
-      # PortAudio as a system shared lib at runtime — it isn't bundled by
-      # PyInstaller or vendored in the pip wheel like on macOS/Windows.
-      # Without this, setup-check crashes with "OSError: PortAudio library
-      # not found" (also declared as a runtime .deb dependency below).
-      - name: Install system audio and ffmpeg build deps
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libportaudio2 musl-tools binutils build-essential ffmpeg
+      - name: Install ffmpeg build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools binutils build-essential ffmpeg
 
       - name: Install Python dependencies
         run: |
@@ -193,6 +192,8 @@ jobs:
         working-directory: app
         run: |
           npm run build:renderer
+          # fpm builds the .rpm with rpmbuild.
+          sudo apt-get install -y rpm
           npx electron-builder --linux --publish=never
 
       # Prove the package INSTALLS, not just that it builds. This is the check
@@ -219,13 +220,14 @@ jobs:
 
           # 1. The declared dependency list itself. fpm's customDepends REPLACES
           # electron-builder's defaults rather than extending them, so the
-          # failure mode is a package that declares libportaudio2 and none of
+          # failure mode is a package that declares libvulkan1 and none of
           # the Electron runtime libs (#526). Assert the whole set explicitly —
           # installing on a runner that already has GTK would not notice.
           DEPENDS=$(dpkg-deb -f "$DEB" Depends)
           echo "Depends: $DEPENDS"
           for dep in libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
-                     libatspi2.0-0 libuuid1 libsecret-1-0 libportaudio2 libvulkan1; do
+                     libatspi2.0-0 libuuid1 libsecret-1-0 libvulkan1 \
+                     "libasound2t64|libasound2" libgbm1 libgomp1; do
             # ,name, for a plain dep and ,name( for a versioned one. A bare
             # prefix match would let libnss3-tools satisfy a check for libnss3.
             case ",${DEPENDS// /}," in
@@ -234,24 +236,26 @@ jobs:
             esac
           done
 
-          # 2. That the chain actually RESOLVES. An earlier step installed
-          # libportaudio2 so the bundled CLI could run pre-packaging, which
-          # would let a package with a wrong dependency list install cleanly
-          # here. Remove it first so apt has to pull it back in via the .deb.
-          sudo apt-get remove -y libportaudio2
-          ! dpkg-query -W -f='${Status}' libportaudio2 2>/dev/null | grep -q '^install ok installed' \
-            || { echo "::error::libportaudio2 still installed after remove — the check below would prove nothing"; exit 1; }
+          # 2. That it pulls in every library Electron links against. The runner
+          # has most of them already, so ask an empty Ubuntu.
+          docker run --rm -v "$PWD/app/dist:/packages:ro" ubuntu:24.04 bash -euo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends "/packages/$1" > /dev/null
+            LIBS=$(ldd /opt/Steno/stenoai)
+            if grep "not found" <<< "$LIBS"; then
+              echo "::error::The .deb does not pull in every library Electron needs"
+              exit 1
+            fi
+          ' bash "$(basename "$DEB")"
 
+          # 3. That the chain actually RESOLVES.
           echo "Installing $DEB"
           # `apt-get install ./file.deb` (not `dpkg -i`) so declared
           # dependencies are actually RESOLVED — dpkg would happily leave the
           # package unconfigured on a missing dep.
           sudo apt-get update
           sudo apt-get install -y "./$DEB"
-
-          # The .deb, not the earlier step, is what put it back.
-          dpkg-query -W -f='${Status}' libportaudio2 | grep -q '^install ok installed' \
-            || { echo "::error::installing the .deb did not pull in libportaudio2"; exit 1; }
 
           # Fails if the package is unpacked-but-unconfigured, which is how a
           # broken dependency chain usually presents.
@@ -266,9 +270,7 @@ jobs:
 
           # The bundled Python backend, run from where it actually lands after
           # an install (extraResources -> resources/stenoai). Exercises the
-          # PyInstaller bundle against the system's real shared libraries,
-          # including the libportaudio2 that `depends` is there to guarantee —
-          # the crash that motivated adding it (#502) was exactly this.
+          # PyInstaller bundle against the system's real shared libraries.
           BACKEND=/opt/Steno/resources/stenoai/stenoai
           test -x "$BACKEND"
           python scripts/verify_ollama_gpu_bundle.py bin "$(dirname "$BACKEND")"
@@ -278,39 +280,68 @@ jobs:
           # completion without an import or native-library crash.
           "$BACKEND" setup-check --json > setup-check.txt 2>&1 || true
           cat setup-check.txt
-          # Parse with app/setup-check-parse.js, the same module main.js uses,
-          # rather than json.load over the whole file. The checks import
-          # sounddevice/pywhispercpp/ollama, any of which can print to stdout
-          # ahead of the payload — that module exists precisely because the
-          # buffer is not guaranteed to be pure JSON, and it is unit tested.
-          # Redirecting stderr in too makes this strictly harsher than the
-          # earlier version, which only survived because Python logging happens
-          # to go to stderr.
-          node -e "
-            const fs = require('fs');
-            const { parseSetupCheckOutput } = require('./app/setup-check-parse');
-            let payload;
-            try {
-              payload = parseSetupCheckOutput(fs.readFileSync('setup-check.txt', 'utf8'));
-            } catch (error) {
-              console.error('::error::setup-check emitted an invalid payload — ' + error.message);
-              process.exit(1);
-            }
-            const failed = payload.checks.filter((c) => c.status === 'fail').map((c) => c.name);
-            console.log('setup-check parsed: allGood=' + payload.allGood + ', failing=' + (failed.join(',') || 'none'));
-            // sounddevice is the check libportaudio2 exists for (#502). A model
-            // not being downloaded is expected here; a broken native lib is not.
-            // setup-check reports a missing PortAudio library as fail and a
-            // PortAudio that loaded but found no audio server as warn. A
-            // runner has no audio server (ubuntu-26.04's PortAudio tries
-            // PulseAudio first), so warn still proves the library arrived.
-            const sd = payload.checks.find((c) => c.name === 'sounddevice');
-            if (!sd || sd.status === 'fail') {
-              console.error('::error::sounddevice check failed — the .deb dependency chain is not delivering PortAudio');
-              process.exit(1);
-            }
-            console.log('sounddevice: ' + sd.status + ' (' + sd.detail + ')');
-          "
+          node scripts/check-linux-setup-output.js setup-check.txt
+
+      # The same proof for the .rpm, on the distribution it is for: Fedora's
+      # package names differ from Debian's, and only dnf can resolve them.
+      - name: Install the built .rpm on Fedora and smoke-test it
+        run: |
+          set -euo pipefail
+          RPM=$(ls app/dist/*.rpm | head -1)
+          SIZE=$(stat --format=%s "$RPM")
+          LIMIT=2147483648
+          echo ".rpm size: $SIZE bytes (limit $LIMIT)"
+          if [ "$SIZE" -ge "$LIMIT" ]; then
+            echo "::error::The .rpm is $SIZE bytes, over GitHub's 2 GiB release asset limit"
+            exit 1
+          fi
+
+          mkdir -p rpm-check
+          docker run --rm \
+            -v "$PWD/app/dist:/packages:ro" -v "$PWD/rpm-check:/out" \
+            registry.fedoraproject.org/fedora:latest bash -euo pipefail -c '
+              cat /etc/fedora-release
+              dnf install -y "/packages/$1"
+              # Without user namespaces (as in this container) the install script
+              # makes the sandbox helper setuid. Nothing else may differ from the
+              # package, so put that one mode back before asking rpm.
+              SANDBOX=/opt/Steno/chrome-sandbox
+              MODE=$(stat --format=%a "$SANDBOX")
+              if [ "$MODE" != 755 ] && [ "$MODE" != 4755 ]; then
+                echo "::error::$SANDBOX has mode $MODE, expected 755 or 4755"
+                exit 1
+              fi
+              chmod 755 "$SANDBOX"
+              rpm -V stenoai
+              test -x /opt/Steno/stenoai
+              test -x "$(readlink -f /usr/bin/stenoai)"
+              test -f /usr/share/applications/stenoai.desktop
+              test -f /usr/share/icons/hicolor/512x512/apps/stenoai.png
+              # A missing shared library stops the app before it can say so.
+              LIBS=$(ldd /opt/Steno/stenoai)
+              if grep "not found" <<< "$LIBS"; then
+                echo "::error::The .rpm does not pull in every library Electron needs"
+                exit 1
+              fi
+              # System audio is recorded with these two (app/linux-loopback.js).
+              command -v pw-record
+              command -v pw-dump
+              BACKEND=/opt/Steno/resources/stenoai/stenoai
+              test -x "$(dirname "$BACKEND")/_internal/ollama/ollama"
+              "$BACKEND" --help > /dev/null
+              "$BACKEND" onnx-selftest | grep ONNX_SELFTEST_OK
+              # Non-zero without a downloaded model, as for the .deb above.
+              "$BACKEND" setup-check --json > /out/setup-check.txt 2>&1 || true
+              # An update runs the removal script of the old package last, and
+              # the command must survive that.
+              dnf reinstall -y "/packages/$1"
+              test -x "$(readlink -f /usr/bin/stenoai)"
+              dnf remove -y stenoai
+              test ! -e /opt/Steno
+              test ! -L /usr/bin/stenoai
+            ' bash "$(basename "$RPM")"
+          cat rpm-check/setup-check.txt
+          node scripts/check-linux-setup-output.js rpm-check/setup-check.txt
 
       - name: Verify the AppImage is well-formed
         run: |
@@ -363,7 +394,7 @@ jobs:
         if: always()
         run: |
           ls -lh app/dist
-          for artifact in app/dist/*.deb app/dist/*.AppImage; do
+          for artifact in app/dist/*.deb app/dist/*.rpm app/dist/*.AppImage; do
             [ -f "$artifact" ] || continue
             bytes=$(stat --format=%s "$artifact")
             human=$(du -h "$artifact" | cut -f1)
@@ -391,6 +422,15 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      - name: Upload Linux .rpm
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stenoai-linux-${{ steps.package_version.outputs.version }}-rpm
+          path: app/dist/*.rpm
+          retention-days: 14
+          if-no-files-found: warn
+
   release-linux:
     needs: build-linux
     if: startsWith(github.ref, 'refs/tags/v')
@@ -411,9 +451,15 @@ jobs:
           name: stenoai-linux-${{ needs.build-linux.outputs.version }}-deb
           path: app/dist
 
+      - name: Download verified Linux .rpm
+        uses: actions/download-artifact@v4
+        with:
+          name: stenoai-linux-${{ needs.build-linux.outputs.version }}-rpm
+          path: app/dist
+
       # Mirrors build-windows.yml's attach step. Linux publishes no
       # latest-linux.yml: electron-builder emits one, but auto-update is not
-      # wired on Linux, so only the two user-facing installers go up.
+      # wired on Linux, so only the user-facing installers go up.
       - name: Attach Linux assets to the release (tags only)
         # success() is explicit because supplying any `if:` drops the implicit
         # one — without it this would run after a failed build or a failed
@@ -431,7 +477,9 @@ jobs:
           # .exe rename in build-windows.yml). The versioned files ship too.
           DEB=$(ls app/dist/*.deb | grep -v 'stenoAI-linux-amd64.deb' | head -1)
           APPIMAGE=$(ls app/dist/*.AppImage | grep -v 'stenoAI-linux-x86_64.AppImage' | head -1)
+          RPM=$(ls app/dist/*.rpm | grep -v 'stenoAI-linux-x86_64.rpm' | head -1)
           cp "$DEB" "app/dist/stenoAI-linux-amd64.deb"
+          cp "$RPM" "app/dist/stenoAI-linux-x86_64.rpm"
           cp "$APPIMAGE" "app/dist/stenoAI-linux-x86_64.AppImage"
           # Wait for build-release.yml to create the PUBLISHED release, then
           # upload to it. Resolved via /releases/tags/:tag, which only ever
@@ -450,7 +498,7 @@ jobs:
               # leaving them half-uploaded ("starter"). The build already
               # fails for a package over the limit; this is the safety net.
               LIMIT=2147483648
-              for f in app/dist/*.AppImage app/dist/*.deb; do
+              for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
                 size=$(stat -c %s "$f")
                 if [ "$size" -ge "$LIMIT" ]; then
                   echo "::warning::Skipping $(basename "$f"): $size bytes exceeds GitHub's 2 GiB release asset limit."

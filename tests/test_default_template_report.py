@@ -71,6 +71,19 @@ class DefaultTemplateReportTests(unittest.TestCase):
                 self.assertEqual(persisted["custom_templates"], custom)
                 self.assertEqual(persisted["default_template_id"], template["id"])
 
+    def test_unreadable_reports_skip_the_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c, _ = _cfg(tmp, "custom")
+            mp = Path(tmp) / "m_summary.md"
+            # A directory of that name: reading it fails on every platform.
+            report_store.sidecar_path(mp).mkdir()
+            summarizer = mock.Mock(model_name="synthetic-model")
+            with self.assertLogs(simple_recorder.logger, level="WARNING") as logs:
+                self.assertIsNone(simple_recorder.generate_default_template_report(
+                    mp, "Alice: Synthetic transcript.", None, "en", 1, c, summarizer))
+            self.assertIn("could not be read", "".join(logs.output))
+            summarizer.summarize_transcript_streaming.assert_not_called()
+
     def test_long_report_keeps_printing_heartbeats(self):
         # A long report can outlast the timed heartbeat's cap; without these lines the
         # inactivity watchdog would stop a recording whose note is already saved.

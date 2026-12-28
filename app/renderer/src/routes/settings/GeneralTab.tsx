@@ -72,6 +72,7 @@ const MAX_LEAD_MINUTES = 30;
 const OPEN_PROVIDERS: AutoOpenProvider[] = ['meet', 'zoom', 'teams'];
 
 export function GeneralTab() {
+  const autoStopDescriptionId = React.useId();
   const { theme, setTheme } = useTheme();
   const notifications = useNotificationsSetting();
   const setNotifications = useSetNotifications();
@@ -90,17 +91,18 @@ export function GeneralTab() {
   })();
   const autoDetect = useAutoDetectMeetingsSetting();
   const setAutoDetect = useSetAutoDetectMeetings();
-  // Auto-detect is a macOS-14+ feature (the mic-monitor binary is macOS-only and
-  // only has a reliable per-app signal on 14+ — see #116). Mirror main's
+  // Auto-detect needs macOS 14+ (the mic-monitor binary only has a reliable
+  // per-app signal there — see #116) or PipeWire on Linux. Mirror main's
   // isAutoDetectSupported() exactly so the toggle isn't a no-op-but-enabled
-  // control: non-darwin is unsupported (main never spawns the watcher there), and
-  // darwin < 14 is unsupported. While the probe is loading (data undefined) we
+  // control: Windows, darwin < 14 and Linux without PipeWire are unsupported. While the probe is loading (data undefined) we
   // don't disable (matching the other rows); a darwin osVersion that won't parse
   // stays permissive (a real 14+ user must never lose the feature over a hiccup).
   const autoDetectSupported = (() => {
     const data = systemAudioSupport.data;
     if (!data) return true; // probe still loading — don't disable prematurely
-    if (data.platform !== 'darwin') return false; // macOS-only feature
+    // Linux watches PipeWire, the same requirement as system audio.
+    if (data.platform === 'linux') return data.supported === true;
+    if (data.platform !== 'darwin') return false; // macOS and Linux only
     const major = parseInt(String(data.osVersion).split('.')[0], 10);
     if (!Number.isFinite(major)) return true; // permissive on parse failure
     return major >= 14;
@@ -594,11 +596,13 @@ export function GeneralTab() {
         description={
           autoDetectSupported
             ? t('settings.general.autoDetect.description')
-            : systemAudioSupport.data?.osVersion
-              ? t('settings.general.autoDetect.requiresMacosWithVersion', {
-                  osVersion: systemAudioSupport.data.osVersion,
-                })
-              : t('settings.general.autoDetect.requiresMacos')
+            : systemAudioSupport.data?.platform === 'linux'
+              ? t('settings.general.autoDetect.requiresPipewire')
+              : systemAudioSupport.data?.osVersion
+                ? t('settings.general.autoDetect.requiresMacosWithVersion', {
+                    osVersion: systemAudioSupport.data.osVersion,
+                  })
+                : t('settings.general.autoDetect.requiresMacos')
         }
       >
         <Switch
@@ -613,6 +617,7 @@ export function GeneralTab() {
         <AutoRecordRow
           detectionSupported={autoDetectSupported}
           detectionOn={autoDetectSupported && autoDetect.data === true}
+          linux={systemAudioSupport.data?.platform === 'linux'}
         />
         <CallerIdRow />
       </SubSettings>
@@ -695,6 +700,7 @@ export function GeneralTab() {
       <SettingRow
         label={t('settings.general.autoStopSilence')}
         description={t('settings.general.endRecordingStart')}
+        descriptionId={autoStopDescriptionId}
         noBorder
       >
         <div className="flex items-center gap-3">
@@ -705,7 +711,13 @@ export function GeneralTab() {
               silenceAutoStop.data === undefined || silenceAutoStop.data.enabled === false
             }
           >
-            <SelectTrigger className="h-8 w-28 text-sm">
+            {/* Neither control is the row's direct child, so SettingRow
+                cannot name or describe them. */}
+            <SelectTrigger
+              aria-label={t('settings.general.autoStopSilence.duration')}
+              aria-describedby={autoStopDescriptionId}
+              className="h-8 w-28 text-sm"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -717,6 +729,8 @@ export function GeneralTab() {
             </SelectContent>
           </Select>
           <Switch
+            aria-label={t('settings.general.autoStopSilence')}
+            aria-describedby={autoStopDescriptionId}
             checked={silenceAutoStop.data?.enabled ?? true}
             onCheckedChange={(v) => setSilenceAutoStopEnabled.mutate(v)}
             disabled={silenceAutoStop.data === undefined}

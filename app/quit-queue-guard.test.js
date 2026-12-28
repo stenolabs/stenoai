@@ -10,8 +10,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const ts = require('typescript');
+const { createQuitHold } = require('./quit-hold');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
+const { createWindowBuilds } = require('./window-builds');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -84,9 +86,10 @@ async function quitWhileRecording(confirmed) {
     }),
   });
   const sandbox = {
-    app, quitConfirmation, coversWork,
+    app, quitConfirmation, coversWork, windowBuilds: createWindowBuilds(),
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
-    isQuitting: false, systemAudioRecordingActive: true, pendingCaptureStop: null,
+    isQuitting: false, installingUpdate: false, quitHold: createQuitHold({ quit() {} }),
+    systemAudioRecordingActive: true, pendingCaptureStop: null,
     isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
     activeReprocessJobs: new Map(), backendJobs: new Map(),
     QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000, setTimeout: () => 0, clearTimeout() {},
@@ -172,9 +175,10 @@ async function stopDuringQuestion({ secondQuestion }) {
   });
   const spawned = [];
   const sandbox = {
-    app, quitConfirmation, coversWork,
+    app, quitConfirmation, coversWork, windowBuilds: createWindowBuilds(),
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
-    isQuitting: false, systemAudioRecordingActive: true, pendingCaptureStop: null,
+    isQuitting: false, installingUpdate: false, quitHold: createQuitHold({ quit() {} }),
+    systemAudioRecordingActive: true, pendingCaptureStop: null,
     isProcessing: false, processingQueue: [], currentProcessingJob: null, currentProcessingStartedAtMs: 0,
     activeReprocessJobs: new Map(), backendJobs: new Map(),
     QUIT_RECORDING_STOP_TIMEOUT_MS: 10_000, setTimeout: () => 0, clearTimeout() {},

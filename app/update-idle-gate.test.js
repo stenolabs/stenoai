@@ -323,3 +323,31 @@ test('a failed restart into an update gives the queue back that the restart held
   assert.strictEqual(main.updateHoldsQueue, false);
   assert.strictEqual(main.queueRuns, 1, 'work queued meanwhile runs now');
 });
+
+test('an idle install is put off while a window is being constructed', async () => {
+  for (const busy of [true, false]) {
+    const installs = [];
+    let rearmed = 0;
+    const main = {
+      autoInstallFired: false,
+      idleAutoInstallInterval: null,
+      windowBuilds: { busy },
+      isSafeToAutoInstall: () => true,
+      gatherIdleInstallState: () => ({}),
+      startIdleAutoInstallChecker() { rearmed += 1; },
+      installUpdateNow: (...args) => installs.push(args),
+      trackEvent() {},
+      powerMonitor: { getSystemIdleTime: () => 0 },
+      pendingUpdateVersion: null,
+      installingUpdate: false,
+      sendDebugLog() {},
+      setTimeout: (fn) => fn(),
+      Promise,
+    };
+    runFromMain([functionNamed('maybeAutoInstallWhenIdle')], main);
+    await main.maybeAutoInstallWhenIdle();
+    assert.deepStrictEqual(installs, busy ? [] : [[true, true]]);
+    assert.strictEqual(rearmed, busy ? 1 : 0);
+    assert.strictEqual(main.autoInstallFired, !busy);
+  }
+});

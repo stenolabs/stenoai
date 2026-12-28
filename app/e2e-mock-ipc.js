@@ -22,6 +22,7 @@
 
 const fs = require('fs');
 const { EXPORT_CANCELED } = require('./ipc-sentinels');
+const { NOTE_WRITE_CHANNELS } = require('./note-write-drain');
 
 // A real, silent, 16-bit mono 8kHz WAV -- valid enough for the renderer's
 // blob: URL + <audio> path to actually decode, unlike a placeholder string.
@@ -468,7 +469,18 @@ function callerIdSettings(state) {
   };
 }
 
-function install({ ipcMain }) {
+// One cloud key per service, by the rule of the real store. Null for a custom
+// service without a usable address.
+const { bindingFor } = require('./cloud-key-store');
+function cloudKeyId(state) {
+  return bindingFor({ provider: state.cloudProvider, url: state.cloudApiUrl || '' })?.id ?? null;
+}
+
+function cloudKeyOf(state) {
+  return (state.cloudKeys && state.cloudKeys[cloudKeyId(state)]) || '';
+}
+
+function install({ ipcMain, noteWrites }) {
   // Renderer tests can save and reopen chat turns without a backend or disk.
   let chatSessions = { sessions: [] };
   let privacyNoticeSeen = true;
@@ -493,7 +505,8 @@ function install({ ipcMain }) {
     everSignedIn: false,
     model: 'gemma4:e2b-it-qat', // local/remote Ollama model (config.model)
     cloudProvider: 'openai',
-    cloudModel: 'gpt-4o',
+    cloudApiUrl: '',
+    cloudModel: 'gpt-6-luna',
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
     callerIdEnabled: false, // caller recognition (opt-in, macOS)
@@ -1545,10 +1558,11 @@ function install({ ipcMain }) {
       success: true,
       ai_provider: state.provider,
       cloud_provider: state.cloudProvider,
+      cloud_api_url: state.cloudApiUrl,
       cloud_model: state.cloudModel,
       model: state.model,
       remote_ollama_url: state.remoteUrl,
-      cloud_api_key_set: Boolean(state.cloudKey),
+      cloud_api_key_set: Boolean(cloudKeyOf(state)),
     }),
 
     // Mirror the real hard-lock: while a valid session exists the provider is
@@ -1569,7 +1583,7 @@ function install({ ipcMain }) {
     // global.__cloudKeyTests counts test calls.
     'set-cloud-provider': async (_event, provider) => {
       const defaults = {
-        openai: 'gpt-4o-mini',
+        openai: 'gpt-6-luna',
         anthropic: 'claude-haiku-4-5-20251001',
         bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
         custom: 'gpt-4o-mini',
@@ -1586,15 +1600,26 @@ function install({ ipcMain }) {
       state.cloudModel = model;
       return { success: true, cloud_model: model };
     },
-    'set-cloud-api-key': async (_event, key) => {
-      state.cloudKey = key || '';
+    'set-cloud-api-url': async (_event, url) => {
+      state.cloudApiUrl = String(url || '').trim();
+      return { success: true, cloud_api_url: state.cloudApiUrl };
+    },
+    'set-cloud-api-key': async (_event, key, service) => {
+      const custom = state.cloudProvider === 'custom';
+      if (service?.provider !== state.cloudProvider || (custom && service.url !== state.cloudApiUrl)) {
+        return { success: false, error: 'service changed', error_code: 'service_changed' };
+      }
+      if (!cloudKeyId(state)) {
+        return { success: false, error: 'address missing', error_code: 'address_missing' };
+      }
+      state.cloudKeys = { ...(state.cloudKeys || {}), [cloudKeyId(state)]: key || '' };
       return { success: true, cloud_api_key_set: Boolean(key) };
     },
     'test-cloud-api': async () => {
       const tests = global.__cloudKeyTests ||= { calls: 0, providers: [] };
       tests.calls++;
       tests.providers.push(state.cloudProvider);
-      const key = state.cloudKey || '';
+      const key = cloudKeyOf(state);
       if (!key) return { success: false, error: 'No API key configured' };
       if (key.includes('bad')) {
         return { success: false, error: "Error code: 401 - {'error': {'code': 'invalid_api_key'}}", error_code: 'invalid_key' };
@@ -1604,7 +1629,7 @@ function install({ ipcMain }) {
       }
       if (key.includes('offline')) return { success: false, error: 'Connection error.', error_code: 'network' };
       const models = {
-        openai: ['gpt-4o-mini', 'gpt-4o'],
+        openai: ['gpt-6-luna', 'gpt-6.2-sol'],
         anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6'],
         openrouter: ['google/gemini-2.5-flash', 'anthropic/claude-sonnet-4.5'],
       }[state.cloudProvider] || [];
@@ -1854,6 +1879,19 @@ function install({ ipcMain }) {
           ...(meetingOverlay[summaryFile] || {}),
           edited_fields: [...new Set([...existing, ...changed])],
         };
+      }
+      // STENOAI_E2E_NOTE_SAVE_DELAY_MS makes the write as slow as a storage
+      // folder that takes its time; STENOAI_E2E_NOTE_SAVE_LOG then gets one
+      // JSON line per write that finished, which a spec can still read after
+      // the app has quit (note-save-on-quit.t1).
+      const delayMs = Number(process.env.STENOAI_E2E_NOTE_SAVE_DELAY_MS) || 0;
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (process.env.STENOAI_E2E_NOTE_SAVE_LOG) {
+        fs.appendFileSync(
+          process.env.STENOAI_E2E_NOTE_SAVE_LOG,
+          JSON.stringify({ summaryFile, patch }) + '\n',
+          'utf-8',
+        );
       }
       return { success: true, message: 'ok', edited_fields: changed };
     },
@@ -2906,9 +2944,12 @@ function install({ ipcMain }) {
       // never installed under mock IPC.
       fn = async () => ({ success: true });
     }
+    // Count the note write channels like main.js does for the real handlers,
+    // so a quit under mock IPC waits for them the same way.
+    const run = noteWrites && NOTE_WRITE_CHANNELS.includes(channel) ? noteWrites.track(fn) : fn;
     return originalHandle(channel, (...args) => {
       global.__mockIpcCalls.push(channel);
-      return fn(...args);
+      return run(...args);
     });
   };
 

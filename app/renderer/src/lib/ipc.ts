@@ -317,6 +317,8 @@ export type OrgTryAutoBackupResponse =
         | 'not-signed-in'
         | 'disabled'
         | 'already-attempted'
+        /** Not a new recording; see org-try-auto-backup in main.js. */
+        | 'not-due'
         | 'missing-summary-file'
         | 'missing-title'
         | 'missing-body'
@@ -385,6 +387,9 @@ export type MicPermissionStatus =
 
 export type AiProvider = 'local' | 'remote' | 'cloud' | 'adapter';
 export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter';
+
+/** The service a cloud API key is for; `url` counts for `custom` only. */
+export type CloudKeyService = { provider: CloudProvider; url: string };
 
 // ---------- response envelopes ----------
 export type AppVersionResponse = Result<{ version: string; name: string }>;
@@ -1208,6 +1213,12 @@ export interface SummaryChunkEvent {
   sessionName: string;
   summaryFile?: string;
 }
+/** The summary streamed so far is not kept (the model hit its length limit).
+ *  Only the text goes: the job is still running. */
+export interface SummaryDiscardedEvent {
+  sessionName: string;
+  summaryFile?: string;
+}
 export interface SummaryTitleEvent {
   title: string;
   sessionName: string;
@@ -1469,10 +1480,11 @@ export interface StenoaiBridge {
      *  existing note to append this recording's transcript to
      *  (continue-recording) instead of creating a new note. */
     start: RequestFn<
-      [name?: string, trigger?: RecordingTrigger, appendTo?: string],
+      [name?: string, trigger?: RecordingTrigger, appendTo?: string, meetingId?: number],
       StartRecordingResponse
     >;
-    stop: RequestFn<[], StopRecordingResponse>;
+    /** meetingEnded: the automatic stop of a detected meeting that ended. */
+    stop: RequestFn<[options?: { meetingEnded: boolean }], StopRecordingResponse>;
     pause: RequestFn<[], PauseRecordingResponse>;
     resume: RequestFn<[], ResumeRecordingResponse>;
     reportSystemAudioState: SendFn<[active: boolean, recordingId?: string]>;
@@ -1762,6 +1774,12 @@ export interface StenoaiBridge {
     /** Fired when a recording starts with no audio input device and continues
      *  on system audio alone (#517). */
     showSystemAudioOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
+    /** Fired when the microphone disappears during a recording. `label` names
+     *  the one it goes on with, null when there is none. */
+    showMicrophoneChangedNotification: RequestFn<
+      [payload: { label: string | null; systemAudio: boolean }],
+      Result<Record<string, never>>
+    >;
     showNoteReadyNotification: RequestFn<
       [
         payload: {
@@ -1892,7 +1910,8 @@ export interface StenoaiBridge {
     setRemoteOllamaUrl: RequestFn<[url: string], Result<Record<string, never>>>;
     testRemoteOllama: RequestFn<[url: string], Result<{ ok: boolean; message?: string }>>;
     setCloudApiUrl: RequestFn<[url: string], Result<Record<string, never>>>;
-    setCloudApiKey: RequestFn<[key: string], Result<Record<string, never>>>;
+    /** Refused (`service_changed`) when `service` is no longer the configured one. */
+    setCloudApiKey: RequestFn<[key: string, service: CloudKeyService], Result<Record<string, never>>>;
     setCloudProvider: RequestFn<[p: CloudProvider], Result<Record<string, never>>>;
     setCloudModel: RequestFn<[m: string], Result<Record<string, never>>>;
     setBedrockRegion: RequestFn<[region: string], Result<Record<string, never>>>;
@@ -1933,6 +1952,7 @@ export interface StenoaiBridge {
     setupFlowTriggered: Subscribe<unknown>;
     toggleRecordingHotkey: Subscribe<void>;
     summaryChunk: Subscribe<SummaryChunkEvent>;
+    summaryDiscarded: Subscribe<SummaryDiscardedEvent>;
     summaryTitle: Subscribe<SummaryTitleEvent>;
     summaryComplete: Subscribe<SummaryCompleteEvent>;
     processingComplete: Subscribe<ProcessingCompleteEvent>;
@@ -1970,11 +1990,13 @@ export interface StenoaiBridge {
     shortcutStopRecording: Subscribe<void>;
     trayStartRecording: Subscribe<void>;
     trayStopRecording: Subscribe<void>;
-    autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean }>;
+    autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean; meetingId?: number }>;
     openLiveNote: Subscribe<void>;
-    autoPauseRequested: Subscribe<void>;
+    /** Main paused or resumed the recording (sleep, the meeting ended or came
+     *  back, Resume in the tray or on a notification). */
+    autoPaused: Subscribe<void>;
+    autoResumed: Subscribe<void>;
     recordingStopRequested: Subscribe<{ recordingId: string }>;
-    autoResumeRequested: Subscribe<void>;
     autoSummariseRequested: Subscribe<void>;
     /** Main asks the renderer to generate notes for a transcript-only note in
      *  the background (from the "Generate notes" action on the transcript-ready

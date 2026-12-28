@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { keepMicrophoneAlive, openMicrophone } from '@/lib/microphone';
 import { useMicrophoneSetting } from './useSettings';
 
 interface UseAudioLevelOptions {
@@ -62,32 +63,34 @@ export function useAudioLevel({
 
     void (async () => {
       try {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: pinnedDeviceId ? { deviceId: { exact: pinnedDeviceId } } : true,
-          });
-        } catch (err) {
-          // Only fall back to the system default on a genuinely-missing
-          // device — matches useSystemAudioCapture.ts's own rule. Falling
-          // back on any error (e.g. NotReadableError/NotAllowedError) would
-          // let the meter visualize a different mic than what's actually
-          // being recorded.
-          const isMissingDeviceError =
-            err instanceof DOMException &&
-            (err.name === 'OverconstrainedError' || err.name === 'NotFoundError');
-          if (!pinnedDeviceId || !isMissingDeviceError) throw err;
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        }
+        // The same rules as the recording, so the meter shows the microphone
+        // that is being recorded, but with the browser's default gain: that
+        // keeps a quiet voice visible.
+        stream = await openMicrophone(pinnedDeviceId, { processing: {} });
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         ctx = new AudioContext();
-        const src = ctx.createMediaStreamSource(stream);
+        const audio = ctx;
+        let src: MediaStreamAudioSourceNode | null = audio.createMediaStreamSource(stream);
         analyser = ctx.createAnalyser();
         analyser.fftSize = 64;
         analyser.smoothingTimeConstant = 0.4;
-        src.connect(analyser);
+        const meter = analyser;
+        src.connect(meter);
+        keepMicrophoneAlive({
+          stream,
+          open: () => openMicrophone(pinnedDeviceId, { replacing: true, processing: {} }),
+          isActive: () => !cancelled,
+          attach: (next) => {
+            src?.disconnect();
+            stream = next;
+            src = next ? audio.createMediaStreamSource(next) : null;
+            src?.connect(meter);
+          },
+          onChange: () => {},
+        });
 
         const data = new Uint8Array(analyser.frequencyBinCount);
 

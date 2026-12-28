@@ -52,7 +52,7 @@ class OpenRouterConfigTests(unittest.TestCase):
             config.set_cloud_provider("openrouter")
             config.set_cloud_model("anthropic/claude-sonnet-4.5")
             config.set_cloud_provider("openai")
-            self.assertEqual(config.get_cloud_model(), "gpt-4o-mini")
+            self.assertEqual(config.get_cloud_model(), "gpt-6-luna")
             config.set_cloud_provider("openrouter")
             self.assertEqual(config.get_cloud_model(), "anthropic/claude-sonnet-4.5")
 
@@ -92,6 +92,41 @@ class OpenAiClientKwargsTests(unittest.TestCase):
                 base_url=OPENROUTER_BASE_URL,
                 default_headers=OPENROUTER_HEADERS,
             )
+
+
+class CloudKeyBindingTests(unittest.TestCase):
+    """Electron names the service a key belongs to; a key for another service
+    or another custom address than the configured one is not used."""
+
+    def _key(self, settings, env):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {"ai_provider": "cloud", **settings})
+            with mock.patch.dict(os.environ, env):
+                for name in ("STENOAI_CLOUD_API_KEY_PROVIDER", "STENOAI_CLOUD_API_KEY_URL"):
+                    if name not in env:
+                        os.environ.pop(name, None)
+                return config.get_cloud_api_key()
+
+    def test_key_for_the_configured_service_is_used(self):
+        env = {"STENOAI_CLOUD_API_KEY": "sk-1", "STENOAI_CLOUD_API_KEY_PROVIDER": "openrouter",
+               "STENOAI_CLOUD_API_KEY_URL": ""}
+        self.assertEqual(self._key({"cloud_provider": "openrouter"}, env), "sk-1")
+
+    def test_key_for_another_service_is_dropped(self):
+        env = {"STENOAI_CLOUD_API_KEY": "sk-1", "STENOAI_CLOUD_API_KEY_PROVIDER": "openai",
+               "STENOAI_CLOUD_API_KEY_URL": ""}
+        self.assertEqual(self._key({"cloud_provider": "openrouter"}, env), "")
+
+    def test_custom_key_follows_its_address(self):
+        env = {"STENOAI_CLOUD_API_KEY": "sk-1", "STENOAI_CLOUD_API_KEY_PROVIDER": "custom",
+               "STENOAI_CLOUD_API_KEY_URL": "https://one.example/v1"}
+        same = {"cloud_provider": "custom", "cloud_api_url": "https://one.example/v1"}
+        other = {"cloud_provider": "custom", "cloud_api_url": "https://two.example/v1"}
+        self.assertEqual(self._key(same, env), "sk-1")
+        self.assertEqual(self._key(other, env), "")
+
+    def test_key_without_a_named_service_is_used_as_is(self):
+        self.assertEqual(self._key({"cloud_provider": "anthropic"}, {"STENOAI_CLOUD_API_KEY": "sk-cli"}), "sk-cli")
 
 
 class ChatAgentTests(unittest.TestCase):

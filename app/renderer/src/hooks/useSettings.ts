@@ -12,6 +12,8 @@ import {
 import { unwrap } from '@/lib/result';
 import { DEFAULT_RECORD_ACCELERATOR } from '@/lib/accelerator';
 import { isLinux } from '@/lib/utils';
+import { meetingsKeys } from './meetingKeys';
+import { foldersKeys } from './folderKeys';
 
 export const settingsKeys = {
   all: ['settings'] as const,
@@ -412,7 +414,13 @@ export function useSetStoragePath() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (path: string) => unwrap(await ipc().settings.setStoragePath(path)),
-    onSuccess: () => qc.invalidateQueries({ queryKey: settingsKeys.storagePath() }),
+    // Notes and folders are read from the new location from now on.
+    onSuccess: () =>
+      Promise.all(
+        [settingsKeys.storagePath(), meetingsKeys.all, foldersKeys.all].map((queryKey) =>
+          qc.invalidateQueries({ queryKey }),
+        ),
+      ),
   });
 }
 

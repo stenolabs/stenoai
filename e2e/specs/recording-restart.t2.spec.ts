@@ -160,6 +160,56 @@ test('Stop cancels a second Start waiting for the first capture handoff', async 
   expect((await page.evaluate(() => (window as StenoWindow).stenoai.recording.stop())).success).toBe(true);
 });
 
+test('Stop by deep link cancels a Start waiting for the first capture handoff', async ({
+  launchApp, userDataDir,
+}) => {
+  writeUserConfig(userDataDir, { system_audio_enabled: false, transcription_engine: 'whisper' });
+  const { app, page } = await launchApp({
+    env: { ...captureOnlyEnv, STENOAI_E2E_HOLD_CAPTURE_ACK: '1' },
+  });
+  await installSyntheticMic(page);
+  const queue = () => page.evaluate(() => (window as StenoWindow).stenoai.recording.getQueue());
+  const first = await page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Link_A'));
+  expect(first.success).toBe(true);
+  await expect.poll(() => recordedBytes(userDataDir, 'Link_A')).toBeGreaterThan(0);
+
+  // main.js gives up on the handoff after 8 s, and the link asks the backend
+  // for its status within that time. Too short on a slow runner.
+  await app.evaluate(() => {
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms?: number) =>
+      realSetTimeout(fn, ms === 8000 ? 120_000 : ms)) as typeof setTimeout;
+  });
+  const stopA = page.evaluate(() => (window as StenoWindow).stenoai.recording.stop());
+  await expect.poll(async () => (await queue()).hasRecording).toBe(false);
+  const startB = page.evaluate(() => (window as StenoWindow).stenoai.recording.start('Link_B'));
+  await expect.poll(async () => (await queue()).pendingRecordingStarts).toBe(1);
+
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      linkStops: number;
+      stenoai: { on: { shortcutStopRecording: (cb: () => void) => void } };
+    };
+    w.linkStops = 0;
+    w.stenoai.on.shortcutStopRecording(() => { w.linkStops += 1; });
+  });
+  // As the link arrives on Windows and Linux. macOS sends open-url, which ends
+  // in the same function.
+  await app.evaluate(({ app: electronApp }) => {
+    electronApp.emit('second-instance', {}, ['steno', 'stenoai://record/stop']);
+  });
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { linkStops: number }).linkStops)).toBe(1);
+
+  await app.evaluate(() => { process.env.STENOAI_E2E_HOLD_CAPTURE_ACK = '0'; });
+  await page.evaluate((id) =>
+    (window as StenoWindow).stenoai.recording.reportSystemAudioState(false, id), first.recordingId!);
+  expect((await stopA).success).toBe(true);
+  expect(await startB).toMatchObject({ success: false, cancelled: true });
+  expect((await queue()).hasRecording).toBe(false);
+  expect(recordedBytes(userDataDir, 'Link_B')).toBe(0);
+});
+
 test('Stop before any renderer capture claim leaves no permanent waiter', async ({
   launchApp, userDataDir,
 }) => {

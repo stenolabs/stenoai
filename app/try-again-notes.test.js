@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const vm = require('node:vm');
 const ts = require('typescript');
 const pendingRecordings = require('./pending-recordings');
+const { createStorageGate } = require('./storage-gate');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -48,6 +49,7 @@ function load({ queue, unreadable = false }) {
       queued.push({ audioFile, sessionName, notesFile });
       return queue(audioFile, sessionName, notesFile);
     },
+    storageGate: createStorageGate(),
     sendDebugLog() {},
     trackEvent() {},
     classifyErrorReason: () => 'x',

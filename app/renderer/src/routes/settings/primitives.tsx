@@ -1,5 +1,8 @@
 import * as React from 'react';
 import { cn } from '@/lib/utils';
+import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
+import { Select, SelectTrigger } from '@/components/ui/select';
 
 // ---------------------------------------------------------------------------
 // Shared Settings primitives — style helpers + layout rows used across more
@@ -24,6 +27,60 @@ interface SettingRowProps {
   muted?: boolean;
 }
 
+// Controls that have no visible name of their own, so the row's label is their
+// accessible name. Buttons and links already name themselves through their
+// text; pointing aria-labelledby at the row label would replace that name.
+// A Select root renders no element of its own: its trigger carries the
+// combobox role, so the trigger inside it takes the row's name.
+const ROW_LABELLED_CONTROLS: ReadonlySet<unknown> = new Set([Switch, Input, SelectTrigger]);
+
+// Points a control without a name of its own at the row label, and at the row
+// description unless it already has one.
+function labelControl(
+  control: React.ReactNode,
+  labelId: string,
+  descId: string | undefined,
+): React.ReactNode {
+  if (Array.isArray(control)) {
+    // A control followed by conditional status lines arrives as an array.
+    // Name it only when it is the row's one control; with two, the row label
+    // would name both the same.
+    const controls = control.filter(
+      (child) =>
+        React.isValidElement(child) &&
+        (child.type === Select || ROW_LABELLED_CONTROLS.has(child.type)),
+    );
+    if (controls.length !== 1) return control;
+    return React.Children.map(control, (child) =>
+      child === controls[0] ? labelControl(child, labelId, descId) : child,
+    );
+  }
+  if (!React.isValidElement<Record<string, unknown>>(control)) return control;
+  if (control.type === Select) {
+    const props = control.props as { children?: React.ReactNode };
+    return React.cloneElement(
+      control,
+      undefined,
+      React.Children.map(props.children, (child) => labelControl(child, labelId, descId)),
+    );
+  }
+  if (!ROW_LABELLED_CONTROLS.has(control.type)) return control;
+  const props = control.props;
+  // An empty name is no name.
+  const isName = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+  const hasAccessibleName = isName(props['aria-label']) || isName(props['aria-labelledby']);
+  const hasDescribedBy = isName(props['aria-describedby']);
+  if (hasAccessibleName && (!descId || hasDescribedBy)) return control;
+  const injected: Record<string, unknown> = {};
+  if (!hasAccessibleName) {
+    injected['aria-labelledby'] = labelId;
+    // A blank one would only sit beside the real name.
+    injected['aria-label'] = undefined;
+  }
+  if (descId && !hasDescribedBy) injected['aria-describedby'] = descId;
+  return React.cloneElement(control, injected);
+}
+
 export function SettingRow({
   label,
   description,
@@ -36,6 +93,12 @@ export function SettingRow({
   noBorder = false,
   muted = false,
 }: SettingRowProps) {
+  const labelId = React.useId();
+  const generatedDescId = React.useId();
+  const resolvedDescId = description ? (descriptionId ?? generatedDescId) : undefined;
+
+  const labeledChildren = labelControl(children, labelId, resolvedDescId);
+
   return (
     <div
       className={cn(
@@ -49,6 +112,7 @@ export function SettingRow({
     >
       <div className="min-w-0 flex-1">
         <div
+          id={labelId}
           className="text-[14px] font-normal"
           style={{ color: 'var(--fg-1)', marginBottom: 2 }}
         >
@@ -56,7 +120,7 @@ export function SettingRow({
         </div>
         {description && (
           <div
-            id={descriptionId}
+            id={resolvedDescId}
             className="text-[13px] leading-[1.5]"
             style={{ color: 'var(--fg-2)' }}
           >
@@ -64,7 +128,7 @@ export function SettingRow({
           </div>
         )}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="shrink-0">{labeledChildren}</div>
     </div>
   );
 }
@@ -104,8 +168,10 @@ interface SectionHeadingProps {
 
 export function SectionHeading({ children, first = false }: SectionHeadingProps) {
   return (
-    <div
-      className="text-[15px] font-semibold"
+    <h2
+      // Opt out of the base h1/h2 display serif: settings section headings
+      // are UI labels in the sans face.
+      className="font-sans text-[15px] font-semibold leading-[inherit] tracking-normal"
       style={{
         // Bold + normal case + dark ink, so the section name is the loudest
         // thing on the page — settings underneath it read quieter by
@@ -119,6 +185,6 @@ export function SectionHeading({ children, first = false }: SectionHeadingProps)
       }}
     >
       {children}
-    </div>
+    </h2>
   );
 }

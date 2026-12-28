@@ -1,10 +1,11 @@
+import type { Page } from '@playwright/test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import { test, expect } from '../fixtures/electron';
 import { BACKEND, runBackend } from '../fixtures/backend';
 import { makeWav } from '../fixtures/make-wav';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { enableDeterministicRecording, writeUserConfig } from '../fixtures/user-config';
+import { enableDeterministicRecording, writeUserConfig, MODEL_FREE_ASR, CLOSED_PORT_ASR } from '../fixtures/user-config';
 
 /**
  * T2 - notes typed while a recording is continued into an existing note. They
@@ -67,6 +68,14 @@ function read(note: string): { transcript: string; notes: string } {
   return { transcript: head.split('\n## Transcript\n')[1].trim(), notes: notes.trim() };
 }
 
+/** Stop the recording at the end of a test. That queues the fake microphone
+ *  audio, so point the job at a closed local port: an on-device engine would
+ *  download its model for it. */
+async function stopWithoutModel(userDataDir: string, page: Page) {
+  writeUserConfig(userDataDir, CLOSED_PORT_ASR);
+  await page.evaluate(() => (window as StenoWindow).stenoai.recording.stop());
+}
+
 for (const extension of ['md', 'json'] as const) {
   for (const speech of [true, false]) {
     test(`typed notes reach the continued ${extension} note ${speech ? 'with' : 'without'} speech`, async ({
@@ -75,7 +84,7 @@ for (const extension of ['md', 'json'] as const) {
       test.setTimeout(120_000);
       test.skip(!existsSync(BACKEND), 'backend bundle not built');
       const realDirBefore = fileSig(realUserDataDir());
-      writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: false });
+      writeUserConfig(userDataDir, { ai_provider: 'local', auto_summarize_enabled: false, ...MODEL_FREE_ASR });
       const { note, wav } = setUp(userDataDir, extension);
       const typed = path.join(userDataDir, 'typed.txt');
       writeFileSync(typed, TYPED, 'utf-8');
@@ -131,7 +140,10 @@ test('the app keeps notes typed during a silent continuation, with My notes open
   await expect(input).toHaveValue('Earlier note');
   await input.focus();
 
-  // The silent file stands in for what the recorder would have written.
+  // The silent file stands in for what the recorder would have written. The
+  // recording ran on Whisper so that no live sidecar started; its processing
+  // must not load that model.
+  writeUserConfig(userDataDir, MODEL_FREE_ASR);
   const queued = await page.evaluate(
     (audio) => (window as StenoWindow).stenoai.recording.processSystemAudio(audio, 'Planning'), wav);
   expect(queued).toMatchObject({ success: true });
@@ -170,7 +182,7 @@ test('the app keeps notes typed during a silent continuation, with My notes open
   await save('  ## Transcript\nOld', 'Earlier note\n\n### Transcript\n\npasted!');
   await save('  ## Transcript\nOld!', '  ## Transcript\nOld');
   expect(read(note).notes).toMatch(/## Transcript\nOld!\n\nadded$/);
-  await page.evaluate(() => (window as StenoWindow).stenoai.recording.stop());
+  await stopWithoutModel(userDataDir, page);
 });
 
 test('a note that cannot be written keeps the typed notes for the next launch', async ({ launchApp, userDataDir }) => {
@@ -190,6 +202,7 @@ test('a note that cannot be written keeps the typed notes for the next launch', 
   // Frontmatter that never closes: every writer refuses such a note.
   const broken = NOTE.replace('duration_seconds: 60\n---', 'duration_seconds: 60');
   writeFileSync(note, broken, 'utf-8');
+  writeUserConfig(userDataDir, MODEL_FREE_ASR);
   await page.evaluate(
     (audio) => (window as StenoWindow).stenoai.recording.processSystemAudio(audio, 'Planning'), wav);
   await expect
@@ -202,5 +215,5 @@ test('a note that cannot be written keeps the typed notes for the next launch', 
     notesText: TYPED,
     appendTo: expect.stringContaining(path.basename(note)),
   });
-  await page.evaluate(() => (window as StenoWindow).stenoai.recording.stop());
+  await stopWithoutModel(userDataDir, page);
 });

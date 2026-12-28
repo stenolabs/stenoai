@@ -68,7 +68,7 @@ vi.mock('@/lib/ipc', () => ({
 import { useSystemAudioCapture } from './useSystemAudioCapture';
 
 const fakeStream = (label = 'mic') => {
-  const audio = { kind: 'audio', stop: vi.fn() };
+  const audio = { kind: 'audio', getSettings: () => ({}), stop: vi.fn() };
   return {
     label,
     audio,

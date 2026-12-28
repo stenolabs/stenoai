@@ -46,6 +46,14 @@ test('feed() accepts a Buffer, not just a string', () => {
   assert.deepStrictEqual(reader.feed(Buffer.from('STREAM_COMPLETE\n')), ['STREAM_COMPLETE']);
 });
 
+test('feed() keeps a character that was split across two chunks', () => {
+  const reader = makeLineReader();
+  const bytes = Buffer.from('SAVED:/München/a_summary.md\n');
+  const cut = bytes.indexOf(0xc3) + 1;
+  assert.deepStrictEqual(reader.feed(bytes.subarray(0, cut)), []);
+  assert.deepStrictEqual(reader.feed(bytes.subarray(cut)), ['SAVED:/München/a_summary.md']);
+});
+
 test('lastJsonResultLine() finds the result line behind progress in the same chunk', () => {
   const out = 'Downloading 98%\nDownloading 100%\n{"success": false, "error": "Download failed"}\n';
   assert.deepStrictEqual(lastJsonResultLine(out), { success: false, error: 'Download failed' });

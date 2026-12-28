@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { useNavigate } from '@/lib/router';
@@ -66,20 +67,37 @@ export function AdvancedTab() {
   const telemetry = useTelemetrySetting();
   const setTelemetry = useSetTelemetry();
 
+  // The change waiting for a yes: what to send, and where that leads.
+  const [change, setChange] = React.useState<{ value: string; next: string } | null>(null);
+  const [changeOpen, setChangeOpen] = React.useState(false);
+
+  const askToChange = (value: string, next: string) => {
+    setStorage.reset();
+    setChange({ value, next });
+    setChangeOpen(true);
+  };
+
   const chooseFolder = async () => {
     try {
       const folder = await pickFolder.mutateAsync();
-      if (folder) setStorage.mutate(folder);
+      if (folder && folder !== path) askToChange(folder, folder);
     } catch {
       // cancelled
     }
+  };
+
+  const confirmChange = async () => {
+    if (!change) return;
+    // A failure is shown under the path (setStorage.error).
+    await setStorage.mutateAsync(change.value).catch(() => {});
+    setChangeOpen(false);
   };
 
   // Send '' — the backend treats an empty path as "use the default location"
   // and clears the custom override. Passing the default *path* instead would
   // be recorded as a fresh custom override, so Reset would hide itself without
   // actually resetting anything (#304).
-  const resetFolder = () => setStorage.mutate('');
+  const resetFolder = () => askToChange('', storage.data?.default_path ?? '');
 
   const custom =
     storage.data?.custom_path &&
@@ -106,6 +124,11 @@ export function AdvancedTab() {
             {t('settings.advanced.storage.description')}
           </div>
           {path && <CopyableValue value={path} mono />}
+          {setStorage.isError && (
+            <p role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--danger)' }}>
+              {setStorage.error.message}
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 gap-2 pt-1">
           <Button
@@ -128,6 +151,22 @@ export function AdvancedTab() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={changeOpen}
+        onOpenChange={setChangeOpen}
+        title={t('settings.advanced.storage.confirmTitle')}
+        // list-meetings also reads the default location while a custom one is
+        // set, so only notes in a custom folder drop out of the list.
+        description={
+          custom
+            ? t('settings.advanced.storage.confirmDescription', { next: change?.next ?? '', current: path ?? '' })
+            : t('settings.advanced.storage.confirmDescriptionFromDefault', { next: change?.next ?? '', current: path ?? '' })
+        }
+        confirmLabel={t('settings.advanced.storage.confirmAction')}
+        cancelLabel={t('settings.advanced.storage.confirmCancel')}
+        onConfirm={confirmChange}
+      />
 
       <SettingRow
         label={t('settings.advanced.setupWizard.label')}

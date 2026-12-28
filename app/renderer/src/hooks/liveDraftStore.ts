@@ -37,6 +37,80 @@ interface LiveDraftStore {
   restore: (sessionName: string, draft: DraftEntry) => void;
 }
 
+// Live titles of drafts that a later recording displaced while their own
+// recording was still processing, by recording id. Back-to-back recordings
+// share the default name 'Note', so the next start clears or replaces the
+// draft long before the earlier recording's processing-complete arrives.
+// An entry goes with that completion or with a rollback of the start that
+// parked it. Not capped: dropping one would lose a title still to apply.
+interface PendingTitle {
+  title: string;
+  startedAtMs: number;
+}
+const pendingTitles = new Map<string, PendingTitle>();
+// Recordings whose processing-complete has arrived, so a start that fails
+// afterwards does not put their finished draft back. Only the last few are
+// needed: a failing start waits seconds, not many completions.
+const finishedRecordings = new Set<string>();
+const FINISHED_LIMIT = 20;
+
+/** Keep the live title of `draft` for its recording's processing-complete
+ *  before a new recording under `sessionName` clears or replaces it. Only a
+ *  bound draft whose title was changed has anything to keep; a title changed
+ *  back drops what was kept earlier. */
+export function parkLiveTitle(sessionName: string, draft: DraftEntry | undefined): void {
+  // A finished recording's completion has come and gone: nothing would take it.
+  if (!draft?.recordingId || finishedRecordings.has(draft.recordingId)) return;
+  pendingTitles.delete(draft.recordingId);
+  if (!draft.title || draft.title === sessionName) return;
+  pendingTitles.set(draft.recordingId, { title: draft.title, startedAtMs: draft.startedAtMs });
+}
+
+/** The parked live title of `recordingId`, if any; forgets it once asked. */
+export function takePendingTitle(recordingId: string | null | undefined): PendingTitle | undefined {
+  if (!recordingId) return undefined;
+  const pending = pendingTitles.get(recordingId);
+  pendingTitles.delete(recordingId);
+  return pending;
+}
+
+/** Record that `recordingId`'s processing-complete arrived. */
+export function noteRecordingFinished(recordingId: string | null | undefined): void {
+  if (!recordingId) return;
+  finishedRecordings.add(recordingId);
+  if (finishedRecordings.size > FINISHED_LIMIT) {
+    const oldest = finishedRecordings.values().next().value;
+    if (oldest !== undefined) finishedRecordings.delete(oldest);
+  }
+}
+
+/** Put back a draft cleared for a start that then failed or was cancelled.
+ *  The draft carries its title again, so anything parked for it is dropped.
+ *  A draft whose recording completed meanwhile stays gone, and so does the
+ *  unbound draft the failed start's editor may have opened in its place. */
+export function restoreDraft(sessionName: string, draft: DraftEntry): void {
+  // Another recording took the name meanwhile (a calendar toast starts
+  // without startRecording): its draft stays, and so does the title parked
+  // for this one.
+  const current = useLiveDraftStore.getState().drafts[sessionName];
+  if (current?.recordingId && current.recordingId !== draft.recordingId) return;
+  if (draft.recordingId) {
+    pendingTitles.delete(draft.recordingId);
+    if (finishedRecordings.has(draft.recordingId)) {
+      if (current && !current.recordingId) useLiveDraftStore.getState().clear(sessionName);
+      return;
+    }
+  }
+  useLiveDraftStore.getState().restore(sessionName, draft);
+}
+
+/** Forget parked titles, finished recordings and hand renames (tests). */
+export function resetLiveTitleState(): void {
+  pendingTitles.clear();
+  finishedRecordings.clear();
+  manualRenames.clear();
+}
+
 export const useLiveDraftStore = create<LiveDraftStore>((set) => ({
   drafts: {},
   ensure: (sessionName, defaults) =>
@@ -45,11 +119,13 @@ export const useLiveDraftStore = create<LiveDraftStore>((set) => ({
       // A draft bound to another recording is that recording's: a start that
       // bypasses startRecording (the calendar toast) does not clear it, and
       // typing into it would rename the earlier recording's note. The new
-      // recording gets its own draft instead.
+      // recording gets its own draft instead, and the earlier one's title is
+      // kept for its processing-complete.
       const ownedByAnother =
         !!existing?.recordingId &&
         !!defaults.recordingId &&
         existing.recordingId !== defaults.recordingId;
+      if (ownedByAnother) parkLiveTitle(sessionName, existing);
       if (existing && !ownedByAnother) {
         // The id arrives a poll after the optimistic start; bind it once.
         if (existing.recordingId || !defaults.recordingId) return state;

@@ -6,6 +6,7 @@ const {
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
   buildMicOnlyBody,
+  buildMicrophoneChangedNotificationOptions,
 } = require('./notification-copy');
 
 // Bug C regression guard: the note's real title must reach the notification body.
@@ -187,4 +188,12 @@ test('the mic-only notice points at System Settings only for a denied permission
   assert.equal(buildMicOnlyBody({ platform: 'darwin' }), generic);
   assert.equal(buildMicOnlyBody({ permissionDenied: true, platform: 'win32' }), generic);
   assert.equal(buildMicOnlyBody(), generic);
+});
+
+test('the microphone notice names the new microphone, or says what is missing', () => {
+  const body = (payload) => buildMicrophoneChangedNotificationOptions(payload).body;
+  assert.strictEqual(body({ label: 'Default - Built-in Microphone' }), 'Built-in Microphone');
+  assert.strictEqual(body({ label: '' }), 'Recording with another microphone');
+  assert.strictEqual(body({ label: null, systemAudio: true }), 'Connect a mic to record your voice');
+  assert.strictEqual(body({ label: null, systemAudio: false }), 'Connect a mic to keep recording');
 });

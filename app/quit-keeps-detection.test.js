@@ -55,6 +55,10 @@ test('a quit cancelled in the quit dialog leaves meeting detection running', asy
   app.quit = () => calls.push('quit');
   const sandbox = {
     app,
+    windowBuilds: { busy: false },
+    installingUpdate: false,
+    quitHold: { holdRepeatedQuit: () => false },
+    premeetingRescheduleTimer: null,
     isQuitting: false,
     quitFlowRunning: false,
     pendingCaptureStop: null,
@@ -87,6 +91,8 @@ test('once the quit is agreed, a detected meeting starts no unattended recording
       systemAudioRecordingActive: false,
       currentRecordingSessionName: null,
       autoStartedSession: null,
+      waitingMeeting: () => null,
+      detectedMeetingCount: 0,
       sendDebugLog() {},
       exposeMainWindow() {},
       mainWindow: { isDestroyed: () => false, webContents: { send: (channel) => sent.push(channel) } },
@@ -116,7 +122,7 @@ test('an auto-record or notification start that arrives after the quit was agree
   assert.ok(handlerNode, 'start-recording-ui must exist in main.js');
   const run = async (trigger, quitting) => {
     let handler;
-    let failed = 0;
+    const refusedIds = [];
     const sandbox = {
       ipcMain: { handle: (_name, fn) => { handler = fn; } },
       recordingRequestVersion: 0,
@@ -125,25 +131,30 @@ test('an auto-record or notification start that arrives after the quit was agree
       systemAudioRecordingActive: false,
       isQuitting: false,
       backendJobs: { quitting },
-      autoStarts: { startFailed: () => { failed++; } },
+      pendingRecordingStarts: 0,
+      storageGate: { tryEnter: () => () => {} },
+      autoStartedSession: null,
+      clearAutoStartedSession() {},
+      autoStarts: { pendingId: () => 5, startRefused: (id) => { refusedIds.push(id); }, startFailed() {} },
       // Past the guard the handler is not stubbed: it fails there.
       console: { log() {}, error() {}, warn() {} },
       sendDebugLog() {}, trackEvent() {}, resetRecordingRuntimeState() {}, updateTrayIcon() {},
       classifyErrorReason: () => 'x',
     };
     vm.runInNewContext(`${handlerNode.getText(file)};`, sandbox);
-    return { result: await handler({}, 'Note', trigger), failed };
+    return { result: await handler({}, 'Note', trigger), refusedIds };
   };
   const refused = await run('auto_record', true);
   assert.equal(refused.result.success, false);
   assert.equal(refused.result.cancelled, true);
-  assert.equal(refused.failed, 1);
+  // The pending unattended start is dropped, so the next detection is not held back.
+  assert.deepEqual(refused.refusedIds, [5]);
   // A tapped notification is refused too, with no unattended start to fail.
   const tapped = await run('notification_click', true);
   assert.equal(tapped.result.success, false);
   assert.equal(tapped.result.cancelled, true);
   assert.equal(tapped.result.error, 'The app is quitting');
-  assert.equal(tapped.failed, 0);
+  assert.deepEqual(tapped.refusedIds, [null], 'no unattended start to drop');
   // Before the agreement, and for a start by hand, the guard is not what answers.
   assert.notEqual((await run('auto_record', false)).result.error, 'The app is quitting');
   assert.notEqual((await run('notification_click', false)).result.error, 'The app is quitting');
@@ -157,6 +168,8 @@ test('will-quit keeps tearing down when stopping meeting detection throws', asyn
   const app = new EventEmitter();
   const sandbox = {
     app,
+    installingUpdate: false,
+    quitHold: { holdExit: () => false },
     globalShortcut: { unregisterAll: note('shortcuts') },
     destroyTray: note('tray'),
     stopMeetingDetection: () => {
@@ -171,7 +184,6 @@ test('will-quit keeps tearing down when stopping meeting detection throws', asyn
     process: { platform: 'linux' },
     killProcessTree: (pid) => calls.push(`kill:${pid}`),
     ollamaPid: 12,
-    commitAllPendingDeletesSync: note('deletes'),
     teardown: { drain: note('teardown') },
     shutdownTelemetry: async () => { calls.push('telemetry'); },
   };
@@ -179,6 +191,6 @@ test('will-quit keeps tearing down when stopping meeting detection throws', asyn
   const [listener] = app.listeners('will-quit');
   await listener();
   assert.deepEqual(calls, [
-    'shortcuts', 'tray', 'detection', 'mcp', 'kill:11', 'kill:12', 'deletes', 'teardown', 'telemetry',
+    'shortcuts', 'tray', 'detection', 'mcp', 'kill:11', 'kill:12', 'teardown', 'telemetry',
   ]);
 });
