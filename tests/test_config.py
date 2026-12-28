@@ -590,6 +590,20 @@ class ConfigOpenAiAsrTests(unittest.TestCase):
                     self.assertTrue(config.set_openai_asr_api_url(url))
                     self.assertEqual(config.get_openai_asr_api_url(), url)
 
+    def test_private_network_plain_http_matches_the_shared_table(self):
+        # #584: a self-hosted server on the LAN or a VPN may use plain HTTP;
+        # a public host may not. app/openai-asr-safety.test.js reads the
+        # same table, so the Electron gate cannot drift from this one.
+        table = json.loads(
+            (Path(__file__).parent / "fixtures" / "openai-asr-http-endpoints.json").read_text()
+        )
+        for url, canonical in table["accepted"].items():
+            with self.subTest(url=url):
+                self.assertEqual(config_mod._normalise_openai_asr_api_url(url), canonical)
+        for url in table["rejected"]:
+            with self.subTest(url=url):
+                self.assertIsNone(config_mod._normalise_openai_asr_api_url(url))
+
     def test_set_api_url_rejects_malformed_url_without_raising(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             config = Config(config_path=Path(tmp_dir) / "config.json")

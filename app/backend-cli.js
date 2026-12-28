@@ -19,19 +19,32 @@
 const path = require('path');
 const { spawn: _spawnRaw } = require('child_process');
 
-const OPENAI_ASR_KEY_ENV = 'STENOAI_OAI_API_KEY';
-const OPENAI_ASR_ORIGIN_ENV = 'STENOAI_OAI_API_ORIGIN';
-const OPENAI_ASR_URL_ENV = 'STENOAI_OAI_API_URL';
+// Credentials main.js injects into one backend job: the cloud ASR key and
+// endpoint, the cloud summariser key and the org adapter token. Nothing may
+// inherit them from the ambient environment, ollama serve included; a job
+// that needs one gets it through its explicit env. Same set as
+// src/subprocess_env.py.
+const BACKEND_CREDENTIAL_ENV_NAMES = [
+  'STENOAI_OAI_API_KEY',
+  'STENOAI_OAI_API_ORIGIN',
+  'STENOAI_OAI_API_URL',
+  'STENOAI_CLOUD_API_KEY',
+  'STENOAI_CLOUD_API_KEY_PROVIDER',
+  'STENOAI_CLOUD_API_KEY_URL',
+  'STENOAI_ADAPTER_TOKEN',
+];
 
-function withoutOpenAiAsrKey(env) {
+// Names compare case-insensitively, as Windows treats them.
+function withoutBackendCredentials(env) {
   return Object.fromEntries(
-    Object.entries(env || {}).filter(([name]) => ![
-      OPENAI_ASR_KEY_ENV,
-      OPENAI_ASR_ORIGIN_ENV,
-      OPENAI_ASR_URL_ENV,
-    ].includes(name.toUpperCase())),
+    Object.entries(env || {}).filter(
+      ([name]) => !BACKEND_CREDENTIAL_ENV_NAMES.includes(name.toUpperCase()),
+    ),
   );
 }
+
+// How long a backend process that was killed after its limit may take to go.
+const KILL_WAIT_MS = 2000;
 
 // Wrap spawn so every backend / ollama launch defaults to windowsHide:true
 // AND PYTHONUNBUFFERED:1.
@@ -51,9 +64,9 @@ function withoutOpenAiAsrKey(env) {
 // Callers can still override either by passing an explicit windowsHide/env.
 function spawn(command, args, options) {
   const unbufferedEnv = (existingEnv) => ({
-    // Never inherit an ambient ASR credential into arbitrary backend jobs.
-    // The transcription path supplies it explicitly only for openai-asr.
-    ...withoutOpenAiAsrKey(require('process').env),
+    // Never inherit an ambient credential into arbitrary backend jobs or
+    // ollama serve. A job that needs one passes it in its explicit env.
+    ...withoutBackendCredentials(require('process').env),
     PYTHONUNBUFFERED: '1',
     ...(existingEnv || {}),
   });
@@ -86,7 +99,7 @@ function killProcessTree(pid) {
       require('child_process').execFileSync(
         'taskkill',
         ['/PID', String(pid), '/T', '/F'],
-        { windowsHide: true, stdio: 'ignore' },
+        { windowsHide: true, stdio: 'ignore', env: withoutBackendCredentials(process.env) },
       );
     } catch (_) {}
     return;
@@ -95,6 +108,142 @@ function killProcessTree(pid) {
   setTimeout(() => {
     try { process.kill(pid, 'SIGKILL'); } catch (_) {}
   }, 1000);
+}
+
+// The process table as pid -> { ppid, state } (state: the first letter of
+// ps/proc's state, T = stopped), or null when it cannot be read.
+// Linux reads /proc, which needs no helper binary (a Flatpak sandbox has no
+// pgrep or ps); elsewhere, or if /proc is unreadable, `ps -A -o pid=,ppid=`,
+// bounded so a hung ps cannot hold up the quit. Without a table the caller
+// can stop only the named process; that is said once, not on every quit.
+const PS_TIMEOUT_MS = 2000;
+const tableReadState = { warned: false };
+
+function readProcTable(procRoot) {
+  const fs = require('fs');
+  const table = new Map();
+  for (const entry of fs.readdirSync(procRoot)) {
+    if (!/^\d+$/.test(entry)) continue;
+    let stat;
+    try {
+      stat = fs.readFileSync(path.join(procRoot, entry, 'stat'), 'utf8');
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ESRCH') continue; // gone since the listing
+      throw err; // unreadable: let ps try
+    }
+    // "pid (comm) state ppid ...": comm may hold spaces and parentheses.
+    const [state, ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (Number.isInteger(Number(ppid))) table.set(Number(entry), { ppid: Number(ppid), state: state || '' });
+  }
+  return table;
+}
+
+function readProcessTable({
+  platform = process.platform,
+  procRoot = '/proc',
+  exec = (cmd, args, opts) => require('child_process').execFileSync(cmd, args, opts),
+  warn = (msg) => console.warn(msg),
+  state = tableReadState,
+} = {}) {
+  const errors = [];
+  if (platform === 'linux') {
+    try {
+      return readProcTable(procRoot);
+    } catch (err) {
+      errors.push(`${procRoot}: ${err.code || err.message}`);
+    }
+  }
+  try {
+    const out = exec('ps', ['-A', '-o', 'pid=,ppid=,stat='], {
+      encoding: 'utf8',
+      env: withoutBackendCredentials(process.env),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: PS_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const table = new Map();
+    for (const line of String(out).split('\n')) {
+      const [pid, ppid, state] = line.trim().split(/\s+/);
+      if (Number(pid) > 0 && Number.isInteger(Number(ppid))) {
+        table.set(Number(pid), { ppid: Number(ppid), state: (state || '').charAt(0) });
+      }
+    }
+    return table;
+  } catch (err) {
+    errors.push(`ps: ${err.code || err.message}`);
+  }
+  if (!state.warned) {
+    state.warned = true;
+    warn(`[quit] cannot read the process table (${errors.join('; ')}); stopping backend jobs without their helpers`);
+  }
+  return null;
+}
+
+// Stop a process and everything it started, synchronously, for the quit
+// path. killProcessTree's POSIX escalation (SIGTERM, SIGKILL a second later)
+// never reaches its second step once the app has exited, and it signals only
+// the named process: a backend job's own helpers (ffmpeg, the diarize
+// sidecar) would run on. Windows: taskkill /T already walks the tree.
+//
+// The tree is frozen before it is killed: the root is stopped (SIGSTOP),
+// then each child found under a stopped parent, until a pass finds nothing
+// new and every process found has really stopped (SIGSTOP is delivered
+// asynchronously: a fork under way still completes), confirmed by one more
+// pass. A stopped process cannot start another, so a helper started while
+// the tree is read is still found, and nothing is killed before the whole
+// tree is known (a killed parent's children would be reparented and lost to
+// the walk). Parents are found by pid, not process group, so a helper in its
+// own session (the diarize sidecar) is included. Then everything gets
+// SIGKILL, which also ends a stopped process. Bounded: after 50 passes it
+// kills what it has. A child that could not be stopped (already gone) is
+// left out, so a reused pid is never killed. Not covered: a helper whose
+// parent exited before it was found (a double fork) has left the tree.
+const pauseBriefly = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+
+function killProcessTreeNow(pid, {
+  readTable = readProcessTable,
+  kill = (target, sig) => process.kill(target, sig),
+  pause = pauseBriefly,
+} = {}) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    killProcessTree(pid);
+    return;
+  }
+  const signal = (target, sig) => {
+    try { kill(target, sig); return true; } catch (_) { return false; }
+  };
+  const tree = [pid];
+  if (signal(pid, 'SIGSTOP')) {
+    const known = new Set(tree);
+    let settled = false;
+    for (let pass = 0; pass < 50; pass++) {
+      const table = readTable();
+      if (!table) break;
+      let grew = false;
+      for (const [child, { ppid }] of table) {
+        if (known.has(ppid) && !known.has(child) && signal(child, 'SIGSTOP')) {
+          known.add(child);
+          tree.push(child);
+          grew = true;
+        }
+      }
+      // Gone (no entry) and zombies count as stopped.
+      const running = tree.some((p) => table.has(p) && !'TtZX'.includes(table.get(p).state || 'R'));
+      // A table is read process by process, so a fork can land between
+      // reading a parent's children and seeing it stopped: the walk ends on
+      // the second quiet pass with everything stopped, not the first.
+      if (!grew && !running) {
+        if (settled) break;
+        settled = true;
+        continue;
+      }
+      settled = false;
+      if (!grew) pause();
+    }
+  }
+  for (const target of tree.reverse()) signal(target, 'SIGKILL');
 }
 
 /**
@@ -132,7 +281,7 @@ function createBackendCli({
     }
   }
 
-  function runPythonScript(script, args = [], silent = false, extraEnv = {}, logLabel = null) {
+  function runPythonScript(script, args = [], silent = false, extraEnv = {}, logLabel = null, timeoutMs = 0) {
     return new Promise((resolve, reject) => {
       const backendPath = getBackendPath();
 
@@ -157,6 +306,23 @@ function createBackendCli({
       // Default null → generic backend calls (config reads, chat query, …) are
       // NOT persisted, preserving the no-global-tee privacy boundary.
       if (logLabel) attachProcessingStderr(process, logLabel);
+
+      // Opt-in limit for short reads that something waits for. Most commands
+      // may run for as long as they need.
+      let late = null;
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+          late = () => {
+            clearTimeout(giveUp);
+            reject(new Error(`Python script did not answer within ${timeoutMs} ms`));
+          };
+          // Only once it is gone (see 'close'), so that it writes nothing after
+          // the caller went on. One that hangs in the system may never go.
+          const giveUp = setTimeout(late, KILL_WAIT_MS);
+          // Through the handle, which never signals a reused pid.
+          process.kill('SIGKILL');
+        }, timeoutMs)
+        : null;
 
       let stdout = '';
       let stderr = '';
@@ -188,6 +354,11 @@ function createBackendCli({
       });
 
       process.on('close', (code) => {
+        clearTimeout(timer);
+        if (late) {
+          late();
+          return;
+        }
         if (!silent) {
           sendDebugLog(`Command completed with exit code: ${code}`);
         }
@@ -206,6 +377,9 @@ function createBackendCli({
       });
 
       process.on('error', (error) => {
+        // The kill failed: the wait for its end goes on (see the timer).
+        if (late) return;
+        clearTimeout(timer);
         sendDebugLog(`Command error: ${error.message}`);
         reject(error);
       });
@@ -215,4 +389,4 @@ function createBackendCli({
   return { getBackendPath, getBackendCwd, runPythonScript };
 }
 
-module.exports = { spawn, killProcessTree, createBackendCli, withoutOpenAiAsrKey };
+module.exports = { spawn, killProcessTree, killProcessTreeNow, readProcessTable, createBackendCli, withoutBackendCredentials };

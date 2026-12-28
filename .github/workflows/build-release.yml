@@ -201,12 +201,41 @@ jobs:
       # (softprops/action-gh-release) from the CI artifacts — and worse, the
       # Windows job (build-windows.yml) would race and upload its .exe onto that
       # stray draft instead of the published release, 404'ing the website link.
-      run: npm run ${{ matrix.build_cmd }} -- --publish=never
+      #
+      # forceCodeSigning makes a missing or unusable signing identity an error.
+      # Since electron-builder 26.15 such a build otherwise only warns, skips
+      # signing and notarization, and still produces a DMG. It is set here, not
+      # in package.json, so local `npm run build` test DMGs keep working
+      # without a certificate.
+      run: npm run ${{ matrix.build_cmd }} -- --publish=never -c.mac.forceCodeSigning=true
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         APPLE_ID: ${{ secrets.APPLE_ID }}
         APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+    # Belt and braces for the step above: never ship an app that is not signed
+    # with the Developer ID, accepted by Gatekeeper and carrying a stapled
+    # notarization ticket. The DMG and ZIP both package this .app.
+    - name: Verify the app is signed, notarized and stapled
+      working-directory: app
+      run: |
+        set -euo pipefail
+        APP=$(find dist -maxdepth 2 -name 'Steno.app' -type d | head -1)
+        if [ -z "$APP" ]; then
+          echo "::error::Steno.app not found under app/dist"
+          exit 1
+        fi
+        echo "Checking $APP"
+        codesign --verify --deep --strict --verbose=2 "$APP"
+        codesign -dv --verbose=2 "$APP" 2>&1 | tee codesign.txt
+        if ! grep -q '^Authority=Developer ID Application:' codesign.txt; then
+          echo "::error::Steno.app is not signed with a Developer ID Application certificate"
+          exit 1
+        fi
+        rm codesign.txt
+        spctl --assess --type execute --verbose=2 "$APP"
+        xcrun stapler validate "$APP"
 
     # Write the macOS floor into the update manifest (#432). The runtime gate in
     # app/update-os-gate.js cannot protect the installs that are actually at
@@ -371,6 +400,12 @@ jobs:
         done
         ls -la
 
+    # LGPL-2.1 section 4: the corresponding source of the bundled FFmpeg is
+    # offered from the same place as the app. One archive covers macOS, Linux
+    # and Windows, which all build the same pinned release.
+    - name: Package FFmpeg corresponding source
+      run: bash scripts/package-ffmpeg-source.sh release
+
     - name: Create Release with Assets
       uses: softprops/action-gh-release@v1
       with:
@@ -385,6 +420,7 @@ jobs:
           - **Apple Silicon (M1-M5)**: [`stenoAI-macos-arm64.dmg`](https://github.com/${{ github.repository }}/releases/download/v${{ github.event.inputs.version || steps.package_version.outputs.version }}/stenoAI-macos-arm64.dmg)
 
           The `.zip` and `.yml` assets below are used by the in-app auto-updater - no need to download them manually.
+          The `steno-ffmpeg-*-source.tar` asset is the source of the bundled FFmpeg (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
 
           ### First Time Setup
           1. Download the DMG
@@ -406,6 +442,7 @@ jobs:
           release/*.zip
           release/*.yml
           release/*.yaml
+          release/steno-ffmpeg-*-source.tar
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

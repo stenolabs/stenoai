@@ -21,6 +21,7 @@ type Attached = {
 type StenoWindow = Window & {
   stenoai: {
     chat: {
+      load: () => Promise<{ success: boolean }>;
       attachPaths: (paths: string[]) => Promise<Attached>;
       readAttachment: (id: string) => Promise<{ success: boolean; text?: string }>;
       removeAttachment: (id: string) => Promise<{ success: boolean; removed: boolean }>;
@@ -102,6 +103,9 @@ test('a PDF attached through the bridge is extracted on-device and stored as tex
   expect(removed).toEqual({ success: true, removed: true });
   expect(existsSync(path.join(dir, `${txtRecord.id}.txt`))).toBe(false);
 
+  // The history must have been read before it can be saved: a refused save
+  // changes nothing on disk and deletes no attachment.
+  expect((await page.evaluate(() => (window as unknown as StenoWindow).stenoai.chat.load())).success).toBe(true);
   // A saved chat that references the PDF keeps it; saving without it (the chat
   // was deleted) removes the text too.
   const message = { role: 'user', content: 'What ships?', ts: 1, attachments: [pdfRecord] };

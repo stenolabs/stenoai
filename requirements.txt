@@ -1,4 +1,6 @@
-sounddevice>=0.4.6
+# Only for `stenoai spike-parakeet`, the microphone check of the macOS bundle
+# before a release. The app itself records in the renderer.
+sounddevice>=0.4.6; sys_platform == 'darwin'
 # parakeet-mlx pulls librosa/scipy which require NumPy 2.x; the previous
 # numpy<2.0 pin was tied to pywhispercpp. Tests pass under NumPy 2.3 so
 # the floor is the only real constraint now.
@@ -61,9 +63,10 @@ anthropic>=0.18.0
 # its dictionary JSON is bundled via collect_data_files('opencc') in stenoai.spec.
 opencc-python-reimplemented==0.1.7
 # pypdf extracts the text of PDFs attached to a chat (src/attachments.py).
-# Pure Python, MIT, no native deps; the same wheel ships on macOS and Windows.
+# Pure Python, BSD-3-Clause, no native deps; the same wheel ships on macOS and Windows.
 # Only text extraction is used: no scripts, forms or embedded files are run.
 # >=6: the 6.x line carries the decompression-bomb and infinite-loop fixes
 # (GHSA advisories against 5.x and earlier). Encrypted PDFs are refused rather
-# than pulling in `cryptography` for AES.
-pypdf>=6.0.0
+# than pulling in `cryptography` for AES. PINNED: it ships inside the bundle and
+# parses files from strangers.
+pypdf==7.4.2

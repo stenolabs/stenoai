@@ -31,8 +31,9 @@ import {
 const EMPTY_MESSAGES: ChatMessage[] = [];
 import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { AgentRecord, LiveAgentTrail } from '@/components/chat/ChatAgentTrail';
-import { setChatTurnSaveFailed, trackChatTurn, untrackChatTurn, useChatTurn } from '@/lib/chatTurns';
+import { chatTurnInMessages, setChatTurnSaveFailed, trackChatTurn, untrackChatTurn, useChatTurn } from '@/lib/chatTurns';
 import { useAiProvider } from '@/hooks/useAi';
+import { useOrgSession } from '@/hooks/useOrg';
 import { navigate } from '@/lib/router';
 import {
   GLOBAL_SCOPE,
@@ -43,7 +44,7 @@ import {
   MAX_CHAT_ATTACHMENTS,
   deriveSessionName,
   toBucketLabel,
-  chatProviderReady,
+  chatComposerReady,
 } from '@/lib/chat';
 import {
   AttachMenu,
@@ -65,11 +66,15 @@ interface ChatConversationProps {
 
 export function ChatConversation({ sessionId }: ChatConversationProps) {
   const scopeOwnerRef = React.useRef(sessionId);
-  scopeOwnerRef.current = sessionId;
+  React.useLayoutEffect(() => {
+    scopeOwnerRef.current = sessionId;
+  });
   const allSessions = useAllChatSessions();
   const chat = useChatSessions(GLOBAL_SCOPE, null);
+  const { setActiveId } = chat;
   const streaming = useGlobalStreaming();
   const provider = useAiProvider();
+  const orgSession = useOrgSession();
 
   const [input, setInput] = React.useState('');
   // The live answer for this session, if any (it outlives this page: see lib/chatTurns).
@@ -85,24 +90,24 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
-  // Shared cloud/local/remote readiness; local/remote answer over a
-  // context-capped, most-recent slice (see hint).
-  const providerReady = chatProviderReady(provider.data);
+  // Same rule as the Chat tab; local/remote answer over a context-capped,
+  // most-recent slice (see hint).
+  const providerReady = chatComposerReady(provider.data, orgSession.data?.signedIn === true);
   // Org-scoped follow-ups go through the adapter and don't need the local
   // cloud provider configured — the cloud-key gate becomes irrelevant.
   const isOrgScope = (s: string | null | undefined) => s === ORG_SHARED_SCOPE;
   const ready = providerReady || isOrgScope(scopeFolderId);
   // Documents attached to the next message. Earlier messages' documents stay
   // in context on their own (collectRequestAttachments); these are the new ones.
-  const attach = useComposerAttachments({ enabled: ready && !isOrgScope(scopeFolderId) });
+  const attach = useComposerAttachments({ enabled: ready && !isOrgScope(scopeFolderId), owner: sessionId });
   const [previewAttachment, setPreviewAttachment] = React.useState<ChatAttachment | null>(null);
 
   // Make THIS session the active one as soon as the route mounts so
   // chat.activeSession / chat.appendMessage operate on the right record
   // instead of whichever one useChatSessions's auto-restore landed on.
   React.useEffect(() => {
-    chat.setActiveId(sessionId);
-  }, [sessionId, chat]);
+    setActiveId(sessionId);
+  }, [sessionId, setActiveId]);
 
   // Pick up an in-flight stream the entry page kicked off right before
   // navigating, so we don't lose its tokens during the route change.
@@ -173,10 +178,12 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
     () => session?.messages ?? EMPTY_MESSAGES,
     [session?.messages],
   );
-  // The live bubble stays while the turn is tracked: streaming, being saved,
-  // or (saveFailed) waiting for the user, so a finished answer whose save
-  // failed is still on screen rather than dropped.
-  const streamingContent = activeTurn !== null && activeStream
+  // The live bubble stays while the turn is tracked: streaming, or (saveFailed)
+  // waiting for the user, so a finished answer whose save failed is still on
+  // screen rather than dropped. While the save is in flight the saved message
+  // is already in `messages`, so the live bubble steps aside to avoid showing
+  // the answer twice; a failed save rolls it back and the live bubble returns.
+  const streamingContent = activeTurn !== null && activeStream && !chatTurnInMessages(activeTurn, messages)
     ? activeStream.text || ''
     : null;
   const totalItems = messages.length + (streamingContent !== null ? 1 : 0);
@@ -202,17 +209,20 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
 
   // More documents in this chat than one question can carry: the oldest stay
   // out (collectRequestAttachments keeps the newest), and the composer says so.
-  const documentOverflow =
-    !isOrgScope(scopeFolderId) && countConversationAttachments(messages, attach.pending) > MAX_CHAT_ATTACHMENTS;
+  const documentCount = countConversationAttachments(messages, attach.pending);
+  const documentOverflow = !isOrgScope(scopeFolderId) && documentCount > MAX_CHAT_ATTACHMENTS;
 
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const submit = async (raw: string) => {
     const q = raw.trim();
     if (!q || isStreaming || submittingRef.current || !ready || !session) return;
+    // A document still being read would be left behind by the question.
+    if (attach.busy && !isOrgScope(scopeFolderId)) return;
     submittingRef.current = true;
     setSubmitError(null);
     let appended = false;
     const attachments = isOrgScope(scopeFolderId) ? [] : attach.pending;
+    attach.hold(attachments);
     try {
       await chat.appendMessage(session.id, {
         role: 'user',
@@ -223,7 +233,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
       });
       appended = true;
       setInput('');
-      if (attachments.length) attach.clear();
+      attach.sent(attachments);
 
       // Follow-ups include only bounded history from the selected context, and
       // every document attached so far in this conversation (newest kept first).
@@ -242,6 +252,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
       setSubmitError(message);
       if (!appended) setInput(q);
     } finally {
+      attach.release(attachments);
       submittingRef.current = false;
     }
   };
@@ -541,8 +552,8 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
             }}
             {...attach.dropProps}
           >
-          {(attach.pending.length > 0 || attach.error || documentOverflow) && (
-            <div className="mb-2 flex flex-col gap-2 px-1 pt-1" data-testid="chat-attachments-pending">
+          {(documentCount > 0 || attach.error) && (
+            <div className="mb-2 flex flex-col gap-2 px-1 pt-1" data-testid={attach.pending.length > 0 ? 'chat-attachments-pending' : undefined}>
               <AttachmentCards attachments={attach.pending} onOpen={setPreviewAttachment} onRemove={attach.remove} />
               {attach.error && (
                 <p role="alert" className="px-1 text-[12px]" style={{ color: 'var(--danger)' }}>
@@ -554,7 +565,9 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
                   {t('chat.attach.olderNotIncluded', { max: MAX_CHAT_ATTACHMENTS })}
                 </p>
               )}
-              {attach.pending.length > 0 && (isOrgScope(scopeFolderId)
+              {/* Earlier documents go with every question too, so the line stays
+                  for the whole chat (the provider may have changed meanwhile). */}
+              {documentCount > 0 && (isOrgScope(scopeFolderId)
                 ? <p className="px-1 text-[11.5px]" style={{ color: 'var(--fg-muted)' }} data-testid="chat-attachment-org-notice">{t('chat.attach.orgNotice')}</p>
                 : <AttachmentPrivacyHint provider={provider.data} />)}
             </div>
@@ -581,7 +594,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
           />
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-1">
-              <AttachMenu onUpload={() => void attach.pick()} disabled={!ready || isStreaming || isOrgScope(scopeFolderId)} busy={attach.busy} />
+              <AttachMenu onUpload={attach.pick} disabled={!ready || isStreaming || isOrgScope(scopeFolderId)} busy={attach.busy} />
               <FolderScopePicker value={scopeFolderId} onChange={(scope) => {
                 if (!session) return;
                 setScopeFolderId(scope);
@@ -607,7 +620,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
               ) : (
                 <button
                   type="submit"
-                  disabled={!input.trim() || !ready}
+                  disabled={!input.trim() || !ready || (attach.busy && !isOrgScope(scopeFolderId))}
                   className="inline-flex size-7 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--surface-hover)] disabled:opacity-40"
                   style={{ color: 'var(--fg-1)' }}
                   aria-label="Send"

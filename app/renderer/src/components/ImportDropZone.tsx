@@ -46,17 +46,21 @@ export function ImportDropZone() {
     // react to OS file drags, which carry the 'Files' type.
     // A drag of documents only (PDF, Word, text, CSV) is headed for the chat
     // composer's attachments, not the audio importer: no overlay for it. File
-    // names are not readable until the drop, but item MIME types are.
+    // names are not readable until the drop, only MIME types. Audio always has
+    // one, so on a page that takes attachments a file without a type (most .md
+    // files) counts as a document. Not on macOS, where it may be a meeting package.
     const DOCUMENT_TYPES = new Set([
       'application/pdf',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'text/plain',
       'text/markdown',
       'text/csv',
+      'application/vnd.ms-excel', // what Windows with Excel calls a .csv
     ]);
+    const onChat = () => window.location.hash.startsWith('#/chat');
     const documentsOnly = (e: DragEvent) => {
       const items = Array.from(e.dataTransfer?.items ?? []);
-      return items.length > 0 && items.every((i) => i.kind === 'file' && DOCUMENT_TYPES.has(i.type));
+      return items.length > 0 && items.every((i) => i.kind === 'file' && (DOCUMENT_TYPES.has(i.type) || (i.type === '' && !isMac && onChat())));
     };
     const hasFiles = (e: DragEvent) =>
       !documentsOnly(e) &&
@@ -126,6 +130,7 @@ export function ImportDropZone() {
       // pointer-events:none so the overlay never intercepts the drop — the
       // window-level listeners handle it. Ink-based scrim + ~120ms fade match
       // the design system (mirrors DialogOverlay) rather than a hard pop.
+      data-modal-backdrop
       className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/40 backdrop-blur-sm animate-in fade-in-0 duration-fast ease-steno"
       style={{ pointerEvents: 'none' }}
     >

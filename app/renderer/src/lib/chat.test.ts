@@ -18,6 +18,11 @@ describe('a conversation keeps its documents in context', () => {
     ]);
     expect(collectRequestAttachments([], [])).toEqual([]);
   });
+  test('a document that was cut when attached says so with every question', () => {
+    expect(collectRequestAttachments([], [{ ...doc('a'), truncated: true }, doc('b')])).toEqual([
+      { id: 'a', name: 'a.pdf', truncated: true }, { id: 'b', name: 'b.pdf' },
+    ]);
+  });
   test('counts the distinct documents a conversation holds, pending included', () => {
     const messages = [
       { role: 'user' as const, attachments: [doc('a'), doc('b')] },

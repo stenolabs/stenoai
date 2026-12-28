@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/electron';
 import { startMockAdapter } from '../fixtures/mock-adapter';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
+import { markPendingOrgBackup } from '../fixtures/org-backup-state';
 import path from 'path';
 
 /**
@@ -84,6 +85,7 @@ test('org auto-backup failure is persisted, surfaced, and cleared on retry; real
       .toBe(true);
 
     const summaryFile = path.join(userDataDir, 'output', 'flaky-note_summary.json');
+    markPendingOrgBackup(userDataDir, summaryFile, adapter.url);
 
     // 1) Auto-backup fires and fails on the S3 PUT.
     const failed = await page.evaluate(

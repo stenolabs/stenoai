@@ -21,7 +21,7 @@ import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { useAiProvider } from '@/hooks/useAi';
 import { useUserName } from '@/hooks/useSettings';
 import { useOrgSession } from '@/hooks/useOrg';
-import { GLOBAL_SCOPE, bucketKey, collectRequestAttachments, deriveSessionName, toBucketLabel, chatProviderReady } from '@/lib/chat';
+import { GLOBAL_SCOPE, bucketKey, collectRequestAttachments, deriveSessionName, toBucketLabel, chatComposerReady } from '@/lib/chat';
 import {
   AttachMenu,
   AttachmentCards,
@@ -91,23 +91,15 @@ function TypewriterPlaceholder({ index, setIndex }: { index: number, setIndex: R
       <span style={{ color: 'var(--fg-muted)', fontSize: 16 }}>
         {prefersReducedMotion ? BUILTIN_RECIPES[index].label : text}
         {!prefersReducedMotion && (
-          <>
-            <style>{`
-              @keyframes cursor-blink {
-                0%, 100% { opacity: 1; }
-                50% { opacity: 0; }
-              }
-            `}</style>
-            <span
-              className="font-medium ml-[1px]"
-              style={{
-                color: 'var(--fg-1)',
-                animation: 'cursor-blink 1s step-end infinite'
-              }}
-            >
-              |
-            </span>
-          </>
+          <span
+            className="font-medium ml-[1px]"
+            style={{
+              color: 'var(--fg-1)',
+              animation: 'cursor-blink 1s step-end infinite'
+            }}
+          >
+            |
+          </span>
         )}
       </span>
     </div>
@@ -142,15 +134,9 @@ export function Chat() {
   const submittingRef = React.useRef(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
-  const isAdapter = provider.data?.ai_provider === 'adapter';
-  // Cloud/local/remote readiness is the shared core (chatProviderReady); adapter
-  // adds an active-org-session requirement here (a signed-out adapter user would
-  // otherwise get an opaque submit failure). Local/remote answer over a
-  // context-capped, most-recent slice (the backend sizes the corpus to the
-  // model's window) — see the hint below.
-  const orgSignedIn = orgSession.data?.signedIn === true;
-  const providerReady =
-    chatProviderReady(provider.data) || (isAdapter && orgSignedIn);
+  // Local/remote answer over a context-capped, most-recent slice (the backend
+  // sizes the corpus to the model's window) — see the hint below.
+  const providerReady = chatComposerReady(provider.data, orgSession.data?.signedIn === true);
   const orgScopeActive = scopeFolderId === ORG_SHARED_SCOPE;
   const ready = providerReady || orgScopeActive;
   // Documents attached to the question being written (cards above the input).
@@ -200,12 +186,15 @@ export function Chat() {
     const isOrgScope = scopeFolderId === ORG_SHARED_SCOPE;
     if (!q || submittingRef.current) return;
     if (!isOrgScope && !providerReady) return;
+    // A document still being read would be left behind by the question.
+    if (!isOrgScope && attach.busy) return;
     submittingRef.current = true;
     setSubmitError(null);
     let createdSessionId: string | null = null;
     // The documents go with the message (they stay in context for follow-ups);
     // the composer lets go of them once the message is on disk.
     const attachments = isOrgScope ? [] : attach.pending;
+    attach.hold(attachments);
     try {
       createdSessionId = await chat.createSession(deriveSessionName(q), scopeFolderId);
       await chat.appendMessage(createdSessionId, {
@@ -216,7 +205,7 @@ export function Chat() {
         ...(attachments.length ? { attachments } : {}),
       });
       setInput('');
-      if (attachments.length) attach.clear();
+      attach.sent(attachments);
 
       // Streaming for both local AND org scope — startGlobalStream picks
       // the right backend internally based on folderId.
@@ -246,6 +235,7 @@ export function Chat() {
         }
       }
     } finally {
+      attach.release(attachments);
       submittingRef.current = false;
     }
   };
@@ -371,14 +361,14 @@ export function Chat() {
               </div>
           <div className="flex items-center justify-between gap-2 px-2 pb-1">
             <div className="flex items-center gap-1">
-              <AttachMenu onUpload={() => void attach.pick()} disabled={!ready || orgScopeActive} busy={attach.busy} />
+              <AttachMenu onUpload={attach.pick} disabled={!ready || orgScopeActive} busy={attach.busy} />
               <FolderScopePicker value={scopeFolderId} onChange={setScopeFolderId} />
               <ModelIndicator provider={provider.data} />
             </div>
             <div className="flex items-center gap-1">
               <button
                 type="submit"
-                disabled={!input.trim() || !ready}
+                disabled={!input.trim() || !ready || (attach.busy && !orgScopeActive)}
                 className="inline-flex size-7 items-center justify-center rounded-full transition-colors hover:bg-[color:var(--surface-hover)] disabled:opacity-40"
                 style={{ color: 'var(--fg-1)' }}
                 aria-label={t('chat.home.send')}

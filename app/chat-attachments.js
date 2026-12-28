@@ -25,6 +25,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { StringDecoder } = require('string_decoder');
 const { writeFileAtomicSync } = require('./atomic-write');
 
 const ATTACHMENTS_DIRNAME = 'chat-attachments';
@@ -130,8 +131,9 @@ function readAttachmentText(dir, id, maxChars = MAX_TEXT_CHARS) {
 
 /**
  * The `attachments` a chat request may carry, validated and resolved to the
- * stored text files: `[{ id, name, path }]`, in the order given, at most
- * MAX_ATTACHMENTS_PER_REQUEST, dropping ids with no file (removed meanwhile).
+ * stored text files: `[{ id, name, path, truncated? }]`, in the order given, at most
+ * MAX_ATTACHMENTS_PER_REQUEST. An id whose file is gone stays in the list: the
+ * backend skips it and the answer's trace says that a document was missing.
  * Throws on a malformed list so the request fails loudly rather than quietly
  * answering without the document.
  */
@@ -147,8 +149,7 @@ function resolveAttachments(dir, list) {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
     const file = attachmentTextPath(dir, item.id);
-    if (!fs.existsSync(file)) continue;
-    out.push({ id: item.id, name: cleanName(item.name), path: file });
+    out.push({ id: item.id, name: cleanName(item.name), path: file, ...(item.truncated === true ? { truncated: true } : {}) });
   }
   return out;
 }
@@ -169,16 +170,20 @@ function referencedAttachmentIds(blob) {
 
 /**
  * The attachment ids the saved chat sessions file refers to. Returns null when
- * the file is missing or cannot be read or parsed: callers then skip cleanup,
- * because "nothing is referenced" and "we could not tell" must not be confused
- * (a corrupt sessions file would otherwise delete every attachment).
+ * the file cannot be read or parsed: callers then skip cleanup, because
+ * "nothing is referenced" and "we could not tell" must not be confused (a
+ * corrupt sessions file would otherwise delete every attachment). The same goes
+ * for a damaged history that was set aside next to it (chat-sessions-store.js):
+ * someone may still restore it. No file at all means no chat was ever saved.
  */
 function readSavedAttachmentIds(sessionsPath) {
   let raw;
   try {
+    const setAside = `${path.basename(sessionsPath)}.corrupt-`;
+    if (fs.readdirSync(path.dirname(sessionsPath)).some((name) => name.startsWith(setAside))) return null;
     raw = fs.readFileSync(sessionsPath, 'utf8');
-  } catch (_) {
-    return null;
+  } catch (err) {
+    return err.code === 'ENOENT' ? new Set() : null;
   }
   try {
     const blob = JSON.parse(raw);
@@ -205,12 +210,12 @@ function pruneUnreferenced(dir, beforeIds, afterIds) {
 }
 
 /**
- * Delete text files no chat refers to that are older than a day: leftovers
+ * Delete text files no chat refers to that are older than a week: leftovers
  * of a crash between attaching and sending. A fresh file may belong to a
  * composer that has not sent yet, so it is kept.
  */
 function sweepOrphans(dir, referencedIds, { now = Date.now(), maxAgeMs = ORPHAN_MAX_AGE_MS } = {}) {
-  // Unknown references (missing or unreadable sessions file): sweep nothing.
+  // Unknown references (unreadable sessions file): sweep nothing.
   if (!referencedIds) return [];
   let names;
   try {
@@ -248,6 +253,8 @@ function makeRunExtract({ spawn, backend, cwd, env, timeoutMs = EXTRACT_TIMEOUT_
     let done = false;
     let stdout = '';
     let stderr = '';
+    // A character may straddle two chunks: decode the stream, not each chunk.
+    const decoder = new StringDecoder('utf8');
     const proc = spawn(resolve(backend), ['extract-attachment', filePath], { cwd: resolve(cwd), env: resolve(env), windowsHide: true });
     const finish = (fn, value) => {
       if (done) return;
@@ -261,7 +268,7 @@ function makeRunExtract({ spawn, backend, cwd, env, timeoutMs = EXTRACT_TIMEOUT_
       err.code = 'timeout';
       finish(reject, err);
     }, timeoutMs);
-    proc.stdout.on('data', (d) => { if (stdout.length < 4 * MAX_TEXT_CHARS) stdout += d.toString('utf8'); });
+    proc.stdout.on('data', (d) => { if (stdout.length < 4 * MAX_TEXT_CHARS) stdout += decoder.write(d); });
     proc.stderr.on('data', (d) => { if (stderr.length < 8192) stderr += d.toString('utf8'); });
     proc.on('error', (e) => finish(reject, e));
     proc.on('close', (code) => {
@@ -285,7 +292,10 @@ function failureFromError(err) {
   } catch (_) {
     // Not the CLI's JSON refusal: fall through.
   }
-  if (err && typeof err.code === 'string' && err.message) return { error: err.message, code: err.code };
+  // Our own refusals carry a sentence; a system error (ENOSPC, EACCES) carries
+  // a path and stays in the log.
+  if (err && err.code === 'timeout') return { error: err.message, code: err.code };
+  if (err && err.code === 'ENOSPC') return { error: 'There is not enough disk space to attach this file.', code: 'disk-full' };
   return { error: 'The document could not be read.', code: 'unreadable' };
 }
 
@@ -294,18 +304,30 @@ function failureFromError(err) {
  * file in a drop does not lose the others; errors carry the file name and a
  * sentence the composer can show.
  */
-async function extractFiles(dir, filePaths, { runExtract }) {
+async function extractFiles(dir, filePaths, { runExtract, realpath = fs.promises.realpath }) {
   const attachments = [];
   const errors = [];
   for (const filePath of filePaths) {
     const name = cleanName(filePath);
-    const ext = path.extname(filePath).slice(1).toLowerCase();
-    if (!SUPPORTED_EXTENSIONS.includes(ext)) {
+    const supported = (file) => SUPPORTED_EXTENSIONS.includes(path.extname(file).slice(1).toLowerCase());
+    // The type is checked on the file a link points to as well, so a link
+    // named notes.txt cannot hand over some other kind of file.
+    let target = filePath;
+    if (supported(filePath)) {
+      try {
+        target = await realpath(filePath);
+      } catch (_) {
+        errors.push({ name, code: 'missing', error: 'This file could not be found.' });
+        continue;
+      }
+    }
+    if (!supported(target)) {
       errors.push({ name, code: 'unsupported', error: UNSUPPORTED });
       continue;
     }
     try {
-      attachments.push(storeAttachment(dir, parseExtraction(await runExtract(filePath))));
+      // The card shows the name the user chose, not the link target's.
+      attachments.push(storeAttachment(dir, { ...parseExtraction(await runExtract(target)), name }));
     } catch (err) {
       errors.push({ name, ...failureFromError(err) });
     }

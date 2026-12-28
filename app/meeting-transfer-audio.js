@@ -2,6 +2,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { withoutBackendCredentials } = require('./backend-cli');
 
 const IDENTITY_FIELDS = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'];
 function sameFileIdentity(expected, actual) {
@@ -39,7 +40,7 @@ async function findAudioSource(summaryFile, baseDirs, extensions) {
 
 function runAudioConverter(binary, args, { spawnProcess = spawn, timeoutMs = 120000, graceMs = 1000 } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawnProcess(binary, args, { stdio: 'ignore' });
+    const proc = spawnProcess(binary, args, { stdio: 'ignore', env: withoutBackendCredentials(process.env) });
     let failed = false;
     let escalation;
     const timeout = setTimeout(() => {
@@ -85,6 +86,7 @@ function runNativeAudioConverter(binary, inputFD, outputFD, {
     try {
       proc = spawnProcess(binary, ['--input-fd', '3', '--output-fd', '4'], {
         shell: false, stdio: ['ignore', 'pipe', 'pipe', inputFD, outputFD],
+        env: withoutBackendCredentials(process.env),
       });
     } catch { reject({ code: 'unsupported_audio' }); return; }
     let failed = false;

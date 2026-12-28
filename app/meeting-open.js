@@ -67,7 +67,14 @@ function isOverlapping(lastOpen, event, nowMs) {
 }
 
 function isMicGuardAvailable({ platform, supported, enabled, monitorRunning }) {
-  return platform === 'darwin' && supported === true && enabled === true && monitorRunning === true;
+  return (platform === 'darwin' || platform === 'linux') && supported === true && enabled === true && monitorRunning === true;
+}
+
+// Whether the mic monitor's process runs and its reports are current. On Linux
+// (`tracker`) it runs before it has listed the open microphones.
+function isMonitorListening(proc, tracker) {
+  return Boolean(proc && Number.isInteger(proc.pid) && proc.exitCode === null && proc.signalCode === null
+    && !proc.killed && (!tracker || tracker.isUpToDate()));
 }
 
 function openReservationEndMs(event, nowMs) {
@@ -96,6 +103,7 @@ module.exports = {
   MAX_LEAD_MINUTES,
   isOverlapping,
   isMicGuardAvailable,
+  isMonitorListening,
   openReservationEndMs,
   normalizeAutoOpenSettings,
   decideMeetingOpen,

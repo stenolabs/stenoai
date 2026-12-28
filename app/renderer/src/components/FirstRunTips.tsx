@@ -100,6 +100,7 @@ export function FirstRunTips({ route, blocked }: { route: string; blocked: boole
       role="note"
       aria-label={t('tips.label')}
       data-testid="first-run-tip"
+      data-floating-surface
       data-tip-id={tip.id}
       onKeyDown={(e) => { if (e.key === 'Escape') dismiss(); }}
       className="fixed z-[60] rounded-[14px] border p-3.5 pr-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"

@@ -3,9 +3,8 @@ import { writeUserConfig } from '../fixtures/user-config';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { E2E_ENGINE } from '../fixtures/engine';
 import { makeSequentialStereoSpeech, hasMacSpeechTools } from '../fixtures/make-speech-stereo';
-import { spawn } from 'child_process';
+import { BACKEND, runBackend } from '../fixtures/backend';
 import { existsSync } from 'fs';
-import path from 'path';
 
 /**
  * T2 (@pipeline) — proves the actual bug this PR fixes: live-transcript's
@@ -34,15 +33,6 @@ import path from 'path';
  * of a one-shot command.
  */
 
-const BACKEND = path.resolve(
-  __dirname,
-  '..',
-  '..',
-  'dist',
-  'stenoai',
-  process.platform === 'win32' ? 'stenoai.exe' : 'stenoai',
-);
-
 interface LiveSeg {
   text: string;
   start: number;
@@ -56,51 +46,32 @@ interface RunResult {
   liveError: { stage?: string; error?: string } | null;
 }
 
-function runTranscribeStream(stdinBuffer: Buffer, userDataDir: string): Promise<RunResult> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(BACKEND, ['transcribe-stream'], {
-      env: { ...process.env, STENOAI_USER_DATA_DIR: userDataDir },
-    });
-    let buffered = '';
-    let stderr = '';
-    const segments: LiveSeg[] = [];
-    let liveError: RunResult['liveError'] = null;
-    proc.stdout.on('data', (d) => {
-      buffered += d.toString();
-      let nl;
-      while ((nl = buffered.indexOf('\n')) !== -1) {
-        const line = buffered.slice(0, nl);
-        buffered = buffered.slice(nl + 1);
-        if (line.startsWith('LIVE_SEG:')) {
-          try {
-            segments.push(JSON.parse(line.slice('LIVE_SEG:'.length)));
-          } catch {
-            /* ignore parse hiccups on a truncated line */
-          }
-        } else if (line.startsWith('LIVE_ERROR:') && !liveError) {
-          try {
-            liveError = JSON.parse(line.slice('LIVE_ERROR:'.length));
-          } catch {
-            liveError = { error: line };
-          }
-        }
+// Feeds the stream through runBackend, which bounds the run and kills the
+// tree on a hang, then reads the LIVE_SEG / LIVE_ERROR lines from stdout.
+async function runTranscribeStream(stdinBuffer: Buffer, userDataDir: string): Promise<RunResult> {
+  const { code, stdout, stderr } = await runBackend(['transcribe-stream'], userDataDir, { stdin: stdinBuffer });
+  // _load_shared/create_pair failures return cleanly (exit 0) after
+  // printing LIVE_ERROR — a non-zero exit here means something else
+  // (an unhandled crash) went wrong, which should still fail the test.
+  if (code !== 0) throw new Error(`transcribe-stream exited ${code}\nstderr:\n${stderr}`);
+  const segments: LiveSeg[] = [];
+  let liveError: RunResult['liveError'] = null;
+  for (const line of stdout.split('\n')) {
+    if (line.startsWith('LIVE_SEG:')) {
+      try {
+        segments.push(JSON.parse(line.slice('LIVE_SEG:'.length)));
+      } catch {
+        /* ignore parse hiccups on a truncated line */
       }
-    });
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-    proc.on('error', reject);
-    proc.on('close', (code) => {
-      // _load_shared/create_pair failures return cleanly (exit 0) after
-      // printing LIVE_ERROR — a non-zero exit here means something else
-      // (an unhandled crash) went wrong, which should still fail the test.
-      if (code !== 0) {
-        reject(new Error(`transcribe-stream exited ${code}\nstderr:\n${stderr}`));
-        return;
+    } else if (line.startsWith('LIVE_ERROR:') && !liveError) {
+      try {
+        liveError = JSON.parse(line.slice('LIVE_ERROR:'.length));
+      } catch {
+        liveError = { error: line };
       }
-      resolve({ segments, liveError });
-    });
-    proc.stdin.write(stdinBuffer);
-    proc.stdin.end();
-  });
+    }
+  }
+  return { segments, liveError };
 }
 
 test('@pipeline stereo LIVE_SEG carries correct per-channel speaker, no cross-channel clobber', async ({
@@ -133,22 +104,26 @@ test('@pipeline stereo LIVE_SEG carries correct per-channel speaker, no cross-ch
 
   writeUserConfig(userDataDir, { transcription_engine: 'parakeet' });
 
+  // A missing model is the one reason to skip, asked up front: every LIVE_ERROR
+  // below is a failure.
+  const status = await runBackend(['parakeet-status'], userDataDir);
+  expect(status.code, status.stderr).toBe(0);
+  // Parse the reply: anything but a clear yes or no fails instead of skipping.
+  const { installed } = JSON.parse(status.stdout.trim().split('\n').pop()!) as { installed?: unknown };
+  expect(typeof installed, status.stdout).toBe('boolean');
+  if (!installed) {
+    // eslint-disable-next-line no-console
+    console.warn('[t2:@pipeline] SKIPPED live-transcript-speaker: parakeet model not installed on this runner.');
+    test.info().annotations.push({ type: 'skip-reason', description: 'parakeet model not installed' });
+  }
+  test.skip(installed === false, 'parakeet model not installed');
+
   const realDirBefore = fileSig(realUserDataDir());
   const { buffer } = makeSequentialStereoSpeech();
 
   const { segments, liveError } = await runTranscribeStream(buffer, userDataDir);
 
-  if (liveError) {
-    // A missing/uninstalled model surfaces as LIVE_ERROR, not a process
-    // crash (see runTranscribeStream) — that's a legitimate skip, not a
-    // failure. Anything else is a real bug and should fail loudly.
-    const skippable = /parakeet|silero|model/i.test(JSON.stringify(liveError));
-    // eslint-disable-next-line no-console
-    console.warn(`[t2:@pipeline] live-transcript-speaker LIVE_ERROR: ${JSON.stringify(liveError)}`);
-    test.info().annotations.push({ type: 'skip-reason', description: `LIVE_ERROR: ${JSON.stringify(liveError)}` });
-    test.skip(skippable, `parakeet/silero unavailable: ${JSON.stringify(liveError)}`);
-    throw new Error(`Unexpected LIVE_ERROR: ${JSON.stringify(liveError)}`);
-  }
+  expect(liveError, 'transcribe-stream reported LIVE_ERROR').toBeNull();
 
   const finals = segments.filter((s) => s.is_final);
   expect(finals.length, `expected at least 2 final segments, got: ${JSON.stringify(finals)}`)

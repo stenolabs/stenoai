@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act, renderHook } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -19,6 +19,7 @@ vi.mock('@/lib/ipc', () => ({
 
 import { meetingsKeys } from './meetingKeys';
 import {
+  refreshSpeakerSuggestions,
   speakersKeys,
   useConfirmSpeaker,
   useMarkSpeakerCluster,
@@ -81,5 +82,39 @@ describe('speaker mutation recovery refreshes committed backend state', () => {
 
     expect(invalidate).toHaveBeenCalledWith({ queryKey: speakersKeys.all });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: meetingsKeys.detail(summaryFile) });
+  });
+});
+
+describe('refreshSpeakerSuggestions after processing', () => {
+  test('restarts a first fetch that was still in flight instead of keeping its stale answer', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = speakersKeys.suggestions('mtg001');
+    let resolveFirst: (value: string) => void = () => {};
+    let calls = 0;
+    const queryFn = () => {
+      calls += 1;
+      if (calls === 1) {
+        // Opened before processing wrote the sidecar; answers late.
+        return new Promise<string>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve('after processing');
+    };
+    const observer = new QueryObserver(qc, { queryKey, queryFn });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await vi.waitFor(() => expect(calls).toBe(1));
+
+      const refreshed = refreshSpeakerSuggestions(qc, 'mtg001');
+      resolveFirst('before processing');
+      await refreshed;
+
+      expect(calls).toBe(2);
+      expect(qc.getQueryData(queryKey)).toBe('after processing');
+    } finally {
+      unsubscribe();
+      qc.clear();
+    }
   });
 });

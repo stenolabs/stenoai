@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ipc } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { meetingsKeys } from './meetingKeys';
@@ -21,6 +21,17 @@ export const speakersKeys = {
   suggestions: (meetingStem: string | null | undefined) =>
     [...speakersKeys.all, 'suggestions', meetingStem ?? null] as const,
 };
+
+/** Refetch a meeting's speaker suggestions after processing rewrote its
+ * sidecar. Cancel first: a first fetch still in flight (opened before the
+ * sidecar existed, so no data cached yet) would otherwise be joined by the
+ * invalidation instead of restarted, and its pre-processing answer would be
+ * cached as current. */
+export async function refreshSpeakerSuggestions(qc: QueryClient, meetingStem: string): Promise<void> {
+  const queryKey = speakersKeys.suggestions(meetingStem);
+  await qc.cancelQueries({ queryKey });
+  await qc.invalidateQueries({ queryKey });
+}
 
 export function usePersonProfiles(enabled = true) {
   return useQuery({

@@ -173,7 +173,7 @@ test('resume: the live transcript panel shows the earlier bits carried over from
 test('whisper variant: compact pill has no expand and no pause', async ({ launchApp }) => {
   const { page } = await launchApp({
     mockIpc: true, fakeAudio: true,
-    env: { ...PILL_ENV, STENOAI_E2E_MOCK_ENGINE: 'whisper' },
+    env: { ...PILL_ENV, STENOAI_E2E_MOCK_ENGINE: 'whisper', STENOAI_E2E_MOCK_WHISPER_INSTALLED: '1' },
   });
   const pill = await startInBackground(page);
 

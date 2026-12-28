@@ -105,7 +105,7 @@ test('with a cloud provider, one privacy line says where the attached text goes'
   const { page } = await launchApp({ mockIpc: true, env: { STENOAI_E2E_ATTACHMENT: 'brief.md' } });
   await page.evaluate(() => { window.location.hash = '#/settings'; });
   // A cloud provider is ready once its key is set; the composer stays off otherwise.
-  await page.evaluate(() => window.stenoai.ai.setCloudApiKey('sk-test'));
+  await page.evaluate(() => window.stenoai.ai.setCloudApiKey('sk-test', { provider: 'openai' }));
   await page.evaluate(() => window.stenoai.ai.setProvider('cloud'));
   await page.evaluate(() => { window.location.hash = '#/chat'; });
   await page.getByRole('button', { name: 'Attach' }).click();

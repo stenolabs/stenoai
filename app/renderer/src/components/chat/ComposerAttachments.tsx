@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { ipc, type AiProvider, type ChatAttachment, type CloudProvider } from '@/lib/ipc';
+import { isAudioFile } from '@/hooks/useImportAudio';
 import { MAX_CHAT_ATTACHMENTS, formatAttachmentChars, pastedDocumentFiles } from '@/lib/chat';
 import { t } from '@/i18n';
 
@@ -207,7 +208,7 @@ function cloudProviderLabel(provider: CloudProvider | undefined): string {
   }
 }
 
-/** The extracted text of an attachment, read-only: what the model sees. */
+/** The extracted text of an attachment, read-only. */
 export function AttachmentPreviewDialog({
   attachment,
   onClose,
@@ -289,78 +290,151 @@ export function AttachmentPreviewDialog({
 
 const DOCUMENT_EXTENSIONS = /\.(pdf|docx|txt|md|csv)$/i;
 
+type AttachResult = Awaited<ReturnType<ReturnType<typeof ipc>['chat']['pickAttachments']>>;
+const NO_ATTACHMENTS: ChatAttachment[] = [];
+
+/** The preload's path for a File, or '' for one that has none (dragged out of a web page, a pasted picture). */
+function pathOf(file: File): string {
+  try {
+    return ipc().recording.getPathForFile(file);
+  } catch {
+    return '';
+  }
+}
+
 /**
  * The documents a composer holds before its message is sent: picker, drop and
- * paste all land here; remove deletes the stored text; `clear` hands them to
- * the sent message (their text stays, the message now owns it).
+ * paste all land here; remove deletes the stored text.
+ *
+ * `owner` is the chat being written in. The conversation page stays mounted
+ * while the user moves between chats, so each chat keeps its own pending
+ * documents and a slow file still lands in the chat it was added to.
+ *
+ * Sending goes `hold` (the message is being saved; leaving the page must not
+ * delete its text) and then `sent` (the message owns the text now) or
+ * `release` (the save failed; the cards stay in the composer).
  */
-export function useComposerAttachments({ enabled = true }: { enabled?: boolean } = {}) {
-  const [pending, setPending] = React.useState<ChatAttachment[]>([]);
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+export function useComposerAttachments({ enabled = true, owner = '' }: { enabled?: boolean; owner?: string } = {}) {
+  const [pendingByOwner, setPendingByOwner] = React.useState<Record<string, ChatAttachment[]>>({});
+  const [busyByOwner, setBusyByOwner] = React.useState<Record<string, number>>({});
+  const [errorByOwner, setErrorByOwner] = React.useState<Record<string, string | null>>({});
   const [dragOver, setDragOver] = React.useState(false);
-  const pendingRef = React.useRef(pending);
-  pendingRef.current = pending;
+  // Written together with the state, so queued work sees the latest list
+  // without waiting for a render.
+  const pendingRef = React.useRef(pendingByOwner);
+  const heldRef = React.useRef(new Set<string>());
+  const mountedRef = React.useRef(true);
+  const queueRef = React.useRef<Promise<void>>(Promise.resolve());
 
-  const accept = React.useCallback(
-    (res: Awaited<ReturnType<ReturnType<typeof ipc>['chat']['pickAttachments']>>) => {
-      if (!res.success) {
-        setError(res.error);
-        return;
+  const deleteText = (id: string) => void ipc().chat.removeAttachment(id).catch(() => {});
+
+  const updatePending = React.useCallback((who: string, change: (list: ChatAttachment[]) => ChatAttachment[]) => {
+    pendingRef.current = { ...pendingRef.current, [who]: change(pendingRef.current[who] ?? NO_ATTACHMENTS) };
+    setPendingByOwner(pendingRef.current);
+  }, []);
+  const setError = React.useCallback((who: string, message: string | null) => {
+    setErrorByOwner((prev) => ({ ...prev, [who]: message }));
+  }, []);
+
+  // Cards that were never sent go with the page, and so does their text.
+  React.useEffect(() => {
+    mountedRef.current = true;
+    const held = heldRef.current; // the one Set, mutated in place
+    return () => {
+      mountedRef.current = false;
+      for (const list of Object.values(pendingRef.current)) {
+        for (const a of list) if (!held.has(a.id)) deleteText(a.id);
       }
-      const room = Math.max(0, MAX_CHAT_ATTACHMENTS - pendingRef.current.length);
-      const keep = res.attachments.slice(0, room);
-      const extra = res.attachments.slice(room);
-      // Over the cap: the surplus files were extracted already; drop their text.
-      for (const a of extra) void ipc().chat.removeAttachment(a.id).catch(() => {});
-      if (keep.length) setPending((prev) => [...prev, ...keep]);
-      const first = res.errors[0];
-      if (extra.length) setError(t('chat.attach.tooMany', { max: MAX_CHAT_ATTACHMENTS }));
-      else if (first) setError(t('chat.attach.failed', { name: first.name, error: first.error }));
-      else setError(null);
-    },
-    [],
-  );
+      pendingRef.current = {};
+    };
+  }, []);
 
+  /** Requests run one after another, so a second drop waits instead of being lost. */
   const run = React.useCallback(
-    async (request: () => Promise<Awaited<ReturnType<ReturnType<typeof ipc>['chat']['pickAttachments']>>>) => {
-      if (!enabled || busy) return;
-      setBusy(true);
-      try {
-        accept(await request());
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusy(false);
-      }
+    (request: (room: number) => Promise<AttachResult> | null, surplus: (room: number) => boolean = () => false) => {
+      if (!enabled) return;
+      const who = owner;
+      const tooMany = () => t('chat.attach.tooMany', { max: MAX_CHAT_ATTACHMENTS });
+      const roomNow = () => Math.max(0, MAX_CHAT_ATTACHMENTS - (pendingRef.current[who] ?? NO_ATTACHMENTS).length);
+      setBusyByOwner((prev) => ({ ...prev, [who]: (prev[who] ?? 0) + 1 }));
+      queueRef.current = queueRef.current.then(async () => {
+        try {
+          if (!mountedRef.current) return;
+          const room = roomNow();
+          if (room === 0) {
+            setError(who, tooMany());
+            return;
+          }
+          const over = surplus(room);
+          const res = await request(room);
+          if (!res) return;
+          if (!res.success) {
+            setError(who, res.error);
+            return;
+          }
+          if (!mountedRef.current) {
+            for (const a of res.attachments) deleteText(a.id);
+            return;
+          }
+          if (res.attachments.length) updatePending(who, (list) => [...list, ...res.attachments]);
+          const failed = res.errors.find((e) => e.code !== 'too-many');
+          if (failed) setError(who, t('chat.attach.failed', { name: failed.name, error: failed.error }));
+          else if (over || res.errors.length > 0) setError(who, tooMany());
+          else setError(who, null);
+        } catch (err) {
+          setError(who, err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusyByOwner((prev) => ({ ...prev, [who]: Math.max(0, (prev[who] ?? 0) - 1) }));
+        }
+      });
     },
-    [accept, busy, enabled],
+    [enabled, owner, setError, updatePending],
   );
 
-  const pick = React.useCallback(() => run(() => ipc().chat.pickAttachments()), [run]);
+  const pick = React.useCallback(() => run((room) => ipc().chat.pickAttachments(room)), [run]);
 
   const addFiles = React.useCallback(
     (files: File[]) => {
       if (files.length === 0) return;
-      if (pendingRef.current.length >= MAX_CHAT_ATTACHMENTS) {
-        setError(t('chat.attach.tooMany', { max: MAX_CHAT_ATTACHMENTS }));
+      const readable = files.filter((f) => pathOf(f) !== '');
+      if (readable.length === 0) {
+        setError(owner, t('chat.attach.noPath', { name: files[0].name }));
         return;
       }
-      void run(() => ipc().chat.attachFiles(files.slice(0, MAX_CHAT_ATTACHMENTS)));
+      run(
+        (room) => ipc().chat.attachFiles(readable.slice(0, room)),
+        (room) => readable.length > room,
+      );
     },
-    [run],
+    [owner, run, setError],
   );
 
-  const remove = React.useCallback((attachment: ChatAttachment) => {
-    setPending((prev) => prev.filter((a) => a.id !== attachment.id));
-    setError(null);
-    void ipc().chat.removeAttachment(attachment.id).catch(() => {});
-  }, []);
+  const remove = React.useCallback(
+    (attachment: ChatAttachment) => {
+      // Being sent right now: the message needs its text.
+      if (heldRef.current.has(attachment.id)) return;
+      updatePending(owner, (list) => list.filter((a) => a.id !== attachment.id));
+      setError(owner, null);
+      deleteText(attachment.id);
+    },
+    [owner, setError, updatePending],
+  );
 
-  const clear = React.useCallback(() => {
-    setPending([]);
-    setError(null);
+  const hold = React.useCallback((list: ChatAttachment[]) => {
+    for (const a of list) heldRef.current.add(a.id);
   }, []);
+  const release = React.useCallback((list: ChatAttachment[]) => {
+    for (const a of list) heldRef.current.delete(a.id);
+  }, []);
+  const sent = React.useCallback(
+    (list: ChatAttachment[]) => {
+      if (list.length === 0) return;
+      const ids = new Set(list.map((a) => a.id));
+      updatePending(owner, (current) => current.filter((a) => !ids.has(a.id)));
+      setError(owner, null);
+    },
+    [owner, setError, updatePending],
+  );
 
   const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
   const dropProps = {
@@ -381,7 +455,7 @@ export function useComposerAttachments({ enabled = true }: { enabled?: boolean }
       // which also sees this drop; the composer takes the documents.
       const files = Array.from(e.dataTransfer.files);
       const documents = files.filter((f) => DOCUMENT_EXTENSIONS.test(f.name));
-      const others = files.filter((f) => !DOCUMENT_EXTENSIONS.test(f.name) && !/\.(wav|mp3|m4a|aac|flac|ogg|opus|webm|mp4|mov|stenomeeting)$/i.test(f.name));
+      const others = files.filter((f) => !DOCUMENT_EXTENSIONS.test(f.name) && !isAudioFile(f.name) && !/\.stenomeeting$/i.test(f.name));
       addFiles([...documents, ...others]);
     },
   };
@@ -391,7 +465,7 @@ export function useComposerAttachments({ enabled = true }: { enabled?: boolean }
       if (!enabled) return;
       // Only documents with a resolvable path are ours. An image-only paste
       // (a screenshot) is left to the input, since images are not supported yet.
-      const files = pastedDocumentFiles(Array.from(e.clipboardData?.files ?? []), (f) => ipc().recording.getPathForFile(f));
+      const files = pastedDocumentFiles(Array.from(e.clipboardData?.files ?? []), pathOf);
       if (files.length === 0) return;
       e.preventDefault();
       addFiles(files);
@@ -399,5 +473,10 @@ export function useComposerAttachments({ enabled = true }: { enabled?: boolean }
     [addFiles, enabled],
   );
 
-  return { pending, busy, error, dragOver, pick, addFiles, remove, clear, dropProps, onPaste };
+  return {
+    pending: pendingByOwner[owner] ?? NO_ATTACHMENTS,
+    busy: (busyByOwner[owner] ?? 0) > 0,
+    error: errorByOwner[owner] ?? null,
+    dragOver, pick, addFiles, remove, hold, release, sent, dropProps, onPaste,
+  };
 }

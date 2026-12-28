@@ -1,15 +1,20 @@
 import { createConnection } from 'net';
-import { killOllama } from './kill-ollama';
+import { killOllama, killsEverything, rememberPreexistingOllama } from './kill-ollama';
 
 /**
  * Run-wide hardening: before any spec, kill a stray Ollama and wait for the
  * hardcoded port 11434 to be free, so the first T2/T3 mock-Ollama bind can't
  * lose a race with a server left over from a previous run (CI runners are
- * reused). CI-only: locally a dev may be running their own Ollama on purpose,
- * and the per-test killOllama already handles isolation there.
+ * reused). Only in CI or with STENOAI_E2E_KILL_OLLAMA=1: locally a dev may be
+ * running their own Ollama on purpose, so a local run only records which
+ * Ollama processes were already up; the per-test killOllama then spares them
+ * and stops only an Ollama of the app under test.
  */
 export default async function globalSetup(): Promise<void> {
-  if (!process.env.CI) return;
+  if (!killsEverything()) {
+    rememberPreexistingOllama();
+    return;
+  }
   killOllama();
   // Poll until a connect to 11434 is refused (nothing listening), up to ~5 s.
   for (let i = 0; i < 25; i++) {

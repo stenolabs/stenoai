@@ -3,8 +3,19 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ipc } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { meetingsKeys } from './meetingKeys';
+import { meetingStemFromSummaryFile, refreshSpeakerSuggestions } from './useSpeakerSuggestions';
 import { orgKeys } from './useOrg';
-import { useLiveDraftStore } from './liveDraftStore';
+import {
+  bindDraft,
+  draftBelongsTo,
+  getLiveDraft,
+  noteRecordingFinished,
+  parkLiveTitle,
+  restoreDraft,
+  takeManualRename,
+  takePendingTitle,
+  useLiveDraftStore,
+} from './liveDraftStore';
 import { navigate, routeFromHash } from '@/lib/router';
 import { composeShareBody, pickTranscriptForShare } from '@/routes/MeetingDetail';
 import { streamCache } from '@/lib/meetingDetailState';
@@ -76,9 +87,241 @@ function useIsWindowVisible(): boolean {
  *  whole meetings list every queue poll. */
 const EMPTY_REPROCESS_SET: ReadonlySet<string> = new Set<string>();
 
-export function useRecording() {
+/**
+ * Lightweight recording-state selector for top-level shells (like App.tsx)
+ * that only need `status`, `sessionName`, and `isLoading`. Selecting only
+ * those fields lets TanStack Query's structural sharing skip the 1 Hz
+ * re-renders caused by `elapsedSeconds` ticking during a recording.
+ */
+export function useRecordingShellState() {
+  const isVisible = useIsWindowVisible();
+  const queue = useQuery({
+    queryKey: queueKey,
+    queryFn: async () => {
+      const res = await ipc().recording.getQueue();
+      if (!res.success) throw new Error(res.error);
+      return res;
+    },
+    refetchInterval: (query) => {
+      if (!isVisible) return 10_000;
+      return query.state.data?.hasRecording ? 1000 : 2000;
+    },
+    select: (q) => ({
+      status: (q.hasRecording
+        ? q.isPaused
+          ? 'paused'
+          : 'recording'
+        : q.isProcessing
+          ? 'processing'
+          : 'idle') as RecordingStatus,
+      // Same derivation as useRecording().sessionName (see the comment
+      // there): the live capture owns the label, else the in-flight job.
+      sessionName: q.hasRecording ? (q.sessionName ?? null) : (q.currentJob ?? null),
+      recordingId: q.recordingId ?? null,
+    }),
+  });
+
+  return {
+    status: queue.data?.status ?? ('idle' as RecordingStatus),
+    sessionName: queue.data?.sessionName ?? null,
+    recordingId: queue.data?.recordingId ?? null,
+    isLoading: queue.isLoading,
+  };
+}
+
+/**
+ * The recording commands alone. They depend only on the query client, so a
+ * component that issues commands without rendering queue state (App-level
+ * listeners) uses this instead of useRecording() and does not re-render on
+ * every queue poll.
+ */
+export function useRecordingActions() {
   const qc = useQueryClient();
 
+  const startRecording = React.useCallback(
+    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string, meetingId?: number) => {
+      const requestStopVersion = recordingStopVersion;
+      const requestStartVersion = ++recordingStartVersion;
+      // Optimistic cache write so the UI flips to status='recording'
+      // instantly. The backend's start-recording-ui has a 2s warm-up and
+      // the next queue poll (1s) will reconcile sessionName + elapsed.
+      // 'Note' is the placeholder that the Python post-processor recognises
+      // (regex ^(Meeting|Note)(-[A-Z0-9]{6})?$) and replaces with an AI-
+      // generated title from the summary + transcript.
+      const optimisticName = name && name.trim() ? name.trim() : 'Note';
+      // Clear any stale draft keyed under this same name. The live-draft
+      // store is keyed by sessionName, and the most common case
+      // (default 'Note') means back-to-back recordings collide on the
+      // same key. Previously the draft was only cleared
+      // on processing-complete, which can land minutes after the user
+      // hits '+ New note' — meaning the new recording reads the previous
+      // session's notes and shows them in the UI. Clearing here is
+      // tighter: the new recording starts with a guaranteed-clean draft
+      // before useLiveMeeting's `ensure` looks for one.
+      //
+      // A title typed live in the previous recording, which may still be
+      // processing, is parked under its recording id first so the global
+      // processing-complete handler can still apply it.
+      //
+      // Snapshot before clearing so we can put it back if start-recording
+      // fails — without restore, a transient IPC error would silently drop
+      // the previous session's in-memory state.
+      const priorDraft = useLiveDraftStore.getState().drafts[optimisticName];
+      parkLiveTitle(optimisticName, priorDraft);
+      useLiveDraftStore.getState().clear(optimisticName);
+      // Cancel any in-flight queue poll before the optimistic write — a fetch
+      // already in the air resolves with hasRecording:false and would clobber
+      // the write, unmounting the pill for up to a poll interval. Snapshot
+      // the previous cache so a start failure can restore it synchronously
+      // (the standard onMutate pattern) instead of showing a phantom
+      // "recording" pill until an invalidate round-trips.
+      await qc.cancelQueries({ queryKey: queueKey });
+      if (requestStopVersion !== recordingStopVersion) {
+        if (priorDraft) restoreDraft(optimisticName, priorDraft);
+        return;
+      }
+      const priorQueue = qc.getQueryData<QueueStatus>(queueKey);
+      qc.setQueryData(queueKey, {
+        success: true,
+        isProcessing: false,
+        queueSize: 0,
+        currentJob: null,
+        hasRecording: true,
+        recordingId: null,
+        isPaused: false,
+        elapsedSeconds: 0,
+        sessionName: optimisticName,
+        // Reflect the resume/continue target immediately so a detail view's
+        // "recording this note" gate flips on click, not a poll later. The
+        // next queue poll reconciles it (null for a fresh new-note start).
+        recordingSummaryFile: appendTo ?? null,
+      });
+      // No navigation: recording coexists with the app. PrimaryDock keys off
+      // the optimistic status flip above and docks the transcription pill on
+      // whatever route the user is on; /recording stays reachable as an
+      // optional live-note editor but is never forced.
+      try {
+        // Send the trimmed name: main keeps what it gets, and the draft, the
+        // queue and the completion must all use the same key.
+        const response = await ipc().recording.start(optimisticName, trigger, appendTo, meetingId);
+        if (!response.success && response.cancelled) {
+          // A Stop cancelled this start before it began, so the draft cleared
+          // above still belongs to the previous session. Restore it even when
+          // that Stop already owns the queue cache.
+          if (priorDraft && requestStartVersion === recordingStartVersion) {
+            restoreDraft(optimisticName, priorDraft);
+          }
+          if (requestStopVersion !== recordingStopVersion) return;
+          qc.setQueryData(queueKey, priorQueue);
+          qc.invalidateQueries({ queryKey: queueKey });
+          return;
+        }
+        if (requestStopVersion !== recordingStopVersion) return;
+        const data = unwrap(response);
+        if (data.recordingId) {
+          bindDraft(optimisticName, data.recordingId);
+          qc.setQueryData<QueueStatus>(queueKey, (current) =>
+            current?.hasRecording
+              ? { ...current, recordingId: data.recordingId }
+              : current
+          );
+        }
+        qc.invalidateQueries({ queryKey: queueKey });
+        return data;
+      } catch (err) {
+        if (requestStopVersion !== recordingStopVersion) return;
+        // Roll back optimistic state. Restore the prior draft too — the
+        // recording never started so the previous session (probably still
+        // mid-processing) shouldn't lose its in-memory title / notes.
+        // Not over a later start's draft, as for a cancelled start above.
+        if (priorDraft && requestStartVersion === recordingStartVersion) {
+          restoreDraft(optimisticName, priorDraft);
+        }
+        qc.setQueryData(queueKey, priorQueue);
+        qc.invalidateQueries({ queryKey: queueKey });
+        // Every caller is fire-and-forget (`void startRecording()`), so an
+        // IPC-level failure would otherwise be a silent no-op: the pill
+        // flashes out with no explanation. Route it through the same native
+        // notification the renderer-capture failure path uses. As 'request',
+        // not 'start': main refused this start (a recording is already
+        // running, e.g. a second URL-scheme start) or failed it and cleaned up
+        // itself, so main must not reset the state of the running recording.
+        ipc().recording.reportCaptureError(
+          err instanceof Error ? err.message : 'Recording could not start',
+          undefined,
+          'request'
+        );
+        throw err;
+      }
+    },
+    [qc]
+  );
+
+  const stopRecording = React.useCallback(async (
+    { navigateToNote = true, meetingEnded = false }: { navigateToNote?: boolean; meetingEnded?: boolean } = {},
+  ) => {
+    recordingStopVersion++;
+    // Optimistic: flip the queue cache to processing so the UI can swap the
+    // pill for the processing dock instantly, before the backend SIGTERM
+    // round-trip.
+    qc.setQueryData(queueKey, (prev: QueueStatus | undefined) => ({
+      success: true as const,
+      isProcessing: true,
+      queueSize: prev?.queueSize ?? 0,
+      currentJob: prev?.sessionName ?? prev?.currentJob ?? null,
+      hasRecording: false,
+      recordingId: null,
+      isPaused: false,
+      elapsedSeconds: 0,
+      sessionName: prev?.sessionName ?? null,
+    }));
+    try {
+      const data = unwrap(await ipc().recording.stop({ meetingEnded }));
+      // Instant stop: main wrote the note from the live transcript (or it's a
+      // continued note) and returns its path — land the user ON it, with the
+      // batch transcribe/summarise upgrading it in the background. Whisper/
+      // import return no summaryFile → the processing dock as before.
+      //
+      // navigateToNote=false is used by the auto-stop path (meeting ended): the
+      // user isn't engaged, so we must NOT move them onto the note's route —
+      // otherwise, once macOS brings Steno forward as the meeting app closes,
+      // the completion handler sees "focused + on this note" and suppresses the
+      // "Transcript ready — Summarise?" notification. Leaving the route where it
+      // is keeps that notification firing.
+      if (navigateToNote) {
+        if (data.summaryFile) {
+          navigate(`/meetings/${encodeURIComponent(data.summaryFile)}`);
+        } else {
+          navigate('/meetings/processing');
+        }
+      }
+      qc.invalidateQueries({ queryKey: queueKey });
+      return data;
+    } catch (err) {
+      // Stop failed before we learned the note path — fall back to the dock so
+      // the user isn't stranded on the recording view.
+      if (navigateToNote) navigate('/meetings/processing');
+      qc.invalidateQueries({ queryKey: queueKey });
+      throw err;
+    }
+  }, [qc]);
+
+  const pauseRecording = React.useCallback(async () => {
+    const data = unwrap(await ipc().recording.pause());
+    qc.invalidateQueries({ queryKey: queueKey });
+    return data;
+  }, [qc]);
+
+  const resumeRecording = React.useCallback(async () => {
+    const data = unwrap(await ipc().recording.resume());
+    qc.invalidateQueries({ queryKey: queueKey });
+    return data;
+  }, [qc]);
+
+  return { startRecording, stopRecording, pauseRecording, resumeRecording };
+}
+
+export function useRecording() {
   // Backed by a shared module-level listener (see useIsWindowVisible at
   // the top of this file) so 12+ useRecording consumers don't each
   // attach their own document listener.
@@ -124,181 +367,7 @@ export function useRecording() {
   // listener for every consumer of useRecording (12+ at last count), causing
   // duplicate cache invalidations and N navigations per recording.
 
-  const startRecording = React.useCallback(
-    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string) => {
-      const requestStopVersion = recordingStopVersion;
-      const requestStartVersion = ++recordingStartVersion;
-      // Optimistic cache write so the UI flips to status='recording'
-      // instantly. The backend's start-recording-ui has a 2s warm-up and
-      // the next queue poll (1s) will reconcile sessionName + elapsed.
-      // 'Note' is the placeholder that the Python post-processor recognises
-      // (regex ^(Meeting|Note)(-[A-Z0-9]{6})?$) and replaces with an AI-
-      // generated title from the summary + transcript.
-      const optimisticName = name && name.trim() ? name.trim() : 'Note';
-      // Clear any stale draft keyed under this same name. The live-draft
-      // store is keyed by sessionName, and the most common case
-      // (default 'Note') means back-to-back recordings collide on the
-      // same key. Previously the draft was only cleared
-      // on processing-complete, which can land minutes after the user
-      // hits '+ New note' — meaning the new recording reads the previous
-      // session's notes and shows them in the UI. Clearing here is
-      // tighter: the new recording starts with a guaranteed-clean draft
-      // before useLiveMeeting's `ensure` looks for one.
-      //
-      // Edge case: if the previous recording's draft.title was edited
-      // (custom user rename), that rename is also cleared — Processing.tsx
-      // applies the rename on processing-complete by reading the draft,
-      // so it'll be lost. Acceptable trade-off: the leak case is common,
-      // the rename case is rare and recoverable via manual rename
-      // post-processing.
-      //
-      // Snapshot before clearing so we can put it back if start-recording
-      // fails — without restore, a transient IPC error would silently drop
-      // the previous session's in-memory state.
-      const priorDraft = useLiveDraftStore.getState().drafts[optimisticName];
-      useLiveDraftStore.getState().clear(optimisticName);
-      // Cancel any in-flight queue poll before the optimistic write — a fetch
-      // already in the air resolves with hasRecording:false and would clobber
-      // the write, unmounting the pill for up to a poll interval. Snapshot
-      // the previous cache so a start failure can restore it synchronously
-      // (the standard onMutate pattern) instead of showing a phantom
-      // "recording" pill until an invalidate round-trips.
-      await qc.cancelQueries({ queryKey: queueKey });
-      if (requestStopVersion !== recordingStopVersion) {
-        if (priorDraft) useLiveDraftStore.getState().restore(optimisticName, priorDraft);
-        return;
-      }
-      const priorQueue = qc.getQueryData<QueueStatus>(queueKey);
-      qc.setQueryData(queueKey, {
-        success: true,
-        isProcessing: false,
-        queueSize: 0,
-        currentJob: null,
-        hasRecording: true,
-        recordingId: null,
-        isPaused: false,
-        elapsedSeconds: 0,
-        sessionName: optimisticName,
-        // Reflect the resume/continue target immediately so a detail view's
-        // "recording this note" gate flips on click, not a poll later. The
-        // next queue poll reconciles it (null for a fresh new-note start).
-        recordingSummaryFile: appendTo ?? null,
-      });
-      // No navigation: recording coexists with the app. PrimaryDock keys off
-      // the optimistic status flip above and docks the transcription pill on
-      // whatever route the user is on; /recording stays reachable as an
-      // optional live-note editor but is never forced.
-      try {
-        const response = await ipc().recording.start(name, trigger, appendTo);
-        if (!response.success && response.cancelled) {
-          // A Stop cancelled this start before it began, so the draft cleared
-          // above still belongs to the previous session. Restore it even when
-          // that Stop already owns the queue cache.
-          if (priorDraft && requestStartVersion === recordingStartVersion) {
-            useLiveDraftStore.getState().restore(optimisticName, priorDraft);
-          }
-          if (requestStopVersion !== recordingStopVersion) return;
-          qc.setQueryData(queueKey, priorQueue);
-          qc.invalidateQueries({ queryKey: queueKey });
-          return;
-        }
-        if (requestStopVersion !== recordingStopVersion) return;
-        const data = unwrap(response);
-        if (data.recordingId) {
-          qc.setQueryData<QueueStatus>(queueKey, (current) =>
-            current?.hasRecording
-              ? { ...current, recordingId: data.recordingId }
-              : current
-          );
-        }
-        qc.invalidateQueries({ queryKey: queueKey });
-        return data;
-      } catch (err) {
-        if (requestStopVersion !== recordingStopVersion) return;
-        // Roll back optimistic state. Restore the prior draft too — the
-        // recording never started so the previous session (probably still
-        // mid-processing) shouldn't lose its in-memory title / notes.
-        if (priorDraft) {
-          useLiveDraftStore.getState().restore(optimisticName, priorDraft);
-        }
-        qc.setQueryData(queueKey, priorQueue);
-        qc.invalidateQueries({ queryKey: queueKey });
-        // Every caller is fire-and-forget (`void startRecording()`), so an
-        // IPC-level failure would otherwise be a silent no-op: the pill
-        // flashes out with no explanation. Route it through the same native
-        // notification the renderer-capture failure path uses. As 'request',
-        // not 'start': main refused this start (a recording is already
-        // running, e.g. a second URL-scheme start) or failed it and cleaned up
-        // itself, so main must not reset the state of the running recording.
-        ipc().recording.reportCaptureError(
-          err instanceof Error ? err.message : 'Recording could not start',
-          undefined,
-          'request'
-        );
-        throw err;
-      }
-    },
-    [qc]
-  );
-
-  const stopRecording = React.useCallback(async ({ navigateToNote = true }: { navigateToNote?: boolean } = {}) => {
-    recordingStopVersion++;
-    // Optimistic: flip the queue cache to processing so the UI can swap the
-    // pill for the processing dock instantly, before the backend SIGTERM
-    // round-trip.
-    qc.setQueryData(queueKey, (prev: QueueStatus | undefined) => ({
-      success: true as const,
-      isProcessing: true,
-      queueSize: prev?.queueSize ?? 0,
-      currentJob: prev?.sessionName ?? prev?.currentJob ?? null,
-      hasRecording: false,
-      recordingId: null,
-      isPaused: false,
-      elapsedSeconds: 0,
-      sessionName: prev?.sessionName ?? null,
-    }));
-    try {
-      const data = unwrap(await ipc().recording.stop());
-      // Instant stop: main wrote the note from the live transcript (or it's a
-      // continued note) and returns its path — land the user ON it, with the
-      // batch transcribe/summarise upgrading it in the background. Whisper/
-      // import return no summaryFile → the processing dock as before.
-      //
-      // navigateToNote=false is used by the auto-stop path (meeting ended): the
-      // user isn't engaged, so we must NOT move them onto the note's route —
-      // otherwise, once macOS brings Steno forward as the meeting app closes,
-      // the completion handler sees "focused + on this note" and suppresses the
-      // "Transcript ready — Summarise?" notification. Leaving the route where it
-      // is keeps that notification firing.
-      if (navigateToNote) {
-        if (data.summaryFile) {
-          navigate(`/meetings/${encodeURIComponent(data.summaryFile)}`);
-        } else {
-          navigate('/meetings/processing');
-        }
-      }
-      qc.invalidateQueries({ queryKey: queueKey });
-      return data;
-    } catch (err) {
-      // Stop failed before we learned the note path — fall back to the dock so
-      // the user isn't stranded on the recording view.
-      if (navigateToNote) navigate('/meetings/processing');
-      qc.invalidateQueries({ queryKey: queueKey });
-      throw err;
-    }
-  }, [qc]);
-
-  const pauseRecording = React.useCallback(async () => {
-    const data = unwrap(await ipc().recording.pause());
-    qc.invalidateQueries({ queryKey: queueKey });
-    return data;
-  }, [qc]);
-
-  const resumeRecording = React.useCallback(async () => {
-    const data = unwrap(await ipc().recording.resume());
-    qc.invalidateQueries({ queryKey: queueKey });
-    return data;
-  }, [qc]);
+  const { startRecording, stopRecording, pauseRecording, resumeRecording } = useRecordingActions();
 
   return {
     status,
@@ -363,34 +432,49 @@ export function useRecording() {
  * flushed.
  */
 export function useRecordingEvents() {
-  const { status, startRecording, stopRecording, pauseRecording, resumeRecording } = useRecording();
+  // Neither the status nor the commands need the full queue object, so the
+  // App-level host of these listeners does not re-render on every poll.
+  const { status } = useRecordingShellState();
+  const { startRecording, stopRecording } = useRecordingActions();
+  const qc = useQueryClient();
+  const statusRef = React.useRef(status);
+  const actionsRef = React.useRef({ startRecording, stopRecording });
+
+  React.useLayoutEffect(() => {
+    statusRef.current = status;
+    actionsRef.current = { startRecording, stopRecording };
+  });
 
   React.useEffect(() => {
     const bridge = ipc();
+    const refreshQueue = () => void qc.invalidateQueries({ queryKey: queueKey });
     const toggle = () => {
       // 'processing' is the post-stop, pre-summary state. Treat it like
       // idle for start purposes — the previous note keeps summarising in
       // the background queue while a new recording starts. Matches the
       // Home empty-state CTA + UpcomingCard click behaviour so the hotkey
       // doesn't silently no-op when a user is doing back-to-back notes.
-      if (status === 'recording' || status === 'paused') void stopRecording();
-      else void startRecording(undefined, 'hotkey');
+      if (statusRef.current === 'recording' || statusRef.current === 'paused') {
+        void actionsRef.current.stopRecording();
+      } else {
+        void actionsRef.current.startRecording(undefined, 'hotkey');
+      }
     };
     const offs = [
       bridge.on.toggleRecordingHotkey(toggle),
       bridge.on.trayStartRecording(() => {
-        void startRecording(undefined, 'tray');
+        void actionsRef.current.startRecording(undefined, 'tray');
       }),
       bridge.on.trayStopRecording(() => {
-        void stopRecording();
+        void actionsRef.current.stopRecording();
       }),
       bridge.on.shortcutStartRecording(({ sessionName }) => {
-        void startRecording(sessionName ?? undefined, 'url_scheme');
+        void actionsRef.current.startRecording(sessionName ?? undefined, 'url_scheme');
       }),
       bridge.on.shortcutStopRecording(() => {
-        void stopRecording();
+        void actionsRef.current.stopRecording();
       }),
-      bridge.on.autoRecordRequested(({ sessionName, unattended }) => {
+      bridge.on.autoRecordRequested(({ sessionName, unattended, meetingId }) => {
         // Suggested by the mic-monitor auto-detect notification ("Take Notes"),
         // or started without asking when Auto-record detected meetings is on
         // (`unattended`, tracked as its own trigger and what main uses to tie
@@ -400,8 +484,14 @@ export function useRecordingEvents() {
         // background queue handles the previous summary fine. Only skip if
         // an active recording (recording/paused) is already in progress —
         // user already manually started or is mid-meeting.
-        if (status === 'recording' || status === 'paused') return;
-        void startRecording(sessionName ?? undefined, unattended ? 'auto_record' : 'notification_click');
+        if (statusRef.current === 'recording' || statusRef.current === 'paused') return;
+        void actionsRef.current.startRecording(
+          sessionName ?? undefined,
+          unattended ? 'auto_record' : 'notification_click',
+          undefined,
+          // Which detected meeting this is for; its end stops the recording.
+          meetingId
+        );
         // "Take Notes" is an explicit intent to write notes, so open the
         // live-note editor (main already brought the window forward). Mirrors
         // the toolbar New-note button. An unattended start does not: it would
@@ -414,23 +504,9 @@ export function useRecordingEvents() {
         // The "Recording started" toast was tapped (auto-record).
         navigate('/recording');
       }),
-      bridge.on.autoPauseRequested(() => {
-        // Mic stopped on the meeting app — pause so we don't keep recording
-        // ambient silence while waiting for user to confirm summarise.
-        // No status guard: `status` is polled and can lag the main-side state
-        // machine by up to a poll interval. If pause then resume fire back-to-
-        // back, a stale 'recording' read here would skip the resume on the
-        // companion handler below. Trust main (it already gates on its own
-        // autoStartedSession state) and let pauseRecording's IPC validate.
-        void pauseRecording();
-      }),
-      bridge.on.autoResumeRequested(() => {
-        // Meeting came back before user clicked Summarise — keep capturing.
-        // Same stale-status reason as autoPauseRequested above: don't gate
-        // on the polled status, just trust that main only fires this when
-        // its own state says we're paused.
-        void resumeRecording();
-      }),
+      // Main has already changed the state; read it, so capture follows at once.
+      bridge.on.autoPaused(refreshQueue),
+      bridge.on.autoResumed(refreshQueue),
       bridge.on.autoSummariseRequested(() => {
         // Auto-stop of an ended auto-detected meeting — stop the (auto-paused)
         // recording so the shared post-stop pipeline runs, exactly like a manual
@@ -440,13 +516,13 @@ export function useRecordingEvents() {
         // as the meeting closes. The summarise decision then happens after
         // transcription via the transcript-ready → "Summarise?" → note-ready
         // notifications — no separate meeting-end prompt.
-        if (status === 'recording' || status === 'paused') {
+        if (statusRef.current === 'recording' || statusRef.current === 'paused') {
           // Surface a failed auto-stop: unlike startRecording, stopRecording
           // re-throws without notifying, and this path deliberately doesn't
           // navigate — so without this the meeting would silently fail to
           // finalize with no user-visible signal. Route it through the same
           // capture-error notification the start path uses.
-          void stopRecording({ navigateToNote: false }).catch((err) => {
+          void actionsRef.current.stopRecording({ navigateToNote: false, meetingEnded: true }).catch((err) => {
             ipc().recording.reportCaptureError(
               err instanceof Error ? err.message : 'Recording could not stop',
               undefined,
@@ -474,7 +550,7 @@ export function useRecordingEvents() {
     ];
     bridge.shortcuts.rendererReady();
     return () => offs.forEach((off) => off());
-  }, [status, startRecording, stopRecording, pauseRecording, resumeRecording]);
+  }, [qc]);
 }
 
 /**
@@ -496,6 +572,16 @@ export function useRecordingProcessingEffects() {
       }),
     [qc]
   );
+  // A cut-off summary is dropped while its job goes on. Clear the cached text
+  // here too, so opening the note later does not bring it back.
+  React.useEffect(
+    () =>
+      ipc().on.summaryDiscarded((data) => {
+        const cached = data.summaryFile ? streamCache.get(data.summaryFile) : undefined;
+        if (data.summaryFile && cached) streamCache.set(data.summaryFile, { ...cached, text: '' });
+      }),
+    []
+  );
   React.useEffect(() => {
     const off = ipc().on.processingComplete((data) => {
       if (data.success && data.meetingData?.session_info.summary_file) {
@@ -508,7 +594,7 @@ export function useRecordingProcessingEffects() {
         });
 
         // Fire-and-forget auto-backup. Main does all the gating
-        // (signed-in, toggle on, not-already-attempted), so the renderer
+        // (a new recording, signed-in, toggle on, not-already-attempted), so the renderer
         // just hands it the formatted artifact and forgets. Failures are
         // silent — the manual Share button is the user-visible recovery
         // path. We invalidate the org meetings list on success so the
@@ -535,7 +621,9 @@ export function useRecordingProcessingEffects() {
             })
             .catch(() => {});
         }
-        if (body && !isFailedNote) {
+        // Nor notes that miss a part recorded since: the run that brings them up
+        // to date uploads the note.
+        if (body && !isFailedNote && !newMeeting.session_info.notes_stale) {
           ipc()
             .org.tryAutoBackup({
               summaryFile: newSummaryFile,
@@ -586,6 +674,19 @@ export function useRecordingProcessingEffects() {
           });
       }
       qc.invalidateQueries({ queryKey: meetingsKeys.all });
+      // A processing run may create or replace its speaker sidecar while the
+      // note stays open. The detail refetch above updates has_speaker_sidecar,
+      // but speaker suggestions live under a separate query key. Invalidate
+      // that one as well so cached clusters cannot leave the review panel
+      // stale until the user navigates away and back.
+      const completedSummaryFile =
+        data.summaryFile ?? data.meetingData?.session_info.summary_file;
+      const completedMeetingStem = data.success
+        ? meetingStemFromSummaryFile(completedSummaryFile)
+        : null;
+      if (completedMeetingStem) {
+        void refreshSpeakerSuggestions(qc, completedMeetingStem);
+      }
       qc.invalidateQueries({ queryKey: queueKey });
       // Clear any streamCache entry for the finished session. MeetingDetail
       // does its own cleanup when mounted (with a 400ms grace so the "done"
@@ -598,12 +699,6 @@ export function useRecordingProcessingEffects() {
         data.meetingData?.session_info.summary_file ?? data.summaryFile ?? null;
       if (summaryFileFromEvent) {
         streamCache.delete(summaryFileFromEvent);
-      }
-      // Clear the live-draft entry for this finished session so the next
-      // "New note" with the same default sessionName ('Note') doesn't
-      // inherit the previous title or notes.
-      if (data.sessionName) {
-        useLiveDraftStore.getState().clear(data.sessionName);
       }
       // The summary file lands here for both flows: recording-complete
       // carries it via meetingData; reprocess carries it as a top-level
@@ -709,15 +804,45 @@ export function useRecordingProcessingEffects() {
         // UI's own listener swaps to the static view; no extra signal
         // needed.
       }
-      // Clear the live-draft entry AFTER any other processing-complete
-      // listeners (notably Processing.tsx's, which reads draft.title to
-      // apply a custom rename). Deferring to the next microtask gives
-      // those listeners a tick to consume the draft before we drop it.
-      if (data.sessionName) {
-        const sessionName = data.sessionName;
-        queueMicrotask(() => {
-          useLiveDraftStore.getState().clear(sessionName);
-        });
+      // Apply a title typed during the recording, then drop its draft. Here,
+      // not on the Processing screen, so it holds whichever route is open.
+      // Only this job's own draft: a later recording with the same name (the
+      // default 'Note') may already own the key, and its title must survive.
+      // If that later recording displaced this job's draft, its title was
+      // parked under this job's recording id.
+      // The own draft wins over a parked title: it is the newer one when a
+      // refused start put the draft back.
+      const parked = takePendingTitle(data.recordingId);
+      noteRecordingFinished(data.recordingId);
+      const draft = data.sessionName ? getLiveDraft(data.sessionName) : undefined;
+      const ownDraft =
+        data.sessionName && draftBelongsTo(draft, data.recordingId) ? draft : undefined;
+      const live = ownDraft ?? parked;
+      if (live) {
+        // The job's own saved file. meetingData can come from main's fallback
+        // lookup by name, which may find another note called 'Note'.
+        const renameFile = data.summaryFile;
+        const renamedByHand = renameFile
+          ? takeManualRename(renameFile, live.startedAtMs)
+          : false;
+        if (
+          data.success &&
+          renameFile &&
+          !renamedByHand &&
+          live.title &&
+          live.title !== data.sessionName
+        ) {
+          void ipc()
+            .meetings.update(renameFile, { name: live.title })
+            .then(unwrap)
+            .then(() => qc.invalidateQueries({ queryKey: meetingsKeys.all }))
+            .catch(() => {
+              // Same outcome as before: the note keeps its generated title.
+            });
+        }
+      }
+      if (ownDraft && data.sessionName) {
+        useLiveDraftStore.getState().clear(data.sessionName);
       }
     });
     return off;

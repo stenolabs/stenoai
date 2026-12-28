@@ -5,6 +5,7 @@ import { startMockOllama } from '../fixtures/mock-ollama';
 import { startMockMcpServer } from '../fixtures/mock-mcp-server';
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
+import { settleSetupGate } from '../fixtures/setup-gate';
 
 /**
  * T2 — chat as an agent, end to end through the real main process
@@ -49,6 +50,8 @@ test('chat asks to create an issue: approval card in chat, approve sends the edi
   try {
     const { app, page } = await launchApp();
     await skipWithoutSecureStorage(app);
+    // Settle the setup redirect before leaving '#/', or it can replace Chat.
+    await settleSetupGate(page);
     const added = await page.evaluate(
       (url) => (window as unknown as { stenoai: Bridge }).stenoai.actions.addCustom({ name: 'Team n8n', url, auth: 'bearer', token: 'e2e-chat-token' }),
       mcp.url,

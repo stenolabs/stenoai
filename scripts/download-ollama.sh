@@ -4,6 +4,10 @@
 
 set -e
 
+# bin/ is always for this machine: a cross-build target left in the environment
+# must not put another platform's ffmpeg there.
+unset FFMPEG_TARGET
+
 OLLAMA_VERSION="v0.31.1"
 # Resolve both paths up front: the script cd's into $BIN_DIR further down, after
 # which a relative path no longer resolves. BASH_SOURCE rather than $0 so this
@@ -30,14 +34,53 @@ assert_binary() {
     fi
 }
 
-# Conservative floors: the real binaries are tens of MB, while an HTML error page
-# or a truncated transfer is orders of magnitude below these.
-MIN_FFMPEG_BYTES=5000000
-# The audio-only mac build is ~2 MB; a failed link or empty file is far below this.
-MIN_MAC_FFMPEG_BYTES=1000000
+# Extract a zip into a directory, overwriting existing files. Current
+# windows-latest images no longer ship unzip in Git Bash, so fall back to
+# Python's zipfile (every build job sets up Python), then PowerShell's
+# Expand-Archive (every Windows runner has it), then 7-Zip. zipfile drops Unix
+# exec bits, which only matters off Windows, and there unzip is present; the
+# zips extracted here are Windows-only today anyway. Callers pass paths relative
+# to the current directory, so the native Windows tools need no cygpath.
+extract_zip() {
+    local zip="$1" dest="$2" py
+    if command -v unzip > /dev/null 2>&1; then
+        unzip -o -q "$zip" -d "$dest"
+        return
+    fi
+    for py in python3 python py; do
+        # Skip the Windows Store alias: it exists but only opens the Store.
+        if command -v "$py" > /dev/null 2>&1 && "$py" -c 'import zipfile' > /dev/null 2>&1; then
+            "$py" -m zipfile -e "$zip" "$dest"
+            return
+        fi
+    done
+    if command -v powershell.exe > /dev/null 2>&1; then
+        powershell.exe -NoProfile -NonInteractive -Command \
+            "\$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '$zip' -DestinationPath '$dest' -Force"
+        return
+    fi
+    if command -v 7z > /dev/null 2>&1; then
+        7z x -y -bd "-o$dest" "$zip" > /dev/null
+        return
+    fi
+    echo "Cannot extract $zip: none of unzip, python3/python/py, PowerShell or 7z is available" >&2
+    exit 1
+}
+
+# The audio-only source build (every platform) is a few MB; a failed link or
+# empty file is far below this.
+MIN_BUILT_FFMPEG_BYTES=1000000
 MIN_OLLAMA_BYTES=1000000
 
 # --- Download ffmpeg ---
+# FFMPEG_VERSION: the single FFmpeg release built on every platform.
+# shellcheck source=ffmpeg-source.sh
+. "$SCRIPT_DIR/ffmpeg-source.sh"
+# CI sets STENOAI_FFMPEG_PREBUILT=true after restoring a cached build of this
+# same source and build script into bin/ (with bin/licenses/), so an ffmpeg.org
+# outage does not block it (#604). Only the build is skipped: every check
+# below still runs on the cached binary.
+ffmpeg_prebuilt() { [ "${STENOAI_FFMPEG_PREBUILT:-}" = true ]; }
 echo "=== Downloading ffmpeg ==="
 case "$(uname -s)" in
     Darwin)
@@ -46,84 +89,109 @@ case "$(uname -s)" in
         # The mac build is Apple-Silicon only (arm64) since v0.4.0; the build
         # script refuses any other arch rather than shipping a mismatch (#209).
         mkdir -p "$BIN_DIR"
-        "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
+        if ffmpeg_prebuilt; then
+            echo "Using the cached ffmpeg build in $BIN_DIR"
+        else
+            "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
+        fi
         cd "$BIN_DIR"
-        assert_binary ffmpeg "$MIN_MAC_FFMPEG_BYTES"
+        assert_binary ffmpeg "$MIN_BUILT_FFMPEG_BYTES"
         # Validate the binary before bundling it. Two distinct failure modes:
         #  1. Wrong architecture. An x86_64 ffmpeg runs fine HERE under Rosetta and
         #     would sail through the -version check, then crash on a Rosetta-less
         #     user machine (#209). Assert the Mach-O is arm64 so the script
         #     self-enforces the arch rather than leaning only on the external CI
         #     `file ... arm64` guard.
-        #  2. A broken build. Run -version and pin the major; pipefail (scoped to
-        #     a subshell) makes a non-zero ffmpeg exit fail loudly instead of
-        #     being masked by grep's exit.
+        #  2. A broken build. Run -version and check it is the pinned release; the
+        #     output is captured first, so a non-zero ffmpeg exit is not masked.
         # set -e turns either non-zero exit into a loud build failure.
         if ! file ./ffmpeg | grep -q "arm64"; then
             echo "Built ffmpeg is not an arm64 binary: $(file ./ffmpeg)" >&2
             exit 1
         fi
-        if ! ( set -o pipefail; ./ffmpeg -version | grep -q "ffmpeg version 7.1" ); then
-            echo "Built ffmpeg failed -version or is not 7.1.x" >&2
+        ffmpeg_version="$(./ffmpeg -version)"
+        if ! grep -q "^ffmpeg version $FFMPEG_VERSION " <<<"$ffmpeg_version"; then
+            echo "Built ffmpeg is not $FFMPEG_VERSION" >&2
             exit 1
         fi
-        echo "ffmpeg 7.1.1 (arm64, audio-only) built"
+        echo "ffmpeg $FFMPEG_VERSION (arm64, audio-only) built"
         cd - > /dev/null
         ;;
     Linux)
-        # Static builds for Linux. The primary host has been unreachable from
-        # CI before (it blocked the v0.9.0 Linux build), so fall back to the
-        # BtbN builds on GitHub, which Actions can always reach. Either archive
-        # holds a single ffmpeg binary, at <dir>/ffmpeg or <dir>/bin/ffmpeg.
-        FFMPEG_URLS=(
-            "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
-        )
+        # Build the same checksum-pinned audio-only source as macOS. The Linux
+        # variant links musl statically, so the packaged binary needs no host
+        # ffmpeg or distro-specific shared libraries.
         mkdir -p "$BIN_DIR"
-        # Some upstream/proxy failures return HTTP 200 with an error page,
-        # which curl's HTTP retries cannot detect. Retry invalid archives too,
-        # and give up on a dead host quickly instead of hanging for minutes.
-        archive_ready=false
-        for FFMPEG_URL in "${FFMPEG_URLS[@]}"; do
-            for attempt in 1 2 3; do
-                if curl --fail --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_URL" -o "$BIN_DIR/ffmpeg.tar.xz" \
-                    && tar -tJf "$BIN_DIR/ffmpeg.tar.xz" > "$BIN_DIR/ffmpeg-archive-contents.txt" 2>/dev/null \
-                    && archive_member=$(grep -m 1 -E '^[^/]+(/bin)?/ffmpeg$' "$BIN_DIR/ffmpeg-archive-contents.txt"); then
-                    archive_ready=true
-                    break 2
-                fi
-                echo "Linux ffmpeg download attempt $attempt/3 from $FFMPEG_URL failed or returned an invalid archive" >&2
-                if [ "$attempt" -lt 3 ]; then sleep 2; fi
-            done
-            echo "Falling back to the next ffmpeg source" >&2
-        done
-        rm -f "$BIN_DIR/ffmpeg-archive-contents.txt"
-        if [ "$archive_ready" != true ]; then
-            echo "Could not download a valid Linux ffmpeg archive from any source" >&2
-            exit 1
+        if ffmpeg_prebuilt; then
+            echo "Using the cached ffmpeg build in $BIN_DIR"
+        else
+            "$SCRIPT_DIR/build-ffmpeg-minimal.sh" "$BIN_DIR/ffmpeg"
         fi
         cd "$BIN_DIR"
-        tar -xJf ffmpeg.tar.xz "$archive_member"
-        mv "$archive_member" ffmpeg
-        rm -rf "${archive_member%%/*}" ffmpeg.tar.xz
-        chmod +x ffmpeg
-        assert_binary ffmpeg "$MIN_FFMPEG_BYTES"
-        echo "ffmpeg downloaded"
+        assert_binary ffmpeg "$MIN_BUILT_FFMPEG_BYTES"
+        ffmpeg_version="$(./ffmpeg -version)"
+        if ! grep -q "^ffmpeg version $FFMPEG_VERSION " <<<"$ffmpeg_version"; then
+            echo "Built Linux ffmpeg is not $FFMPEG_VERSION" >&2
+            exit 1
+        fi
+        echo "ffmpeg $FFMPEG_VERSION (x86_64, static, audio-only) built"
         cd - > /dev/null
         ;;
-    MINGW*|MSYS*|CYGWIN*)
-        # Windows (running under Git Bash on windows-latest CI or MSYS). Use
-        # BtbN's static GPL build — one self-contained ffmpeg.exe, no DLLs.
-        FFMPEG_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+    MINGW*|UCRT64*|MSYS*|CYGWIN*)
+        # Windows: the same checksum-pinned, audio-only ffmpeg.org source as
+        # macOS and Linux, built as a static ffmpeg.exe with mingw-w64 (LGPL,
+        # no external libraries; see build-ffmpeg-minimal.sh). This script runs
+        # in Git Bash, which has no compiler, so the build runs in an MSYS2
+        # UCRT64 shell: MSYS2_ROOT if set (CI sets it from msys2/setup-msys2,
+        # which also installs the toolchain), else the default C:\msys64, which
+        # must already have the toolchain (this script never updates MSYS2).
         mkdir -p "$BIN_DIR"
-        curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L "$FFMPEG_URL" -o "$BIN_DIR/ffmpeg.zip"
+        if ffmpeg_prebuilt; then
+            echo "Using the cached ffmpeg.exe build in $BIN_DIR"
+        else
+            MSYS2_ROOT="${MSYS2_ROOT:-C:/msys64}"
+            msys2_bash="$(cygpath -u "$MSYS2_ROOT")/usr/bin/bash.exe"
+            if [ ! -x "$msys2_bash" ]; then
+                echo "MSYS2 not found at $MSYS2_ROOT; install it from https://www.msys2.org or set MSYS2_ROOT" >&2
+                exit 1
+            fi
+            msys2() {
+                MSYSTEM=UCRT64 CHERE_INVOKING=1 MSYS2_PATH_TYPE=minimal "$msys2_bash" -lc "$@"
+            }
+            if ! msys2 'command -v gcc >/dev/null && command -v make >/dev/null && command -v cmp >/dev/null'; then
+                # Installing into a stale MSYS2 is a partial upgrade, and updating
+                # someone's MSYS2 is not this script's call: say what is missing.
+                echo "The MSYS2 UCRT64 toolchain is missing. In an MSYS2 shell run:" >&2
+                echo "  pacman -Syu && pacman -S --needed mingw-w64-ucrt-x86_64-gcc make diffutils" >&2
+                exit 1
+            fi
+            msys2 '"$0" "$1"' "$(cygpath -m "$SCRIPT_DIR/build-ffmpeg-minimal.sh")" "$(cygpath -m "$BIN_DIR/ffmpeg.exe")"
+        fi
         cd "$BIN_DIR"
-        # Zip nests under a versioned dir; pull just ffmpeg.exe into bin/.
-        unzip -o ffmpeg.zip -d ffmpeg-extract > /dev/null
-        find ffmpeg-extract -name 'ffmpeg.exe' -exec mv {} . \;
-        rm -rf ffmpeg-extract ffmpeg.zip
-        assert_binary ffmpeg.exe "$MIN_FFMPEG_BYTES"
-        echo "ffmpeg.exe downloaded"
+        assert_binary ffmpeg.exe "$MIN_BUILT_FFMPEG_BYTES"
+        # Run it here (this is Windows): a broken build fails -version, and the
+        # licence is confirmed from the binary itself, not assumed. Each output
+        # is captured first, so a non-zero exit fails the script (set -e), and
+        # CR is stripped from the Windows line ends.
+        ffmpeg_version="$(set -o pipefail; ./ffmpeg.exe -hide_banner -version | tr -d '\r')"
+        if ! grep -q "^ffmpeg version $FFMPEG_VERSION " <<<"$ffmpeg_version"; then
+            echo "Built ffmpeg.exe is not $FFMPEG_VERSION" >&2
+            exit 1
+        fi
+        if ! grep -q "^configuration:" <<<"$ffmpeg_version"; then
+            echo "Built ffmpeg.exe reports no configuration line" >&2
+            exit 1
+        fi
+        if grep -qE -- '--enable-(gpl|nonfree|version3)' <<<"$ffmpeg_version"; then
+            echo "Built ffmpeg.exe is not an LGPL-2.1 build" >&2
+            exit 1
+        fi
+        ffmpeg_license="$(set -o pipefail; ./ffmpeg.exe -hide_banner -L | tr -d '\r')"
+        if ! grep -q "GNU Lesser General Public" <<<"$ffmpeg_license"; then
+            echo "Built ffmpeg.exe does not report the LGPL" >&2
+            exit 1
+        fi
+        echo "ffmpeg $FFMPEG_VERSION (x86_64, static, audio-only) built"
         cd - > /dev/null
         ;;
     *)
@@ -145,7 +213,7 @@ case "$(uname -s)" in
         # separate -rocm variant we don't want).
         OLLAMA_FILE="ollama-linux-amd64.tar.zst"
         ;;
-    MINGW*|MSYS*|CYGWIN*)
+    MINGW*|UCRT64*|MSYS*|CYGWIN*)
         OLLAMA_FILE="ollama-windows-amd64.zip"
         ;;
     *)
@@ -175,7 +243,7 @@ find . -maxdepth 3 -type f \( -name ollama -o -name ollama.exe \) -exec mv {} {}
 
 # Extract based on file type
 if [[ "$OLLAMA_FILE" == *.zip ]]; then
-    unzip -o "$OLLAMA_FILE"
+    extract_zip "$OLLAMA_FILE" .
 elif [[ "$OLLAMA_FILE" == *.zst ]]; then
     tar --zstd -xf "$OLLAMA_FILE"
 else
@@ -210,6 +278,28 @@ assert_binary "$OLLAMA_BIN" "$MIN_OLLAMA_BYTES"
 find . -maxdepth 3 -name '*.bak' -delete
 
 echo "Ollama downloaded to $BIN_DIR"
+
+# Ollama's release archives do not include its licence; take it from the same
+# tagged release (#604).
+# Checked under a temporary name, so a failed download leaves no LICENSE that
+# the bundle guard would accept.
+mkdir -p licenses/ollama
+rm -f licenses/ollama/LICENSE
+ollama_license="$(mktemp)"
+curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L \
+    "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" -o "$ollama_license" || {
+    rm -f "$ollama_license"
+    echo "Could not download the Ollama LICENSE" >&2
+    exit 1
+}
+if ! grep -q "MIT License" "$ollama_license"; then
+    rm -f "$ollama_license"
+    echo "Downloaded Ollama LICENSE does not look like the MIT licence" >&2
+    exit 1
+fi
+cp "$ollama_license" licenses/ollama/LICENSE
+chmod 644 licenses/ollama/LICENSE  # mktemp files are owner-only
+rm -f "$ollama_license"
 
 # Ollama's darwin tarball is universal (x86_64 + arm64) and additionally carries
 # the x86_64-only llama.cpp CPU runners for Intel Macs. The mac build is arm64-only

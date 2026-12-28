@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import {
   useObsidianConflicts,
+  useObsidianFailures,
   useObsidianSyncSetting,
   useObsidianVaultPath,
   usePickObsidianVaultFolder,
@@ -9,8 +10,10 @@ import {
   useSetObsidianVaultPath,
 } from '@/hooks/useSettings';
 import { t } from '@/i18n';
+import type { ObsidianFailure } from '@/lib/ipc';
 import { BrandGlyph } from './ConnectGlyph';
 import { SectionHeading } from './ConnectionStatus';
+import { ObsidianConflicts } from './ObsidianConflicts';
 
 /**
  * Note sync (#413): Obsidian vault sync, a one-way mirror of notes into a
@@ -24,6 +27,7 @@ export function SyncSection() {
   const setVaultPath = useSetObsidianVaultPath();
   const pickFolder = usePickObsidianVaultFolder();
   const conflicts = useObsidianConflicts();
+  const failures = useObsidianFailures();
 
   const chooseFolder = async () => {
     try {
@@ -35,7 +39,13 @@ export function SyncSection() {
   };
 
   const path = vaultPath.data || '';
-  const conflictCount = conflicts.data ? Object.keys(conflicts.data).length : 0;
+
+  const failureList = failures.data ?? [];
+  const failureCount = failureList.length;
+  const latestFailure = failureList.reduce<ObsidianFailure | null>(
+    (acc, f) => (!acc || f.at > acc.at ? f : acc),
+    null
+  );
 
   return (
     <section aria-labelledby="connect-sync-heading" className="mt-10">
@@ -115,11 +125,19 @@ export function SyncSection() {
           </p>
         )}
 
-        {conflictCount > 0 && (
-          <p className="mt-3 text-[12.5px]" style={{ color: 'var(--fg-2)' }}>
-            {conflictCount === 1
-              ? t('connect.obsidian.conflicts.skipped.one', { count: conflictCount })
-              : t('connect.obsidian.conflicts.skipped.other', { count: conflictCount })}
+        <ObsidianConflicts
+          conflicts={conflicts.data ?? {}}
+          canReplace={Boolean(enabled.data && path)}
+        />
+
+        {enabled.data && path && failureCount > 0 && latestFailure && (
+          <p className="mt-3 text-[12.5px]" style={{ color: 'var(--fg-2)' }} data-obsidian-failures>
+            <span style={{ color: 'var(--fg-1)' }}>
+              {failureCount === 1
+                ? t('connect.obsidian.failures.count.one', { count: failureCount })
+                : t('connect.obsidian.failures.count.other', { count: failureCount })}
+            </span>{' '}
+            {t('connect.obsidian.failures.latest', { code: latestFailure.code })}
           </p>
         )}
       </section>

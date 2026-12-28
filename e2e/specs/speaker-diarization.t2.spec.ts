@@ -4,7 +4,7 @@ import path from 'path';
 import { test, expect } from '../fixtures/electron';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { selectEngine, isEngineModelReady, E2E_ENGINE } from '../fixtures/engine';
+import { selectEngine, isEngineModelReady, E2E_ENGINE, ENGINE_TIME_FACTOR } from '../fixtures/engine';
 import { killOllama } from '../fixtures/kill-ollama';
 import { isSayAvailable, makeStereoSpeechWav } from '../fixtures/say-stereo-wav';
 
@@ -36,7 +36,7 @@ test('@pipeline synthesized two-speaker mic channel becomes You + Speaker 2', as
   launchApp,
   userDataDir,
 }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(180_000 * ENGINE_TIME_FACTOR);
 
   test.skip(process.platform !== 'darwin', 'diarize-sidecar and the say TTS fixture are macOS-only');
   test.skip(!isSayAvailable(), 'macOS `say` TTS unavailable on this runner');
@@ -108,7 +108,7 @@ test('@pipeline synthesized two-speaker mic channel becomes You + Speaker 2', as
 
     const transcriptPath = path.join(userDataDir, 'transcripts', 'diarize_transcript.txt');
     await expect
-      .poll(() => existsSync(transcriptPath), { timeout: 120_000, intervals: [1000] })
+      .poll(() => existsSync(transcriptPath), { timeout: 120_000 * ENGINE_TIME_FACTOR, intervals: [1000] })
       .toBe(true);
 
     const transcript = readFileSync(transcriptPath, 'utf8');

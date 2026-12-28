@@ -21,8 +21,8 @@ type ChatProviderFields = {
 /**
  * Whether the cloud/local/remote provider is configured well enough to answer
  * chat: local always works, remote needs its Ollama URL, cloud needs its key.
- * Callers layer their own adapter / org-scope rules on top (those differ
- * between the Chat tab and a conversation), so this covers only the shared core.
+ * The adapter is not covered here (it needs a session) and neither is the org
+ * shared scope: see chatComposerReady and its callers.
  */
 export function chatProviderReady(p: ChatProviderFields | undefined): boolean {
   if (!p) return false;
@@ -36,6 +36,15 @@ export function chatProviderReady(p: ChatProviderFields | undefined): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * Readiness of the Chat tab and conversation composers: the above, plus the
+ * organisation adapter while signed in (signed out it could only fail). Both
+ * must use this, or a chat can be started that refuses follow-up questions.
+ */
+export function chatComposerReady(p: ChatProviderFields | undefined, orgSignedIn: boolean): boolean {
+  return chatProviderReady(p) || (p?.ai_provider === 'adapter' && orgSignedIn);
 }
 
 /**
@@ -211,7 +220,7 @@ export function collectRequestAttachments(
   messages: Array<{ role: 'user' | 'assistant'; attachments?: ChatAttachment[] }>,
   pending: ChatAttachment[],
   max: number = MAX_CHAT_ATTACHMENTS,
-): Array<{ id: string; name: string }> {
+): Array<{ id: string; name: string; truncated?: true }> {
   const ordered: ChatAttachment[] = [];
   for (const m of messages) if (m.role === 'user' && m.attachments) ordered.push(...m.attachments);
   ordered.push(...pending);
@@ -223,7 +232,8 @@ export function collectRequestAttachments(
     seen.add(a.id);
     kept.push(a);
   }
-  return kept.reverse().map(({ id, name }) => ({ id, name }));
+  // `truncated` travels too: the model must know a document is only a part.
+  return kept.reverse().map(({ id, name, truncated }) => ({ id, name, ...(truncated ? { truncated: true as const } : {}) }));
 }
 
 /**
@@ -236,7 +246,7 @@ export function countConversationAttachments(
   pending: ChatAttachment[],
 ): number {
   const ids = new Set<string>();
-  for (const m of messages) if (m.role === 'user' && m.attachments) for (const a of m.attachments) ids.add(a.id);
+  for (const m of messages) if (m.role === 'user' && m.attachments) for (const a of m.attachments) if (a) ids.add(a.id);
   for (const a of pending) ids.add(a.id);
   return ids.size;
 }

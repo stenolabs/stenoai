@@ -1,0 +1,26 @@
+[
+  [
+    "a\n\n## Transcript\n\nb\n\n## User Notes\n\nc",
+    "a\n\n### Transcript\n\nb\n\n### User Notes\n\nc"
+  ],
+  [
+    "##\ttranscript \r\nb",
+    "###\ttranscript \r\nb"
+  ],
+  [
+    "## Transcript\u0085\n## User Notes\ufeff\nb",
+    "### Transcript\u0085\n### User Notes\ufeff\nb"
+  ],
+  [
+    "##\u0085Transcript\n## \ufeffUser Notes\nb",
+    "###\u0085Transcript\n### \ufeffUser Notes\nb"
+  ],
+  [
+    "a</think> ## Transcript\nb",
+    "a</think> ### Transcript\nb"
+  ],
+  [
+    "## Summary\n\n  ## Transcript\n\n## Transcript review\n\nsee ## Transcript",
+    "## Summary\n\n  ## Transcript\n\n## Transcript review\n\nsee ## Transcript"
+  ]
+]

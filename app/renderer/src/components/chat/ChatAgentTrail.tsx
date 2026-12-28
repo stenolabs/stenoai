@@ -13,10 +13,29 @@ import { t } from '@/i18n';
 export function stepLabel(step: ChatToolStep): string {
   if (step.source === 'context') {
     const documents = step.documents ?? 0;
+    const omitted = step.documentsOmitted ?? 0;
+    const missing = step.documentsMissing ?? 0;
+    if (missing > 0) {
+      const { documentsMissing: _missing, ...rest } = step;
+      const gone = missing === 1
+        ? t('chat.trace.documentsMissing.one', { count: missing })
+        : t('chat.trace.documentsMissing.other', { count: missing });
+      return [stepLabel(rest), gone].filter(Boolean).join(' · ');
+    }
+    // Left out or cut to fit the model: say so, or the answer looks like it
+    // comes from the whole file.
+    if (omitted > 0) {
+      const { documentsOmitted: _omitted, ...rest } = step;
+      const leftOut = omitted === 1
+        ? t('chat.trace.documentsOmitted.one', { count: omitted })
+        : t('chat.trace.documentsOmitted.other', { count: omitted });
+      return [stepLabel(rest), leftOut].filter(Boolean).join(' · ');
+    }
     if (documents > 0) {
-      const read = documents === 1
+      const read = (documents === 1
         ? t('chat.trace.readDocuments.one', { count: documents })
-        : t('chat.trace.readDocuments.other', { count: documents });
+        : t('chat.trace.readDocuments.other', { count: documents }))
+        + ((step.documentsShortened ?? 0) > 0 ? t('chat.trace.documentsShortened') : '');
       if (step.tool === 'notes' && (step.count ?? 0) > 0) {
         const count = step.count ?? 0;
         return read + (count === 1 ? t('chat.trace.andNotes.one', { count }) : t('chat.trace.andNotes.other', { count }));

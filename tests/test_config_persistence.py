@@ -17,6 +17,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import filelock
+
 from src.config import Config
 
 
@@ -136,15 +138,283 @@ class MigrationStillRunsOnHealthyLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "config.json"
             path.write_text(json.dumps({
-                "cloud_model": "gpt-4o-mini",
+                "cloud_model": "gpt-6.2-sol",
                 "cloud_provider": "openai",
             }))
 
             config = Config(config_path=path)
 
-            self.assertEqual(config._config["cloud_models"], {"openai": "gpt-4o-mini"})
+            self.assertEqual(config._config["cloud_models"], {"openai": "gpt-6.2-sol"})
             on_disk = json.loads(path.read_text())
-            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-4o-mini"})
+            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-6.2-sol"})
+
+
+class RetiredAnthropicModelTests(unittest.TestCase):
+    def _load(self, tmp_dir, data):
+        path = Path(tmp_dir) / "config.json"
+        path.write_text(json.dumps(data))
+        return Config(config_path=path), path
+
+    def test_retired_models_move_to_their_successor(self):
+        for old, new in (
+            ("claude-sonnet-4-5-20250929", "claude-sonnet-5-6"),
+            ("claude-sonnet-4-5", "claude-sonnet-5-6"),
+            ("claude-opus-4-1-20250805", "claude-opus-5-5"),
+            ("claude-opus-4-1", "claude-opus-5-5"),
+        ):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp_dir:
+                config, path = self._load(tmp_dir, {
+                    "cloud_provider": "anthropic",
+                    "cloud_model": old,
+                    "cloud_models": {"anthropic": old, "openai": "gpt-6-luna"},
+                })
+                self.assertEqual(config.get_cloud_model(), new)
+                on_disk = json.loads(path.read_text())
+                self.assertEqual(on_disk["cloud_model"], new)
+                self.assertEqual(on_disk["cloud_models"], {"anthropic": new, "openai": "gpt-6-luna"})
+
+    def test_legacy_single_model_field_is_covered(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config, _ = self._load(tmp_dir, {
+                "cloud_provider": "anthropic",
+                "cloud_model": "claude-opus-4-1-20250805",
+            })
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
+
+    def test_inactive_provider_moves_without_touching_the_active_model(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, path = self._load(tmp_dir, {
+                "cloud_provider": "openai",
+                "cloud_model": "gpt-6-luna",
+                "cloud_models": {"anthropic": "claude-sonnet-4-5-20250929", "openai": "gpt-6-luna"},
+            })
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "gpt-6-luna")
+            self.assertEqual(on_disk["cloud_models"],
+                             {"anthropic": "claude-sonnet-5-6", "openai": "gpt-6-luna"})
+
+    def test_other_models_and_providers_stay(self):
+        models = {
+            "anthropic": "claude-opus-4-8",
+            "bedrock": "anthropic.claude-sonnet-4-5-20250929-v2:0",
+            "openrouter": "anthropic/claude-sonnet-4.5",
+            "custom": "claude-sonnet-4-5-20250929",
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, path = self._load(tmp_dir, {
+                "cloud_provider": "custom",
+                "cloud_model": "claude-sonnet-4-5-20250929",
+                "cloud_models": models,
+            })
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_models"], models)
+            self.assertEqual(on_disk["cloud_model"], "claude-sonnet-4-5-20250929")
+
+    def _current_config(self, tmp_dir):
+        """An up-to-date config with a retired model: no other migration saves."""
+        path = Path(tmp_dir) / "config.json"
+        config = Config(config_path=path)
+        config.set_cloud_provider("anthropic")
+        config.set_cloud_model("claude-opus-4-1-20250805")
+        return path
+
+    def _load_after(self, path, change):
+        """Load while `change` runs between our read and our locked write."""
+        persist = Config._persist_retired_model_migration
+
+        def racing(config):
+            with patch.object(Config, "_persist_retired_model_migration", persist):
+                change()
+            return persist(config)
+
+        with patch.object(Config, "_persist_retired_model_migration", racing):
+            return Config(config_path=path)
+
+    def test_migration_saves_on_its_own(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+            with patch.object(Config, "_save", side_effect=AssertionError("unexpected save")):
+                Config(config_path=path)
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "claude-opus-5-5")
+            self.assertEqual(on_disk["cloud_models"]["anthropic"], "claude-opus-5-5")
+
+    def test_model_chosen_meanwhile_wins(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+            config = self._load_after(
+                path, lambda: Config(config_path=path).set_cloud_model("claude-haiku-4-5-20251001"))
+            self.assertEqual(config.get_cloud_model(), "claude-haiku-4-5-20251001")
+            self.assertTrue(config.set_language("de"))
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "claude-haiku-4-5-20251001")
+            self.assertEqual(on_disk["cloud_models"]["anthropic"], "claude-haiku-4-5-20251001")
+
+    def test_provider_switched_meanwhile_keeps_its_model(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+
+            def switch():
+                data = json.loads(path.read_text())
+                data["cloud_provider"] = "openai"
+                data["cloud_model"] = data["cloud_models"]["openai"] = "gpt-6-luna"
+                path.write_text(json.dumps(data))
+
+            config = self._load_after(path, switch)
+            self.assertTrue(config.set_language("de"))
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_provider"], "openai")
+            self.assertEqual(on_disk["cloud_model"], "gpt-6-luna")
+            self.assertEqual(on_disk["cloud_models"],
+                             {"anthropic": "claude-opus-5-5", "openai": "gpt-6-luna"})
+
+    def test_file_damaged_meanwhile_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+            config = self._load_after(path, lambda: path.write_text("{broken"))
+            self.assertEqual(path.read_text(), "{broken")
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
+
+    def test_busy_lock_still_uses_the_successor_and_retries(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._current_config(tmp_dir)
+            before = path.read_text()
+            with filelock.FileLock(str(path) + ".lock"), \
+                    patch.object(Config, "_SAVE_LOCK_TIMEOUT", 0.05):
+                config = Config(config_path=path)
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
+            self.assertEqual(path.read_text(), before)
+            Config(config_path=path)
+            self.assertEqual(json.loads(path.read_text())["cloud_model"], "claude-opus-5-5")
+
+
+class RetiredOpenAIModelTests(unittest.TestCase):
+    def _load(self, tmp_dir, data):
+        path = Path(tmp_dir) / "config.json"
+        path.write_text(json.dumps(data))
+        return Config(config_path=path), path
+
+    def test_retired_models_move_to_their_successor(self):
+        for old, new in (
+            ("gpt-5", "gpt-6.1-terra"),
+            ("gpt-5-mini", "gpt-6.1-terra"),
+            ("gpt-5-nano", "gpt-6-luna"),
+            ("gpt-4o", "gpt-6-luna"),
+            ("gpt-4o-mini", "gpt-6-luna"),
+            ("gpt-4.1", "gpt-6-luna"),
+            ("gpt-4.1-mini", "gpt-6-luna"),
+            ("gpt-4o-mini-2024-07-18", "gpt-6-luna"),
+            ("gpt-4o-2024-08-06", "gpt-6-luna"),
+            ("gpt-5-2025-08-07", "gpt-6.1-terra"),
+            (" gpt-4.1-mini-2025-04-14 ", "gpt-6-luna"),
+        ):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp_dir:
+                config, path = self._load(tmp_dir, {
+                    "cloud_provider": "openai",
+                    "cloud_model": old,
+                    "cloud_models": {"openai": old, "anthropic": "claude-opus-4-8"},
+                })
+                self.assertEqual(config.get_cloud_model(), new)
+                on_disk = json.loads(path.read_text())
+                self.assertEqual(on_disk["cloud_model"], new)
+                self.assertEqual(on_disk["cloud_models"], {"openai": new, "anthropic": "claude-opus-4-8"})
+
+    def test_legacy_single_model_field_is_covered(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config, path = self._load(tmp_dir, {"cloud_provider": "openai", "cloud_model": "gpt-5-mini"})
+            self.assertEqual(config.get_cloud_model(), "gpt-6.1-terra")
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "gpt-6.1-terra")
+            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-6.1-terra"})
+
+    def test_config_without_provider_mirrors_the_openai_successor(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config, path = self._load(tmp_dir, {"cloud_model": "gpt-4o-mini"})
+            self.assertEqual(config.get_cloud_model(), "gpt-6-luna")
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "gpt-6-luna")
+            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-6-luna"})
+
+    def test_inactive_provider_moves_without_touching_the_active_model(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, path = self._load(tmp_dir, {
+                "cloud_provider": "anthropic",
+                "cloud_model": "claude-opus-4-8",
+                "cloud_models": {"anthropic": "claude-opus-4-8", "openai": "gpt-5-mini"},
+            })
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_model"], "claude-opus-4-8")
+            self.assertEqual(on_disk["cloud_models"],
+                             {"anthropic": "claude-opus-4-8", "openai": "gpt-6.1-terra"})
+
+    def test_both_providers_move_in_one_load(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config, path = self._load(tmp_dir, {
+                "cloud_provider": "openai",
+                "cloud_model": "gpt-4.1",
+                "cloud_models": {"openai": "gpt-4.1", "anthropic": "claude-sonnet-4-5"},
+            })
+            self.assertEqual(config.get_cloud_model(), "gpt-6-luna")
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_models"],
+                             {"openai": "gpt-6-luna", "anthropic": "claude-sonnet-5-6"})
+
+    def test_other_models_and_providers_stay(self):
+        models = {
+            "openai": "gpt-6.2-sol",
+            "openrouter": "openai/gpt-4o-mini",
+            "custom": "gpt-4o-mini",
+            "bedrock": "openai.gpt-oss-120b-1:0",
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, path = self._load(tmp_dir, {
+                "cloud_provider": "custom",
+                "cloud_model": "gpt-4o-mini",
+                "cloud_models": models,
+            })
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_models"], models)
+            self.assertEqual(on_disk["cloud_model"], "gpt-4o-mini")
+
+    def test_busy_lock_keeps_mirror_and_map_in_step(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            path.write_text(json.dumps({
+                "cloud_provider": "anthropic",
+                "cloud_model": "claude-opus-4-1",
+                "cloud_models": {"anthropic": "claude-opus-4-1", "openai": "gpt-4o"},
+            }))
+            with filelock.FileLock(str(path) + ".lock"), \
+                    patch.object(Config, "_SAVE_LOCK_TIMEOUT", 0.05):
+                config = Config(config_path=path)
+            self.assertEqual(config._config["cloud_models"],
+                             {"anthropic": "claude-opus-5-5", "openai": "gpt-6-luna"})
+            self.assertEqual(config._config["cloud_model"], "claude-opus-5-5")
+            self.assertEqual(config.get_cloud_model(), "claude-opus-5-5")
+
+    def test_busy_lock_keeps_mirror_when_active_provider_has_no_saved_model(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            path.write_text(json.dumps({
+                "cloud_provider": "anthropic",
+                "cloud_model": "claude-sonnet-5-6",
+                "cloud_models": {"openai": "gpt-4o"},
+            }))
+            with filelock.FileLock(str(path) + ".lock"), \
+                    patch.object(Config, "_SAVE_LOCK_TIMEOUT", 0.05):
+                config = Config(config_path=path)
+            self.assertEqual(config._config["cloud_models"], {"openai": "gpt-6-luna"})
+            self.assertEqual(config._config["cloud_model"], "claude-sonnet-5-6")
+
+    def test_fine_tuned_and_unknown_ids_stay(self):
+        for kept in ("ft:gpt-4o-mini-2024-07-18:acme::abc123", "gpt-4o-audio-preview", "gpt-4o-2024"):
+            with self.subTest(kept=kept), tempfile.TemporaryDirectory() as tmp_dir:
+                config, _ = self._load(tmp_dir, {
+                    "cloud_provider": "openai",
+                    "cloud_model": kept,
+                    "cloud_models": {"openai": kept},
+                })
+                self.assertEqual(config.get_cloud_model(), kept)
 
 
 class LostUpdateTests(unittest.TestCase):
@@ -246,7 +516,7 @@ class MigrationVsSetterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "config.json"
             path.write_text(json.dumps({
-                "cloud_model": "gpt-4o-mini",
+                "cloud_model": "gpt-6-luna",
                 "cloud_provider": "openai",
                 "language": "en",
             }))
@@ -261,7 +531,7 @@ class MigrationVsSetterTests(unittest.TestCase):
 
             on_disk = json.loads(path.read_text())
             # Migration result survives c2's later write.
-            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-4o-mini"})
+            self.assertEqual(on_disk["cloud_models"], {"openai": "gpt-6-luna"})
             # And c2's setter survives.
             self.assertEqual(on_disk["language"], "de")
             del c1  # keep linters quiet; construction was the point

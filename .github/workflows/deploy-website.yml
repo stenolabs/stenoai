@@ -41,6 +41,37 @@ jobs:
       working-directory: website
       run: npm run build
       
+    # For `dnf install stenoai` (website/public/rpm/steno.repo): the highest version
+    # that has it, as the Linux packages arrive an hour after the release itself.
+    # The feed is uploaded last, so with it a release is complete.
+    # See scripts/build-rpm-repo.sh.
+    - name: Add the dnf repository
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        ASSET=stenoAI-linux-rpm-repodata.tar.gz
+        RELEASES=$(gh api "repos/${GH_REPO}/releases?per_page=100" --jq '
+          [.[] | select((.draft or .prerelease | not) and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")))
+            | { tag_name, assets: [.assets[] | select(.state == "uploaded").name] }]
+          | sort_by(.tag_name[1:] | split(".") | map(tonumber))')
+        TAG=$(jq -r --arg asset "$ASSET" '
+          [.[] | select(.assets | index($asset) and index("latest-linux.yml"))][-1].tag_name // empty' <<< "$RELEASES")
+        if [ -z "$TAG" ]; then
+          # Without it, dnf would report an error on every computer that uses it.
+          if jq -e 'any(.[].assets[]; endswith(".rpm"))' <<< "$RELEASES" > /dev/null; then
+            echo "::error::The Linux packages are still being uploaded. Their workflow starts this one again."
+            exit 1
+          fi
+          echo "::notice::No release has a dnf repository yet"
+          exit 0
+        fi
+        echo "The dnf repository is that of $TAG"
+        gh release download "$TAG" --pattern "$ASSET" --output - | tar -xz -C website/dist/rpm
+        # Everyone's dnf would refuse metadata that does not fit the key.
+        gpg --batch --import website/public/rpm/RPM-GPG-KEY-steno
+        gpg --batch --verify website/dist/rpm/repodata/repomd.xml.asc website/dist/rpm/repodata/repomd.xml
+
     - name: Setup Pages
       uses: actions/configure-pages@v4
       

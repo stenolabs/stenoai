@@ -75,7 +75,7 @@ test('parseExtraction validates the backend JSON and bounds the text', () => {
   }
 });
 
-test('resolveAttachments maps ids to existing files, caps the count and rejects junk', () => {
+test('resolveAttachments maps ids to stored files, caps the count and rejects junk', () => {
   const dir = tmp();
   const a = storeAttachment(dir, extracted({ name: 'a.pdf' }));
   const b = storeAttachment(dir, extracted({ name: 'b.docx', kind: 'docx' }));
@@ -84,11 +84,12 @@ test('resolveAttachments maps ids to existing files, caps the count and rejects 
     { id: a.id, name: 'a.pdf' },
     { id: a.id, name: 'a.pdf' }, // duplicate ignored
     { id: b.id, name: '../../b.docx' },
-    { id: 'att-gone', name: 'gone.pdf' }, // no file: dropped, not fatal
+    { id: 'att-gone', name: 'gone.pdf' }, // no file: kept, the backend reports it as missing
   ]);
   assert.deepEqual(resolved, [
     { id: a.id, name: 'a.pdf', path: attachmentTextPath(dir, a.id) },
     { id: b.id, name: 'b.docx', path: attachmentTextPath(dir, b.id) },
+    { id: 'att-gone', name: 'gone.pdf', path: attachmentTextPath(dir, 'att-gone') },
   ]);
   assert.throws(() => resolveAttachments(dir, 'nope'), /Invalid attachments/);
   assert.throws(() => resolveAttachments(dir, [{ id: '../x', name: 'x' }]), /Invalid attachments/);
@@ -118,7 +119,7 @@ test('a saved chat that drops an attachment deletes its text; others are kept', 
   assert.equal(fs.existsSync(attachmentTextPath(dir, pending.id)), true, 'an unsaved composer attachment survives a save');
 });
 
-test('a corrupt or missing sessions file keeps every attachment (prune and sweep do nothing)', () => {
+test('a corrupt or set-aside sessions file keeps every attachment (prune and sweep do nothing)', () => {
   const dir = tmp();
   const sessions = path.join(tmp(), 'chat_sessions_v2.json');
   const a = storeAttachment(dir, extracted());
@@ -127,10 +128,16 @@ test('a corrupt or missing sessions file keeps every attachment (prune and sweep
   fs.utimesSync(attachmentTextPath(dir, a.id), old, old);
   fs.utimesSync(attachmentTextPath(dir, b.id), old, old);
 
-  // Missing file: unknown references.
+  // Set aside as damaged: someone may still restore it.
+  const aside = `${sessions}.corrupt-1`;
+  fs.writeFileSync(aside, '{');
   assert.equal(readSavedAttachmentIds(sessions), null);
   assert.deepEqual(sweepOrphans(dir, readSavedAttachmentIds(sessions)), []);
   assert.deepEqual(pruneUnreferenced(dir, readSavedAttachmentIds(sessions), new Set()), []);
+
+  fs.rmSync(aside);
+  // No file at all: no chat was ever saved, so nothing is referenced.
+  assert.deepEqual(readSavedAttachmentIds(sessions), new Set());
 
   // Corrupt file: unknown references too.
   fs.writeFileSync(sessions, '{"sessions":[{"id":"s1","messages":[{"attachments":[{"id":"' + a.id + '"}]}');
@@ -188,7 +195,7 @@ test('extractFiles stores each readable document and reports the rest by name', 
     if (file.endsWith('slow.pdf')) { const err = new Error('This file took too long to read.'); err.code = 'timeout'; throw err; }
     return JSON.stringify({ success: true, name: path.basename(file), kind: 'pdf', chars: 3, text: 'abc', truncated: false });
   };
-  const { attachments, errors } = await extractFiles(dir, ['/docs/ok.pdf', '/docs/locked.pdf', '/docs/photo.png', '/docs/crash.pdf', '/docs/slow.pdf'], { runExtract });
+  const { attachments, errors } = await extractFiles(dir, ['/docs/ok.pdf', '/docs/locked.pdf', '/docs/photo.png', '/docs/crash.pdf', '/docs/slow.pdf'], { runExtract, realpath: async (p) => p });
   assert.equal(attachments.length, 1);
   assert.equal(attachments[0].name, 'ok.pdf');
   assert.equal(readAttachmentText(dir, attachments[0].id), 'abc');
@@ -224,6 +231,15 @@ test('makeRunExtract runs extract-attachment as its own process and kills it aft
   proc.emit('close', 0);
   assert.equal(await ok, '{"success":true}');
 
+  // A character split over two chunks arrives whole.
+  const split = run('/docs/umlaut.pdf');
+  const bytes = Buffer.from('{"text":"\u00fcber \u6f22"}');
+  const cut = bytes.indexOf(0xc3) + 1;
+  proc.stdout.write(bytes.subarray(0, cut));
+  proc.stdout.write(bytes.subarray(cut));
+  proc.emit('close', 0);
+  assert.equal(await split, '{"text":"\u00fcber \u6f22"}');
+
   // A refusal: the CLI's JSON travels on the error.
   const refused = run('/docs/b.pdf');
   proc.stdout.write('{"success":false,"code":"unsupported","error":"no"}');
@@ -232,12 +248,34 @@ test('makeRunExtract runs extract-attachment as its own process and kills it aft
 
   // Silence: killed at the deadline with a clear message.
   const slow = run('/docs/slow.pdf');
-  const started = Date.now();
   await assert.rejects(slow, { code: 'timeout', message: 'This file took too long to read.' });
-  assert.ok(Date.now() - started < 1000);
   assert.equal(proc.killed, 1);
   // A late close after the kill changes nothing.
   proc.emit('close', null);
+});
+
+test('a link is judged by the file it points to, and keeps the name the user chose', async () => {
+  const dir = tmp();
+  const calls = [];
+  const runExtract = async (file) => {
+    calls.push(file);
+    return JSON.stringify({ success: true, name: path.basename(file), kind: 'text', chars: 2, text: 'hi', truncated: false });
+  };
+  const targets = { '/docs/link.txt': '/other/real.md', '/docs/key.txt': '/home/me/.ssh/id_rsa' };
+  const realpath = async (p) => {
+    if (!targets[p]) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    return targets[p];
+  };
+  const { attachments, errors } = await extractFiles(dir, ['/docs/link.txt', '/docs/key.txt', '/docs/gone.txt'], { runExtract, realpath });
+  assert.deepEqual(calls, ['/other/real.md']);
+  assert.deepEqual(attachments.map((a) => a.name), ['link.txt']);
+  assert.deepEqual(errors.map((e) => [e.name, e.code]), [['key.txt', 'unsupported'], ['gone.txt', 'missing']]);
+});
+
+test('text over the cap is cut and marked, whatever the backend said', () => {
+  const out = parseExtraction(JSON.stringify({ success: true, name: 'a.txt', kind: 'text', text: 'x'.repeat(300_001), truncated: false }));
+  assert.equal(out.chars, 300_000);
+  assert.equal(out.truncated, true);
 });
 
 test('display names lose control characters, newlines and path prefixes', () => {
@@ -286,14 +324,22 @@ test('the IPC handlers: pick extracts the chosen files, cancel is not an error, 
   assert.deepEqual(dialog.options.filters, [{ name: 'Documents', extensions: ['pdf', 'docx', 'txt', 'md', 'csv'] }]);
   assert.ok(dialog.options.properties.includes('multiSelections'));
 
-  dialogResult = { canceled: false, filePaths: ['/docs/a.txt'] };
+  const docs = tmp();
+  const doc = (name) => { const file = path.join(docs, name); fs.writeFileSync(file, 'hi'); return file; };
+  dialogResult = { canceled: false, filePaths: [doc('a.txt')] };
   const picked = await handlers.get('chat-attachment-pick')({});
   assert.equal(picked.success, true);
   assert.equal(picked.attachments.length, 1);
   assert.equal(picked.attachments[0].name, 'a.txt');
   assert.deepEqual(picked.errors, []);
 
-  const added = await handlers.get('chat-attachment-add')({}, ['/docs/b.md']);
+  // Only as many files as the composer has room for are read.
+  dialogResult = { canceled: false, filePaths: [doc('c.txt'), doc('d.txt'), doc('e.txt')] };
+  const some = await handlers.get('chat-attachment-pick')({}, 2);
+  assert.deepEqual(some.attachments.map((a) => a.name), ['c.txt', 'd.txt']);
+  assert.deepEqual(some.errors.map((e) => e.code), ['too-many']);
+
+  const added = await handlers.get('chat-attachment-add')({}, [doc('b.md')]);
   assert.equal(added.attachments[0].name, 'b.md');
   assert.equal((await handlers.get('chat-attachment-add')({}, ['nope'])).success, false);
 

@@ -129,13 +129,27 @@ def parse_frontmatter(block: str) -> dict:
     return fm
 
 
+def user_notes_line(lines) -> int:
+    """Index of the heading that opens My notes, or len(lines): the first
+    '## User Notes' below the transcript. My notes runs to the end of the note,
+    '## ' lines included (mirrors src/note_sections.py)."""
+    headings = [line[3:].strip().lower() if line.startswith("## ") else None for line in lines]
+    transcripts = [i for i, heading in enumerate(headings) if heading == "transcript"]
+    notes = [i for i, heading in enumerate(headings) if heading == "user notes"]
+    above = [i for i in transcripts if notes and i < notes[-1]]
+    transcript = (above or transcripts or [-1])[-1]
+    return next((i for i in notes if i > transcript), len(lines))
+
+
 def parse_sections(body: str) -> dict:
     """Split a summary body into its `## Heading` sections -> {heading: text}."""
     sections: dict = {}
     current = None
     buf: list = []
-    for line in body.splitlines():
-        m = re.match(r"^##\s+(.+?)\s*$", line)
+    lines = body.split("\n")
+    notes_at = user_notes_line(lines)
+    for i, line in enumerate(lines):
+        m = re.match(r"^##\s+(.+?)\s*$", line) if i <= notes_at else None
         if m:
             if current is not None:
                 sections[current] = "\n".join(buf).strip()
@@ -189,7 +203,8 @@ class Meeting:
         if p.exists():
             return p.read_text(encoding="utf-8", errors="replace")
         # Longer meetings keep the transcript inline under ## Transcript.
-        return (self.sections.get("Transcript") or "").strip()
+        found = [text for heading, text in self.sections.items() if heading.lower() == "transcript"]
+        return self.sections.get("Transcript", found[-1] if found else "")
 
     def as_dict(self) -> dict:
         return {

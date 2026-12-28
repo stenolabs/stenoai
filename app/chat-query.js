@@ -41,7 +41,7 @@ function validateRequest(request) {
   // arbitrary file to a general query. Main resolves trusted context separately.
   return {
     scope: request.scope, question: request.question, history, folder: request.scope === 'notes' ? request.folder : undefined,
-    ...(attachments && attachments.length ? { attachments: attachments.map((a) => ({ id: a.id, name: a.name })) } : {}),
+    ...(attachments && attachments.length ? { attachments: attachments.map((a) => ({ id: a.id, name: a.name, ...(a.truncated === true ? { truncated: true } : {}) })) } : {}),
   };
 }
 

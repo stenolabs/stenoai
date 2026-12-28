@@ -31,6 +31,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { MeetingsShell } from '@/components/MeetingsShell';
 import { SpeakerReviewPanel } from '@/components/SpeakerReviewPanel';
 import { SuggestedActions } from '@/components/actions/SuggestedActions';
+import { ObsidianNotice } from '@/components/ObsidianNotice';
 import {
   Select,
   SelectContent,
@@ -103,7 +104,7 @@ import { pendingTitleRegens, streamCache, type StreamPhase } from '@/lib/meeting
 import { useReprocessBridge } from '@/hooks/reprocessBridgeStore';
 import { useRecording } from '@/hooks/useRecording';
 import { useAutoSummarizeSetting } from '@/hooks/useSettings';
-import { hasUserNotesSectionBoundary, type NoteDraft } from '@/lib/noteDraft';
+import type { NoteDraft } from '@/lib/noteDraft';
 import { isEditableNoteFile, noteEditLock } from '@/lib/noteEditability';
 import {
   IDLE_SAVE_STATE,
@@ -113,6 +114,7 @@ import {
   type InlineSaveState,
 } from './InlineNote';
 import { InlineReport } from './InlineReport';
+import { renameByHand } from '@/hooks/liveDraftStore';
 
 import { MEETING_TRANSFER_COPY, useExportMeetingPackage } from '@/hooks/useMeetingTransfer';
 
@@ -332,6 +334,14 @@ function DetailContent({
   const [isEditingTitle, setIsEditingTitle] = React.useState(false);
   const [titleError, setTitleError] = React.useState<string | null>(null);
   const titleEditRef = React.useRef<HTMLSpanElement>(null);
+  // Set when the title edit ends from the keyboard (Enter or Escape): the
+  // edit field is replaced by the title button, and the button, also the one
+  // remounted after a rename, takes focus back so Tab continues from there.
+  // Cleared once focus leaves the title.
+  const refocusTitleRef = React.useRef(false);
+  const titleButtonRef = React.useCallback((el: HTMLSpanElement | null) => {
+    if (el && refocusTitleRef.current) el.focus();
+  }, []);
 
   React.useEffect(() => {
     const pending = pendingTitleRegens.get(summaryFile);
@@ -346,6 +356,7 @@ function DetailContent({
   }, [summaryFile]);
 
   React.useEffect(() => {
+    if (isEditingTitle) refocusTitleRef.current = false;
     if (isEditingTitle && titleEditRef.current) {
       const el = titleEditRef.current;
       el.focus();
@@ -459,6 +470,13 @@ function DetailContent({
       setStreamPhase((prev) => (prev === 'analyzing' || prev === 'idle' ? 'generating' : prev));
       setStreamText((prev) => prev + e.chunk);
     });
+    // The streamed text was cut off and is not kept. Only the text goes: the
+    // phase stays, because the job still owns the note until it completes.
+    const offDiscarded = ipc().on.summaryDiscarded((e) => {
+      if (e.summaryFile !== summaryFile) return;
+      setChunkProgress(null);
+      setStreamText('');
+    });
     const offComplete = ipc().on.summaryComplete((e) => {
       if (e.summaryFile !== summaryFile) return;
       if (!e.success) {
@@ -558,6 +576,7 @@ function DetailContent({
     });
     return () => {
       offChunk();
+      offDiscarded();
       offComplete();
       offProcessing();
       offProgress();
@@ -780,10 +799,8 @@ function DetailContent({
     }
   };
 
-  // The Standard structured note, decomposed once into the shape both note
-  // exports consume — Copy notes (clipboard) and Save notes as PDF. Reasoning
-  // blocks are stripped like the rendered views, so neither export carries
-  // <think> content the screen hides. One memo so the two can't drift.
+  // All Standard note exports share the same saved language and sections.
+  // Strip reasoning blocks as in the rendered view.
   const noteSections = React.useMemo<StructuredNoteSections>(() => {
     const meta = [formatDetailDate(info), formatDuration(info.duration_seconds)]
       .filter(Boolean)
@@ -791,6 +808,7 @@ function DetailContent({
     return {
       name: info.name,
       meta: meta || undefined,
+      outputLanguage: info.output_language || info.language,
       summary: meeting.summary ? stripReasoning(meeting.summary) : undefined,
       discussionAreas: asDiscussionAreas(meeting.discussion_areas),
       keyPoints: meeting.key_points ?? [],
@@ -1205,8 +1223,10 @@ function DetailContent({
             {/* Re-runs summarisation on the existing transcript. A
                 transcription-failure note has no transcript, so reprocess
                 would exit non-zero and strand the UI on a spinner — hide it
-                until a real re-transcribe-from-audio retry ships. */}
-            {!info.transcription_failed && (
+                until a real re-transcribe-from-audio retry ships. The same
+                for a note with no transcript at all (a recording the app quit
+                before processing, pending-recordings.js): Re-transcribe it. */}
+            {!info.transcription_failed && Boolean(meeting.transcript) && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <ActionIconButton
@@ -1579,7 +1599,7 @@ function DetailContent({
             aria-label={t('meeting.regenerateTitleAria')}
             title={t('meeting.regenerateTitleAria')}
             className={cn(
-              'inline-flex items-center justify-center opacity-0 transition-opacity group-hover:opacity-100 disabled:pointer-events-none',
+              'inline-flex items-center justify-center opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 disabled:pointer-events-none',
               titleRegening && 'opacity-100'
             )}
             style={{
@@ -1594,7 +1614,10 @@ function DetailContent({
             <RefreshCw className={cn('size-[0.45em]', titleRegening && 'animate-spin')} />
           </button>
           {isEditingTitle ? (
+            // Keyed apart from the title button: reusing the node would keep
+            // whatever was typed, an emptied title included, in the button.
             <span
+              key="title-edit"
               ref={titleEditRef}
               contentEditable
               suppressContentEditableWarning
@@ -1602,16 +1625,22 @@ function DetailContent({
                 const next = (e.currentTarget.textContent ?? '').trim();
                 setIsEditingTitle(false);
                 if (!next || next === info.name) return;
-                void ipc()
-                  .meetings.update(summaryFile, { name: next })
+                void renameByHand(summaryFile, async () =>
+                  unwrap(await ipc().meetings.update(summaryFile, { name: next })),
+                )
+                  .catch(() => {
+                    // The refetch below shows the name the note kept.
+                  })
                   .then(() => qc.invalidateQueries({ queryKey: meetingsKeys.all }));
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
+                  refocusTitleRef.current = true;
                   (e.currentTarget as HTMLSpanElement).blur();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
+                  refocusTitleRef.current = true;
                   if (titleEditRef.current) titleEditRef.current.textContent = info.name;
                   setIsEditingTitle(false);
                 }
@@ -1621,7 +1650,24 @@ function DetailContent({
               {info.name}
             </span>
           ) : (
-            <span className="cursor-text" onClick={() => setIsEditingTitle(true)}>
+            <span
+              key="title-button"
+              ref={titleButtonRef}
+              role="button"
+              tabIndex={0}
+              onBlur={() => {
+                refocusTitleRef.current = false;
+              }}
+              className="cursor-text rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring)]"
+              onClick={() => setIsEditingTitle(true)}
+              onKeyDown={(e) => {
+                if (e.metaKey || e.ctrlKey || e.altKey) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setIsEditingTitle(true);
+                }
+              }}
+            >
               {info.name}
             </span>
           )}
@@ -1664,6 +1710,7 @@ function DetailContent({
             {titleError}
           </p>
         )}
+        <ObsidianNotice summaryFile={summaryFile} />
       </header>
 
       <div className="flex flex-col gap-3">
@@ -2159,7 +2206,7 @@ function NoteViewToggle({
             <span
               aria-hidden="true"
               className="size-1.5 rounded-full"
-              style={{ background: 'var(--accent-primary)' }}
+              style={{ background: 'hsl(var(--accent-primary))' }}
             />
           )}
         </button>
@@ -2336,7 +2383,29 @@ function MyNotesEditor({
   const pendingRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const errorId = React.useId();
-  const invalidHeading = summaryFile.endsWith('.md') && hasUserNotesSectionBoundary(value);
+  // My notes as last known on disk: more than was typed here when a continued
+  // recording added notes. Shown once nothing is unsaved and nobody is typing.
+  const storedRef = React.useRef(initialNotes);
+  const loadedRef = React.useRef(initialNotes);
+  const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  const showStored = React.useCallback(() => {
+    if (
+      pendingRef.current ||
+      valueRef.current !== savedRef.current ||
+      document.activeElement === inputRef.current
+    ) {
+      return;
+    }
+    savedRef.current = storedRef.current;
+    valueRef.current = storedRef.current;
+    setValue(storedRef.current);
+  }, []);
+  React.useEffect(() => {
+    loadedRef.current = initialNotes;
+    if (pendingRef.current) return; // the save returns what is stored
+    storedRef.current = initialNotes;
+    showStored();
+  }, [initialNotes, showStored]);
 
   const flush = React.useCallback(function flush() {
     if (timerRef.current !== null) {
@@ -2345,14 +2414,14 @@ function MyNotesEditor({
     }
     const next = valueRef.current;
     if (pendingRef.current || next === savedRef.current) return;
-    if (summaryFile.endsWith('.md') && hasUserNotesSectionBoundary(next)) return;
     pendingRef.current = true;
     void (async () => {
       try {
-        await save({ summaryFile, userNotes: next });
+        storedRef.current = await save({ summaryFile, userNotes: next, baseNotes: savedRef.current });
         savedRef.current = next;
         if (mountedRef.current && valueRef.current === next) setSaveFailed(false);
       } catch {
+        storedRef.current = loadedRef.current; // notes added meanwhile
         if (mountedRef.current && valueRef.current === next) setSaveFailed(true);
       } finally {
         pendingRef.current = false;
@@ -2360,9 +2429,10 @@ function MyNotesEditor({
         // to the previously saved value. Never retry the same failed value
         // automatically; blur or the explicit retry action can try it again.
         if (valueRef.current !== next) flush();
+        if (mountedRef.current) showStored();
       }
     })();
-  }, [save, summaryFile]);
+  }, [save, showStored, summaryFile]);
 
   // Flush any pending edit on unmount (tab switch / navigation).
   React.useEffect(() => {
@@ -2380,17 +2450,19 @@ function MyNotesEditor({
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(flush, 800);
   };
-  const error = invalidHeading
-    ? t('myNotes.headingError')
-    : saveFailed ? t('myNotes.saveError') : null;
+  const error = saveFailed ? t('myNotes.saveError') : null;
 
   return (
     <section className="flex flex-col gap-2" data-testid="my-notes">
       <textarea
+        ref={inputRef}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onBlur={flush}
-        aria-invalid={invalidHeading || undefined}
+        onBlur={() => {
+          flush();
+          // Focus has not left the field yet.
+          window.setTimeout(showStored, 0);
+        }}
         aria-describedby={error ? errorId : undefined}
         placeholder={t('meeting.writeNotesPlaceholder')}
         spellCheck
@@ -2409,9 +2481,7 @@ function MyNotesEditor({
           <p id={errorId} role="alert" className="text-sm" style={{ color: 'var(--danger)' }}>
             {error}
           </p>
-          {saveFailed && !invalidHeading && (
-            <Button variant="outline" size="sm" onClick={flush}>{t('myNotes.retry')}</Button>
-          )}
+          <Button variant="outline" size="sm" onClick={flush}>{t('myNotes.retry')}</Button>
         </div>
       )}
     </section>

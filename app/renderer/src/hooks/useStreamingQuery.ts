@@ -109,7 +109,7 @@ export function useStreamingQuery() {
     folderId?: string | null,
     history?: Array<{ role: 'user' | 'assistant'; content: string }>,
     sessionId?: string,
-    attachments?: Array<{ id: string; name: string }>,
+    attachments?: ChatRequest['attachments'],
   ): string => {
     const id = newId();
     setStreams((prev) => ({
@@ -298,11 +298,16 @@ export function useStreamingQuery() {
 
   const cancelStream = React.useCallback((id: string) => {
     const complete = completionsRef.current.get(id);
-    if (complete) { complete(); ipc().query.cancel(id); return; }
+    // finish() detaches the subscription, whose unsubscribe sends the cancel.
+    if (complete) { complete(); return; }
     const off = unsubsRef.current.get(id);
-    off?.();
     unsubsRef.current.delete(id);
-    ipc().query.cancel(id);
+    if (off) {
+      // preload's subscribeQueryStream unsubscribe sends query-cancel once.
+      off();
+    } else {
+      ipc().query.cancel(id);
+    }
     setStreams((prev) => {
       const current = prev[id];
       if (!current) return prev;
@@ -321,7 +326,11 @@ export function useStreamingQuery() {
 
   React.useEffect(() => {
     return () => {
-      for (const off of unsubsRef.current.values()) off();
+      // An unsubscribe cancels its own stream; cancel only the rest.
+      for (const [id, off] of unsubsRef.current) {
+        off();
+        activeRef.current.delete(id);
+      }
       unsubsRef.current.clear();
       for (const id of activeRef.current) {
         try {
@@ -334,15 +343,18 @@ export function useStreamingQuery() {
     };
   }, []);
 
-  return {
-    streams,
-    startStream,
-    startContextStream,
-    startGlobalStream,
-    startOrgNoteStream,
-    cancelStream,
-    clearStream,
-  };
+  return React.useMemo(
+    () => ({
+      streams,
+      startStream,
+      startContextStream,
+      startGlobalStream,
+      startOrgNoteStream,
+      cancelStream,
+      clearStream,
+    }),
+    [streams, startStream, startContextStream, startGlobalStream, startOrgNoteStream, cancelStream, clearStream],
+  );
 }
 
 export type StreamingQueryApi = ReturnType<typeof useStreamingQuery>;

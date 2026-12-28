@@ -124,6 +124,10 @@ class EarlySummaryStreamingTests(unittest.TestCase):
         def _summarize(text, *_a, **_k):
             calls.append(text)
             outcome = summaries[len(calls) - 1]
+            if isinstance(outcome, tuple):
+                # Part of a summary, then the error that ended the stream.
+                partial, outcome = outcome
+                yield partial
             if isinstance(outcome, Exception):
                 raise outcome
             yield outcome
@@ -250,6 +254,29 @@ class EarlySummaryStreamingTests(unittest.TestCase):
         self.assertIn(BATCH_DIARISED, final)
         self.assertIn("notes_stale: true", _frontmatter(final))
         self.assertNotIn("refining", _frontmatter(final))
+
+    def test_summaries_cut_off_at_the_length_limit_are_never_kept(self):
+        from src.summarizer import SummaryTruncatedError
+        cut_off = ("## Summary\n\nHALF a sent", SummaryTruncatedError())
+        # The refine pass is cut off: the early summary stays, marked stale.
+        result, _calls, _during, final = self._run(
+            batch=self._usable_batch(), summaries=[LIVE_SUMMARY, cut_off],
+            args_extra=["--early-summary"],
+        )
+        self.assertEqual(result.exit_code, 0, result.output + repr(result.exception))
+        self.assertIn("EARLY summary", final)
+        self.assertNotIn("HALF a sent", final)
+        self.assertIn("notes_stale: true", _frontmatter(final))
+        # The early pass is cut off: the full pass writes the summary.
+        result, _calls, during, final = self._run(
+            batch=self._usable_batch(), summaries=[cut_off, FINAL_SUMMARY],
+            args_extra=["--early-summary"],
+        )
+        self.assertEqual(result.exit_code, 0, result.output + repr(result.exception))
+        self.assertIn("EARLY_SUMMARY_FAILED", result.output)
+        self.assertIsNone(during)
+        self.assertIn("FINAL summary", final)
+        self.assertNotIn("HALF a sent", final)
 
     def test_an_empty_refine_summary_never_replaces_the_early_one(self):
         result, _calls, _during, final = self._run(

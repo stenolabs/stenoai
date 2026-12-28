@@ -26,13 +26,15 @@ import sys
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_TEXT_CHARS = 300_000
 # The largest .docx text part we are willing to inflate: a zip bomb's declared
-# size is checked before reading. 8 MB of WordprocessingML is far beyond
-# MAX_TEXT_CHARS of prose (the XML overhead is roughly 2-4x the text).
-MAX_DOCX_XML_BYTES = 8 * 1024 * 1024
+# size is checked before reading (zipfile never inflates past it). Word splits
+# text into many small runs with their own properties, so the XML of an
+# ordinary long document can be a hundred times the size of its text.
+MAX_DOCX_XML_BYTES = 32 * 1024 * 1024
 # Display names are shown on cards and written into prompt headers.
 MAX_NAME_CHARS = 120
 MAX_PDF_PAGES = 2000
@@ -46,6 +48,8 @@ KINDS = {
 }
 
 _WORD_NS = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+# Word's "Strict Open XML Document" uses the same tags under another name.
+_WORD_NS_STRICT = '{http://purl.oclc.org/ooxml/wordprocessingml/main}'
 _CONTROL_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 _NAME_NOISE = re.compile(r'[\x00-\x1f\x7f\u2028\u2029]+')
 
@@ -75,15 +79,25 @@ def supported_extensions() -> list[str]:
 def _clean(text: str) -> str:
     text = _CONTROL_CHARS.sub('', text.replace('\r\n', '\n').replace('\r', '\n'))
     # Collapse runs of blank lines so page breaks and empty paragraphs do not
-    # eat the character budget.
-    return re.sub(r'\n{3,}', '\n\n', text).strip()
+    # eat the character budget. Leading tabs and spaces stay: they are a
+    # table's empty first cell or an indent.
+    return re.sub(r'\n{3,}', '\n\n', text).strip('\n').rstrip() if text.strip() else ''
 
 
 def _read_text(path: Path) -> str:
     raw = path.read_bytes()
-    if raw.startswith(b'\xef\xbb\xbf'):
-        raw = raw[3:]
-    return raw.decode('utf-8', errors='replace')
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return raw.decode('utf-16', errors='replace')
+    try:
+        return raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        pass
+    # Not clean UTF-8. With some valid non-ASCII UTF-8 in it, it is a UTF-8
+    # file with a few bad bytes; with none, it is a file in the old Windows
+    # encoding (Excel's plain "CSV" export), whose umlauts would all be lost.
+    if raw.decode('utf-8', errors='ignore').isascii():
+        return raw.decode('cp1252', errors='replace')
+    return raw.decode('utf-8-sig', errors='replace')
 
 
 def _read_csv(path: Path) -> str:
@@ -94,10 +108,10 @@ def _read_csv(path: Path) -> str:
         rows = list(csv.reader(io.StringIO(text)))
     except csv.Error:
         return text
-    return '\n'.join('\t'.join(cell.strip() for cell in row) for row in rows)
+    return '\n'.join('\t'.join(' '.join(cell.split()) for cell in row) for row in rows)
 
 
-def _read_pdf(path: Path) -> str:
+def _read_pdf(path: Path) -> tuple[str, bool]:
     try:
         from pypdf import PdfReader
     except ImportError as exc:  # pragma: no cover - a packaging error
@@ -118,8 +132,10 @@ def _read_pdf(path: Path) -> str:
                 raise AttachmentError('encrypted', 'Encrypted or password-protected PDFs are not supported yet.') from exc
         pages = []
         total = 0
+        cut = False
         for index, page in enumerate(reader.pages):
             if index >= MAX_PDF_PAGES:
+                cut = True
                 break
             try:
                 text = page.extract_text() or ''
@@ -129,15 +145,41 @@ def _read_pdf(path: Path) -> str:
             pages.append(text)
             total += len(text)
             if total > MAX_TEXT_CHARS:
+                cut = True
                 break
     except AttachmentError:
         raise
     except Exception as exc:
         raise AttachmentError('unreadable', 'This PDF could not be read.') from exc
-    return '\n\n'.join(pages)
+    return '\n\n'.join(pages), cut
 
 
-def _read_docx(path: Path) -> str:
+class _PrologEnd(Exception):
+    pass
+
+
+def _refuse_doctype(stream) -> None:
+    """Refuse XML that declares a document type before anything expands it.
+
+    Word never writes one, and entity declarations live in it, so a crafted
+    file could otherwise blow a few bytes up into gigabytes.
+    """
+    def doctype(*_args):
+        raise AttachmentError('unreadable', 'This Word document could not be read.')
+
+    def first_element(*_args):
+        raise _PrologEnd
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = doctype
+    parser.StartElementHandler = first_element
+    try:
+        parser.ParseFile(stream)
+    except _PrologEnd:
+        pass
+
+
+def _read_docx(path: Path) -> tuple[str, bool]:
     try:
         with zipfile.ZipFile(path) as archive:
             try:
@@ -147,18 +189,26 @@ def _read_docx(path: Path) -> str:
             if info.file_size > MAX_DOCX_XML_BYTES:
                 raise AttachmentError('too-large', 'This Word document is too large to read.')
             with archive.open(info) as stream:
-                # Parse from the stream: no entity expansion is involved in a
-                # tree parse of WordprocessingML, and iterparse keeps memory flat.
+                _refuse_doctype(stream)
+            with archive.open(info) as stream:
                 paragraphs = []
                 current: list[str] = []
                 total = 0  # running count: the cap check stays O(1) per paragraph
-                for _event, element in ElementTree.iterparse(stream, events=('end',)):
-                    tag = element.tag
+                cut = False
+                # Paragraph properties hold tab STOPS under the same tag name
+                # as a typed tab; only the latter is text.
+                in_properties = False
+                for event, element in ElementTree.iterparse(stream, events=('start', 'end')):
+                    tag = element.tag.replace(_WORD_NS_STRICT, _WORD_NS, 1)
+                    if tag == f'{_WORD_NS}pPr':
+                        in_properties = event == 'start'
+                    if event == 'start':
+                        continue
                     if tag == f'{_WORD_NS}t':
                         piece = element.text or ''
                         current.append(piece)
                         total += len(piece)
-                    elif tag == f'{_WORD_NS}tab':
+                    elif tag == f'{_WORD_NS}tab' and not in_properties:
                         current.append('\t')
                         total += 1
                     elif tag in (f'{_WORD_NS}br', f'{_WORD_NS}cr'):
@@ -168,18 +218,22 @@ def _read_docx(path: Path) -> str:
                         paragraphs.append(''.join(current))
                         current = []
                         total += 1
-                    # Every end tag is released: a document of a million empty
-                    # runs costs no memory, and a long one stops at the cap.
+                    # Drop each element's content once read; a long document
+                    # stops at the cap.
                     element.clear()
                     if total > MAX_TEXT_CHARS:
+                        cut = True
                         break
                 if current:
                     paragraphs.append(''.join(current))
     except AttachmentError:
         raise
-    except (zipfile.BadZipFile, ElementTree.ParseError, OSError) as exc:
+    except Exception as exc:
+        # Damaged or crafted files fail in many ways (zlib.error, an encrypted
+        # or unsupported zip entry, bad XML, an unknown encoding): all of them
+        # must come back as the CLI's JSON refusal, not as a traceback.
         raise AttachmentError('unreadable', 'This Word document could not be read.') from exc
-    return '\n'.join(paragraphs)
+    return '\n'.join(paragraphs), cut
 
 
 _READERS = {
@@ -212,16 +266,19 @@ def extract_attachment(file_path: str | Path) -> dict:
     if size > MAX_FILE_BYTES:
         raise AttachmentError('too-large', f'Files up to {MAX_FILE_BYTES // (1024 * 1024)} MB can be attached.')
     try:
-        text = _clean(_READERS[kind](path))
+        read = _READERS[kind](path)
+        # PDF and Word stop reading at a cap, which the length of the cleaned
+        # text does not always show (a page limit, collapsed blank lines).
+        raw, cut = read if isinstance(read, tuple) else (read, False)
+        text = _clean(raw)
     except AttachmentError:
         raise
     except OSError as exc:
         raise AttachmentError('unreadable', 'This file could not be read.') from exc
     if not text:
         raise AttachmentError('empty', 'No text was found in this file.')
-    truncated = len(text) > MAX_TEXT_CHARS
-    if truncated:
-        text = text[:MAX_TEXT_CHARS]
+    truncated = cut or len(text) > MAX_TEXT_CHARS
+    text = text[:MAX_TEXT_CHARS]
     return {
         'name': safe_name(path.name),
         'kind': kind,
