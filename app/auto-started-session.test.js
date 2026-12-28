@@ -40,7 +40,7 @@ function load() {
     storageGate: { tryEnter: () => noop },
     recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null, recordingStartCount: 0,
     currentRecordingProcess: null, currentRecordingSessionName: null, systemAudioRecordingActive: false,
-    autoStartedSession: null, detectedMeetingCount: 0, liveTranscriptState: {}, startedDraftStems: new Set(),
+    autoStartedSession: null, detectedMeetingCount: 0, stoppedMeetingCount: 0, liveTranscriptState: {}, startedDraftStems: new Set(),
     recordingRuntimeState: { startedAtMs: 1 }, RECORDING_TRIGGERS: new Set(),
     safeSessionStem: String, userNotesFilePath: () => '', getOutputDir: () => '', fs: { existsSync: () => false },
     pendingRecordings: { settleDraft: noop }, resolveRecordingsDir: noop, summaryFileForAudio: noop, isRecordingInUse: noop,
@@ -48,14 +48,14 @@ function load() {
     updateTrayIcon: noop, sendDebugLog: noop, exposeMainWindow: noop, trackEvent: noop,
     withTimeout: async () => null, getCalendarEventForNow: async () => null, calendarMeetingProvider: noop,
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
-    pausedBySleep: false, isBrowserApp: () => false, classifyErrorReason: noop,
+    pausedBySleep: false, linuxMicTracker: null, isBrowserApp: () => false, classifyErrorReason: noop,
   };
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),
     fn('requestAutoRecord'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
     constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'),
     fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
-    fn('resumeRecordingByHand'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
+    fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
   ].join('\n'), sandbox);
   return {
     sandbox, sent, autoStarts, clock,
@@ -183,6 +183,35 @@ test('a cancelled start frees the next detection', async () => {
   assert.equal((await started).cancelled, true);
   t.detect(OTHER);
   assert.equal(t.sandbox.ownMeeting().app_id, OTHER.app_id);
+});
+
+test('a start stopped before it reached main frees the next detection', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  // The renderer drops the start, so start-recording-ui never answers it.
+  assert.equal((await t.sandbox.stopRecordingUi({})).success, true);
+  t.detect(OTHER);
+  assert.equal(t.sandbox.ownMeeting().app_id, OTHER.app_id);
+});
+
+test('a start that arrives after its stop is cancelled and leaves a newer one alone', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  const late = t.lastMeetingId();
+  await t.sandbox.stopRecordingUi({});
+  t.detect(OTHER);
+  assert.equal((await t.start('auto_record', late)).cancelled, true);
+  assert.equal(t.sandbox.systemAudioRecordingActive, false);
+  assert.notEqual(t.autoStarts.pendingId(), null);
+  assert.equal((await t.start('auto_record')).success, true);
+  assert.deepEqual(endsWith(t, OTHER), ['auto-paused', 'auto-summarise-requested']);
+});
+
+test('the automatic stop of an ended meeting does not drop the announcement of a waiting start', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  await t.sandbox.stopRecordingUi({}, { meetingEnded: true });
+  assert.notEqual(t.autoStarts.pendingId(), null);
 });
 
 // A running recording of a detected meeting, with the clock in the test's hands.

@@ -119,7 +119,7 @@ const {
   createAutoStarts,
 } = require('./auto-record');
 const { buildTrayRecordingTitle, buildTrayTooltip } = require('./tray-indicator');
-const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
+const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, isMonitorListening, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
 const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = require('./linux-loopback');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
@@ -7924,6 +7924,9 @@ function abandonCaptureForRenderer(webContents) {
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
 ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
+  if (meetingId && meetingId <= stoppedMeetingCount) {
+    return { success: false, cancelled: true, error: 'Recording start cancelled' };
+  }
   const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
   // The detected meeting this start was requested for (requestAutoRecord),
@@ -8283,6 +8286,10 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Not once the meeting has ended: another call may have begun since.
   if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
+    // An automatic start that has not become a recording yet ends here. The
+    // renderer may drop it without a word, and it would hold back the next one.
+    autoStarts.startRefused(autoStarts.pendingId());
+    stoppedMeetingCount = detectedMeetingCount;
   }
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
@@ -9066,6 +9073,9 @@ const browserRechecks = new Map();
 // brief mic drop (a device switch) for this long.
 const BROWSER_RESUME_OVERRUN_MS = 15 * 60 * 1000;
 let detectedMeetingCount = 0;
+// The meetings detected up to this one were stopped by hand: a start still on its
+// way for one of them no longer counts.
+let stoppedMeetingCount = 0;
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
@@ -14874,8 +14884,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
             platform: process.platform,
             supported: isAutoDetectSupported(),
             enabled: loadAutoDetectMeetingsEnabled(),
-            monitorRunning: Boolean(micMonitorProc && Number.isInteger(micMonitorProc.pid)
-              && micMonitorProc.exitCode === null && !micMonitorProc.killed),
+            monitorRunning: isMonitorListening(micMonitorProc, linuxMicTracker),
           })
       ),
       recordingOther: Boolean(currentRecordingSessionName),

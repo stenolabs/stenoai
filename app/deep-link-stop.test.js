@@ -24,12 +24,12 @@ function load({ closing = false } = {}) {
   const seen = { told: [], sent: [], validated: 0 };
   const t = { seen };
   const sandbox = {
-    recordingRequestVersion: 0, pendingRecordingStarts: 0, launchedByShortcut: false,
+    recordingRequestVersion: 0, detectedMeetingCount: 0, stoppedMeetingCount: 0, pendingRecordingStarts: 0, launchedByShortcut: false,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     currentRecordingSessionName: null, linuxMicTracker: null,
     ipcMain: { handle: (_name, f) => { handler = f; } },
     storageGate: { tryEnter: () => () => {} },
-    clearAutoStartedSession() {}, autoStarts: { startFailed() {}, startRefused() {} },
+    clearAutoStartedSession() {}, autoStarts: { startFailed() {}, startRefused() {}, pendingId() {} },
     parseShortcutUrl, sanitizeShortcutUrlForLogs: () => '', sendDebugLog() {},
     isBackendRecording: async () => false, ensureMainWindow: () => true,
     showShortcutNotification: async (text) => { seen.told.push(text); },
