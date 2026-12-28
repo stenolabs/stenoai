@@ -113,13 +113,15 @@ function retriedOriginalsIn(marker) {
  * the failed recordings it was retried from, the first one last, each as
  * { path, at } with the time it was retried. A Try again of a copy
  * whose run failed again adds the copy to its originals. [] for a marker that
- * is missing or cannot be read just now. Never throws.
+ * is missing, null for one that cannot be read just now: the chain is not
+ * known then, and a retry without it would leave the earlier ones behind.
+ * Never throws.
  */
 function retriedOriginals(audioFile) {
   try {
     return retriedOriginalsIn(readMarker(markerPath(audioFile)));
   } catch (_) {
-    return [];
+    return null;
   }
 }
 

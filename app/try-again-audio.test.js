@@ -107,6 +107,22 @@ test('Try again on a copy whose run failed again also stands for the first recor
   } finally { t.cleanup(); }
 });
 
+test('a marker that cannot be read just now holds the retry back', async () => {
+  const t = setup();
+  const queued = [];
+  try {
+    // Something there that cannot be read as a file (EISDIR here, a lock or
+    // a permission elsewhere).
+    fs.mkdirSync(pendingRecordings.markerPath(t.original));
+    let copied = false;
+    const copy = async () => { copied = true; return t.copy; };
+    const result = await handler(t, queued, { copy })({}, t.original, 'Weekly');
+    assert.equal(result.success, false);
+    assert.equal(copied, false, 'nothing copied');
+    assert.equal(queued.length, 0, 'nothing queued');
+  } finally { t.cleanup(); }
+});
+
 test('a recording kept in recordings/ and imported again is no retry', async () => {
   const t = setup();
   const queued = [];

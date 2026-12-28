@@ -3547,10 +3547,6 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
     // Taken before the copy: a file put under the original's name while a
     // long copy runs is newer than the retry and stays.
     const retriedAt = Date.now();
-    // Copy the import into our recordings/ dir first: process-streaming
-    // unlinks the source after a successful transcribe (keep_recordings
-    // defaults off), so queueing the user's original path would delete it.
-    const queuedFile = await copyImportIntoRecordings(realAudioFile);
     // "Try again" on a failed recording re-imports it from recordings/: the
     // copy carries the work from here on, the typed notes its marker kept
     // included (the failed run's notes snapshot is gone), so once the copy is
@@ -3565,10 +3561,22 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
     const retried = inRecordings && fs.existsSync(pendingRecordings.markerPath(realAudioFile));
     // Each with the time it was retried: a file put under its name later is
     // another recording and stays.
-    const retryOf = retried
-      ? [{ path: realAudioFile, at: retriedAt }, ...pendingRecordings.retriedOriginals(realAudioFile)
-        .filter((o) => path.dirname(o.path) === path.dirname(realAudioFile) && o.path !== realAudioFile)]
+    let retryOf = retried
+      ? pendingRecordings.retriedOriginals(realAudioFile)
       : [];
+    // Its marker is there but cannot be read just now: which recordings
+    // it stands for is not known, so nothing is copied or queued yet.
+    if (retryOf === null) {
+      return { success: false, error: 'The recording cannot be read just now. Try again in a moment.' };
+    }
+    if (retried) {
+      retryOf = [{ path: realAudioFile, at: retriedAt }, ...retryOf
+        .filter((o) => path.dirname(o.path) === path.dirname(realAudioFile) && o.path !== realAudioFile)];
+    }
+    // Copy the import into our recordings/ dir first: process-streaming
+    // unlinks the source after a successful transcribe (keep_recordings
+    // defaults off), so queueing the user's original path would delete it.
+    const queuedFile = await copyImportIntoRecordings(realAudioFile);
     const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
     let notesFile = null;
     if (typeof notesText === 'string') {
