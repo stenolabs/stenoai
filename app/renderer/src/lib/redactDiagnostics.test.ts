@@ -26,6 +26,54 @@ describe('redactDiagnostics - home dir', () => {
     );
     expect(redact('path d:\\Users\\bob\\thing')).toBe('path ~\\thing');
   });
+
+  test('Linux /home/<name>/, /var/home/<name>/ and /root/ -> ~/', () => {
+    expect(redact('SAVED:/home/alice/.config/stenoai/output/x.md')).toBe(
+      'SAVED:~/.config/stenoai/output/<redacted>.md',
+    );
+    // Fedora Atomic and Silverblue keep home under /var/home.
+    expect(redact('opened /var/home/bob.smith/thing')).toBe('opened ~/thing');
+    expect(redact('spawn /root/Steno.AppImage')).toBe('spawn ~/Steno.AppImage');
+    expect(redact('cwd=/home/alice/x and /home/carol/y')).toBe('cwd=~/x and ~/y');
+  });
+
+  test('a Linux home without a trailing slash, in a file URL or in JSON', () => {
+    expect(redact('HOME=/home/alice')).toBe('HOME=~');
+    expect(redact("stat '/var/home/bob.smith'")).toBe("stat '~'");
+    expect(redact('HOME=/root')).toBe('HOME=~');
+    expect(redact('at file:///home/alice/app/main.js:10')).toBe('at file:///~/app/main.js:10');
+    expect(redact('at FILE:///root/app.js')).toBe('at FILE:///~/app.js');
+    expect(redact('db sqlite:///home/alice/steno.db')).toBe('db sqlite:///~/steno.db');
+    expect(redact('{"stdout":"HOME=/home/alice\\nPATH=/usr/bin"}')).toBe(
+      '{"stdout":"HOME=~\\nPATH=/usr/bin"}',
+    );
+    expect(redact('INFO|/home/alice|ENOENT')).toBe('INFO|~|ENOENT');
+    expect(redact('{"stdout":"/home/alice\\n/home/bob"}')).toBe('{"stdout":"~\\n~"}');
+    expect(redact('{"stderr":"\\t/var/home/bob/app.py:42"}')).toBe('{"stderr":"\\t~/app.py:42"}');
+    expect(redact('GET /open?dir=/home/alice&view=list')).toBe('GET /open?dir=~&view=list');
+    expect(redact('cd /root&&ls')).toBe('cd ~&&ls');
+    // An escaped backslash before n is not a line break, and \/ stays valid JSON.
+    expect(redact('C:\\\\new/home/x/y')).toBe('C:\\\\new/home/x/y');
+    expect(redact('{"home":"\\/root"}')).toBe('{"home":"\\/root"}');
+    expect(redact('{"home":"/home/alice","app":"/usr/bin/steno"}')).toBe(
+      '{"home":"~","app":"/usr/bin/steno"}',
+    );
+    expect(redact('XDG_DATA_DIRS=/home/alice/.local/share:/usr/share')).toBe(
+      'XDG_DATA_DIRS=~/.local/share:/usr/share',
+    );
+  });
+
+  test('a home or root segment inside a longer path is left alone', () => {
+    expect(redact('mounted /srv/home/shared/x')).toBe('mounted /srv/home/shared/x');
+    expect(redact('chroot /mnt/root/etc')).toBe('chroot /mnt/root/etc');
+    expect(redact('mounted /mnt/donné/home/shared/x')).toBe('mounted /mnt/donné/home/shared/x');
+    expect(redact('mounted /mnt/donne\u0301/home/shared/x')).toBe('mounted /mnt/donne\u0301/home/shared/x');
+    expect(redact('install ${DESTDIR}/root/etc')).toBe('install ${DESTDIR}/root/etc');
+    expect(redact('find /mnt/*/home/shared')).toBe('find /mnt/*/home/shared');
+    expect(redact('opened /opt/c++/root/include')).toBe('opened /opt/c++/root/include');
+    expect(redact('/usr/share/rootfs/x')).toBe('/usr/share/rootfs/x');
+    expect(redact('/rootfs/x')).toBe('/rootfs/x');
+  });
 });
 
 describe('redactDiagnostics - custom storage root', () => {
@@ -178,6 +226,9 @@ describe('redactDiagnostics - idempotence + no over-redaction', () => {
       'SAVED:/Volumes/NAS/steno/output/Weekly Sync',
       'connecting alice:secret@ollama.corp:11434/x',
       '{"url":"https://u:p@host/api","path":"/Volumes/NAS/steno/output/Board.md"}',
+      'at file:///home/alice/app/main.js:10',
+      'SAVED:/var/home/bob/.config/stenoai/output/Standup.md',
+      'HOME=/root',
     ];
     const opts = { storageRoot: '/Volumes/NAS/steno/' };
     const once = redactDiagnostics(lines, opts);

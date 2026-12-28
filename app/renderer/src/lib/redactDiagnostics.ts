@@ -81,6 +81,17 @@ const SCHEMELESS_CREDS_RE = new RegExp(
 const MAC_HOME_RE = /\/Users\/[^/\\]+\//gi;
 // Windows home: C:\Users\<name>\ -> ~\   (case-insensitive drive + "Users")
 const WIN_HOME_RE = /[A-Za-z]:\\Users\\[^\\]+\\/gi;
+// Linux home: /home/<name>, /var/home/<name> (Fedora Atomic) and /root -> ~,
+// also without a trailing slash (HOME=/home/alice) and right after scheme://
+// (file:///home/..., sqlite:///home/...). Only at the start of a path, so
+// /srv/home/x/ or /mnt/root/ stay as they are (a JSON \n or \t before the path
+// counts as a start), and the name ends at a quote, backslash or separator, so
+// a JSON line keeps its structure.
+const LINUX_HOME_RE =
+  /(?:(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/)|(?<=(?<!\\)(?:\\\\)*\\[nrt])|(?<![\p{L}\p{M}\p{N}_.~/\\+@)\]}*?-]))(?:(?:\/var)?\/home\/[^/\\\s"'`,;:=|&()[\]{}<>]+|\/root)(?=[/\\\s"'`,;:=|&()[\]{}<>]|$)/gu;
+// After scheme:// the replacement keeps the path's own slash (file:///~/x), so
+// a second pass does not read ~ as a host name and drop the rest of the path.
+const afterScheme = (text: string, offset: number) => /:\/\/$/.test(text.slice(0, offset));
 
 // A data-dir path segment with a file extension, possibly containing spaces and
 // unicode in the basename: `.../output/Weekly Team Sync_report.md`. We anchor on
@@ -133,9 +144,12 @@ function redactLine(line: string, storageRoot?: string): string {
     }
   }
 
-  // 3. Home dir -> ~ (both platforms). Covers the default app-support path too.
+  // 3. Home dir -> ~ (all platforms). Covers the default app-support path too.
   out = out.replace(MAC_HOME_RE, '~/');
   out = out.replace(WIN_HOME_RE, '~\\');
+  out = out.replace(LINUX_HOME_RE, (_m, offset: number, text: string) =>
+    afterScheme(text, offset) ? '/~' : '~',
+  );
 
   // 4. Data-dir basenames -> <redacted>.<ext>. Extension case first, then the
   //    no-extension single-token case (mutually exclusive by construction).
