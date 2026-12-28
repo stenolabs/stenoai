@@ -77,6 +77,11 @@ function busyIn(state) {
   return sandbox.result;
 }
 
+test('the application menu asks reloadBusyReason', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  assert.match(source, /viewMenuItem\(\{[^}]*busy: reloadBusyReason,/s);
+});
+
 test('what main.js reports as busy for Reload', () => {
   assert.equal(busyIn({}), null);
   assert.equal(busyIn({ systemAudioRecordingActive: true }), 'recording');
