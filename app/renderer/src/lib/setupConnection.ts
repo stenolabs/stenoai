@@ -27,3 +27,21 @@ export function isConnectionCurrent(
 ): boolean {
   return tested.key === key && tested.provider === provider && tested.target === connectionTarget(provider, fields);
 }
+
+/**
+ * Runs connection tests one after another, since each one saves the provider
+ * settings before it tests them. A test that a newer one has replaced while it
+ * waited does not run, and `isLatest` tells a running one whether it may still
+ * report its result.
+ */
+export function latestOnlyRunner() {
+  let latest = 0;
+  let chain: Promise<void> = Promise.resolve();
+  return (run: (isLatest: () => boolean) => Promise<void>): Promise<void> => {
+    const mine = ++latest;
+    const isLatest = () => mine === latest;
+    const next = chain.then(() => (isLatest() ? run(isLatest) : undefined));
+    chain = next.catch(() => undefined);
+    return next;
+  };
+}

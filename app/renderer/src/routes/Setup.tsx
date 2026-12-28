@@ -65,7 +65,7 @@ import {
   useSetCloudApiUrl,
 } from '@/hooks/useAi';
 import { ipc, type CloudProvider } from '@/lib/ipc';
-import { connectionTarget, isConnectionCurrent } from '@/lib/setupConnection';
+import { connectionTarget, isConnectionCurrent, latestOnlyRunner } from '@/lib/setupConnection';
 import { unwrap } from '@/lib/result';
 import {
   cloudErrorKind,
@@ -813,6 +813,9 @@ export function Setup() {
     setApiUrl(value);
   };
 
+  // One test at a time: each saves the provider settings it tests, and only
+  // the newest may report.
+  const [runConnectionTest] = React.useState(latestOnlyRunner);
   const connect = async (keyOverride?: string) => {
     const key = (keyOverride ?? cloudApiKey).trim();
     if (!key) return;
@@ -823,40 +826,44 @@ export function Setup() {
     const url = provider === 'custom' ? apiUrl.trim() : '';
     const target = connectionTarget(provider, { apiUrl, bedrockRegion, bedrockProfile });
     setConnection({ state: 'testing', key, provider, url, target });
-    try {
-      await setCloudProviderMut.mutateAsync(provider);
-      if (provider === 'bedrock') {
-        await setBedrockRegion.mutateAsync(bedrockRegion.trim());
-        await setBedrockProfile.mutateAsync(bedrockProfile.trim());
-      } else if (provider === 'custom') {
-        await setCloudUrl.mutateAsync(url);
+    await runConnectionTest(async (isLatest) => {
+      try {
+        await setCloudProviderMut.mutateAsync(provider);
+        if (provider === 'bedrock') {
+          await setBedrockRegion.mutateAsync(bedrockRegion.trim());
+          await setBedrockProfile.mutateAsync(bedrockProfile.trim());
+        } else if (provider === 'custom') {
+          await setCloudUrl.mutateAsync(url);
+        }
+        await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
+        // unwrap throws on { success: false }, so reaching the next line means
+        // the provider accepted the key.
+        const result = await testCloudApi.mutateAsync();
+        const snapshot = unwrap(await ipc().ai.getProvider());
+        let model = snapshot.cloud_model;
+        const offered = result.models ?? [];
+        // OpenRouter's picks are filtered to what it still serves; move off a
+        // remembered model it no longer lists.
+        if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
+          model = offered[0];
+          await setCloudModelMut.mutateAsync(model);
+        }
+        void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
+        if (!isLatest()) return;
+        setConnection({ state: 'ok', key, provider, url, target, model, warning: result.warning });
+      } catch (err) {
+        if (!isLatest()) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setConnection({
+          state: 'error',
+          key,
+          provider,
+          url,
+          target,
+          message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
+        });
       }
-      await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
-      // unwrap throws on { success: false }, so reaching the next line means
-      // the provider accepted the key.
-      const result = await testCloudApi.mutateAsync();
-      const snapshot = unwrap(await ipc().ai.getProvider());
-      let model = snapshot.cloud_model;
-      const offered = result.models ?? [];
-      // OpenRouter's picks are filtered to what it still serves; move off a
-      // remembered model it no longer lists.
-      if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
-        model = offered[0];
-        await setCloudModelMut.mutateAsync(model);
-      }
-      void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
-      setConnection({ state: 'ok', key, provider, url, target, model, warning: result.warning });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setConnection({
-        state: 'error',
-        key,
-        provider,
-        url,
-        target,
-        message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
-      });
-    }
+    });
   };
 
   // ---- the "Begin setup" run ---------------------------------------------
