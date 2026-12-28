@@ -15,7 +15,8 @@ import { emitLiveSegments, type LiveSegmentInput } from '../fixtures/live-transc
  *   - one in-progress bubble per speaker, both channels at once,
  *   - partials render dimmed and below the finalised text,
  *   - a final retires the partial it closes,
- *   - a final that arrives late (the bleed-dedup hold) still sorts into place.
+ *   - a final that arrives late (the bleed-dedup hold) still sorts into place,
+ *   - speech the model could not make out shows a placeholder.
  */
 
 const PILL_ENV = { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' };
@@ -182,5 +183,26 @@ test('resumed note: the divider sits between the carried-over text and the new t
     'earlier bit two',
     'Resumed',
     'and now the new bit',
+  ]);
+});
+
+test('unclear speech shows a placeholder and closes its partial', async ({ launchApp }) => {
+  const { app, page } = await launchApp({ mockIpc: true, fakeAudio: true, env: PILL_ENV });
+  await page.evaluate((name) => window.stenoai.recording.start(name), SESSION);
+  await page.getByTestId('transcription-pill').getByRole('button', { name: 'Show transcript' }).click();
+  const panel = page.getByTestId('live-transcript-panel');
+  await expect(panel).toBeVisible();
+
+  await emitLiveSegments(app, SESSION, [
+    seg('Guten Tag, ich habe eine Frage.', 0, true, 'Others'),
+    seg('hm', 6, false),
+    { ...seg('', 6, true), unclear: true },
+    seg('Können Sie mir helfen?', 12, true, 'Others'),
+  ]);
+  await expect(panel.getByText('Können Sie mir helfen?')).toBeVisible();
+  expect(await bubbles(page)).toEqual([
+    'Guten Tag, ich habe eine Frage.',
+    'Unclear',
+    'Können Sie mir helfen?',
   ]);
 });
