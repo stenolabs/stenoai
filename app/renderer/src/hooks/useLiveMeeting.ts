@@ -45,11 +45,27 @@ export function useLiveMeeting() {
   // itself stays in the draft store meanwhile, and the next edit or
   // retryNotesSave() writes it again.
   const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The recording running now. The notes file is named after the session
+  // only, so a save of a recording that has stopped would write into the
+  // draft of the next one under the same name; the stop already handed its
+  // notes over from the draft store.
+  const runningRef = React.useRef({ recordingId, sessionName, active });
+  runningRef.current = { recordingId, sessionName, active };
   const setNotesSaveFailed = useLiveDraftStore((s) => s.setNotesSaveFailed);
   const { mutateAsync } = saveNotes;
   const saveLatest = React.useCallback(() => {
     const latest = notesSaves.latest;
     if (!latest) return;
+    const running = runningRef.current;
+    if (
+      !running.active ||
+      running.sessionName !== latest.name ||
+      (latest.recordingId !== null && running.recordingId !== latest.recordingId)
+    ) {
+      notesSaves.latestOf.delete(saveKey(latest));
+      notesSaves.seq.delete(saveKey(latest));
+      return;
+    }
     // Counted per recording: a save of the next recording does not hide a
     // failure of this one.
     const key = saveKey(latest);

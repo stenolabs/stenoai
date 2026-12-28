@@ -35,7 +35,7 @@ describe('useLiveMeeting notes save', () => {
     vi.useFakeTimers();
     saveNotes.mockReset();
     useLiveDraftStore.setState({ drafts: {} });
-    Object.assign(rec, { sessionName: 'Weekly', recordingId: 'r1' });
+    Object.assign(rec, { status: 'recording', sessionName: 'Weekly', recordingId: 'r1' });
   });
 
   test('a failed save is reported and the text stays in the draft', async () => {
@@ -152,6 +152,29 @@ describe('useLiveMeeting notes save', () => {
     await act(async () => { fail({ success: false, error: 'disk full' }); await Promise.resolve(); await Promise.resolve(); });
     expect(useLiveDraftStore.getState().drafts.Weekly?.notesSaveFailed).toBe(true);
     expect(second.result.current.notesSaveFailed).toBe(false);
+  });
+
+  test('a save still waiting when the recording stops is not written into the next one', async () => {
+    Object.assign(rec, { sessionName: 'Note', recordingId: 'r1' });
+    saveNotes.mockResolvedValue({ success: true });
+    const { result, rerender } = renderHook(() => useLiveMeeting(), { wrapper });
+    act(() => result.current.setNotes('meeting one'));
+    // Stopped within the debounce, and the next recording starts under the
+    // same default name: the stop already handed these notes over.
+    Object.assign(rec, { status: 'recording', sessionName: 'Note', recordingId: 'r2' });
+    rerender();
+    await settle();
+    expect(saveNotes).not.toHaveBeenCalledWith('Note', 'meeting one');
+  });
+
+  test('a save still waiting when the recording stops is dropped', async () => {
+    saveNotes.mockResolvedValue({ success: true });
+    const { result, rerender } = renderHook(() => useLiveMeeting(), { wrapper });
+    act(() => result.current.setNotes('typed'));
+    Object.assign(rec, { status: 'idle' });
+    rerender();
+    await settle();
+    expect(saveNotes).not.toHaveBeenCalled();
   });
 
   test('a late failure does not mark a draft that has no recording yet', () => {
