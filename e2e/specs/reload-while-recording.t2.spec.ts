@@ -50,8 +50,11 @@ test('Reload and Force Reload wait while a recording runs', async ({ launchApp, 
       const view = Menu.getApplicationMenu()?.items.find((i) => i.label.replace('&', '') === 'View');
       const item = view?.submenu?.items.find((i) => i.label === wanted);
       if (!item) throw new Error(`no View > ${wanted}`);
-      const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.isVisible())
-        ?? BrowserWindow.getAllWindows()[0];
+      // The main window, not a notification toast that may be showing.
+      const main = BrowserWindow.getAllWindows()
+        .filter((w) => !w.isDestroyed() && !w.webContents.getURL().includes('#/notification'));
+      const win = main.find((w) => w.isVisible()) ?? main[0];
+      if (!win) throw new Error('no main window');
       item.click(undefined, win, win.webContents);
     }, label);
 

@@ -1990,6 +1990,17 @@ quitHold.register('deleted notes', {
   finish: () => Promise.all([...pendingDeletes.keys()].map((id) => commitPendingDelete(id))),
 });
 
+// What a reload of the window would interrupt now (view-menu.js): the capture
+// of a running recording, or the processing view, which also covers a stopped
+// recording still handed over to processing and a reprocess run. Null when a
+// reload is fine.
+function reloadBusyReason() {
+  if (systemAudioRecordingActive) return 'recording';
+  if (pendingCaptureStop || sysAudioHandoff || isProcessing || processingQueue.length > 0
+    || activeReprocessJobs.size > 0) return 'processing';
+  return null;
+}
+
 // Whether this launch works on a recording (records, hands over, queues or
 // processes it), or the delete of its note waits for Undo.
 function isRecordingInUse(audioFile) {
@@ -2960,11 +2971,7 @@ if (!gotSingleInstanceLock) {
     // Reload waits while a recording or its processing runs (view-menu.js).
     const viewItem = viewMenuItem({
       label: process.platform === 'darwin' ? 'View' : '&View',
-      busy: () => {
-        if (systemAudioRecordingActive || pendingCaptureStop) return 'recording';
-        if (isProcessing || processingQueue.length > 0) return 'processing';
-        return null;
-      },
+      busy: reloadBusyReason,
       blocked: (reason, win) => {
         dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], ...reloadBlockedMessage(reason) })
           .catch(() => {});

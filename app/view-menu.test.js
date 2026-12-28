@@ -6,6 +6,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
 const { viewMenuItem, reloadBlockedMessage } = require('./view-menu');
 
 function win() {
@@ -59,4 +61,29 @@ test('off macOS the View menu keeps its Alt+V access key', () => {
   assert.equal(viewMenuItem({ busy: () => null, blocked() {}, label: '&View' }).label, '&View');
   const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
   assert.match(source, /label: process\.platform === 'darwin' \? 'View' : '&View'/);
+});
+
+// main.js's own reloadBusyReason, extracted from the source.
+function busyIn(state) {
+  const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const fn = file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === 'reloadBusyReason');
+  assert.ok(fn, 'reloadBusyReason must exist');
+  const sandbox = {
+    systemAudioRecordingActive: false, pendingCaptureStop: null, sysAudioHandoff: null,
+    isProcessing: false, processingQueue: [], activeReprocessJobs: new Map(), ...state,
+  };
+  vm.runInNewContext(`${fn.getText(file)}\nthis.result = reloadBusyReason();`, sandbox);
+  return sandbox.result;
+}
+
+test('what main.js reports as busy for Reload', () => {
+  assert.equal(busyIn({}), null);
+  assert.equal(busyIn({ systemAudioRecordingActive: true }), 'recording');
+  // Stopped, its audio still on the way to processing: not "recording" any more.
+  assert.equal(busyIn({ pendingCaptureStop: {} }), 'processing');
+  assert.equal(busyIn({ sysAudioHandoff: {} }), 'processing');
+  assert.equal(busyIn({ isProcessing: true }), 'processing');
+  assert.equal(busyIn({ processingQueue: [{}] }), 'processing');
+  assert.equal(busyIn({ activeReprocessJobs: new Map([['a', {}]]) }), 'processing');
 });
