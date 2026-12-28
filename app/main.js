@@ -2338,32 +2338,31 @@ function createWindow(options = {}) {
 
   windowReadyToShow = false;
 
-  const showWhenReady = () => {
+  const showWhenReady = (show) => {
     // Always mark readiness so activate/focus handlers (which gate on
-    // windowReadyToShow) can reveal the window later — even on a login launch
-    // where we skip the initial show. Only the show() itself is suppressed when
-    // launched hidden, so Steno starts in the tray/menu bar; a tray/Dock click
-    // then brings it up normally.
+    // windowReadyToShow) can reveal the window later — even on a login or
+    // Shortcuts launch where we skip the initial show. Only the show() itself
+    // is suppressed then, so Steno starts in the tray/menu bar; a tray/Dock
+    // click then brings it up normally.
     windowReadyToShow = true;
-    if (launchedHidden) {
+    if (launchedHidden || !show) {
       return;
     }
     exposeMainWindow({ focus: false });
   };
 
   mainWindow.once('ready-to-show', () => {
-    if (launchedByShortcut) {
-      return;
-    }
+    // A Shortcuts deep link records without showing the window.
+    const show = !launchedByShortcut;
     // Wait until React signals it has mounted. Fall back to showing after
     // 4s in case the signal never arrives.
     const onRendererReady = () => {
       clearTimeout(fallback);
-      showWhenReady();
+      showWhenReady(show);
     };
     const fallback = setTimeout(() => {
       ipcMain.removeListener('renderer-ready-to-show', onRendererReady);
-      showWhenReady();
+      showWhenReady(show);
     }, 4000);
     ipcMain.once('renderer-ready-to-show', onRendererReady);
     mainWindow.once('closed', () => {
