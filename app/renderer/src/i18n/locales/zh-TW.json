@@ -99,7 +99,7 @@
   "settings.ai.speakers.installed": "已安裝",
   "settings.ai.speakers.retry": "重試",
   "settings.ai.speakers.failed": "下載失敗，請檢查連線後重試。",
-  "settings.ai.speakers.unavailable": "這台 Mac 不支援此功能。",
+  "settings.ai.speakers.unavailable": "這台電腦不支援此功能。",
   "downloads.ollama.ariaLabel": "摘要模型下載進度",
   "noteShare.menuLabel": "分享",
   "noteShare.preparing": "準備中…",

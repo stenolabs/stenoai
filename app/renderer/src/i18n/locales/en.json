@@ -203,7 +203,7 @@
   "settings.ai.speakers.installed": "Installed",
   "settings.ai.speakers.retry": "Try again",
   "settings.ai.speakers.failed": "Download failed. Check your connection and try again.",
-  "settings.ai.speakers.unavailable": "Not available on this Mac.",
+  "settings.ai.speakers.unavailable": "Not available on this computer.",
   "settings.ai.hebrewModel.label": "Hebrew model",
   "settings.ai.hebrewModel.description": "Transcribes Hebrew with ivrit.ai's Hebrew-trained Whisper, which makes far fewer mistakes than the standard model. Used when the language is set to or detected as Hebrew. Runs on your device. Downloads {{size}}.",
   "settings.ai.hebrewModel.download": "Download",

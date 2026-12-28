@@ -42,6 +42,8 @@ vi.mock('@/lib/utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/utils')>()),
   isMac: true,
   isLinux: false,
+  canSeparateSpeakers: true,
+  SPEAKER_MODELS_SIZE: '250 MB',
 }));
 
 vi.mock('@/hooks/useSettings', () => ({
@@ -166,7 +168,7 @@ describe('Individual speakers row with the engine picker', () => {
     diarization.models = { data: 'unavailable' };
     render(<SpeakerSeparationSetting />);
 
-    expect(screen.getByText('Not available on this Mac.')).toBeTruthy();
+    expect(screen.getByText('Not available on this computer.')).toBeTruthy();
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Download' })).toBeNull();
   });

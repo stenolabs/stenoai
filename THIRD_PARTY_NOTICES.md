@@ -26,8 +26,8 @@ and JavaScript dependencies.
 
 ## Speaker models on Linux
 
-Not bundled: Steno downloads them when speaker separation is turned on. The exact
-files are pinned in `src/speaker_onnx.py`.
+Not bundled: Steno downloads them only when asked to, during setup or in Settings.
+The exact files are pinned in `src/speaker_onnx.py`.
 
 | Model | Licence | Source |
 | --- | --- | --- |
