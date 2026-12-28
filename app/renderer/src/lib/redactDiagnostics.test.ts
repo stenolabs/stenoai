@@ -52,8 +52,12 @@ describe('redactDiagnostics - home dir', () => {
     expect(redact('{"stderr":"\\t/var/home/bob/app.py:42"}')).toBe('{"stderr":"\\t~/app.py:42"}');
     expect(redact('GET /open?dir=/home/alice&view=list')).toBe('GET /open?dir=~&view=list');
     expect(redact('cd /root&&ls')).toBe('cd ~&&ls');
-    // An escaped backslash before n is not a line break, and \/ stays valid JSON.
-    expect(redact('C:\\\\new/home/x/y')).toBe('C:\\\\new/home/x/y');
+    // An escaped backslash before n is not a line break; one more backslash
+    // makes it one again. And \/ stays valid JSON.
+    expect(redact('{"p":"a\\\\n/home/alice/x"}')).toBe('{"p":"a\\\\n/home/alice/x"}');
+    expect(redact('{"p":"a\\\\\\n/home/alice/x"}')).toBe('{"p":"a\\\\\\n~/x"}');
+    expect(redact('open file:///home/alice?x=1#top')).toBe('open file:///~?x=1#top');
+    expect(redact('open file:///home/alice#top')).toBe('open file:///~#top');
     expect(redact('{"home":"\\/root"}')).toBe('{"home":"\\/root"}');
     expect(redact('{"home":"/home/alice","app":"/usr/bin/steno"}')).toBe(
       '{"home":"~","app":"/usr/bin/steno"}',

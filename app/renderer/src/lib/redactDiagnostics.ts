@@ -88,7 +88,7 @@ const WIN_HOME_RE = /[A-Za-z]:\\Users\\[^\\]+\\/gi;
 // counts as a start), and the name ends at a quote, backslash or separator, so
 // a JSON line keeps its structure.
 const LINUX_HOME_RE =
-  /(?:(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/)|(?<=(?<!\\)(?:\\\\)*\\[nrt])|(?<![\p{L}\p{M}\p{N}_.~/\\+@)\]}*?-]))(?:(?:\/var)?\/home\/[^/\\\s"'`,;:=|&()[\]{}<>]+|\/root)(?=[/\\\s"'`,;:=|&()[\]{}<>]|$)/gu;
+  /(?:(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/)|(?<=(?<!\\)(?:\\\\)*\\[nrt])|(?<![\p{L}\p{M}\p{N}_.~/\\+@)\]}*?-]))(?:(?:\/var)?\/home\/[^/\\\s"'`,;:=|&?#()[\]{}<>]+|\/root)(?=[/\\\s"'`,;:=|&?#()[\]{}<>]|$)/gu;
 // After scheme:// the replacement keeps the path's own slash (file:///~/x), so
 // a second pass does not read ~ as a host name and drop the rest of the path.
 const afterScheme = (text: string, offset: number) => /:\/\/$/.test(text.slice(0, offset));
