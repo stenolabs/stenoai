@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const {
   BUTTONS_LIFETIME_MS, checkNotificationServer, closeNativeNotifications, escapeBodyMarkup, nativeNotificationFor,
-  parseHasActions, showNativeNotification,
+  parseCapabilities, showNativeNotification,
 } = require('./linux-notifications');
 
 test('the body is escaped for servers that read markup, the title is not', () => {
@@ -114,8 +114,18 @@ test('quitting closes what is still there', () => {
 test('a server without buttons leaves it to the toast', () => {
   answerWith("(['body', 'body-markup'],)\n");
   assert.equal(showNativeNotification(fakeElectron().Fake, { title: 'x' }, record()), null);
-  assert.equal(parseHasActions('(@as [],)'), false);
-  assert.equal(parseHasActions('?'), false);
+  assert.deepEqual(parseCapabilities("(['actions', 'body'],)\n"), ['actions', 'body']);
+  assert.deepEqual(parseCapabilities('(@as [],)'), []);
+  assert.deepEqual(parseCapabilities('?'), []);
+});
+
+test('a server without markup gets the body as it is', () => {
+  for (const [capabilities, body] of [["'body-markup', ", 'Q&amp;A'], ['', 'Q&A']]) {
+    answerWith(`([${capabilities}'actions'],)`);
+    const { Fake, made } = fakeElectron();
+    showNativeNotification(Fake, { title: 'x', body: 'Q&A' }, record());
+    assert.equal(made[0].options.body, body);
+  }
 });
 
 test('the toast is used until the server has answered, and a failed question is asked again', () => {

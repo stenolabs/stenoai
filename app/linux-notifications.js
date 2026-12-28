@@ -22,16 +22,16 @@ const BUTTONS_LIFETIME_MS = 2 * 60_000;
 // Without the `actions` capability a notification appears without its buttons
 // and does not react to a click, and nobody says so; the toast is better there.
 // null until the server has answered; until then the toast is used as well.
-let serverHasActions = null;
+let serverCapabilities = null;
 let askServer = null;
 
-function parseHasActions(stdout) {
+function parseCapabilities(stdout) {
   const list = /^\((?:@as )?\[(.*)\],\)\s*$/s.exec(stdout || '');
-  return Boolean(list) && /'actions'/.test(list[1]);
+  return [...(list?.[1] ?? '').matchAll(/'([^']*)'/g)].map((m) => m[1]);
 }
 
 function checkNotificationServer({ run = execFile, env = process.env } = {}) {
-  serverHasActions = null;
+  serverCapabilities = null;
   let asking = false;
   askServer = () => {
     if (asking) return;
@@ -43,7 +43,7 @@ function checkNotificationServer({ run = execFile, env = process.env } = {}) {
       '--method', 'org.freedesktop.Notifications.GetCapabilities',
     ], { env, timeout: 5000 }, (error, stdout) => {
       asking = false;
-      if (!error) serverHasActions = parseHasActions(stdout);
+      if (!error) serverCapabilities = parseCapabilities(stdout);
     });
   };
   askServer();
@@ -72,7 +72,7 @@ function isHttpUrl(url) {
  * each button by index. 'action:<n>' is the toast's n-th button; 'join' and
  * 'open' are the pre-meeting toast's own buttons, which main.js runs itself.
  */
-function nativeNotificationFor(payload, { persistent = false } = {}) {
+function nativeNotificationFor(payload, { persistent = false, markup = true } = {}) {
   const buttons = [];
   let body = payload.body || '';
   if (payload.premeeting) {
@@ -90,7 +90,7 @@ function nativeNotificationFor(payload, { persistent = false } = {}) {
     keys: buttons.map((b) => b.key),
     options: {
       title: [payload.title, payload.detail].filter(Boolean).join(' · ') || 'Steno',
-      body: escapeBodyMarkup(body),
+      body: markup ? escapeBodyMarkup(body) : body,
       actions: buttons.map((b) => ({ type: 'button', text: b.text })),
       timeoutType: persistent ? 'never' : 'default',
       // GNOME folds every other banner away after a few seconds, `never` or not.
@@ -110,9 +110,9 @@ function nativeNotificationFor(payload, { persistent = false } = {}) {
  * the notification; onFailed fires instead when the server refused it.
  */
 function showNativeNotification(ElectronNotification, payload, { persistent, onShow, onAction, onClosed, onFailed }) {
-  if (serverHasActions === null) askServer?.(); // It may answer by the next one.
-  if (!serverHasActions || !ElectronNotification.isSupported()) return null;
-  const { options, keys } = nativeNotificationFor(payload, { persistent });
+  if (!serverCapabilities) askServer?.(); // It may answer by the next one.
+  if (!serverCapabilities?.includes('actions') || !ElectronNotification.isSupported()) return null;
+  const { options, keys } = nativeNotificationFor(payload, { persistent, markup: serverCapabilities.includes('body-markup') });
   const native = new ElectronNotification(options);
   let done = false;
   let acted = false;
@@ -165,5 +165,5 @@ function closeNativeNotifications() {
 
 module.exports = {
   BUTTONS_LIFETIME_MS, checkNotificationServer, closeNativeNotifications, escapeBodyMarkup, nativeNotificationFor,
-  parseHasActions, showNativeNotification,
+  parseCapabilities, showNativeNotification,
 };
