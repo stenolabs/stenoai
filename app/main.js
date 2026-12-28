@@ -93,7 +93,7 @@ const { registerObsidianIpc } = require('./obsidian-ipc');
 const { registerStenoMcpIpc } = require('./steno-mcp-ipc');
 const { registerMcpActionsIpc } = require('./mcp-actions-ipc');
 const { registerRecipesIpc } = require('./recipes-ipc');
-const { createActionsService } = require('./mcp-actions');
+const { createActionsService, removeNoteCards } = require('./mcp-actions');
 const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
@@ -1940,6 +1940,10 @@ const deleteCommit = createDeleteCommit({
   // than clobbering it.
   onNoteGone: (entry) => {
     try { obsidianSync.removeNoteBySummaryPath(entry.originalSummaryPath); } catch (_) {}
+    // Its action cards too (the audit log of sent actions stays).
+    if (!removeNoteCards(getUserDataDir(), entry.originalSummaryPath)) {
+      logDelete('delete: action cards of the note stayed behind');
+    }
   },
   mayRemove: (entry, p) => {
     if (!entry.transferMediaDir || path.dirname(p) !== entry.transferMediaDir) return true;
