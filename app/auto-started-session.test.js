@@ -50,10 +50,11 @@ function load() {
     withTimeout: async () => null, getCalendarEventForNow: async () => null, calendarMeetingProvider: noop,
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
     pausedBySleep: false, linuxMicTracker: null,
-    micMonitorEndsWithMeeting: false, stopMicMonitor() { sandbox.monitorStopped = true; },
+    micMonitorEndsWithMeeting: false, micMonitorAwaitsRenderer: false, micMonitorRespawnTimer: null,
+    micMonitorProc: { kill() { sandbox.monitorStopped = true; } }, lastNotifiedAt: new Map(),
     STENO_BUNDLE_ID: 'steno', callerId: null, isMeetingApp: () => true, ALLOW_DEVICE_LEVEL_FALLBACK: false,
     micActiveApps: new Set(), micSourceKey: (evt) => evt.app_id, clearBrowserRecheck: noop,
-    pendingMicStarts: { prune: noop, stop: noop, start: noop, begin: noop, done: noop, isCurrent: () => true }, clearBrowserRechecks: noop,
+    pendingMicStarts: { reset: noop, prune: noop, stop: noop, start: noop, begin: noop, done: noop, isCurrent: () => true }, clearBrowserRechecks: noop,
     runPythonScript: async () => '{"success": true}',
     captureOwnerWebContents: null, captureClaimedRecordingId: null, activeSysAudioWriteStream: null, sysAudioHandoff: null,
     process: { platform: 'test' }, STORAGE_CHANGING_ERROR: '', showRecordingFailedNotification: noop, buildCaptureErrorBody: noop,
@@ -64,7 +65,7 @@ function load() {
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),
     fn('requestAutoRecord'), fn('handleMicEvent'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
-    constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'),
+    constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'), fn('stopMicMonitor'),
     fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
     fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
     ipc('set-auto-detect-meetings'), ipc('recording-capture-error', 'on'), fn('abandonCaptureForRenderer'),
@@ -272,6 +273,24 @@ test('turned off while a recording is on its way that never comes, the monitor s
   c.mock.timers.tick(1);
   assert.equal(t.sandbox.monitorStopped, true);
   assert.equal((await t.start('auto_record')).cancelled, true, 'nothing would end it');
+});
+
+test('a recording that comes only after detection has stopped is refused, however it stopped', async () => {
+  const late = load();
+  late.detect(ZOOM);
+  late.clock.now += 11_000;
+  await late.detectionOff();
+  const ended = load();
+  ended.detect(ZOOM);
+  await ended.detectionOff();
+  ended.clock.now += 11_000;
+  ended.micStop(ZOOM);
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const t of [late, ended]) {
+    assert.equal(t.sandbox.monitorStopped, true);
+    assert.equal(t.autoStarts.pendingId(), null, 'the next meeting is not held back');
+    assert.equal((await t.start('auto_record')).cancelled, true);
+  }
 });
 
 test('a detection being looked up when it is turned off comes to nothing', async () => {

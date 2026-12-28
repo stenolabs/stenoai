@@ -9242,6 +9242,9 @@ function stopMicMonitor() {
   clearBrowserRechecks();
   lastNotifiedAt.clear();
   micActiveApps.clear();
+  // A detected recording that starts only now would not end by itself.
+  autoStarts.startRefused(autoStarts.pendingId());
+  stoppedMeetingCount = detectedMeetingCount;
   clearAutoStartedSession();
 }
 
@@ -11772,13 +11775,9 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
       } else if (ownMeeting()) {
         micMonitorEndsWithMeeting = true;
         clearBrowserRechecks();
-        // Unless its recording never comes. One that comes later still would not
-        // end by itself, so it is refused.
+        // Unless its recording never comes.
         setTimeout(() => {
-          if (!micMonitorEndsWithMeeting || autoStartedSession?.recording) return;
-          if (autoStartedSession) stoppedMeetingCount = autoStartedSession.id;
-          clearAutoStartedSession();
-          stopMicMonitor();
+          if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
         }, MEETING_START_WAIT_MS);
       } else {
         stopMicMonitor();
