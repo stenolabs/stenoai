@@ -104,14 +104,14 @@ class ProcessStreamingKeepsAudioTests(unittest.TestCase):
         self.assertFalse(self._run(1.0, auto_summarize=False))
 
     def test_recording_is_kept_when_only_the_live_model_heard_somebody(self):
-        silent = {"text": _SILENCE_SENTINEL, "live": build_snapshot(unclear=True)}
+        silent = {"text": _SILENCE_SENTINEL, "live": build_snapshot(heard=True)}
         self.assertTrue(self._run(1.0, **silent))
         self.assertTrue(self._run(1.0, auto_summarize=False, **silent))
 
-    def test_unclear_live_speech_does_not_matter_with_a_transcript(self):
-        self.assertFalse(self._run(1.0, live=build_snapshot(unclear=True)))
+    def test_live_speech_does_not_matter_with_a_transcript(self):
+        self.assertFalse(self._run(1.0, live=build_snapshot(heard=True)))
 
-    def test_silence_without_unclear_speech_still_cleans_up(self):
+    def test_silence_without_live_speech_still_cleans_up(self):
         self.assertFalse(self._run(1.0, text=_SILENCE_SENTINEL, live=build_snapshot()))
 
     def test_unreported_coverage_still_cleans_up(self):

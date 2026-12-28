@@ -124,7 +124,7 @@ const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = re
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
-const { finalLiveSegments, formatLiveTranscript, hasUnclearSpeech, buildLiveSnapshot } = require('./live-transcript-format');
+const { finalLiveSegments, formatLiveTranscript, hasLiveSpeech, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { safeSessionStem, userNotesFilePath, setDraftAside, takeDraft } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
@@ -7577,7 +7577,7 @@ async function processNextInQueue() {
 // because that's where the batch length and failure markers are known.
 //
 // Returns the temp file path, or null when there's no usable live transcript
-// (different session, too short, or write failed — never blocks processing).
+// (different session, nobody heard, or write failed — never blocks processing).
 const LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS = 100;
 // Bound the fallback snapshot's wait for the sidecar to flush its FINAL
 // utterance. The drain primarily awaits the per-process `_drainPromise` (which
@@ -7641,21 +7641,21 @@ async function snapshotLiveTranscriptForFallback(sessionName) {
     // fallback path, save it with the same You/Others labels as the batch note.
     const finals = finalLiveSegments(liveTranscriptState.segments);
     const { plainText } = formatLiveTranscript(finals);
-    const unclear = hasUnclearSpeech(liveTranscriptState.segments);
-    const usable = plainText.length >= LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS;
-    // Too little text to stand in for the transcript. Unclear speech is still
-    // passed on: Python must not take the recording for silent and delete it.
-    if (!usable && !unclear) {
+    if (!hasLiveSpeech(liveTranscriptState.segments)) {
       return null;
     }
+    // Too little text cannot stand in for the transcript. That somebody spoke
+    // is still passed on: Python must not take the recording for silent and
+    // delete it.
+    const usable = plainText.length >= LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS;
     // Write to the OS temp dir (cross-platform) with a unique name so
     // overlapping recordings can't clobber each other's snapshot. The .txt
     // name is kept so the orphan sweep (live-snapshot-sweep.js) still matches.
     const fileName = `stenoai-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`;
     const filePath = path.join(os.tmpdir(), fileName);
     // A write cut off half way leaves no partial snapshot behind.
-    if (!writePrivateTemp(filePath, buildLiveSnapshot(usable ? finals : [], unclear))) return null;
-    sendDebugLog(`Captured live transcript fallback (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
+    if (!writePrivateTemp(filePath, buildLiveSnapshot(usable ? finals : [], true))) return null;
+    sendDebugLog(`Captured live transcript ${usable ? 'fallback' : 'too short for a fallback'} (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
     return filePath;
   } catch (e) {
     sendDebugLog(`Failed to snapshot live transcript fallback: ${e.message}`);
