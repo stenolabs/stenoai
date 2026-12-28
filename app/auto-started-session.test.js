@@ -48,7 +48,9 @@ function load() {
     updateTrayIcon: noop, sendDebugLog: noop, exposeMainWindow: noop, trackEvent: noop,
     withTimeout: async () => null, getCalendarEventForNow: async () => null, calendarMeetingProvider: noop,
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
-    pausedBySleep: false, linuxMicTracker: null, isBrowserApp: () => false, classifyErrorReason: noop,
+    pausedBySleep: false, linuxMicTracker: null,
+    micMonitorEndsWithMeeting: false, stopMicMonitor() { sandbox.monitorStopped = true; },
+    isBrowserApp: () => false, classifyErrorReason: noop,
   };
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),
@@ -212,6 +214,17 @@ test('the automatic stop of an ended meeting does not drop the announcement of a
   t.detect(ZOOM);
   await t.sandbox.stopRecordingUi({}, { meetingEnded: true });
   assert.notEqual(t.autoStarts.pendingId(), null);
+});
+
+test('with detection turned off meanwhile, the monitor stops once the meeting is over', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  await t.start('auto_record');
+  t.sandbox.micMonitorEndsWithMeeting = true;
+  t.micStop(OTHER);
+  assert.equal(t.sandbox.monitorStopped, undefined);
+  assert.deepEqual(endsWith(t, ZOOM), ['auto-paused', 'auto-summarise-requested']);
+  assert.equal(t.sandbox.monitorStopped, true);
 });
 
 // A running recording of a detected meeting, with the clock in the test's hands.

@@ -992,7 +992,7 @@ async function handleShortcutUrl(incomingUrl) {
   }
 
   // A start that is not through yet is stopped too: stopRecordingUi cancels it.
-  if (!recording && pendingRecordingStarts === 0) {
+  if (!recording && pendingRecordingStarts === 0 && !waitingMeeting()) {
     await showShortcutNotification('Recording already stopped');
     launchedByShortcut = false;
     return;
@@ -9053,6 +9053,9 @@ let linuxMicTracker = null;
 // Linux: set until the renderer listens. A call that is already on when Steno
 // starts is reported at once, and its recording request would be lost before that.
 let micMonitorAwaitsRenderer = false;
+// Detection was turned off during the recording of a detected meeting: nothing
+// new is detected, but the monitor still has to tell when that meeting ends.
+let micMonitorEndsWithMeeting = false;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9219,6 +9222,7 @@ function isOwnLinuxAudioStream(stream) {
 }
 
 function stopMicMonitor() {
+  micMonitorEndsWithMeeting = false;
   micMonitorAwaitsRenderer = false;
   if (micMonitorRespawnTimer) {
     clearTimeout(micMonitorRespawnTimer);
@@ -9397,6 +9401,7 @@ async function handleMicEvent(line) {
     await resumeAutoStartedSession(evt);
     return;
   }
+  if (micMonitorEndsWithMeeting) return;
 
   if (evt.held) {
     sendDebugLog(`[auto-detect] ignoring start (${humanizeAppName(evt)}): its recording was stopped by hand`);
@@ -9712,6 +9717,7 @@ function clearAutoStartedSession() {
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
   if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
   autoStartedSession = null;
+  if (micMonitorEndsWithMeeting) stopMicMonitor();
 }
 
 // Opt-in dev tool: global shortcuts to fire each completion notification on
@@ -11740,6 +11746,7 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
     // doesn't accidentally start the watcher.
     if (parsed.success) {
       if (enabled) {
+        micMonitorEndsWithMeeting = false;
         if (IS_E2E) {
           sendDebugLog('[auto-detect] E2E mode; setting saved but watcher not started');
         } else if (!app.isPackaged && !process.env[AUTO_DETECT_ENV]) {
@@ -11749,6 +11756,8 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         } else {
           startMicMonitor();
         }
+      } else if (autoStartedSession?.recording) {
+        micMonitorEndsWithMeeting = true;
       } else {
         stopMicMonitor();
       }
