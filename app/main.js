@@ -9181,6 +9181,7 @@ let detectionOffTimer = null; // set-auto-detect-meetings: waits for a recording
 // Detection was turned off while a detected meeting is recorded or about to be:
 // nothing new is detected, but the monitor still has to tell when it ends.
 let micMonitorEndsWithMeeting = false;
+let offeredDetection = null; // the latest "Meeting detected" notification
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9724,11 +9725,16 @@ function showMeetingDetectedNotification(appName, originatingEvt, calEvent) {
     tag: 'meeting-detected',
   });
   // Both the "Take Notes" button and the notification body start recording — one
-  // action, so a single tap anywhere works.
-  const trigger = () => requestAutoRecord(appName, originatingEvt, calEvent);
+  // action, so a single tap anywhere works. Not on one that was withdrawn: a
+  // toast's window takes a moment to close.
+  const trigger = () => {
+    if (notif === offeredDetection) requestAutoRecord(appName, originatingEvt, calEvent);
+  };
   notif.on('action', () => trigger()); // shown when banner style = Alerts
   notif.on('click', () => trigger());              // body tap (always available)
   trackNotificationLifecycle(notif, 'meeting_detected');
+  offeredDetection?.close(); // also when one is a toast and the other is not
+  offeredDetection = notif;
   notif.show();
 }
 
@@ -11907,16 +11913,21 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         } else {
           startMicMonitor();
         }
-      } else if (ownMeeting()) {
-        micMonitorEndsWithMeeting = true;
-        clearBrowserRechecks();
-        // Unless its recording never comes.
-        clearTimeout(detectionOffTimer);
-        detectionOffTimer = setTimeout(() => {
-          if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
-        }, MEETING_START_WAIT_MS);
       } else {
-        stopMicMonitor();
+        // Its "Take Notes" would start a recording that nothing ends any more.
+        offeredDetection?.close();
+        offeredDetection = null;
+        if (ownMeeting()) {
+          micMonitorEndsWithMeeting = true;
+          clearBrowserRechecks();
+          // Unless its recording never comes.
+          clearTimeout(detectionOffTimer);
+          detectionOffTimer = setTimeout(() => {
+            if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
+          }, MEETING_START_WAIT_MS);
+        } else {
+          stopMicMonitor();
+        }
       }
     }
     return parsed;
