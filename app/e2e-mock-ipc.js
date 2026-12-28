@@ -1635,8 +1635,8 @@ function install({ ipcMain, noteWrites }) {
       }
       return { success: true, models: ['team-gpt-4o', 'team-claude-sonnet'] };
     },
-    'set-cloud-model': async (_event, model) => {
-      state.cloudModel = model;
+    'set-cloud-model': async (_event, model, provider = state.cloudProvider) => {
+      if (provider === state.cloudProvider) state.cloudModel = model;
       return { success: true, cloud_model: model };
     },
     'set-cloud-api-key': async (_event, key, service) => {

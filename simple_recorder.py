@@ -69,6 +69,18 @@ from src.note_sections import my_notes_text, transcript_line, user_notes_line
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+
+
+class _WithoutCloudKey(logging.Formatter):
+    """Some gateways repeat the key in their error text, tracebacks included."""
+
+    def format(self, record):
+        from src.cloud_providers import error_text
+        return error_text(super().format(record))
+
+
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(_WithoutCloudKey('%(asctime)s - %(levelname)s - %(message)s'))
 logger = logging.getLogger(__name__)
 
 def resolve_output_language(
@@ -11132,11 +11144,13 @@ def set_cloud_provider(provider):
 
 @cli.command()
 @click.argument('model')
-def set_cloud_model(model):
+@click.option('--provider', type=click.Choice(['litellm']), default=None,
+              help='The service the model was chosen for (default: the selected one)')
+def set_cloud_model(model, provider):
     """Set the cloud model name"""
     from src.config import get_config
     config = get_config()
-    success = config.set_cloud_model(model)
+    success = config.set_cloud_model(model, provider)
     if success:
         print(json.dumps({"success": True, "cloud_model": model}))
     else:

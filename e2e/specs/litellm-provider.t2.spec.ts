@@ -19,7 +19,7 @@ import path from 'path';
  */
 
 type Snapshot = Record<string, unknown> & { success: boolean };
-type Result = { success: boolean; error?: string; error_code?: string; models?: string[]; model?: string };
+type Result = { success: boolean; error?: string; error_code?: string; models?: string[]; model?: string; cloud_api_key_set?: boolean };
 
 type StenoWindow = Window & {
   stenoai: {

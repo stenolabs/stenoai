@@ -184,14 +184,75 @@ class LiteLlmClientTests(unittest.TestCase):
             config, _ = _config(tmp, {
                 "ai_provider": "cloud", "cloud_provider": "litellm", "litellm_api_url": "https://gw.example.com/v1",
             })
-            for bound in (("openai", ""), ("litellm", "https://old.example.com/v1")):
-                env = {**_env_without_key(), "STENOAI_CLOUD_API_KEY": "sk-1",
+            for *bound, key in (("openai", "", "sk-1"), ("litellm", "https://old.example.com/v1", "sk-1"),
+                                ("litellm", "https://old.example.com/v1", "")):
+                env = {**_env_without_key(), "STENOAI_CLOUD_API_KEY": key,
                        "STENOAI_CLOUD_API_KEY_PROVIDER": bound[0], "STENOAI_CLOUD_API_KEY_URL": bound[1]}
-                with self.subTest(bound=bound), mock.patch.dict(os.environ, env, clear=True), \
+                with self.subTest(bound=bound, key=key), mock.patch.dict(os.environ, env, clear=True), \
                         mock.patch("openai.OpenAI") as fake_openai:
                     with self.assertRaisesRegex(ValueError, "service was changed"):
                         OllamaSummarizer(config=config)
                     fake_openai.assert_not_called()
+
+    def test_a_model_is_stored_for_the_service_it_was_chosen_for(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = _config(tmp, {"cloud_provider": "openai", "cloud_models": {"openai": "gpt-5-mini"}, "cloud_model": "gpt-5-mini"})
+            selected = config.get_cloud_model()
+            self.assertTrue(config.set_cloud_model("team-claude", "litellm"))
+            self.assertEqual(config.get_cloud_model(), selected)
+            self.assertEqual(config._config["cloud_model"], selected)
+            config.set_cloud_provider("litellm")
+            self.assertEqual(config.get_cloud_model(), "team-claude")
+
+    def test_plain_http_only_connects_to_private_addresses(self):
+        # The name looks private; where it resolves decides.
+        import socket
+        answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 4000))]
+        with mock.patch("socket.getaddrinfo", return_value=answer), \
+                mock.patch("socket.create_connection") as connect, \
+                mock.patch("socket.socket.connect") as raw_connect:
+            listed = list_gateway_models("http://gpu-box:4000", "sk-v")
+            tested = check_gateway_completion("http://gpu-box:4000", "sk-v", "m")
+        self.assertFalse(listed["success"])
+        self.assertIn("outside", listed["error"])
+        self.assertFalse(tested["success"])
+        connect.assert_not_called()
+        raw_connect.assert_not_called()
+
+    def test_a_name_on_plain_http_reaches_its_private_address(self):
+        import http.server
+        import socket
+        import threading
+        seen = []
+
+        class Gateway(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                seen.append(self.headers["Host"])
+                body = json.dumps({"id": "1", "object": "chat.completion", "created": 1, "model": "m", "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Gateway)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        # The first address does not answer, the second does.
+        answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in ("127.0.0.2", "127.0.0.1")]
+        real = socket.getaddrinfo
+        lookup = lambda host, *a, **k: answer if host == "gpu-box" else real(host, *a, **k)  # noqa: E731
+        with mock.patch("socket.getaddrinfo", side_effect=lookup):
+            out = check_gateway_completion(f"http://gpu-box:{port}", "sk-v", "m")
+        self.assertEqual(out, {"success": True, "model": "m"})
+        self.assertEqual(seen, [f"gpu-box:{port}"])
 
     def test_custom_and_litellm_keep_their_own_address(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -264,6 +325,12 @@ class ModelListingTests(unittest.TestCase):
         req = urlopen.calls[0]
         self.assertEqual(req.full_url, "https://gw.example.com/v1/models")
         self.assertEqual(req.get_header("Authorization"), "Bearer sk-virtual")
+
+    def test_a_long_error_leaves_no_part_of_the_key(self):
+        body = io.BytesIO(b"x" * 290 + b"sk-secret-virtual-key")
+        err = urllib.error.HTTPError("https://gw.example.com/v1/models", 500, "Error", {}, body)
+        out = list_gateway_models("https://gw.example.com", "sk-secret-virtual-key", urlopen=_urlopen(err))
+        self.assertNotIn("sk-secret", out["error"])
 
     def test_no_key_sends_no_authorization_header(self):
         urlopen = _urlopen({"data": [{"id": "m"}]})

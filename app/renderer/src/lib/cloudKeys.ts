@@ -72,7 +72,7 @@ const OPENAI_ENDPOINT_SUFFIXES = ['/chat/completions', '/completions', '/models'
  */
 export function normalizeGatewayUrl(raw: string): string | null {
   const text = (raw ?? '').trim();
-  if (!/^https?:\/\//i.test(text) || /[?#@]/.test(text)) return null;
+  if (!/^https?:\/\//i.test(text) || /[?#]/.test(text) || /^https?:\/\/[^/]*@/i.test(text)) return null;
   let url: URL;
   try {
     url = new URL(text);

@@ -150,6 +150,15 @@ test('a custom endpoint keeps its key per address', (t) => {
   assert.equal(save('key-none').success, false);
 });
 
+test('a job is told its service even when there is no key', (t) => {
+  const { store, save, setConfig } = setup(t, { cloud_provider: 'litellm', litellm_api_url: 'http://gw:4000/v1' });
+  assert.deepEqual(store.env(), { STENOAI_CLOUD_API_KEY_PROVIDER: 'litellm', STENOAI_CLOUD_API_KEY_URL: 'http://gw:4000/v1' });
+  save('sk-1');
+  assert.equal(store.env().STENOAI_CLOUD_API_KEY, 'sk-1');
+  setConfig({ cloud_provider: 'openai', litellm_api_url: 'http://gw:4000/v1' });
+  assert.deepEqual(store.env(), { STENOAI_CLOUD_API_KEY_PROVIDER: 'openai', STENOAI_CLOUD_API_KEY_URL: '' });
+});
+
 test('an empty key removes only the selected service key', (t) => {
   const { store, save, setConfig } = setup(t, { cloud_provider: 'openai' });
   save('sk-openai');

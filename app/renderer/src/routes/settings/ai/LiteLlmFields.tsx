@@ -131,8 +131,9 @@ export function LiteLlmFields({
   const host = gatewayHost(url);
 
   // Saves run one after another, so an address is stored before the key and
-  // the model meant for it, and none is written once these fields are gone
-  // (another service may be selected by then).
+  // the model meant for it. Each names the gateway it is for, so one that was
+  // asked for finishes even when these fields are gone by then. Only choosing
+  // the service, loading and testing end with them.
   const mounted = React.useRef(true);
   React.useEffect(() => {
     mounted.current = true;
@@ -141,19 +142,22 @@ export function LiteLlmFields({
     };
   }, []);
   const queue = React.useRef<Promise<unknown>>(Promise.resolve());
-  const enqueue = <T,>(work: () => Promise<T>): Promise<T | null> => {
-    const result = queue.current.then(() => (mounted.current ? work() : null));
+  const enqueue = <T,>(work: () => Promise<T>): Promise<T> => {
+    const result = queue.current.then(work);
     queue.current = result.catch(() => {});
     return result;
   };
   // Counts edits of the address and the key: an answer that was asked for with
   // earlier ones is dropped.
   const edits = React.useRef(0);
-  // The gateway the key in the field was saved for; it is not sent to another.
-  const keySavedFor = React.useRef<string | null>(null);
+  // Counts edits of the model, so a list that arrives later leaves them alone.
+  const modelEdits = React.useRef(0);
+  // The typed key, with the gateway it was first sent to: it goes to no other.
+  // Typing starts a new one, and a save that waits keeps the one it was asked for.
+  const typedKey = React.useRef<{ origin: string | null }>({ origin: null });
 
   /** Save provider, address and a typed key; the saved address, or null when it was refused. */
-  const saveGateway = async (): Promise<string | null> => {
+  const saveGateway = async (entry: { origin: string | null }): Promise<string | null> => {
     const base = normalizeGatewayUrl(url);
     if (!base) {
       setUrlError(t('litellm.urlInvalid'));
@@ -162,8 +166,10 @@ export function LiteLlmFields({
     setUrlError('');
     setKeyError('');
     const started = edits.current;
-    await ensureProvider?.();
-    if (!mounted.current) return null;
+    if (ensureProvider) {
+      if (!mounted.current) return null;
+      await ensureProvider();
+    }
     let saved = base;
     try {
       const result = await setCloudUrl.mutateAsync({ url: base, provider: 'litellm' });
@@ -174,16 +180,17 @@ export function LiteLlmFields({
     }
     if (edits.current === started) setUrl(saved);
     // An empty field keeps a key stored for this gateway (Remove key clears it).
-    if (trimmedKey && mounted.current) {
+    if (trimmedKey) {
       const origin = new URL(saved).origin;
-      if (keySavedFor.current && keySavedFor.current !== origin) {
-        keySavedFor.current = null;
-        setKey('');
-        setKeyError(t('litellm.keyForOtherGateway'));
+      if (entry.origin && entry.origin !== origin) {
+        if (entry === typedKey.current) {
+          setKey('');
+          setKeyError(t('litellm.keyForOtherGateway'));
+        }
         return null;
       }
+      entry.origin = origin;
       await setCloudKey.mutateAsync({ key: trimmedKey, service: { provider: 'litellm', url: saved } });
-      keySavedFor.current = origin;
     }
     return mounted.current ? saved : null;
   };
@@ -192,26 +199,29 @@ export function LiteLlmFields({
   const saveOnBlur = () => {
     if (variant !== 'settings' || !url.trim()) return;
     if (normalized === initialUrl && !trimmedKey) return;
-    void enqueue(saveGateway).catch((err) => setKeyError(gatewayErrorMessage(err)));
+    const entry = typedKey.current;
+    void enqueue(() => saveGateway(entry)).catch((err) => setKeyError(gatewayErrorMessage(err)));
   };
 
   const saveModel = (next: string) => {
-    if (variant !== 'settings' || !next || !normalized) return;
-    void enqueue(() => setCloudModel.mutateAsync(next)).catch(() => {});
+    if (variant !== 'settings' || !next) return;
+    void enqueue(() => setCloudModel.mutateAsync({ model: next, provider: 'litellm' })).catch(() => {});
   };
 
   const onLoadModels = async () => {
     const started = edits.current;
+    const modelStarted = modelEdits.current;
+    const entry = typedKey.current;
     setList({ state: 'loading' });
     try {
-      const result = await enqueue(async () => ((await saveGateway()) ? listModels.mutateAsync() : null));
+      const result = await enqueue(async () => ((await saveGateway(entry)) && mounted.current ? listModels.mutateAsync() : null));
       if (!result || edits.current !== started) {
         setList({ state: 'idle' });
         return;
       }
       const listed = result.models ?? [];
       setList({ state: 'ok', models: listed });
-      if (listed.length === 0) {
+      if (listed.length === 0 || modelEdits.current !== modelStarted) {
         setTyping(true);
       } else {
         setTyping(false);
@@ -240,12 +250,13 @@ export function LiteLlmFields({
       return;
     }
     const started = edits.current;
+    const entry = typedKey.current;
     setTest({ state: 'testing' });
     try {
       const base = await enqueue(async () => {
-        const saved = await saveGateway();
+        const saved = await saveGateway(entry);
         if (!saved) return null;
-        await setCloudModel.mutateAsync(trimmedModel);
+        await setCloudModel.mutateAsync({ model: trimmedModel, provider: 'litellm' });
         if (!mounted.current) return null;
         await testCloudApi.mutateAsync();
         return saved;
@@ -263,7 +274,9 @@ export function LiteLlmFields({
 
   const onRemoveKey = async () => {
     edits.current += 1;
+    typedKey.current = { origin: null };
     setKey('');
+    setList({ state: 'idle' });
     setKeyError('');
     setTest({ state: 'idle' });
     try {
@@ -279,6 +292,7 @@ export function LiteLlmFields({
       setTyping(true);
       return;
     }
+    modelEdits.current += 1;
     setModel(next);
     // Settings saves a pick straight away, like the other providers' pickers.
     saveModel(next);
@@ -336,8 +350,10 @@ export function LiteLlmFields({
             value={key}
             onChange={(e) => {
               edits.current += 1;
-              keySavedFor.current = null;
+              typedKey.current = { origin: null };
               setKey(e.target.value);
+              // A key decides which models a gateway lists.
+              setList({ state: 'idle' });
               if (keyError) setKeyError('');
             }}
             onBlur={() => {
@@ -396,7 +412,10 @@ export function LiteLlmFields({
             <Input
               id={`${id}-model`}
               value={model}
-              onChange={(e) => setModel(e.target.value)}
+              onChange={(e) => {
+                modelEdits.current += 1;
+                setModel(e.target.value);
+              }}
               onBlur={() => {
                 saveModel(trimmedModel);
               }}

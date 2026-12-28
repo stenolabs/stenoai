@@ -14,7 +14,10 @@ const backend = vi.hoisted(() => ({
 vi.mock('@/hooks/useAi', () => {
   // Address and key come with the service they are for.
   const text = (arg: unknown) => {
-    const { url, provider, key, service } = arg as { url?: string; provider?: string; key?: string; service?: { provider: string; url: string } };
+    const { url, provider, key, service, model } = arg as {
+      url?: string; provider?: string; key?: string; model?: string; service?: { provider: string; url: string };
+    };
+    if (model) return model;
     if (service) return `${key} for ${service.provider} ${service.url}`;
     return provider ? `${url} (${provider})` : String(arg);
   };
@@ -44,12 +47,12 @@ function renderFields(props: Partial<React.ComponentProps<typeof LiteLlmFields>>
   const ensureProvider = vi.fn(async () => {
     calls.log.push('provider:litellm');
   });
-  render(
+  const { unmount } = render(
     <QueryClientProvider client={new QueryClient()}>
       <LiteLlmFields variant="setup" ensureProvider={ensureProvider} onConnectedChange={onConnectedChange} {...props} />
     </QueryClientProvider>,
   );
-  return { onConnectedChange, ensureProvider };
+  return { onConnectedChange, ensureProvider, unmount };
 }
 
 describe('LiteLlmFields', () => {
@@ -159,6 +162,46 @@ describe('LiteLlmFields', () => {
     expect(await screen.findByText(/The key was for the gateway you had before/)).toBeTruthy();
     expect(key.value).toBe('');
     expect(calls.log.filter((c) => c.startsWith('key:'))).toHaveLength(1);
+  });
+
+  test('nor when leaving the address and a click save one after the other', async () => {
+    backend.list.mockResolvedValue({ models: ['m'] });
+    renderFields(saved);
+    const key = screen.getByLabelText<HTMLInputElement>('Virtual key (optional)');
+    fireEvent.change(key, { target: { value: 'sk-one' } });
+    fireEvent.blur(key);
+    await waitFor(() => expect(calls.log).toContain('key:sk-one for litellm https://gw.example.com/v1'));
+    const url = screen.getByLabelText('Gateway URL');
+    fireEvent.change(url, { target: { value: 'https://two.example.com' } });
+    fireEvent.blur(url);
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await waitFor(() => expect(calls.log.filter((c) => c.startsWith('url:https://two'))).toHaveLength(2));
+    expect(await screen.findByText(/The key was for the gateway you had before/)).toBeTruthy();
+    expect(calls.log.filter((c) => c.startsWith('key:'))).toHaveLength(1);
+    expect(calls.log).not.toContain('list');
+  });
+
+  test('a key typed just before leaving Settings is saved', async () => {
+    const { unmount } = renderFields(saved);
+    const key = screen.getByLabelText('Virtual key (optional)');
+    fireEvent.change(key, { target: { value: 'sk-last' } });
+    fireEvent.blur(key);
+    unmount();
+    await waitFor(() => expect(calls.log).toContain('key:sk-last for litellm https://gw.example.com/v1'));
+  });
+
+  test('a model typed while the list loads stays', async () => {
+    let answer = (_: { models: string[] }) => {};
+    backend.list.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderFields(saved);
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await waitFor(() => expect(calls.log).toContain('list'));
+    const model = screen.getByRole<HTMLInputElement>('textbox', { name: 'Model' });
+    fireEvent.change(model, { target: { value: 'my-own' } });
+    answer({ models: ['first'] });
+    expect(await screen.findByText('1 models from your gateway')).toBeTruthy();
+    expect(model.value).toBe('my-own');
+    expect(calls.log).not.toContain('model:first');
   });
 
   test('removing the key ends "Connected", and a failure is shown', async () => {

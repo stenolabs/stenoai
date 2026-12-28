@@ -695,9 +695,12 @@ export function Setup() {
   const keyConnected = connection.state === 'ok' && connectionCurrent;
   const connected = cloudProvider === 'litellm' ? litellmModel !== null : keyConnected;
   const setCloudProviderAsync = setCloudProviderMut.mutateAsync;
+  const connectRun = React.useRef(0);
   const ensureLitellmProvider = React.useCallback(async () => {
     // From here on the gateway is the configured service, so a key connected
-    // on another card has to be tested again before setup can begin with it.
+    // on another card has to be tested again before setup can begin with it,
+    // and a test still under way there no longer counts.
+    connectRun.current += 1;
     setConnection({ state: 'idle' });
     await setCloudProviderAsync('litellm');
   }, [setCloudProviderAsync]);
@@ -876,6 +879,7 @@ export function Setup() {
     if (provider === 'bedrock' && !bedrockRegion.trim()) return;
     if (provider === 'custom' && !apiUrl.trim()) return;
     const url = provider === 'custom' ? apiUrl.trim() : '';
+    const run = (connectRun.current += 1);
     setConnection({ state: 'testing', key, provider, url });
     try {
       await setCloudProviderMut.mutateAsync(provider);
@@ -890,6 +894,7 @@ export function Setup() {
       // the provider accepted the key.
       const result = await testCloudApi.mutateAsync();
       const snapshot = unwrap(await ipc().ai.getProvider());
+      if (connectRun.current !== run) return;
       let model = snapshot.cloud_model;
       const offered = result.models ?? [];
       // OpenRouter's picks are filtered to what it still serves; move off a
@@ -899,8 +904,10 @@ export function Setup() {
         await setCloudModelMut.mutateAsync(model);
       }
       void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
+      if (connectRun.current !== run) return;
       setConnection({ state: 'ok', key, provider, url, model, warning: result.warning });
     } catch (err) {
+      if (connectRun.current !== run) return;
       const message = err instanceof Error ? err.message : String(err);
       setConnection({
         state: 'error',

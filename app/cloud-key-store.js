@@ -226,6 +226,23 @@ function createCloudKeyStore({
     return { key, provider: target.provider, url: hasAddress(target.provider) ? target.url : '' };
   }
 
+  /**
+   * What a backend job gets in its environment: the service it is started for
+   * and that service's key, if it has one. The service is named without a key
+   * too, because a LiteLLM gateway may need none and a job that waited must
+   * still not go to another gateway.
+   */
+  function env() {
+    const cloud = load();
+    const target = cloud || readTarget();
+    if (!target) return {};
+    return {
+      ...(cloud ? { STENOAI_CLOUD_API_KEY: cloud.key } : {}),
+      STENOAI_CLOUD_API_KEY_PROVIDER: target.provider,
+      STENOAI_CLOUD_API_KEY_URL: hasAddress(target.provider) ? target.url : '',
+    };
+  }
+
   function has() {
     return load() !== null;
   }
@@ -278,7 +295,7 @@ function createCloudKeyStore({
     return { success: true };
   }
 
-  return { load, has, save, decideEarlierKeyOwner };
+  return { load, env, has, save, decideEarlierKeyOwner };
 }
 
 module.exports = {

@@ -3213,13 +3213,13 @@ class Config:
         return ""
 
     def cloud_api_key_withheld(self) -> bool:
-        """True when Electron sent a key for another service or address than the
-        one configured by now. The request was meant for that other service, so
-        it must not go ahead without a key either (a LiteLLM gateway may take
-        requests without one)."""
+        """True when Electron started this job for another service or address
+        than the one configured by now, whether that service had a key or not.
+        The request was meant for that other service, so it must not go ahead
+        without a key either (a LiteLLM gateway may take requests without one)."""
         import os
         bound_provider = os.environ.get("STENOAI_CLOUD_API_KEY_PROVIDER")
-        if not os.environ.get("STENOAI_CLOUD_API_KEY", "") or bound_provider is None:
+        if bound_provider is None:
             return False
         provider = self.get_cloud_provider()
         if bound_provider != provider:
@@ -3342,16 +3342,18 @@ class Config:
             return models[provider]
         return self.CLOUD_MODEL_DEFAULTS.get(provider, "gpt-4o-mini")
 
-    def set_cloud_model(self, model: str) -> bool:
-        """Set the cloud model for the currently selected provider."""
-        provider = self.get_cloud_provider()
+    def set_cloud_model(self, model: str, provider: Optional[str] = None) -> bool:
+        """Set the cloud model of ``provider`` (default: the selected one)."""
+        selected = self.get_cloud_provider()
+        provider = provider or selected
         models = self._get_cloud_models_map()
         models[provider] = model.strip()
         self._config["cloud_models"] = models
         # Mirror to legacy 'cloud_model' so any code still reading the flat
         # field sees the active provider's choice. Safe to remove once no
         # consumers reference it.
-        self._config["cloud_model"] = model.strip()
+        if provider == selected:
+            self._config["cloud_model"] = model.strip()
         return self._save()
 
     def get_user_name(self) -> str:

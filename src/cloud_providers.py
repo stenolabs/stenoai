@@ -17,6 +17,7 @@ the user makes: the model list and the chat/summary calls themselves.
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.parse
 
@@ -128,9 +129,58 @@ def openai_client_kwargs(provider: str, api_key: str, custom_url: str = "") -> d
     elif provider == "litellm":
         kwargs["base_url"] = normalize_gateway_url(custom_url)
         kwargs["api_key"] = api_key or LITELLM_NO_KEY
+        if kwargs["base_url"].startswith("http://"):
+            kwargs["http_client"] = _private_http_client()
     elif provider == "custom" and custom_url:
         kwargs["base_url"] = custom_url
     return kwargs
+
+
+def _private_http_client():
+    """An HTTP client for a gateway on plain http. The form of a host name
+    (``gpu-box``) proves nothing about where it resolves, so every request
+    resolves it here, refuses an answer outside loopback and private networks,
+    and connects to a checked address, like the self-hosted transcription
+    server does (src/transcriber.py). No proxy from the environment is used:
+    without TLS it would read the meeting text and the key."""
+    import importlib
+    import socket
+
+    from openai import DefaultHttpxClient
+
+    from src.config import is_private_http_address
+
+    # The HTTP library the installed openai version uses (httpx, later httpx2):
+    # its client takes only its own kind of transport.
+    httpx = importlib.import_module(
+        next(c.__module__ for c in DefaultHttpxClient.__mro__ if c.__name__ == "Client").split(".")[0]
+    )
+
+    class PrivateHttpTransport(httpx.HTTPTransport):
+        def handle_request(self, request):
+            url = request.url
+            if url.scheme != "http":
+                return super().handle_request(request)
+            try:
+                infos = socket.getaddrinfo(url.host, url.port or 80, 0, socket.SOCK_STREAM)
+            except OSError as e:
+                raise httpx.ConnectError(str(e), request=request) from e
+            addresses = list(dict.fromkeys(info[4][0] for info in infos))
+            if not addresses or not all(is_private_http_address(a) for a in addresses):
+                raise httpx.ConnectError(
+                    f"{url.host} is outside this computer and your private network; use https://", request=request
+                )
+            # The Host header keeps the name; only the connection goes to the address.
+            for address in addresses[:-1]:
+                try:
+                    request.url = url.copy_with(host=address)
+                    return super().handle_request(request)
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    continue
+            request.url = url.copy_with(host=addresses[-1])
+            return super().handle_request(request)
+
+    return DefaultHttpxClient(transport=PrivateHttpTransport(), follow_redirects=False)
 
 
 def key_required(provider: str) -> bool:
@@ -164,6 +214,12 @@ def _without_key(message: str, api_key: str) -> str:
     return message.replace(api_key, "[key]") if api_key else message
 
 
+def error_text(error) -> str:
+    """An error for the log or the window, without the cloud key this process
+    was started with."""
+    return _without_key(str(error), os.environ.get("STENOAI_CLOUD_API_KEY", ""))
+
+
 def _open_without_redirect(request, timeout):
     """``urlopen`` that refuses redirects: urllib would send the key along to
     wherever the gateway's answer points."""
@@ -173,7 +229,13 @@ def _open_without_redirect(request, timeout):
         def redirect_request(self, *args, **kwargs):
             return None
 
-    return urllib.request.build_opener(NoRedirect).open(request, timeout=timeout)
+    handlers = [NoRedirect]
+    if request.type == "http":
+        # Plain http only ever reaches private addresses, and no proxy.
+        from src.transcriber import _PrivateNetworkHTTPHandler
+
+        handlers += [urllib.request.ProxyHandler({}), _PrivateNetworkHTTPHandler]
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
 
 def list_gateway_models(base_url: str, api_key: str, urlopen=None) -> dict:
@@ -201,7 +263,8 @@ def list_gateway_models(base_url: str, api_key: str, urlopen=None) -> dict:
     except urllib.error.HTTPError as he:
         detail = ""
         try:
-            detail = he.read().decode("utf-8", errors="replace")[:300]
+            # The key goes first: a cut through it would leave a part standing.
+            detail = _without_key(he.read().decode("utf-8", errors="replace"), api_key)[:300]
         except Exception:
             # Best-effort detail; never mask the HTTP status being reported.
             pass

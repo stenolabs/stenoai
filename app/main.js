@@ -12113,13 +12113,7 @@ function getCloudKeyStore() {
 // address from config.json itself and drops the key when they are no longer
 // the ones named here (src/config.py get_cloud_api_key).
 function cloudKeyEnv() {
-  const cloud = getCloudKeyStore().load();
-  if (!cloud) return {};
-  return {
-    STENOAI_CLOUD_API_KEY: cloud.key,
-    STENOAI_CLOUD_API_KEY_PROVIDER: cloud.provider,
-    STENOAI_CLOUD_API_KEY_URL: cloud.url,
-  };
+  return getCloudKeyStore().env();
 }
 
 function hasCloudApiKey() {
@@ -12713,9 +12707,14 @@ ipcMain.handle('set-cloud-provider', async (event, provider) => {
   }
 });
 
-ipcMain.handle('set-cloud-model', async (event, model) => {
+ipcMain.handle('set-cloud-model', async (event, model, provider) => {
   try {
-    const result = await runPythonScript('simple_recorder.py', ['set-cloud-model', model]);
+    const result = await runPythonScript('simple_recorder.py', [
+      'set-cloud-model',
+      ...(provider === 'litellm' ? ['--provider', provider] : []),
+      '--',
+      model,
+    ]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: true };
