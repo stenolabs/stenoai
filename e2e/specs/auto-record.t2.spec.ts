@@ -202,7 +202,8 @@ test('turning detection off during a detected recording still ends it with its c
 
   await detect(app, CALL);
   await expect.poll(() => hasRecording(page)).toBe(true);
-  await page.evaluate(() => window.stenoai.settings.setAutoDetectMeetings(false));
+  const saved = await page.evaluate(() => window.stenoai.settings.setAutoDetectMeetings(false));
+  expect(saved).toMatchObject({ success: true, auto_detect_meetings_enabled: false });
   await detect(app, { event: 'stop', app_id: CALL.app_id, pid: CALL.pid });
   await expect.poll(() => autoRequests(app), { timeout: 10_000 }).toContain('auto-paused');
   await expect.poll(() => hasRecording(page), { timeout: 20_000 }).toBe(false);

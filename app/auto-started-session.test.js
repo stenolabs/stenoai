@@ -50,7 +50,7 @@ function load() {
     withTimeout: async () => null, getCalendarEventForNow: async () => null, calendarMeetingProvider: noop,
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
     pausedBySleep: false, linuxMicTracker: null,
-    micMonitorEndsWithMeeting: false, micMonitorAwaitsRenderer: false, micMonitorRespawnTimer: null,
+    micMonitorEndsWithMeeting: false, micMonitorAwaitsRenderer: false, detectionOffTimer: null, micMonitorRespawnTimer: null,
     micMonitorProc: { kill() { sandbox.monitorStopped = true; } }, lastNotifiedAt: new Map(),
     STENO_BUNDLE_ID: 'steno', callerId: null, isMeetingApp: () => true, ALLOW_DEVICE_LEVEL_FALLBACK: false,
     micActiveApps: new Set(), micSourceKey: (evt) => evt.app_id, clearBrowserRecheck: noop,
@@ -233,7 +233,7 @@ test('with detection turned off meanwhile, the monitor stops once the meeting is
   const t = load();
   t.detect(ZOOM);
   await t.start('auto_record');
-  t.sandbox.micMonitorEndsWithMeeting = true;
+  await t.detectionOff();
   const tick = () => new Promise((resolve) => setImmediate(resolve));
   t.micStop(OTHER);
   await tick();
@@ -273,6 +273,34 @@ test('turned off while a recording is on its way that never comes, the monitor s
   c.mock.timers.tick(1);
   assert.equal(t.sandbox.monitorStopped, true);
   assert.equal((await t.start('auto_record')).cancelled, true, 'nothing would end it');
+});
+
+test('turned off, on and off again, a recording on its way gets the full wait', async (c) => {
+  const t = load();
+  c.mock.timers.enable({ apis: ['setTimeout'] });
+  Object.assign(t.sandbox, { setTimeout, clearTimeout });
+  t.detect(ZOOM);
+  await t.detectionOff();
+  c.mock.timers.tick(9_000);
+  await t.detectionOff();
+  c.mock.timers.tick(9_999);
+  assert.equal(t.sandbox.monitorStopped, undefined);
+  c.mock.timers.tick(1);
+  assert.equal(t.sandbox.monitorStopped, true);
+});
+
+test('a start that waits for the previous capture is refused if detection stops meanwhile', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  let closed;
+  t.sandbox.pendingCaptureStop = { promise: new Promise((resolve) => { closed = resolve; }) };
+  const started = t.start('auto_record');
+  t.clock.now += 11_000;
+  await t.detectionOff();
+  t.sandbox.pendingCaptureStop = null;
+  closed();
+  assert.equal((await started).cancelled, true);
+  assert.equal(t.sandbox.systemAudioRecordingActive, false);
 });
 
 test('a recording that comes only after detection has stopped is refused, however it stopped', async () => {

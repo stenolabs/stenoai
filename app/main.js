@@ -7925,10 +7925,12 @@ function abandonCaptureForRenderer(webContents) {
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
 ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
-  if (meetingId && meetingId <= stoppedMeetingCount) {
+  const requestVersion = recordingRequestVersion;
+  const isCancelled = () => requestVersion !== recordingRequestVersion
+    || Boolean(meetingId && meetingId <= stoppedMeetingCount);
+  if (isCancelled()) {
     return { success: false, cancelled: true, error: 'Recording start cancelled' };
   }
-  const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
   // The detected meeting this start was requested for (requestAutoRecord),
   // unless another one has taken its place since.
@@ -7949,7 +7951,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
   try {
     if (pendingCaptureStop) {
       await pendingCaptureStop.promise;
-      if (requestVersion !== recordingRequestVersion) {
+      if (isCancelled()) {
         return refuse({ cancelled: true, error: 'Recording start cancelled' });
       }
       if (pendingCaptureStop) {
@@ -7993,7 +7995,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
         sendDebugLog('[append] invalid or missing append target; recording as a new note');
       }
     }
-    if (requestVersion !== recordingRequestVersion) {
+    if (isCancelled()) {
       return refuse({ cancelled: true, error: 'Recording start cancelled' });
     }
     // A second start can pass the first guard while the append-path check is
@@ -9055,6 +9057,7 @@ let linuxMicTracker = null;
 // Linux: set until the renderer listens. A call that is already on when Steno
 // starts is reported at once, and its recording request would be lost before that.
 let micMonitorAwaitsRenderer = false;
+let detectionOffTimer = null; // set-auto-detect-meetings: waits for a recording on its way
 // Detection was turned off while a detected meeting is recorded or about to be:
 // nothing new is detected, but the monitor still has to tell when it ends.
 let micMonitorEndsWithMeeting = false;
@@ -9224,6 +9227,7 @@ function isOwnLinuxAudioStream(stream) {
 }
 
 function stopMicMonitor() {
+  clearTimeout(detectionOffTimer);
   micMonitorEndsWithMeeting = false;
   micMonitorAwaitsRenderer = false;
   if (micMonitorRespawnTimer) {
@@ -11776,7 +11780,8 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         micMonitorEndsWithMeeting = true;
         clearBrowserRechecks();
         // Unless its recording never comes.
-        setTimeout(() => {
+        clearTimeout(detectionOffTimer);
+        detectionOffTimer = setTimeout(() => {
           if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
         }, MEETING_START_WAIT_MS);
       } else {
