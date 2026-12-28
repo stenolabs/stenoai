@@ -1,6 +1,8 @@
 import { test, expect } from '../fixtures/electron';
 import { startMockAdapter } from '../fixtures/mock-adapter';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
+import { settleSetupGate } from '../fixtures/setup-gate';
+import { readFileSync } from 'fs';
 import path from 'path';
 
 /**
@@ -142,6 +144,72 @@ test('org CRUD + share/unshare + ai-chat round-trip through the adapter; real di
     // Keystone: org session + backup-state landed in the temp dir; the real
     // user-data dir is byte-for-byte untouched.
     expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+  } finally {
+    await adapter.close();
+  }
+});
+
+// The organisation provider answers every scope: a chat started on the Chat tab
+// over all notes must still accept a follow-up on the conversation page.
+test('an org user can ask a follow-up outside the shared notes', async ({ launchApp, userDataDir }) => {
+  // Launch, sign-in, a reload and two backend chat turns, each wait up to 30 s.
+  test.setTimeout(180_000);
+  const adapter = await startMockAdapter();
+  try {
+    const { app, page } = await launchApp({ releaseHighlightsSeen: true });
+    const encryptionAvailable = await app.evaluate(({ safeStorage }) =>
+      safeStorage.isEncryptionAvailable(),
+    );
+    if (!encryptionAvailable) {
+      // eslint-disable-next-line no-console
+      console.warn('[t2] SKIPPED org follow-up chat: safeStorage unavailable on this runner.');
+      test.info().annotations.push({
+        type: 'skip-reason',
+        description: 'safeStorage unavailable; org session cannot persist',
+      });
+    }
+    test.skip(!encryptionAvailable, 'safeStorage unavailable on this runner');
+
+    await settleSetupGate(page);
+    const login = await page.evaluate(
+      (url) => (window as StenoWindow).stenoai.org.login(url, 'e2e@example.com', 'hunter2'),
+      adapter.url,
+    );
+    expect(login.success).toBe(true);
+    // Sign-in switches the provider through the backend; wait for it on disk.
+    await expect
+      .poll(
+        () => {
+          try {
+            return JSON.parse(readFileSync(path.join(userDataDir, 'config.json'), 'utf8')).ai_provider;
+          } catch {
+            return null;
+          }
+        },
+        { timeout: 30_000 },
+      )
+      .toBe('adapter');
+    // The login above bypassed the UI, so load the renderer's queries afresh.
+    await page.reload();
+    await settleSetupGate(page);
+    await page.evaluate(() => {
+      window.location.hash = '#/chat';
+    });
+
+    // All notes, not the shared notes: that scope answered follow-ups before.
+    await expect(page.getByRole('button', { name: 'Context: All notes' })).toBeVisible();
+    const first = page.getByRole('textbox', { name: 'Ask about your notes' });
+    await first.fill('First question');
+    await first.press('Enter');
+    await expect(page.getByText('mock-org-stream: reply 1')).toBeVisible({ timeout: 30_000 });
+
+    // Still All notes on the conversation page, where the follow-up is asked.
+    await expect(page.getByRole('button', { name: 'Context: All notes' })).toBeVisible();
+    const followUp = page.getByPlaceholder(/Ask anything/);
+    await expect(followUp).toBeEnabled();
+    await followUp.fill('Second question');
+    await followUp.press('Enter');
+    await expect(page.getByText('mock-org-stream: reply 2')).toBeVisible({ timeout: 30_000 });
   } finally {
     await adapter.close();
   }
