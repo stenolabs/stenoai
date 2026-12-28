@@ -178,6 +178,25 @@ test('the same note under another spelling of its path waits as well', async () 
   assert.deepEqual(uploads, ['Weekly: # Weekly']);
 });
 
+test('the same note reached through a link to its folder waits as well', async (ctx) => {
+  const real = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'org-share-'));
+  const link = `${real}-link`;
+  try {
+    fs.writeFileSync(path.join(real, 'a_summary.json'), '{}');
+    try { fs.symlinkSync(real, link, 'dir'); } catch (_) { ctx.skip('no symlinks here'); return; }
+    const { call, uploads, release } = app();
+    const backup = call('org-try-auto-backup', { ...NOTE, summaryFile: path.join(real, 'a_summary.json') });
+    await tick();
+    const share = call('org-share-meeting', { ...NOTE, summaryFile: path.join(link, 'a_summary.json') });
+    release();
+    await Promise.all([backup, share]);
+    assert.deepEqual(uploads, ['Weekly: # Weekly']);
+  } finally {
+    fs.rmSync(link, { force: true });
+    fs.rmSync(real, { recursive: true, force: true });
+  }
+});
+
 test('an auto-backup that waited while the user switched organisation is no longer due', async () => {
   const { call, uploads, release, switchOrg, failing } = app();
   failing.add(1);
