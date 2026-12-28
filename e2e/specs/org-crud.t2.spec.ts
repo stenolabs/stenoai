@@ -152,7 +152,8 @@ test('org CRUD + share/unshare + ai-chat round-trip through the adapter; real di
 // The organisation provider answers every scope: a chat started on the Chat tab
 // over all notes must still accept a follow-up on the conversation page.
 test('an org user can ask a follow-up outside the shared notes', async ({ launchApp, userDataDir }) => {
-  test.setTimeout(90_000); // sign-in, provider switch and two backend chat turns
+  // Launch, sign-in, a reload and two backend chat turns, each wait up to 30 s.
+  test.setTimeout(180_000);
   const adapter = await startMockAdapter();
   try {
     const { app, page } = await launchApp({ releaseHighlightsSeen: true });
