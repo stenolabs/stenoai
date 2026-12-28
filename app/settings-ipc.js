@@ -20,9 +20,10 @@
  * them:
  *   - runPythonScript  the bundled-backend invoker (backend-cli seam)
  *   - sendDebugLog     the debug-panel log sink (debug-log seam)
+ *   - canInstallUnattended  whether this install can update without the user
  */
 
-function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog }) {
+function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended }) {
   ipcMain.handle('get-keep-recordings', async () => {
     try {
       const result = await runPythonScript('simple_recorder.py', ['get-keep-recordings'], true);
@@ -59,7 +60,7 @@ function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog }) {
     try {
       const result = await runPythonScript('simple_recorder.py', ['get-auto-install-when-idle'], true);
       const jsonData = JSON.parse(result.trim());
-      return { success: true, ...jsonData };
+      return { success: true, ...jsonData, supported: canInstallUnattended() };
     } catch (e) { return { success: false, error: e.message }; }
   });
 

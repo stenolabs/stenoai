@@ -764,12 +764,16 @@ export function GeneralTab() {
 
       <SettingRow
         label={t('settings.general.installUpdatesAutomatically')}
-        description={t('settings.general.whenAppIdle')}
+        description={
+          autoInstallWhenIdle.data?.supported === false
+            ? t('settings.general.whenAppIdleUnsupported')
+            : t('settings.general.whenAppIdle')
+        }
       >
         <Switch
-          checked={autoInstallWhenIdle.data ?? true}
+          checked={autoInstallWhenIdle.data ? autoInstallWhenIdle.data.enabled && autoInstallWhenIdle.data.supported : true}
           onCheckedChange={(v) => setAutoInstallWhenIdle.mutate(v)}
-          disabled={autoInstallWhenIdle.data === undefined}
+          disabled={!autoInstallWhenIdle.data?.supported}
         />
       </SettingRow>
 

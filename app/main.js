@@ -98,7 +98,7 @@ const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
-const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const { isOSUpdateEligible, updateNeedsPassword, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const linuxAutostart = require('./linux-autostart');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
@@ -8603,7 +8603,7 @@ const IDLE_AUTO_INSTALL_CHECK_MS = 60 * 1000;
 //     map means one of those is in flight and a relaunch would kill it.
 function gatherIdleInstallState() {
   return {
-    enabled: loadAutoInstallWhenIdleEnabled(),
+    enabled: loadAutoInstallWhenIdleEnabled() && !installAsksForPassword(),
     updateReady: updateDownloadedReady,
     // Between Stop and its hand-over to the queue, a recording is still in flight.
     isRecording: currentRecordingProcess !== null || Boolean(pendingCaptureStop || sysAudioHandoff)
@@ -8710,6 +8710,18 @@ function isFlatpakInstall() {
   });
 }
 
+// See update-os-gate.js. Such an update is downloaded, but only installed when
+// the user asks for it: nobody may be there to answer a password prompt.
+function installAsksForPassword() {
+  let packageType = null;
+  if (process.platform === 'linux' && app.isPackaged) {
+    try {
+      packageType = fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+    } catch (_) { /* an AppImage has no such file */ }
+  }
+  return updateNeedsPassword({ platform: process.platform, packageType });
+}
+
 // Looks for an update and lets a download of it run to its end. The check settles
 // while that download is still running (`downloadPromise`), and a connection that
 // drops then rejects it. Nothing else handles that, and an unhandled rejection
@@ -8752,7 +8764,7 @@ function setupAutoUpdater() {
   }
 
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoInstallOnAppQuit = !installAsksForPassword();
 
   // Drop a stale non-sticky failure AND tell a mounted About tab, so the banner
   // never outlives the state it describes. Sticky ones are left alone: a full
@@ -8890,8 +8902,8 @@ function setupAutoUpdater() {
     // progress bar with no way to tell it failed.
     pendingDownloadPercent = null;
     // Until a release carrying this platform's update feed is published
-    // (latest.yml on Windows, latest-linux*.yml on Linux — which ships none
-    // at all today), the updater 404s on the feed file. That's an expected
+    // (latest.yml on Windows, latest-linux.yml on Linux), the updater 404s on
+    // the feed file. That's an expected
     // state, not a real failure — log it quietly so it doesn't read as a
     // scary stack trace for alpha testers, and don't surface it to the
     // renderer as an error. See isMissingUpdateFeedError for why the match
@@ -11201,7 +11213,7 @@ ipcMain.handle('pull-parakeet-model', async (event, modelId) => {
 // behavior are identical to the inline handlers this replaces. Settings-shaped
 // handlers coupled to another domain (telemetry, models, mic-monitor, calendar,
 // tray) deliberately stay in main.js until that domain's own extraction.
-registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog });
+registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended: () => !installAsksForPassword() });
 registerPersonSampleIpc({ ipcMain, runPythonScript });
 registerSpeakerIpc({ ipcMain, runPythonScript, parsePythonFailureJson });
 

@@ -904,7 +904,9 @@ export type GetKeepRecordingsResponse = Result<{ keep_recordings: boolean }>;
 
 export type GetAutoSummarizeResponse = Result<{ auto_summarize_enabled: boolean }>;
 
-export type GetAutoInstallWhenIdleResponse = Result<{ auto_install_when_idle: boolean }>;
+// `supported` is false where an update asks for the administrator password (a
+// Linux .deb or .rpm).
+export type GetAutoInstallWhenIdleResponse = Result<{ auto_install_when_idle: boolean; supported: boolean }>;
 
 export type GetIdentityMatchingEnabledResponse = Result<{ identity_matching_enabled: boolean }>;
 

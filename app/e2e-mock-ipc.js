@@ -1643,6 +1643,7 @@ function install({ ipcMain, noteWrites }) {
     'get-auto-install-when-idle': async () => ({
       success: true,
       auto_install_when_idle: state.autoInstallWhenIdle,
+      supported: true,
     }),
     'set-auto-install-when-idle': async (_event, enabled) => {
       state.autoInstallWhenIdle = !!enabled;

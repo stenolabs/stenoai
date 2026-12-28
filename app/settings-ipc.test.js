@@ -27,6 +27,7 @@ function harness(overrides = {}) {
       return overrides.pyResult ?? '{"success": true}';
     },
     sendDebugLog: (msg) => { calls.debug.push(msg); },
+    canInstallUnattended: () => overrides.unattended ?? true,
   };
   registerSettingsIpc(deps);
   return { handlers, calls };
@@ -51,10 +52,10 @@ test('registers exactly the 21 settings-toggle handlers', () => {
 });
 
 // Every spread-getter reads its own subcommand SILENTLY and returns
-// { success:true, ...jsonData }. Covers all nine (privacy-notice-seen differs
+// { success:true, ...jsonData }. Covers eight (privacy-notice-seen differs
 // and has its own test below).
 const SPREAD_GETTERS = [
-  'get-keep-recordings', 'get-auto-summarize', 'get-auto-install-when-idle',
+  'get-keep-recordings', 'get-auto-summarize',
   'get-identity-matching-enabled',
   'get-silence-auto-stop',
   'get-user-name', 'get-system-audio', 'get-language', 'get-microphone',
@@ -68,6 +69,15 @@ test('every spread getter reads its own subcommand silently and spreads the pars
     assert.strictEqual(calls.py[0].script, 'simple_recorder.py', `${ch} targets the CLI`);
     assert.strictEqual(calls.py[0].silent, true, `${ch} must read silently`);
     assert.deepStrictEqual(res, { success: true, value: 1 }, `${ch} spreads result`);
+  }
+});
+
+test('get-auto-install-when-idle says whether this install can do that at all', async () => {
+  for (const unattended of [true, false]) {
+    const { handlers, calls } = harness({ pyResult: '{"auto_install_when_idle": true}', unattended });
+    assert.deepStrictEqual(await handlers['get-auto-install-when-idle'](),
+      { success: true, auto_install_when_idle: true, supported: unattended });
+    assert.strictEqual(calls.py[0].silent, true);
   }
 });
 

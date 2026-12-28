@@ -139,6 +139,7 @@ test('main.js reports a recording as in flight until it is handed over', () => {
     [functionNamed('gatherIdleInstallState')],
     {
       loadAutoInstallWhenIdleEnabled: () => true,
+      installAsksForPassword: () => false,
       updateDownloadedReady: true,
       currentRecordingProcess: null,
       systemAudioRecordingActive: false,
@@ -161,6 +162,7 @@ test('main.js reports a recording as in flight until it is handed over', () => {
     { pendingCaptureStop: { promise: Promise.resolve() } },
     { sysAudioHandoff: Promise.resolve() },
     { systemAudioRecordingActive: undefined }, // unknown is not "no"
+    { installAsksForPassword: () => true },
   ]) {
     assert.strictEqual(isSafeToAutoInstall(gather(state)), false, JSON.stringify(state));
   }
@@ -175,6 +177,7 @@ function updaterOn(platform, state = {}) {
     IS_E2E: false,
     app: { isPackaged: true },
     isFlatpakInstall: () => false,
+    installAsksForPassword: () => false,
     autoUpdateOSEligible: () => true,
     autoUpdater: new EventEmitter(),
     nativeUpdater: new EventEmitter(),
@@ -223,6 +226,15 @@ test('an update is offered once it can be installed, on macOS when Squirrel has 
     assert.strictEqual(offered()[0][1].version, '9.9.9');
     assert.strictEqual(main.updateDownloadedReady, true);
     assert.strictEqual(main.pendingDownloadPercent, null);
+  }
+});
+
+test('an update that asks for a password is offered, but not installed on the way out', () => {
+  for (const asks of [true, false]) {
+    const { main, offered } = updaterOn('linux', { installAsksForPassword: () => asks });
+    main.autoUpdater.emit('update-downloaded', { version: '9.9.9' });
+    assert.strictEqual(offered().length, 1);
+    assert.strictEqual(main.autoUpdater.autoInstallOnAppQuit, !asks);
   }
 });
 
