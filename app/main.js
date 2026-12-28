@@ -8988,7 +8988,8 @@ ipcMain.on('install-update', async () => {
   // "Restart" must not drop a recording or running work without a word.
   if (!(await confirmQuit({ restart: true }))) return;
   // The window was closed instead of answering: that leaves the app, so do not
-  // bring it back. The update is installed on the way out, as with any quit.
+  // bring it back. The update is installed on the way out, as with any quit; a
+  // .deb or .rpm, which would ask for a password, is offered again next time.
   if (!mainWindow || mainWindow.isDestroyed()) {
     isQuitting = true;
     app.quit();
@@ -11231,7 +11232,7 @@ ipcMain.handle('pull-parakeet-model', async (event, modelId) => {
 // behavior are identical to the inline handlers this replaces. Settings-shaped
 // handlers coupled to another domain (telemetry, models, mic-monitor, calendar,
 // tray) deliberately stay in main.js until that domain's own extraction.
-registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended: () => !installAsksForPassword() });
+registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended: () => !installAsksForPassword(), updatesComeFromSystem: isFlatpakInstall });
 registerPersonSampleIpc({ ipcMain, runPythonScript });
 registerSpeakerIpc({ ipcMain, runPythonScript, parsePythonFailureJson });
 

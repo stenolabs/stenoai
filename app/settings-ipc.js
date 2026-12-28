@@ -21,9 +21,10 @@
  *   - runPythonScript  the bundled-backend invoker (backend-cli seam)
  *   - sendDebugLog     the debug-panel log sink (debug-log seam)
  *   - canInstallUnattended  whether this install can update without the user
+ *   - updatesComeFromSystem  whether something else updates it, not Steno
  */
 
-function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended }) {
+function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended, updatesComeFromSystem }) {
   ipcMain.handle('get-keep-recordings', async () => {
     try {
       const result = await runPythonScript('simple_recorder.py', ['get-keep-recordings'], true);
@@ -60,7 +61,8 @@ function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstal
     try {
       const result = await runPythonScript('simple_recorder.py', ['get-auto-install-when-idle'], true);
       const jsonData = JSON.parse(result.trim());
-      return { success: true, ...jsonData, supported: canInstallUnattended() };
+      const fromSystem = updatesComeFromSystem();
+      return { success: true, ...jsonData, supported: !fromSystem && canInstallUnattended(), from_system: fromSystem };
     } catch (e) { return { success: false, error: e.message }; }
   });
 
