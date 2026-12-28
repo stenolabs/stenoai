@@ -21,10 +21,10 @@ function find(node, match) {
   return ts.forEachChild(node, (child) => find(child, match));
 }
 
-function load(custom, userData) {
+function load(custom, userData, { fsImpl = fs, timeoutMs = 5000 } = {}) {
   const handlers = {};
   const sandbox = {
-    fs, path,
+    fs: fsImpl, path, setTimeout, clearTimeout, Promise,
     process: { env: {} },
     getUserDataDir: () => userData,
     ipcMain: { handle: (name, fn) => { handlers[name] = fn; } },
@@ -34,6 +34,9 @@ function load(custom, userData) {
   assert.ok(decl('unreachableStorageLocation') && decl('resolveRecordingsDir') && status);
   vm.runInNewContext([
     `let _cachedCustomStoragePath = ${JSON.stringify(custom)};`,
+    `const STORAGE_PROBE_TIMEOUT_MS = ${timeoutMs};`,
+    'let storageProbe = null;',
+    decl('probeStorageLocation').getText(file),
     decl('unreachableStorageLocation').getText(file),
     decl('StorageUnreachableError').getText(file),
     decl('resolveRecordingsDir').getText(file),
@@ -90,5 +93,21 @@ test('the default location is always reachable', async () => {
     const { sandbox, handlers } = load(null, userData);
     assert.equal(sandbox.resolveRecordingsDir(), path.join(userData, 'recordings'));
     assert.equal((await handlers['get-storage-status']()).reachable, true);
+  } finally { t.cleanup(); }
+});
+
+test('a share that does not answer counts as not reachable, and is asked once at a time', async () => {
+  const t = tmp();
+  try {
+    const share = path.join(t.dir, 'share');
+    let stats = 0;
+    const hung = { ...fs, promises: { ...fs.promises, stat: () => { stats += 1; return new Promise(() => {}); } } };
+    const { handlers } = load(share, path.join(t.dir, 'userdata'), { fsImpl: hung, timeoutMs: 20 });
+    const [a, b] = await Promise.all([handlers['get-storage-status'](), handlers['get-storage-status']()]);
+    assert.equal(a.reachable, false);
+    assert.equal(b.reachable, false);
+    // Still hanging: a later focus waits on the same calls, it adds none.
+    await handlers['get-storage-status']();
+    assert.equal(stats, 4);
   } finally { t.cleanup(); }
 });

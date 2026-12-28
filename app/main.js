@@ -12737,13 +12737,30 @@ ipcMain.handle('test-cloud-api', async () => {
 // renderer asks on launch and whenever the window comes back to the front).
 // Asked on every focus, so it does not block the main process on a share
 // that does not answer (fs.promises, not statSync).
+// A share that does not answer holds its stat calls in libuv's small thread
+// pool, so one probe runs at a time, and one that takes too long counts as
+// not reachable (the next focus asks again).
+const STORAGE_PROBE_TIMEOUT_MS = 5000;
+let storageProbe = null;
+function probeStorageLocation(base) {
+  if (storageProbe?.base === base) return storageProbe.result;
+  const isDir = (p) => fs.promises.stat(p).then((st) => st.isDirectory(), () => false);
+  const probe = Promise.all([base, ...['recordings', 'transcripts', 'output'].map((sub) => path.join(base, sub))].map(isDir))
+    .then(([there, ...subs]) => there && subs.some(Boolean));
+  const entry = { base, result: null };
+  let timer;
+  entry.result = Promise.race([probe, new Promise((resolve) => { timer = setTimeout(() => resolve(false), STORAGE_PROBE_TIMEOUT_MS); })])
+    .finally(() => clearTimeout(timer));
+  storageProbe = entry;
+  // Kept until the stat calls themselves are back, not just the timeout.
+  probe.finally(() => { if (storageProbe === entry) storageProbe = null; });
+  return entry.result;
+}
+
 ipcMain.handle('get-storage-status', async () => {
   const base = _cachedCustomStoragePath;
   if (!base || process.env.STENOAI_USER_DATA_DIR) return { success: true, reachable: true, path: base || null };
-  const isDir = (p) => fs.promises.stat(p).then((st) => st.isDirectory(), () => false);
-  const subs = await Promise.all(['recordings', 'transcripts', 'output'].map((sub) => isDir(path.join(base, sub))));
-  const reachable = (await isDir(base)) && subs.some(Boolean);
-  return { success: true, reachable, path: base };
+  return { success: true, reachable: await probeStorageLocation(base), path: base };
 });
 
 ipcMain.handle('get-recordings-dir', async () => {
