@@ -49,6 +49,7 @@ function load() {
     updateTrayIcon: noop, sendDebugLog: noop, exposeMainWindow: noop, trackEvent: noop,
     withTimeout: async () => null, getCalendarEventForNow: async () => null, calendarMeetingProvider: noop,
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
+    isQuitting: false, backendJobs: { quitting: false },
     pausedBySleep: false, linuxMicTracker: null,
     micMonitorEndsWithMeeting: false, micMonitorAwaitsRenderer: false, detectionOffTimer: null, micMonitorRespawnTimer: null,
     micMonitorProc: { kill() { sandbox.monitorStopped = true; } }, lastNotifiedAt: new Map(),

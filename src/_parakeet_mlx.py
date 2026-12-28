@@ -104,6 +104,12 @@ _MODEL_CACHE: dict[str, object] = {}
 _MODEL_LOCK = threading.Lock()
 
 
+# Mean token confidence below which an utterance counts as unsure. parakeet-mlx
+# derives it from the entropy, so the scale is not that of _UNSURE_LOGPROB in
+# _parakeet_onnx; 0.9 separates the same recordings about equally well.
+_UNSURE_CONFIDENCE = 0.9
+
+
 def _configure_mlx_memory(limit_bytes: int = MLX_CACHE_LIMIT_BYTES) -> int:
     """Bound MLX's Metal buffer cache. Returns the previous limit in bytes.
 
@@ -271,6 +277,7 @@ def transcribe_samples(
     samples_16k,
     language: Optional[str] = None,
     model_id: str = DEFAULT_MODEL_ID,
+    skip_seconds: float = 0.0,
 ) -> dict:
     """Transcribe an in-memory float32 buffer at 16 kHz.
 
@@ -281,6 +288,9 @@ def transcribe_samples(
 
     ``samples_16k`` may be either a numpy float32 array or an mlx array
     at the model's sample rate (16 kHz for Parakeet TDT v3). Mono.
+
+    ``skip_seconds`` leaves out the words spoken before that time. The model
+    still hears them, as context (see src/live_language.py).
     """
     import mlx.core as mx
     import numpy as np
@@ -295,8 +305,26 @@ def transcribe_samples(
         return {"text": None, "segments": [], "duration_seconds": None,
                 "detected_language": None, "detected_language_probability": None}
     mel = get_logmel(samples_16k, model.preprocessor_config)
-    result = model.generate(mel)[0]
-    return _result_to_dict(result, language)
+    raw = model.generate(mel)[0]
+    result = _result_to_dict(raw, language)
+    if skip_seconds > 0:
+        text = "".join(
+            token["text"]
+            for segment in result["segments"]
+            for token in segment["tokens"]
+            if token["start"] >= skip_seconds
+        ).strip()
+        result.update(text=text or None, segments=[])
+    confidences = [
+        token.confidence
+        for sentence in (getattr(raw, "sentences", None) or [])
+        for token in (getattr(sentence, "tokens", None) or [])
+        if getattr(token, "confidence", None) is not None
+    ]
+    result["unsure"] = (
+        bool(confidences) and sum(confidences) / len(confidences) < _UNSURE_CONFIDENCE
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------
