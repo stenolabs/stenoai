@@ -7907,6 +7907,7 @@ function abandonCaptureForRenderer(webContents) {
   }
   captureClaimedRecordingId = null;
   captureOwnerWebContents = null;
+  if (autoStartedSession?.recording) clearAutoStartedSession();
   if (systemAudioRecordingActive && String(recordingRuntimeState.startedAtMs) === abandonedId) {
     systemAudioRecordingActive = false;
     currentRecordingSessionName = null;
@@ -9053,8 +9054,8 @@ let linuxMicTracker = null;
 // Linux: set until the renderer listens. A call that is already on when Steno
 // starts is reported at once, and its recording request would be lost before that.
 let micMonitorAwaitsRenderer = false;
-// Detection was turned off during the recording of a detected meeting: nothing
-// new is detected, but the monitor still has to tell when that meeting ends.
+// Detection was turned off while a detected meeting is recorded or about to be:
+// nothing new is detected, but the monitor still has to tell when it ends.
 let micMonitorEndsWithMeeting = false;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
@@ -9717,7 +9718,12 @@ function clearAutoStartedSession() {
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
   if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
   autoStartedSession = null;
-  if (micMonitorEndsWithMeeting) stopMicMonitor();
+  // Not at once: this can run inside the tracker's own report of what ended.
+  if (micMonitorEndsWithMeeting) {
+    setImmediate(() => {
+      if (micMonitorEndsWithMeeting && !autoStartedSession) stopMicMonitor();
+    });
+  }
 }
 
 // Opt-in dev tool: global shortcuts to fire each completion notification on
@@ -11756,8 +11762,10 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         } else {
           startMicMonitor();
         }
-      } else if (autoStartedSession?.recording) {
+      } else if (ownMeeting()) {
         micMonitorEndsWithMeeting = true;
+        pendingMicStarts.reset();
+        clearBrowserRechecks();
       } else {
         stopMicMonitor();
       }
@@ -12990,6 +12998,7 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     // to the recording that is still running, so it is left alone.
     autoStarts.startFailed();
     if (!currentRecordingProcess) currentRecordingSessionName = null;
+    if (autoStartedSession?.recording) clearAutoStartedSession();
   }
   if (phase === 'request' && message === STORAGE_CHANGING_ERROR) {
     showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);

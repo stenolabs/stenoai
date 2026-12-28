@@ -16,8 +16,8 @@ const text = (match) => file.statements.find(match).getText(file);
 const fn = (name) => text((s) => ts.isFunctionDeclaration(s) && s.name?.text === name);
 const constant = (name) => text((s) => ts.isVariableStatement(s)
   && s.declarationList.declarations.some((d) => d.name.getText(file) === name));
-const ipc = (channel) => text((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
-  && s.expression.expression.getText(file) === 'ipcMain.handle'
+const ipc = (channel, method = 'handle') => text((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
+  && s.expression.expression.getText(file) === `ipcMain.${method}`
   && s.expression.arguments[0].text === channel);
 
 const ZOOM = { app_id: 'us.zoom.xos', pid: 11 };
@@ -35,8 +35,8 @@ function load() {
   const autoStarts = createAutoStarts();
   const noop = () => {};
   const sandbox = {
-    mainWindow, autoStarts, Date: { now: () => clock.now }, setTimeout, clearTimeout, console,
-    ipcMain: { handle: (name, f) => { handlers[name] = f; } },
+    mainWindow, autoStarts, Date: { now: () => clock.now }, setTimeout, clearTimeout, setImmediate, console,
+    ipcMain: { handle: (name, f) => { handlers[name] = f; }, on: (name, f) => { handlers[name] = f; } },
     storageGate: { tryEnter: () => noop },
     recordingRequestVersion: 0, pendingRecordingStarts: 0, pendingCaptureStop: null, recordingStartCount: 0,
     currentRecordingProcess: null, currentRecordingSessionName: null, systemAudioRecordingActive: false,
@@ -50,14 +50,23 @@ function load() {
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
     pausedBySleep: false, linuxMicTracker: null,
     micMonitorEndsWithMeeting: false, stopMicMonitor() { sandbox.monitorStopped = true; },
+    STENO_BUNDLE_ID: 'steno', callerId: null, isMeetingApp: () => true, ALLOW_DEVICE_LEVEL_FALLBACK: false,
+    micActiveApps: new Set(), micSourceKey: (evt) => evt.app_id, clearBrowserRecheck: noop,
+    pendingMicStarts: { prune: noop, stop: noop, start: noop, reset: noop }, clearBrowserRechecks: noop,
+    runPythonScript: async () => '{"success": true}',
+    captureOwnerWebContents: null, captureClaimedRecordingId: null, activeSysAudioWriteStream: null, sysAudioHandoff: null,
+    process: { platform: 'test' }, STORAGE_CHANGING_ERROR: '', showRecordingFailedNotification: noop, buildCaptureErrorBody: noop,
+    stopLiveTranscribe: noop,
+    evaluateMicStart: async (evt) => { sandbox.evaluated = evt.app_id; },
     isBrowserApp: () => false, classifyErrorReason: noop,
   };
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),
-    fn('requestAutoRecord'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
+    fn('requestAutoRecord'), fn('handleMicEvent'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
     constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'),
     fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
     fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
+    ipc('set-auto-detect-meetings'), ipc('recording-capture-error', 'on'), fn('abandonCaptureForRenderer'),
   ].join('\n'), sandbox);
   return {
     sandbox, sent, autoStarts, clock,
@@ -69,6 +78,8 @@ function load() {
     lastMeetingId: () => meetingId,
     start: (trigger, id = trigger === 'manual' ? undefined : meetingId) => handlers['start-recording-ui']({}, 'Call', trigger, undefined, id),
     resume: () => handlers['resume-recording-ui'](),
+    detectionOff: () => handlers['set-auto-detect-meetings']({}, false),
+    captureFails: () => handlers['recording-capture-error']({}, 'x', 'Error', 'start'),
     micStop: (evt) => sandbox.handleMicStop({ event: 'stop', ...evt }),
   };
 }
@@ -221,10 +232,49 @@ test('with detection turned off meanwhile, the monitor stops once the meeting is
   t.detect(ZOOM);
   await t.start('auto_record');
   t.sandbox.micMonitorEndsWithMeeting = true;
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
   t.micStop(OTHER);
+  await tick();
   assert.equal(t.sandbox.monitorStopped, undefined);
   assert.deepEqual(endsWith(t, ZOOM), ['auto-paused', 'auto-summarise-requested']);
+  // Not within the report that ended it, whose other apps are still to come.
+  assert.equal(t.sandbox.monitorStopped, undefined);
+  await t.sandbox.handleMicEvent(JSON.stringify({ event: 'start', ...OTHER }));
+  assert.equal(t.sandbox.evaluated, undefined, 'nothing new is detected');
+  await tick();
   assert.equal(t.sandbox.monitorStopped, true);
+  t.sandbox.micMonitorEndsWithMeeting = false;
+  await t.sandbox.handleMicEvent(JSON.stringify({ event: 'start', ...OTHER }));
+  assert.equal(t.sandbox.evaluated, OTHER.app_id, 'unlike with detection on');
+});
+
+test('turned off while the recording is still on its way, detection goes on until it ends with its call', async () => {
+  const t = load();
+  t.detect(ZOOM);
+  await t.detectionOff();
+  assert.equal(t.sandbox.monitorStopped, undefined);
+  await t.start('auto_record');
+  assert.deepEqual(endsWith(t, ZOOM), ['auto-paused', 'auto-summarise-requested']);
+  const idle = load();
+  await idle.detectionOff();
+  assert.equal(idle.sandbox.monitorStopped, true);
+});
+
+test('a recording that fails or loses its window takes its meeting along', async () => {
+  const page = {};
+  for (const fail of [(t) => t.captureFails(), (t) => t.sandbox.abandonCaptureForRenderer(page)]) {
+    const t = load();
+    t.detect(ZOOM);
+    await t.start('auto_record');
+    t.sandbox.captureOwnerWebContents = page;
+    fail(t);
+    assert.equal(t.sandbox.autoStartedSession, null);
+  }
+  // A start that was refused leaves the running one alone.
+  const t = load();
+  t.detect(ZOOM);
+  t.captureFails();
+  assert.notEqual(t.sandbox.autoStartedSession, null);
 });
 
 // A running recording of a detected meeting, with the clock in the test's hands.

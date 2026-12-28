@@ -191,7 +191,7 @@ test("the call releasing the mic pauses the detected recording when nobody stopp
   await expect.poll(() => autoRequests(app), { timeout: 10_000 }).toContain('auto-paused');
 });
 
-test('turning detection off during a detected recording still ends it with its call, and detects nothing new', async ({
+test('turning detection off during a detected recording still ends it with its call', async ({
   launchApp,
   userDataDir,
 }) => {
@@ -205,8 +205,6 @@ test('turning detection off during a detected recording still ends it with its c
   await page.evaluate(() => window.stenoai.settings.setAutoDetectMeetings(false));
   await detect(app, { event: 'stop', app_id: CALL.app_id, pid: CALL.pid });
   await expect.poll(() => autoRequests(app), { timeout: 10_000 }).toContain('auto-paused');
-  // While it waits for the call to come back, another one is not picked up.
-  await detect(app, FACETIME);
   await expect.poll(() => hasRecording(page), { timeout: 20_000 }).toBe(false);
   expect(await autoRequests(app)).toEqual(['auto-paused', 'auto-summarise-requested']);
 });
