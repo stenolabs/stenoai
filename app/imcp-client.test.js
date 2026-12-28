@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { ImcpClient, STATUS, findImcpServer, isImcpRunning, personName, toolJson, transportEnv, defaultCreateTransport } = require('./imcp-client');
+const { ImcpClient, STATUS, contactPeople, findImcpServer, isImcpRunning, personName, toolJson, transportEnv, defaultCreateTransport } = require('./imcp-client');
 
 // Most tests run the real MCP SDK against the mock bridge the e2e tier uses, so
 // the handshake and tool calls are the ones Steno makes against iMCP. Data is
@@ -64,7 +64,7 @@ test('recentCalls returns iMCP call entries, newest first', async () => {
   assert.deepStrictEqual((await client.recentCalls(1)).map((c) => c['@id']), ['2']);
 });
 
-test('contactName returns the name Contacts has for a number', async () => {
+test('contactName returns the name Contacts has for a number, from the graph iMCP sends', async () => {
   const client = mockClient({ MOCK_IMCP_CONTACTS: writeJson({
     '+12025550102': [{ '@type': 'Person', name: 'Erika Mustermann' }],
     '+12025550103': [{ '@type': 'Person', givenName: 'Max', familyName: 'Mustermann' }],
@@ -74,6 +74,16 @@ test('contactName returns the name Contacts has for a number', async () => {
   assert.strictEqual(await client.contactName('+12025550102'), 'Erika Mustermann');
   assert.strictEqual(await client.contactName('+12025550103'), 'Max Mustermann');
   assert.strictEqual(await client.contactName('+12025550199'), null);
+});
+
+test('contactPeople reads the graph of iMCP 1.8.3 and later, and the array before it', () => {
+  const erika = { '@type': 'Person', name: 'Erika Mustermann' };
+  assert.deepStrictEqual(contactPeople({ '@context': 'https://schema.org', '@graph': [erika] }), [erika]);
+  assert.deepStrictEqual(contactPeople({ '@context': 'https://schema.org', '@graph': [] }), []);
+  assert.deepStrictEqual(contactPeople([erika]), [erika]);
+  assert.deepStrictEqual(contactPeople(erika), [erika]);
+  assert.deepStrictEqual(contactPeople(null), []);
+  assert.strictEqual(personName(contactPeople({ '@graph': [erika] })[0]), 'Erika Mustermann');
 });
 
 test('Phone switched off in iMCP reads as phone-off, and calls are refused', async () => {
