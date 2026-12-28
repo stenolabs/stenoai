@@ -141,14 +141,16 @@ export function AboutTab() {
         if (result.downloadedVersion) {
           settledRef.current = true;
           setDownloadedVersion((v) => v ?? result.downloadedVersion);
-        } else if (result.downloadError && errorSeqRef.current === seqAtRequest) {
+        }
+        // Along with a version, if installing it failed and can be tried again.
+        if (result.downloadError && errorSeqRef.current === seqAtRequest) {
           // A failed background update persists in main; restore it so
           // returning to About still shows the failure. Terminal for this
           // cycle (like a completed download), so mark settled — a stale
           // percent-only snapshot must not reopen the progress bar over it.
           settledRef.current = true;
           setDownloadError((e) => e ?? result.downloadError);
-        } else if (result.downloadPercent !== null && !settledRef.current) {
+        } else if (!result.downloadedVersion && result.downloadPercent !== null && !settledRef.current) {
           setDownloadPercent((p) => p ?? result.downloadPercent);
         }
       });

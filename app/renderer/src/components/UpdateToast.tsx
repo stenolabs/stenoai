@@ -15,20 +15,18 @@ import { t } from '@/i18n';
 export function UpdateToast() {
   const [pendingVersion, setPendingVersion] = React.useState<string | null>(null);
   const [dismissed, setDismissed] = React.useState(false);
-  const [failed, setFailed] = React.useState(false);
+  const [failed, setFailed] = React.useState<{ canRetry: boolean } | null>(null);
 
   React.useEffect(() => {
     const offDownloaded = ipc().on.updateDownloaded((evt) => {
       setPendingVersion(evt.version);
-      setFailed(false);
+      setFailed(null);
       // A newer version arriving overrides any prior dismiss for this
       // session — the user dismissed v0.2.14, but v0.2.15 just landed.
       setDismissed(false);
     });
     const offError = ipc().on.updateError((evt) => {
-      if (!evt.installFailed) return;
-      if (evt.canRetry) setFailed(true);
-      else setPendingVersion(null);
+      if (evt.installFailed) setFailed({ canRetry: evt.canRetry });
     });
     return () => {
       offDownloaded();
@@ -67,17 +65,19 @@ export function UpdateToast() {
           </>
         )}
       </span>
-      <button
-        type="button"
-        onClick={() => ipc().updates.install()}
-        className="ml-1 cursor-pointer rounded-full border-0 px-2.5 py-1 text-[12px] font-medium"
-        style={{
-          background: 'var(--fg-1)',
-          color: 'var(--fg-inverse)',
-        }}
-      >
-        Restart
-      </button>
+      {(!failed || failed.canRetry) && (
+        <button
+          type="button"
+          onClick={() => ipc().updates.install()}
+          className="ml-1 cursor-pointer rounded-full border-0 px-2.5 py-1 text-[12px] font-medium"
+          style={{
+            background: 'var(--fg-1)',
+            color: 'var(--fg-inverse)',
+          }}
+        >
+          Restart
+        </button>
+      )}
       <button
         type="button"
         onClick={() => setDismissed(true)}

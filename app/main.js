@@ -1,6 +1,6 @@
 // Steno 0.9.1 starts the AppImage it has just installed on its way out, which is to
 // exit again at once: it waits for that.
-if (process.env.APPIMAGE_EXIT_AFTER_INSTALL === 'true') process.exit(0);
+if (process.platform === 'linux' && process.env.APPIMAGE_EXIT_AFTER_INSTALL === 'true') process.exit(0);
 
 const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard, nativeTheme } = require('electron');
 
@@ -8715,14 +8715,18 @@ function isFlatpakInstall() {
   });
 }
 
-// 'deb', 'rpm', or null for anything else: an AppImage has no such file.
+// 'deb', 'rpm', or null for anything else: an AppImage has no such file. Read
+// once, as removing the package takes the file from the running app.
+let packageType;
 function linuxPackageType() {
-  if (process.platform !== 'linux' || !app.isPackaged) return null;
-  try {
-    return fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
-  } catch (_) {
-    return null;
+  if (packageType !== undefined) return packageType;
+  packageType = null;
+  if (process.platform === 'linux' && app.isPackaged) {
+    try {
+      packageType = fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+    } catch (_) { /* an AppImage */ }
   }
+  return packageType;
 }
 
 // See update-os-gate.js. Such an update is downloaded, but only installed when
@@ -8926,7 +8930,8 @@ function setupAutoUpdater() {
     // the user has to do anything — see update-error-copy.js.
     sendDebugLog(`Auto-updater error: ${msg}`);
     const installFailed = installingUpdate;
-    const canRetry = installFailed && installAsksForPassword();
+    const canRetry = installFailed && installAsksForPassword()
+      && fs.existsSync(autoUpdater.downloadedUpdateHelper?.file ?? '');
     const { message: userMessage, sticky } = describeUpdateError(msg, { phase, canRetry });
     // The install attempt (if any) is over — a later error is a fresh cycle.
     // The app stays open then, so quitting has to ask about running work again

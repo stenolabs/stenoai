@@ -29,6 +29,7 @@ function replaceFile(from, to) {
       fs.copyFileSync(from, next, fs.constants.COPYFILE_FICLONE);
       fs.chmodSync(next, 0o755);
       fs.renameSync(next, to);
+      fs.rmSync(from, { force: true });
     } catch (e) {
       fs.rmSync(next, { force: true });
       throw e;

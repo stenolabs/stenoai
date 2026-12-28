@@ -24,6 +24,7 @@ beforeEach(() => {
 
 it('takes the restart back when it failed, and offers it again with the next download', () => {
   act(() => mocks.error({ message: 'failed', installFailed: true, canRetry: false }));
+  expect(screen.getByRole('status').textContent).toContain("Update v9.9.9 wasn't installed");
   expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull();
   act(() => mocks.downloaded({ version: '9.9.9' }));
   expect(screen.getByRole('button', { name: 'Restart' })).toBeTruthy();

@@ -87,7 +87,7 @@ test('an AppImage update from another file system is complete or not there', onP
     if (fits) updater.doInstall({});
     else assert.throws(() => updater.doInstall({}), /ENOSPC/);
     assert.equal(fs.readFileSync(file, 'utf8'), fits ? 'new' : 'old');
-    assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(file), 'update.AppImage']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(file), ...(fits ? [] : ['update.AppImage'])]);
   }
 });
 

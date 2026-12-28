@@ -521,15 +521,20 @@ jobs:
               # leaving them half-uploaded ("starter"). The build already
               # fails for a package over the limit; this is the safety net.
               LIMIT=2147483648
-              # On a second run, the feed of the first one has the checksums of
-              # the packages that are replaced now.
-              gh release delete-asset "$TAG" latest-linux.yml --yes 2>/dev/null || true
               for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
                 size=$(stat -c %s "$f")
                 if [ "$size" -ge "$LIMIT" ]; then
                   echo "::error::$(basename "$f"): $size bytes exceeds GitHub's 2 GiB release asset limit."
                   exit 1
                 fi
+              done
+              # On a second run, the feed of the first one has the checksums of
+              # the packages that are replaced now.
+              ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+              if grep -qx latest-linux.yml <<< "$ASSETS"; then
+                gh release delete-asset "$TAG" latest-linux.yml --yes
+              fi
+              for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
                 gh release upload "$TAG" "$f" --clobber
               done
               # Last: from here on, installed apps fetch the packages it names.
