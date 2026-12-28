@@ -54,7 +54,8 @@ class KeepManualTitleTests(unittest.TestCase):
         live.write_text("Let's review the budget.", encoding="utf-8")
         note = root / "meeting_summary.md"
         note.write_text(
-            note_text or _placeholder(rename_at_stop or "Note"), encoding="utf-8",
+            note_text if note_text is not None else _placeholder(rename_at_stop or "Note"),
+            encoding="utf-8",
         )
 
         recorder = MeetingPipeline.__new__(MeetingPipeline)
@@ -144,9 +145,10 @@ class KeepManualTitleTests(unittest.TestCase):
         generate_title.assert_not_called()
 
     def test_rename_survives_with_auto_summarize_off(self):
-        result, title, _ = self._run(rename_during="Q3 budget review", auto_summarize=False)
+        result, title, generate_title = self._run(rename_during="Q3 budget review", auto_summarize=False)
         self.assertIn("SUMMARY_SKIPPED", result.output)
         self.assertEqual(title, "Q3 budget review")
+        generate_title.assert_not_called()
 
     def test_rename_before_the_early_note_survives_it_and_the_refine(self):
         result, title, generate_title = self._run(rename_at_stop="Q3 budget review", early=True)

@@ -317,6 +317,8 @@ export type OrgTryAutoBackupResponse =
         | 'not-signed-in'
         | 'disabled'
         | 'already-attempted'
+        /** Not a new recording; see org-try-auto-backup in main.js. */
+        | 'not-due'
         | 'missing-summary-file'
         | 'missing-title'
         | 'missing-body'
@@ -385,6 +387,9 @@ export type MicPermissionStatus =
 
 export type AiProvider = 'local' | 'remote' | 'cloud' | 'adapter';
 export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter';
+
+/** The service a cloud API key is for; `url` counts for `custom` only. */
+export type CloudKeyService = { provider: CloudProvider; url: string };
 
 // ---------- response envelopes ----------
 export type AppVersionResponse = Result<{ version: string; name: string }>;
@@ -1120,8 +1125,26 @@ export interface ApproveActionOptions {
 export type ActionsFailure = { success: false; error: string; error_code?: string; validationErrors?: ActionValidationError[] };
 export type GetObsidianSyncResponse = Result<{ obsidian_sync_enabled: boolean }>;
 export type GetObsidianVaultPathResponse = Result<{ obsidian_vault_path: string }>;
-export type ObsidianConflict = { vaultRelPath: string; detectedAt: string; reason: string };
+export type ObsidianConflict = {
+  vaultRelPath: string;
+  /** The same file as an absolute path. */
+  path: string;
+  /** False for a note deleted in Steno, and for a file that Steno did not make. */
+  replaceable: boolean;
+  detectedAt: string;
+  reason: string;
+};
 export type GetObsidianConflictsResponse = Result<{ conflicts: Record<string, ObsidianConflict> }>;
+export type ObsidianNoteState =
+  | {
+      conflict: ObsidianConflict;
+      stem: string;
+      editedCopy: string | null;
+      failureCode?: string;
+    }
+  | { conflict?: undefined; failureCode: string }
+  | { conflict?: undefined; failureCode?: undefined; editedCopy: string; vaultRelPath: string };
+export type GetObsidianNoteStateResponse = Result<{ state: ObsidianNoteState | null }>;
 export type ObsidianFailure = { code: string; at: string };
 export type GetObsidianFailuresResponse = Result<{ failures: ObsidianFailure[] }>;
 export type GetAiPromptsResponse = Result<{ summarization: string }>;
@@ -1187,6 +1210,12 @@ export interface ProcessingProgressEvent {
 }
 export interface SummaryChunkEvent {
   chunk: string;
+  sessionName: string;
+  summaryFile?: string;
+}
+/** The summary streamed so far is not kept (the model hit its length limit).
+ *  Only the text goes: the job is still running. */
+export interface SummaryDiscardedEvent {
   sessionName: string;
   summaryFile?: string;
 }
@@ -1375,6 +1404,8 @@ export interface UpdateDownloadedEvent {
 }
 export interface UpdateErrorEvent {
   message: string;
+  // The restart failed, so it is not on offer until the update is found again.
+  installFailed: boolean;
 }
 export interface ShortcutStartRecordingEvent {
   sessionName: string | null;
@@ -1449,10 +1480,11 @@ export interface StenoaiBridge {
      *  existing note to append this recording's transcript to
      *  (continue-recording) instead of creating a new note. */
     start: RequestFn<
-      [name?: string, trigger?: RecordingTrigger, appendTo?: string],
+      [name?: string, trigger?: RecordingTrigger, appendTo?: string, meetingId?: number],
       StartRecordingResponse
     >;
-    stop: RequestFn<[], StopRecordingResponse>;
+    /** meetingEnded: the automatic stop of a detected meeting that ended. */
+    stop: RequestFn<[options?: { meetingEnded: boolean }], StopRecordingResponse>;
     pause: RequestFn<[], PauseRecordingResponse>;
     resume: RequestFn<[], ResumeRecordingResponse>;
     reportSystemAudioState: SendFn<[active: boolean, recordingId?: string]>;
@@ -1480,13 +1512,17 @@ export interface StenoaiBridge {
     /** Linux-only: starts a pw-record subprocess in main capturing the default
      *  sink's monitor (see app/linux-loopback.js). PCM arrives via
      *  on.linuxLoopbackChunk, not through getDisplayMedia. */
-    startLinuxLoopback: RequestFn<[], Result<{ sampleRate: number; channels: number }>>;
-    stopLinuxLoopback: RequestFn<[], Result<Record<string, never>>>;
+    startLinuxLoopback: RequestFn<[], Result<{ id: number; sampleRate: number; channels: number }>>;
+    /** With an id, stops only that capture and leaves a newer one running. */
+    stopLinuxLoopback: RequestFn<[id?: number], Result<Record<string, never>>>;
     /** Report a renderer-side capture failure so main can surface a native
      *  notification (a failed start would otherwise be silent). Fire-and-forget.
      *  'request': start-recording-ui refused or failed the start, so main's
      *  state is already right; 'start': capture failed after main accepted it. */
     reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop']>;
+    /** What happened to system audio around a recording's start (failed
+     *  attempts, late join). main writes it to processing.log. */
+    reportLoopbackStatus: SendFn<[message: string]>;
     processSystemAudio: RequestFn<[filePath: string, name: string], Result<{ message: string }>>;
     // Fire-and-forget: the handler copies the file into recordings/ and queues
     // it (addToProcessingQueue), then resolves immediately with no payload —
@@ -1734,10 +1770,16 @@ export interface StenoaiBridge {
     >;
     /** Fired when an enabled loopback acquisition genuinely fails; not fired
      *  for the toggle-off or OS-unsupported cases. */
-    showSystemAudioMicOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
+    showSystemAudioMicOnlyNotification: RequestFn<[payload?: { permissionDenied?: boolean }], Result<Record<string, never>>>;
     /** Fired when a recording starts with no audio input device and continues
      *  on system audio alone (#517). */
     showSystemAudioOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
+    /** Fired when the microphone disappears during a recording. `label` names
+     *  the one it goes on with, null when there is none. */
+    showMicrophoneChangedNotification: RequestFn<
+      [payload: { label: string | null; systemAudio: boolean }],
+      Result<Record<string, never>>
+    >;
     showNoteReadyNotification: RequestFn<
       [
         payload: {
@@ -1806,6 +1848,15 @@ export interface StenoaiBridge {
     setObsidianVaultPath: RequestFn<[p: string], Result<Record<string, never>>>;
     pickObsidianVaultFolder: RequestFn<[], PickStorageFolderResponse>;
     getObsidianConflicts: RequestFn<[], GetObsidianConflictsResponse>;
+    /** Why the vault copy of a note is behind, or that they edited another one
+     *  (`editedCopy`); null when there is nothing to say. */
+    getObsidianNoteState: RequestFn<[summaryFile: string], GetObsidianNoteStateResponse>;
+    /** `stem` is a key of the conflicts, `confirmedPath` the file the user agreed to
+     *  move to the system trash. Fails with 'trashed' if only that part worked. */
+    replaceObsidianCopy: RequestFn<
+      [stem: string, confirmedPath: string],
+      Result<Record<string, never>>
+    >;
     getObsidianFailures: RequestFn<[], GetObsidianFailuresResponse>;
     getAiPrompts: RequestFn<[], GetAiPromptsResponse>;
     saveDiagnostics: RequestFn<
@@ -1859,7 +1910,8 @@ export interface StenoaiBridge {
     setRemoteOllamaUrl: RequestFn<[url: string], Result<Record<string, never>>>;
     testRemoteOllama: RequestFn<[url: string], Result<{ ok: boolean; message?: string }>>;
     setCloudApiUrl: RequestFn<[url: string], Result<Record<string, never>>>;
-    setCloudApiKey: RequestFn<[key: string], Result<Record<string, never>>>;
+    /** Refused (`service_changed`) when `service` is no longer the configured one. */
+    setCloudApiKey: RequestFn<[key: string, service: CloudKeyService], Result<Record<string, never>>>;
     setCloudProvider: RequestFn<[p: CloudProvider], Result<Record<string, never>>>;
     setCloudModel: RequestFn<[m: string], Result<Record<string, never>>>;
     setBedrockRegion: RequestFn<[region: string], Result<Record<string, never>>>;
@@ -1900,6 +1952,7 @@ export interface StenoaiBridge {
     setupFlowTriggered: Subscribe<unknown>;
     toggleRecordingHotkey: Subscribe<void>;
     summaryChunk: Subscribe<SummaryChunkEvent>;
+    summaryDiscarded: Subscribe<SummaryDiscardedEvent>;
     summaryTitle: Subscribe<SummaryTitleEvent>;
     summaryComplete: Subscribe<SummaryCompleteEvent>;
     processingComplete: Subscribe<ProcessingCompleteEvent>;
@@ -1937,11 +1990,13 @@ export interface StenoaiBridge {
     shortcutStopRecording: Subscribe<void>;
     trayStartRecording: Subscribe<void>;
     trayStopRecording: Subscribe<void>;
-    autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean }>;
+    autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean; meetingId?: number }>;
     openLiveNote: Subscribe<void>;
-    autoPauseRequested: Subscribe<void>;
+    /** Main paused or resumed the recording (sleep, the meeting ended or came
+     *  back, Resume in the tray or on a notification). */
+    autoPaused: Subscribe<void>;
+    autoResumed: Subscribe<void>;
     recordingStopRequested: Subscribe<{ recordingId: string }>;
-    autoResumeRequested: Subscribe<void>;
     autoSummariseRequested: Subscribe<void>;
     /** Main asks the renderer to generate notes for a transcript-only note in
      *  the background (from the "Generate notes" action on the transcript-ready
@@ -1950,7 +2005,7 @@ export interface StenoaiBridge {
     navigateToMeeting: Subscribe<{ summaryFile: string }>;
     trayOpenSettings: Subscribe<void>;
     meetingTransferImported: Subscribe<MeetingTransferImportedEvent>;
-    showQuitDialog: Subscribe<{ id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number }>;
+    showQuitDialog: Subscribe<{ id: number; type: 'recording' | 'processing' | 'noteJobs'; jobCount?: number; noteJobCount?: number; restart?: boolean }>;
     hideQuitDialog: Subscribe<void>;
     showNotification: Subscribe<{
       id?: string;

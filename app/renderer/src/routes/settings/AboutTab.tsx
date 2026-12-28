@@ -101,6 +101,7 @@ export function AboutTab() {
       errorSeqRef.current += 1;
       setDownloadPercent(null);
       setDownloadError(evt.message);
+      if (evt.installFailed) setDownloadedVersion(null);
     });
     // Main settled an earlier failure (a cycle came back clean). Nothing else
     // fires on that path, so without this the banner would stay on a tab that

@@ -886,9 +886,11 @@ class OpenAiAsrTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "JSON object"):
                     transcriber._run_openai_asr(audio, language="auto")
 
-    def test_verbose_json_empty_text_requires_empty_segments(self):
+    def test_verbose_json_empty_text_with_segments_is_rejected(self):
         transcriber = _build_transcriber()
-        opener = _FakeOpener([_json_response({"text": ""})])
+        opener = _FakeOpener([_json_response({
+            "text": "", "segments": [{"text": "hi", "start": 0.0, "end": 0.5}],
+        })])
         with tempfile.TemporaryDirectory() as tmp_dir:
             audio = Path(tmp_dir) / "short.wav"
             _write_pcm_wav(audio, frame_count=16000)
@@ -1655,49 +1657,134 @@ class OpenAiAsrTests(unittest.TestCase):
             ],
         )
 
-    def test_nested_overlap_jitter_fails_closed_and_preserves_audio(self):
+    def test_sentence_nested_in_the_overlap_does_not_fail_a_long_recording(self):
+        """The two chunks cut the shared seconds into different sentences."""
         transcriber = _build_transcriber()
         opener = _FakeOpener([
-            _json_response({"text": "outer", "segments": [
-                {"text": "outer", "start": 0.7, "end": 1.0},
+            _json_response({"text": "start outer sentence", "segments": [
+                {"text": "start", "start": 0.0, "end": 594.0},
+                {"text": "outer sentence", "start": 594.0, "end": 600.0},
             ]}),
-            _json_response({"text": "inner", "segments": [
-                {"text": "inner", "start": 0.0, "end": 0.05},
-            ]}),
-            _json_response({"text": "end", "segments": [
-                {"text": "end", "start": 0.3, "end": 0.4},
+            _json_response({"text": "outer sentence end", "segments": [
+                {"text": "outer", "start": 0.0, "end": 1.5},
+                {"text": "sentence", "start": 1.5, "end": 4.5},
+                {"text": "end", "start": 6.0, "end": 8.0},
             ]}),
         ])
         with tempfile.TemporaryDirectory() as tmp_dir:
-            audio = Path(tmp_dir) / "nested.wav"
-            _write_pcm_wav(audio, frame_count=16000 * 2)
+            audio = Path(tmp_dir) / "long.wav"
+            _write_pcm_wav(audio, frame_count=16000 * 790)
+            with patch("urllib.request.build_opener", return_value=opener):
+                result = transcriber._run_openai_asr(audio, language="en")
+        self.assertEqual(
+            [(s["text"], s["start"], s["end"]) for s in result["segments"]],
+            [
+                ("start", 0.0, 594.0),
+                ("outer sentence", 594.0, 600.0),
+                ("outer", 595.0, 596.5),
+                ("sentence", 596.5, 599.5),
+                ("end", 601.0, 603.0),
+            ],
+        )
+
+    def test_invalid_global_segment_times_still_fail_closed(self):
+        invalid = (
+            [{"text": "a", "start": 5.0, "end": 6.0}, {"text": "b", "start": 4.0, "end": 7.0}],
+            [{"text": "a", "start": 5.0, "end": 4.0}],
+            [{"text": "a", "start": 5.0, "end": 601.0}],
+            [{"text": "a", "start": 5.0, "end": float("nan")}],
+        )
+        for segments in invalid:
+            with self.subTest(segments=segments), self.assertRaisesRegex(
+                RuntimeError, "globally monotone"
+            ):
+                transcriber_mod._validate_openai_asr_global_segments(
+                    segments, duration_seconds=600.0
+                )
+
+    def _run_noisy_chunks(self, responses, language="auto"):
+        transcriber = _build_transcriber()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            audio = Path(tmp_dir) / "long.wav"
+            _write_signal_wav(audio, frame_count=16000 * 2)
             with patch.object(
                 transcriber, "_preprocess_audio", return_value=(audio, False)
             ), patch.object(
                 transcriber, "_build_whisper_fallback", return_value=False
-            ), patch(
-                "src.transcriber.OPENAI_ASR_CHUNK_THRESHOLD_BYTES", 1
-            ), patch(
+            ), patch("src.transcriber.OPENAI_ASR_CHUNK_THRESHOLD_BYTES", 1), patch(
                 "src.transcriber.OPENAI_ASR_MAX_CHUNK_SECONDS", 1
-            ), patch(
-                "src.transcriber.OPENAI_ASR_CHUNK_OVERLAP_SECONDS", 0.25
-            ), patch(
-                "urllib.request.build_opener", return_value=opener
+            ), patch("src.transcriber.OPENAI_ASR_CHUNK_OVERLAP_SECONDS", 0), patch(
+                "urllib.request.build_opener",
+                return_value=_FakeOpener([_json_response(r) for r in responses]),
             ):
-                failure = transcriber.transcribe_audio(audio, language="en")
-            self.assertTrue(failure["transcription_failed"])
-            self.assertEqual(
-                failure["error"],
-                "openai-asr final segment times are not globally monotone",
-            )
-            self.assertTrue(audio.exists())
+                return transcriber.transcribe_audio(audio, language=language)
 
-    def test_global_segment_times_fail_closed_instead_of_clamping_overlap_regressions(self):
-        with self.assertRaisesRegex(RuntimeError, "globally monotone"):
-            transcriber_mod._validate_openai_asr_global_segments([
-                {"text": "long", "start": 590.0, "end": 600.0},
-                {"text": "nested", "start": 595.0, "end": 596.0},
-            ], duration_seconds=600.0)
+    def test_chunk_without_speech_keeps_the_text_of_the_other_chunks(self):
+        # A provider names a language for noise, too, and may omit segments.
+        empty = {"text": "", "language": "english"}
+        speech = {
+            "text": "hello", "language": "german",
+            "segments": [{"text": "hello", "start": 0.1, "end": 0.5}],
+        }
+        for responses, start in (([empty, speech], 1.1), ([speech, empty], 0.1)):
+            with self.subTest(responses=responses):
+                result = self._run_noisy_chunks(responses)
+                self.assertEqual(result["detected_language"], "de")
+                self.assertTrue(result["unheard_audio"])
+                self.assertFalse(result.get("transcription_failed"))
+                self.assertEqual(result["text"], "hello")
+                self.assertAlmostEqual(result["segments"][0]["start"], start)
+
+    def test_long_recording_without_any_text_is_still_a_failure(self):
+        empty = {"text": "", "segments": []}
+        result = self._run_noisy_chunks([empty, empty])
+        self.assertTrue(result["transcription_failed"])
+        self.assertIn("empty transcription", result["error"])
+
+    def _run_stereo(self, mic, system):
+        """Diarise a noisy stereo recording with one response per channel."""
+        transcriber = _build_transcriber()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            source = Path(tmp_dir) / "meeting.wav"
+            mic_path = Path(tmp_dir) / "mic.wav"
+            system_path = Path(tmp_dir) / "system.wav"
+            for path in (source, mic_path, system_path):
+                _write_signal_wav(path, frame_count=16000)
+            with patch.object(
+                transcriber, "_split_stereo_to_channels",
+                return_value=(mic_path, system_path, 1.0),
+            ), patch.object(
+                transcriber, "_preprocess_audio",
+                side_effect=lambda path, **_kwargs: (path, False),
+            ), patch.object(
+                transcriber, "_build_whisper_fallback", return_value=False
+            ), patch(
+                "src.transcriber._resolve_steno_diarize", return_value=None
+            ), patch(
+                "urllib.request.build_opener", return_value=_FakeOpener([mic, system]),
+            ):
+                return transcriber.transcribe_diarised(source, language="en")
+
+    def test_channel_with_only_noise_does_not_discard_the_other_channel(self):
+        empty = {"text": "", "segments": []}
+        speech = {"text": "hello", "segments": [{"text": "hello", "start": 0.1, "end": 0.5}]}
+        for mic, system in ((empty, speech), (speech, empty)):
+            with self.subTest(mic=mic):
+                result = self._run_stereo(_json_response(mic), _json_response(system))
+                self.assertFalse(result.get("transcription_failed"))
+                self.assertEqual(result["text"], "hello")
+                self.assertTrue(result["unheard_audio"])
+        heard = self._run_stereo(_json_response(speech), _json_response(speech))
+        self.assertFalse(heard["unheard_audio"])
+
+    def test_stereo_without_any_text_or_with_a_real_error_still_fails(self):
+        empty = {"text": "", "segments": []}
+        speech = {"text": "hello", "segments": [{"text": "hello", "start": 0.1, "end": 0.5}]}
+        both_empty = self._run_stereo(_json_response(empty), _json_response(empty))
+        self.assertTrue(both_empty["transcription_failed"])
+        crashed = self._run_stereo(_http_error(401, b""), _json_response(speech))
+        self.assertTrue(crashed["transcription_failed"])
+        self.assertIn("401", crashed["error"])
 
     def test_overlapped_chunk_segments_are_returned_in_global_time_order(self):
         transcriber = _build_transcriber()

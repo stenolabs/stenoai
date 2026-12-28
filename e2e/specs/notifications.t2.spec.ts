@@ -23,6 +23,7 @@ type StenoWindow = Window & {
       showNoteReadyNotification: (payload: unknown) => Promise<ShowResult>;
       showTranscriptReadyNotification: (payload: unknown) => Promise<ShowResult>;
       showSystemAudioMicOnlyNotification: () => Promise<ShowResult>;
+      showMicrophoneChangedNotification: (payload: unknown) => Promise<ShowResult>;
     };
   };
 };
@@ -44,6 +45,13 @@ const showNote = (page: import('@playwright/test').Page) =>
   );
 const showMicOnly = (page: import('@playwright/test').Page) =>
   page.evaluate(() => (window as StenoWindow).stenoai.settings.showSystemAudioMicOnlyNotification());
+const showMicChanged = (page: import('@playwright/test').Page) =>
+  page.evaluate(() =>
+    (window as StenoWindow).stenoai.settings.showMicrophoneChangedNotification({
+      label: null,
+      systemAudio: true,
+    }),
+  );
 const showTranscript = (page: import('@playwright/test').Page) =>
   page.evaluate(() =>
     (window as StenoWindow).stenoai.settings.showTranscriptReadyNotification({
@@ -72,6 +80,7 @@ test('notifications toggle persists and gates the note-ready / silence / mic-onl
   expect((await showNote(page)).shown).toBe(false);
   expect((await showTranscript(page)).shown).toBe(false);
   expect((await showMicOnly(page)).shown).toBe(false);
+  expect((await showMicChanged(page)).shown).toBe(false);
 
   // Enable -> persisted + the gate now lets both through (shown is not false;
   // it's true when the native show() succeeds, and on a headless runner where
@@ -87,6 +96,7 @@ test('notifications toggle persists and gates the note-ready / silence / mic-onl
   expect((await showNote(page)).shown).not.toBe(false);
   expect((await showTranscript(page)).shown).not.toBe(false);
   expect((await showMicOnly(page)).shown).not.toBe(false);
+  expect((await showMicChanged(page)).shown).not.toBe(false);
 
   // Keystone: the real user-data dir is byte-for-byte untouched.
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);

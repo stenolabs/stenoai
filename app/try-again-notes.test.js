@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const vm = require('node:vm');
 const ts = require('typescript');
 const pendingRecordings = require('./pending-recordings');
+const { createStorageGate } = require('./storage-gate');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -21,6 +22,7 @@ function find(node, match) {
   return ts.forEachChild(node, (child) => find(child, match));
 }
 
+const writePrivateTemp = file.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === 'writePrivateTemp');
 const handlerCall = find(file, (node) =>
   ts.isCallExpression(node) && node.expression.getText(file) === 'ipcMain.handle' &&
   node.arguments[0].text === 'process-recording');
@@ -47,12 +49,13 @@ function load({ queue, unreadable = false }) {
       queued.push({ audioFile, sessionName, notesFile });
       return queue(audioFile, sessionName, notesFile);
     },
+    storageGate: createStorageGate(),
     sendDebugLog() {},
     trackEvent() {},
     classifyErrorReason: () => 'x',
     ipcMain: { handle: (_name, fn) => { sandbox.handler = fn; } },
   };
-  vm.runInNewContext(`${handlerCall.getText(file)};`, sandbox);
+  vm.runInNewContext(`${writePrivateTemp.getText(file)}\n${handlerCall.getText(file)};`, sandbox);
   return { sandbox, original, copy, queued, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -68,6 +71,22 @@ test('the notes go with the copy and the original marker goes', async () => {
     assert.equal((await t.sandbox.handler({}, t.original, 'Weekly')).success, true);
     assert.equal(pendingRecordings.pendingNotes(t.copy), 'typed');
     assert.equal(fs.existsSync(pendingRecordings.markerPath(t.original)), false);
+  } finally { t.cleanup(); }
+});
+
+test('the notes snapshot for the copy is private', async () => {
+  let mode;
+  const t = load({
+    queue: (audioFile, sessionName, notesFile) => {
+      mode = fs.statSync(notesFile).mode & 0o777;
+      fs.rmSync(notesFile);
+      return pendingRecordings.markPending(audioFile, { sessionName });
+    },
+  });
+  try {
+    pendingRecordings.markPending(t.original, { sessionName: 'Weekly', notesText: 'typed' });
+    assert.equal((await t.sandbox.handler({}, t.original, 'Weekly')).success, true);
+    if (process.platform !== 'win32') assert.equal(mode, 0o600);
   } finally { t.cleanup(); }
 });
 

@@ -7,6 +7,7 @@ const { fileURLToPath } = require('node:url');
 const { sameAudioSource, sameFileIdentity } = require('./meeting-transfer-audio');
 const { readPackage, writePackage } = require('./meeting-transfer-codec');
 const { importIntoLibrary, transferSummaryPath, makeExportContent, importedAudioSources, privateDirectory } = require('./meeting-transfer-store');
+const { STORAGE_CHANGING_ERROR } = require('./storage-gate');
 
 const COPY = {
   invalid_package: 'This Steno package is damaged or invalid.',
@@ -22,6 +23,7 @@ const COPY = {
   empty_package: 'This meeting has no notes, transcript, or selected audio to export.',
   import_unfinished: 'Another import of this meeting is still running or was just interrupted. Wait a minute and import the package again.',
   delete_pending: 'This meeting was just deleted. Undo the deletion, or wait a few seconds and import the package again.',
+  storage_changing: STORAGE_CHANGING_ERROR,
   busy: 'Wait until recording and processing have finished, then try again.',
   transfer_failed: 'The Steno package could not be transferred. Check available disk space and try again.',
 };
@@ -40,7 +42,7 @@ function safeFailure(error, copy = COPY) {
 
 function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, exposeMainWindow,
   isBusy, getOutputDir, getUserDataDir, readMeeting, findAudioSource, prepareAudio,
-  makeShareMenu, isDeletePending = () => false, whenStorageReady = async () => {}, platform = process.platform }) {
+  makeShareMenu, enterStorage = async () => () => {}, isDeletePending = () => false, platform = process.platform }) {
   const pendingFiles = [];
   let readyContents = null;
   const observedContents = new WeakSet();
@@ -86,19 +88,21 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         buttons: ['Import', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
       });
       if (selection.response !== 0) return { success: true, cancelled: true };
-      // A package opened at launch can be confirmed before a custom storage
-      // location is known; until then getOutputDir() is the default library.
-      await whenStorageReady();
-      guard();
-      // During the undo window the deleted meeting is hidden, not gone. A second
-      // copy under its name would block Undo and lose the edited original.
-      // Asked again right before publishing, for a deletion during the import.
-      const output = getOutputDir();
-      const refuseDeleted = () => {
-        if (isDeletePending(transferSummaryPath(output, pkg.manifest.sourceMeetingID))) throw { code: 'delete_pending' };
-      };
-      refuseDeleted();
-      const result = await importIntoLibrary(pkg, output, { beforePublish: refuseDeleted });
+      const leaveStorage = await enterStorage();
+      if (!leaveStorage) throw { code: 'storage_changing' };
+      let result;
+      try {
+        guard();
+        // During the undo window the deleted meeting is hidden, not gone. A second
+        // copy under its name would block Undo and lose the edited original.
+        // Asked again right before publishing, for a deletion during the import.
+        const output = getOutputDir();
+        const refuseDeleted = () => {
+          if (isDeletePending(transferSummaryPath(output, pkg.manifest.sourceMeetingID))) throw { code: 'delete_pending' };
+        };
+        refuseDeleted();
+        result = await importIntoLibrary(pkg, output, { beforePublish: refuseDeleted });
+      } finally { leaveStorage(); }
       currentWindow().webContents.send('meeting-transfer-imported', result);
       return { success: true, ...result };
     } catch (error) { return safeFailure(error); }

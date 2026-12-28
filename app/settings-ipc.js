@@ -144,7 +144,11 @@ function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog }) {
 
   ipcMain.handle('get-system-audio', async () => {
     try {
-      const result = await runPythonScript('simple_recorder.py', ['get-system-audio'], true);
+      // A recording start waits for this answer, so it must come. The limit is
+      // generous because a cold backend start takes seconds.
+      const result = await runPythonScript(
+        'simple_recorder.py', ['get-system-audio'], true, {}, null, 15_000,
+      );
       const jsonData = JSON.parse(result);
       return { success: true, ...jsonData };
     } catch (error) {

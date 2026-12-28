@@ -18,6 +18,7 @@ transcribes/summarizes the resulting file. Usage (called by Electron):
 import click
 import asyncio
 import filelock
+import glob
 import hashlib
 import logging
 import json
@@ -294,6 +295,28 @@ def _start_summary_heartbeat(label: str = "summarize", interval_s: int = 60, max
 
     threading.Thread(target=_beat, daemon=True, name="summary-heartbeat").start()
     return stop
+
+
+class _PartHeartbeat:
+    """A summary heartbeat whose cap counts per part of a long meeting.
+
+    Working through many parts can outlast the cap of a single heartbeat on a
+    slow machine although every part makes progress. ``next_part`` is a
+    ``progress_callback``: it forwards to ``on_part`` and starts a fresh one.
+    """
+
+    def __init__(self, label: str, on_part):
+        self._label = label
+        self._on_part = on_part
+        self._stop = _start_summary_heartbeat(label=label)
+
+    def next_part(self, step: int, total: int) -> None:
+        self._stop.set()
+        self._on_part(step, total)
+        self._stop = _start_summary_heartbeat(label=self._label)
+
+    def set(self) -> None:
+        self._stop.set()
 
 
 def _emit_progress(step: int, total: int) -> None:
@@ -815,6 +838,10 @@ Summary output language: {config.get_language_name(output_language)}
                 transcript_result.get("window_coverage")
                 if isinstance(transcript_result, dict) else None
             ),
+            # A cloud provider returned no text for audio that is not silent.
+            "unheard_audio": bool(
+                isinstance(transcript_result, dict) and transcript_result.get("unheard_audio")
+            ),
         }
 
     def _handle_transcription_failure(
@@ -977,7 +1004,11 @@ Summary output language: {config.get_language_name(output_language)}
             # skipping the SUMMARY, not about discarding diarization that
             # already ran.
             _persist_speaker_sidecar(self.output_dir, audio_path.stem, transcript_data)
-            if not gate_config.get_keep_recordings():
+            if _batch_has_gaps(transcript_data):
+                logger.warning(
+                    "Keeping %s: the transcript is missing part of the audio", audio_path.name
+                )
+            elif not gate_config.get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -1082,7 +1113,11 @@ Summary output language: {config.get_language_name(output_language)}
 
         # Clean up
         from src.config import get_config
-        if not get_config().get_keep_recordings():
+        if _batch_has_gaps(transcript_data):
+            logger.warning(
+                "Keeping %s: the transcript is missing part of the audio", audio_path.name
+            )
+        elif not get_config().get_keep_recordings():
             try:
                 audio_path.unlink()
                 print(f"🗑️ Cleaned up audio file: {audio_path}")
@@ -1195,14 +1230,36 @@ def generate_default_template_report(summary_path, transcript, notes, language,
         # inactivity watchdog would otherwise fire on a slow model and FAIL the
         # recording AFTER the Standard note was already saved. Heartbeat keeps it
         # alive; a distinct label avoids polluting the parsed summary stream.
-        heartbeat = _start_summary_heartbeat(label="default-report")
+        # Not PROGRESS for the parts of a long meeting: that would restart the
+        # summary's progress bar after the note is already done.
+        def _beat(detail):
+            sys.stdout.write(f"HEARTBEAT:default-report:{detail}\n")
+            sys.stdout.flush()
+
+        heartbeat = _PartHeartbeat(
+            "default-report",
+            lambda step, total: _beat(f"{step}/{total}" if step <= total else "merge"),
+        )
+        last_beat = 0.0
         try:
+            # Without a readable sidecar the report could not be saved: skip it
+            # before the model work, not after.
+            _store.check_sidecar_readable(summary_path)
             chunks = []
             for chunk in summarizer.summarize_transcript_streaming(
                 transcript, duration_minutes, report_language, notes,
+                progress_callback=heartbeat.next_part,
                 template_prompt=tmpl["prompt"],
             ):
                 chunks.append(chunk)
+                # From here on only real text counts as progress, so a model that
+                # hangs mid-report is still stopped. It is collected silently,
+                # so say that it is flowing.
+                heartbeat.set()
+                now = time.monotonic()
+                if now - last_beat >= 10:
+                    last_beat = now
+                    _beat("stream")
         finally:
             heartbeat.set()
         content = "".join(chunks).strip()
@@ -1273,6 +1330,36 @@ def _unusable_batch_reason(
     if window_coverage is not None and window_coverage < _MIN_BATCH_WINDOW_COVERAGE:
         return f"read only {window_coverage:.0%} of the audio"
     return None
+
+
+def _batch_has_gaps(transcript_data: Optional[dict]) -> bool:
+    """True when the batch transcript is known to be missing part of the audio.
+
+    A transcript that covers at least _MIN_BATCH_WINDOW_COVERAGE of the
+    recording stands as the note's transcript (see _unusable_batch_reason),
+    but the windows the backend skipped are words that exist nowhere except in
+    the recording. Deleting the audio then makes the gap permanent, so every
+    clean-up site keeps the recording while this is true, whatever
+    keep_recordings says -- the same rule as the live-transcript fallback and
+    the transcription-failure path. With the audio on disk the note keeps its
+    re-transcribe action.
+
+    None (a backend that does no windowing of its own) is "unknown", never a
+    gap. ``unheard_audio`` is one, though nobody may have spoken there: the
+    cloud provider returned no text for part of the audio, or for a whole
+    channel, that is not silent.
+    """
+    if not isinstance(transcript_data, dict):
+        return False
+    if transcript_data.get("unheard_audio"):
+        return True
+    coverage = transcript_data.get("window_coverage")
+    if coverage is None:
+        return False
+    try:
+        return float(coverage) < 1.0
+    except (TypeError, ValueError):
+        return False
 
 
 # The separator _append_segment_to_note writes between a note's recordings.
@@ -1401,11 +1488,14 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 
         # 2. Append to the Transcript section: insert before a trailing
-        #    "## User Notes" section if one follows the transcript, else at
-        #    the end of the file.
+        #    "## User Notes" section, else at the end of the file. A note whose
+        #    transcription failed has no such section yet; without it no reader
+        #    would find the words, and regenerating the note would drop them.
         lines = split.body.split('\n')
         notes_at = user_notes_line(lines)
-        if transcript_line(lines) != -1 and notes_at < len(lines):
+        if transcript_line(lines) == -1:
+            segment = f"\n\n## Transcript{segment}"
+        if notes_at < len(lines):
             content = '\n'.join(lines[:notes_at]) + segment + '\n\n' + '\n'.join(lines[notes_at:])
         else:
             content = split.body.rstrip('\n') + segment + '\n'
@@ -1417,6 +1507,9 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         with open(target, 'r', encoding='utf-8') as f:
             data = json.load(f)
         data['transcript'] = (data.get('transcript') or '').rstrip('\n') + segment
+        if data.get('diarised_text'):
+            # The text the app shows for a note with speakers.
+            data['diarised_text'] = data['diarised_text'].rstrip('\n') + segment
         _add_to_json_notes(data, notes_text)
         si = data.setdefault('session_info', {})
         si['notes_stale'] = True
@@ -1466,13 +1559,16 @@ def _read_note_edits(summary_path: Path) -> dict:
     My notes. A writer that rebuilds the note from its start-of-run snapshot
     would silently undo those, so it re-reads them right before the write.
 
-    Returns ``{}`` when there is no readable .md note at ``summary_path``;
+    Returns ``{}`` when there is no readable note at ``summary_path``;
     otherwise ``{'title', 'folders', 'user_notes'}`` as they are on disk now.
     """
     try:
-        if summary_path.suffix != '.md' or not summary_path.exists():
+        if not summary_path.exists():
             return {}
-        data = _parse_meeting_markdown(summary_path)
+        if summary_path.suffix == '.md':
+            data = _parse_meeting_markdown(summary_path)
+        else:
+            data = json.loads(summary_path.read_text(encoding='utf-8'))
     except Exception as e:
         logger.debug(f"Could not re-read the note's edits: {e}")
         return {}
@@ -1482,6 +1578,71 @@ def _read_note_edits(summary_path: Path) -> dict:
         'folders': [f for f in folders if isinstance(f, str) and f] if isinstance(folders, list) else [],
         'user_notes': data.get('user_notes'),
     }
+
+
+def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
+                                transcript_at_start: str, retranscribed: bool) -> bool:
+    """Bring transcript changes made on disk since a reprocess started into
+    ``existing_data``, right before the note is rewritten from it.
+
+    A continued recording may be appended while the summary streams. Its audio
+    is usually deleted right after, so writing back the start-of-run transcript
+    would lose that part of the meeting for good.
+
+    Returns True when the summary that is about to be written does not cover
+    the words the note then holds (a segment was appended, or another run
+    transcribed the recording again), so the note stays ``notes_stale``. A note
+    that exists but cannot be read raises, so the caller leaves it alone.
+    """
+    if not summary_path.exists():
+        return False
+    if summary_path.suffix == '.md':
+        current = _parse_meeting_markdown(summary_path)
+    else:
+        current = json.loads(summary_path.read_text(encoding='utf-8'))
+    # Read together with the transcript: a continuation adds its typed notes and
+    # its segment in one write, which may come after the edits were read.
+    existing_data['user_notes'] = current.get('user_notes')
+    now = current.get('transcript') or ''
+    separate_diarised = summary_path.suffix != '.md' and not retranscribed
+    if separate_diarised and 'diarised_text' in current:
+        # A .json note keeps its speaker text apart from the plain transcript;
+        # a speaker renamed meanwhile changed only this one.
+        existing_data['diarised_text'] = current['diarised_text']
+        existing_data['is_diarised'] = current.get('is_diarised', False)
+    if now.strip() == transcript_at_start.strip():
+        return False
+
+    known = len(_RESUMED_SEPARATOR_RE.findall(transcript_at_start))
+    separators = list(_RESUMED_SEPARATOR_RE.finditer(now))
+    appended = stale = len(separators) > known
+    if not retranscribed:
+        # Appended to, a speaker was renamed, or the recording was transcribed
+        # again: either way the newer text.
+        existing_data['transcript'] = now
+        existing_data['is_diarised'] = current.get('is_diarised', False)
+        stale = appended or _without_labels(now) != _without_labels(transcript_at_start)
+    elif appended:
+        # The fresh transcript replaces the recordings known at the start; the
+        # new segment was transcribed with the same settings moments ago.
+        existing_data['transcript'] = (
+            f"{existing_data['transcript'].rstrip()}\n\n{now[separators[known].start():]}"
+        )
+    if not separate_diarised:
+        existing_data['diarised_text'] = (
+            existing_data['transcript'] if existing_data.get('is_diarised') else None
+        )
+    if appended:
+        existing_data['continued_recordings'] = current.get('continued_recordings') or []
+        existing_data.setdefault('session_info', {})['duration_seconds'] = (
+            current.get('session_info', {}).get('duration_seconds')
+        )
+    return stale
+
+
+def _without_labels(transcript: str) -> str:
+    """The words of a transcript, without the ``[time] [speaker]`` its lines start with."""
+    return ' '.join(re.sub(r'(?m)^(?:[ \t]*\[[^\]\n]*\]){1,2}', ' ', transcript).split())
 
 
 def _stream_summary_markdown(summarizer, text, duration_minutes, output_language,
@@ -1818,6 +1979,14 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             batch_text, batch_failed, transcript_data.get("window_coverage"),
             audio_too_small=bool(transcript_data.get("audio_too_small")),
         )
+        # Words the batch run skipped exist only in the recording: keep it
+        # (see _batch_has_gaps). Read here, before the fallback below swaps
+        # transcript_data for the live text.
+        batch_has_gaps = _batch_has_gaps(transcript_data)
+        if batch_has_gaps:
+            logger.warning(
+                "Batch transcript is missing part of the audio; keeping the recording"
+            )
         is_live_transcript = False
         if reason and live_transcript_text and live_transcript_text.strip():
             logger.warning(
@@ -1939,7 +2108,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 notes_text=notes_text,
             )
             audio_path = Path(audio_file)
-            if not is_live_transcript and not _get_config().get_keep_recordings():
+            if not (is_live_transcript or batch_has_gaps) and not _get_config().get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -2008,7 +2177,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # already ran.
             _persist_speaker_sidecar(recorder.output_dir, audio_path.stem, transcript_data)
 
-            if not is_live_transcript and not gate_config.get_keep_recordings():
+            if not (is_live_transcript or batch_has_gaps) and not gate_config.get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -2065,6 +2234,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 # not pass for a finished note, but the transcript is good:
                 # keep it and My notes, and offer "Generate notes".
                 logger.warning(f"{_stream_error}; saving the transcript without a summary")
+                # The half summary is on screen: tell the app to take it down
+                # now, not when the job (and a template report) is done.
+                print("SUMMARY_DISCARDED", flush=True)
                 summary_path = _save_transcript_only_note()
                 # The template report is a request of its own and may well fit.
                 # "Generate notes" does not make it later, so try it here.
@@ -2178,7 +2350,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # keep_recordings setting — it's the user's only retry material if they
         # want a proper batch transcript later (mirrors the failure path).
         from src.config import get_config
-        if not is_live_transcript and not get_config().get_keep_recordings():
+        if not (is_live_transcript or batch_has_gaps) and not get_config().get_keep_recordings():
             try:
                 audio_path.unlink()
             except OSError:
@@ -4116,6 +4288,19 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         else:
             with open(summary_path, 'r', encoding='utf-8') as f:
                 existing_data = json.load(f)
+        # What the note held as the run started, see _take_over_newer_transcript.
+        transcript_at_start = existing_data.get('transcript') or ''
+
+        # The current summary is kept in the reports sidecar before the note is
+        # rewritten (#249, below). When that file cannot be read there is no
+        # way to keep it: say so now, not after minutes of model work.
+        from src import report_store
+        if report_store.read_meeting(summary_path)["summary_markdown"].strip():
+            try:
+                report_store.check_sidecar_readable(summary_path)
+            except report_store.SidecarUnreadable as e:
+                print(f"STREAM_ERROR:The current summary could not be backed up: {e}", flush=True)
+                sys.exit(1)
 
         # Re-transcribe (#266): re-run ASR on the ORIGINAL recording with the
         # CURRENT global engine/model/language settings, then fall through into
@@ -4401,11 +4586,18 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # Only snapshot an existing file — a brand-new meeting has nothing to
         # back up.
         if summary_path.exists():
-            from src import report_store, reports as _reports
+            from src import reports as _reports
             _backup_md = report_store.read_meeting(summary_path)["summary_markdown"]
             if _backup_md.strip():
                 _stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-                _sidecar = report_store.load_sidecar(summary_path)
+                try:
+                    _sidecar = report_store.load_sidecar(summary_path)
+                except report_store.SidecarUnreadable as e:
+                    # No backup of the current summary can be stored, and a
+                    # blind write would drop the earlier ones: leave the note
+                    # as it is rather than regenerate without a way back.
+                    print(f"STREAM_ERROR:The current summary could not be backed up: {e}", flush=True)
+                    sys.exit(1)
                 _reports.append_report(_sidecar, _reports.make_report(
                     "standard-backup", f"Standard · {_stamp}",
                     existing_data.get("session_info", {}).get("model")
@@ -4420,6 +4612,20 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         listed = _listed_participants(streamed_md) if summary_path.suffix == '.md' else parsed["participants"]
         people = _people_to_restore(summary_path.parent, _summary_stem(summary_path), listed)
 
+        # The note stayed readable while the summary streamed: re-read the
+        # title, folders and My notes right before the write (the same idea as
+        # process_streaming's _refresh_edited_notes) instead of rebuilding them
+        # from the start-of-run snapshot.
+        edits = _read_note_edits(summary_path)
+        if edits:
+            if edits.get('title') and edits['title'] != title_at_start:
+                # Renamed mid-run: the user's name wins over a generated one.
+                existing_data.setdefault('session_info', {})['name'] = edits['title']
+            existing_data['folders'] = edits.get('folders', [])
+        notes_stale = _take_over_newer_transcript(
+            existing_data, summary_path, transcript_at_start, retranscribe)
+        notes_text = existing_data.get('user_notes')
+
         # Save updated summary
         if summary_path.suffix == '.md':
             if people:
@@ -4429,20 +4635,10 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 streamed_md = '\n'.join(
                     _splice_participants(generated.split('\n') + [''], people)).rstrip('\n')
             session_name = existing_data.get('session_info', {}).get('name', 'Reprocessed')
-            # The note stayed readable while the summary streamed: re-read the
-            # title, folders and My notes right before the write (the same
-            # idea as process_streaming's _refresh_edited_notes) instead of
-            # rebuilding them from the start-of-run snapshot.
-            edits = _read_note_edits(summary_path)
-            if edits:
-                if edits.get('title') and edits['title'] != title_at_start:
-                    # Renamed mid-run: the user's name wins over a generated one.
-                    session_name = edits['title']
-                    existing_data['session_info']['name'] = session_name
-                existing_data['folders'] = edits.get('folders', [])
-                notes_text = edits.get('user_notes')
+            transcript = existing_data['transcript']
             md_lines = ['---']
-            # This rebuild intentionally omits notes_generated and notes_stale:
+            # This rebuild intentionally omits notes_generated and, unless the
+            # transcript changed meanwhile, notes_stale:
             # reprocessing generates a current summary, so the rewritten
             # frontmatter naturally flips the meeting out of both "no notes yet"
             # and "notes are stale" states.
@@ -4470,6 +4666,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # re-transcribe; only written for a continued note.
             if existing_data.get('continued_recordings'):
                 md_meta['continued_recordings'] = existing_data['continued_recordings']
+            if notes_stale:
+                md_meta['notes_stale'] = True
             for k, v in md_meta.items():
                 if v is None:
                     md_lines.append(f'{k}: null')
@@ -4508,12 +4706,15 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 "key_points": parsed.get("key_points", []) or [],
                 "action_items": parsed.get("action_items", []) or [],
             })
-            # The regenerated summary now covers the full transcript. Clear both
-            # cues that tell the UI to offer Generate notes; the .md branch does
-            # the same by omitting them from its rebuilt frontmatter.
+            # The regenerated summary covers the full transcript, unless that
+            # changed meanwhile. Clear both cues that tell the UI to
+            # offer Generate notes; the .md branch does the same by omitting
+            # them from its rebuilt frontmatter.
             session_info = existing_data.get("session_info", {})
             session_info.pop("notes_generated", None)
             session_info.pop("notes_stale", None)
+            if notes_stale:
+                session_info["notes_stale"] = True
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
             )
@@ -4851,7 +5052,11 @@ def set_active_report(summary_file, report_id):
     if not Path(summary_file).exists():
         print(json.dumps({"success": False, "error": "Summary file not found"}))
         sys.exit(1)
-    sidecar = report_store.load_sidecar(summary_file)
+    try:
+        sidecar = report_store.load_sidecar(summary_file)
+    except report_store.SidecarUnreadable as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        sys.exit(1)
     ok = _reports.set_active(sidecar, report_id)
     if ok:
         report_store.save_sidecar(summary_file, sidecar)
@@ -4869,7 +5074,11 @@ def delete_report(summary_file, report_id):
     if not Path(summary_file).exists():
         print(json.dumps({"success": False, "error": "Summary file not found"}))
         sys.exit(1)
-    sidecar = report_store.load_sidecar(summary_file)
+    try:
+        sidecar = report_store.load_sidecar(summary_file)
+    except report_store.SidecarUnreadable as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        sys.exit(1)
     ok = _reports.remove_report(sidecar, report_id)
     if ok:
         report_store.save_sidecar(summary_file, sidecar)
@@ -4933,6 +5142,14 @@ def generate_report(summary_file, template_id):
             persisted_info, transcript, config.get_language()
         )
 
+    # The report goes into the sidecar. When that cannot be read it could not
+    # be saved: say so now, not after minutes of model work.
+    try:
+        report_store.check_sidecar_readable(summary_path)
+    except report_store.SidecarUnreadable as e:
+        print(f"STREAM_ERROR:The report could not be saved: {e}", flush=True)
+        sys.exit(1)
+
     if recorder.summarizer is None:
         from src.summarizer import OllamaSummarizer
         recorder.summarizer = OllamaSummarizer()
@@ -4940,12 +5157,12 @@ def generate_report(summary_file, template_id):
 
     print("Generating report...", flush=True)
     streamed_chunks = []
-    summary_heartbeat = _start_summary_heartbeat()
+    summary_heartbeat = _PartHeartbeat("summarize", _emit_progress)
     _stream_error = None
     try:
         for chunk in recorder.summarizer.summarize_transcript_streaming(
             transcript, duration_minutes, output_language, notes_text,
-            progress_callback=_emit_progress,
+            progress_callback=summary_heartbeat.next_part,
             template_prompt=tmpl["prompt"],
         ):
             summary_heartbeat.set()
@@ -4973,7 +5190,12 @@ def generate_report(summary_file, template_id):
 
     # Write the sidecar BEFORE emitting STREAM_COMPLETE so the renderer's
     # refetch (triggered by the completion event) never reads stale data.
-    sidecar = report_store.load_sidecar(summary_path)
+    try:
+        sidecar = report_store.load_sidecar(summary_path)
+    except report_store.SidecarUnreadable as e:
+        # Saving now would replace the reports the file still holds.
+        print(f"STREAM_ERROR:The report could not be saved: {e}", flush=True)
+        sys.exit(1)
     report = _rpts.make_report(
         template_id, tmpl["name"], recorder.summarizer.model_name, streamed_md
     )
@@ -5827,10 +6049,10 @@ def setup_check(as_json):
     
     # Check Ollama - use bundled or system Ollama
     try:
-        from src.ollama_manager import get_ollama_binary
+        from src.ollama_manager import get_bundled_ollama_dir, get_ollama_binary
         ollama_path = get_ollama_binary()
         if ollama_path:
-            if 'bin/ollama' in str(ollama_path) or '_internal/ollama' in str(ollama_path):
+            if ollama_path.parent == get_bundled_ollama_dir():
                 checks.append(("✅ Ollama", "bundled"))
             else:
                 checks.append(("✅ Ollama", f"found at {ollama_path}"))
@@ -5902,37 +6124,11 @@ def setup_check(as_json):
     # The model will be downloaded during setup if needed
     
     # Check Python dependencies
-    # sounddevice loads and initialises PortAudio at import time, so the import
-    # can fail in more ways than a missing package. Each is reported as a check
-    # instead of crashing the whole command: an unhandled error here made the
-    # app's setup screen fail with no checks at all (#603).
-    try:
-        import sounddevice
-        checks.append(("✅ sounddevice", "audio recording"))
-    except ImportError:
-        checks.append(("❌ sounddevice", "pip install sounddevice"))
-    except OSError:
-        # The PortAudio shared library is missing. On Linux it is a system
-        # package (an AppImage without libportaudio2, for example); the macOS
-        # and Windows wheels bundle it, so there it means a broken install.
-        audio_hint = "install libportaudio2" if sys.platform.startswith("linux") else "reinstall the app"
-        checks.append(("❌ sounddevice", f"PortAudio library not found ({audio_hint})"))
-    except Exception as audio_err:
-        # The failed import leaves no sounddevice module to take PortAudioError
-        # from, so match the class name. Only that error means PortAudio is
-        # present but could not start, typically because no audio server is
-        # running (a headless Linux machine). Recording in the app is captured
-        # by the renderer, so this does not block setup. Any other error is a
-        # broken sounddevice and still fails the check.
-        if type(audio_err).__name__ == "PortAudioError":
-            checks.append(("⚠️ sounddevice", "audio system not available (PortAudioError)"))
-        else:
-            checks.append(("❌ sounddevice", f"sounddevice failed to load ({type(audio_err).__name__})"))
-    
     # Check for whisper backend (prefer pywhispercpp, fallback to openai-whisper)
     whisper_found = False
     try:
-        import pywhispercpp
+        # The package alone imports without its native library; the model does not.
+        from pywhispercpp.model import Model  # noqa: F401
         checks.append(("✅ whisper", "pywhispercpp (fast)"))
         whisper_found = True
     except ImportError:
@@ -8607,7 +8803,12 @@ def _find_recording_file(recordings_dir, stem, extension=None):
     wav_path = recordings_dir / f"{stem}.wav"
     if wav_path.exists():
         return wav_path
-    matches = sorted(recordings_dir.glob(f"{stem}.*"))
+    # Imported names can contain [ ] * ?, which must not act as a pattern.
+    # `<stem>.*` also matches `<stem>.en.webm`, another meeting's recording.
+    matches = sorted(
+        p for p in recordings_dir.glob(f"{glob.escape(stem)}.*")
+        if os.path.normcase(p.stem) == os.path.normcase(stem)
+    )
     return matches[0] if matches else None
 
 
@@ -11217,6 +11418,22 @@ def resolve_setup_model():
     print(json.dumps(result))
 
 
+def _http_only_opener():
+    """A urllib opener that refuses redirects to anything but http(s)."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    class HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if urllib.parse.urlparse(newurl).scheme not in ("http", "https"):
+                raise urllib.error.HTTPError(
+                    req.full_url, code, "redirect to a non-HTTP URL refused", headers, fp)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return urllib.request.build_opener(HttpOnlyRedirectHandler)
+
+
 @cli.command(name='check-adapter')
 @click.argument('url')
 def check_adapter_cmd(url: str):
@@ -11229,7 +11446,6 @@ def check_adapter_cmd(url: str):
     """
     import urllib.error
     import urllib.parse
-    import urllib.request
 
     try:
         parsed = urllib.parse.urlparse(url)
@@ -11242,7 +11458,7 @@ def check_adapter_cmd(url: str):
 
     url = url.rstrip('/') + '/health'
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        with _http_only_opener().open(url, timeout=10) as resp:
             body = resp.read().decode('utf-8', errors='replace')
         print(f"OK {resp.status} {url}")
         print(body)

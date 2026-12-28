@@ -10,7 +10,35 @@ interface DialogState {
   type: 'recording' | 'processing' | 'noteJobs';
   jobCount?: number;
   noteJobCount?: number;
+  /** Asked by the update's Restart button: the app comes back afterwards. */
+  restart?: boolean;
 }
+
+// What quitting says, and what restarting into an update says.
+const COPY = {
+  quit: {
+    recordingBody: () => t('quitDialog.recording.body'),
+    processingBody: (count: number) =>
+      count !== 1 ? t('quitDialog.processing.body.other', { count }) : t('quitDialog.processing.body.one', { count }),
+    noteJobsBody: (count: number) =>
+      count !== 1 ? t('quitDialog.noteJobs.body.other', { count }) : t('quitDialog.noteJobs.body.one', { count }),
+    confirmRecording: () => t('quitDialog.recording.confirm'),
+    confirm: () => t('quitDialog.processing.confirm'),
+  },
+  restart: {
+    recordingBody: () => t('quitDialog.restart.recording.body'),
+    processingBody: (count: number) =>
+      count !== 1
+        ? t('quitDialog.restart.processing.body.other', { count })
+        : t('quitDialog.restart.processing.body.one', { count }),
+    noteJobsBody: (count: number) =>
+      count !== 1
+        ? t('quitDialog.restart.noteJobs.body.other', { count })
+        : t('quitDialog.restart.noteJobs.body.one', { count }),
+    confirmRecording: () => t('quitDialog.restart.recording.confirm'),
+    confirm: () => t('quitDialog.restart.processing.confirm'),
+  },
+};
 
 export function QuitDialog() {
   const [mounted, setMounted] = React.useState(false);
@@ -32,7 +60,13 @@ export function QuitDialog() {
       // way to main, nobody would wait for a second one.
       if (payload.id === answeredId.current) return;
       clearTimeout(unmountTimer.current);
-      setState({ id: payload.id, type: payload.type, jobCount: payload.jobCount, noteJobCount: payload.noteJobCount });
+      setState({
+        id: payload.id,
+        type: payload.type,
+        jobCount: payload.jobCount,
+        noteJobCount: payload.noteJobCount,
+        restart: payload.restart,
+      });
       setMounted(true);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => setVisible(true));
@@ -82,27 +116,25 @@ export function QuitDialog() {
     : isNoteJobs
       ? t('quitDialog.noteJobs.title')
       : t('quitDialog.processing.title');
+  const copy = state.restart ? COPY.restart : COPY.quit;
   const count = state.jobCount ?? 1;
-  const noteJobsBody = (n: number) =>
-    n !== 1 ? t('quitDialog.noteJobs.body.other', { count: n }) : t('quitDialog.noteJobs.body.one', { count: n });
   const noteJobCount = state.noteJobCount ?? 0;
-  const processingBody = (n: number) =>
-    n !== 1 ? t('quitDialog.processing.body.other', { count: n }) : t('quitDialog.processing.body.one', { count: n });
   // Work running beside the recording or the queue is stopped as well, so
   // each kind gets its own sentence.
   const body = isNoteJobs
-    ? noteJobsBody(count)
+    ? copy.noteJobsBody(count)
     : [
-        isRecording ? t('quitDialog.recording.body') : processingBody(count),
-        isRecording && state.jobCount ? processingBody(state.jobCount) : null,
-        noteJobCount > 0 ? noteJobsBody(noteJobCount) : null,
+        isRecording ? copy.recordingBody() : copy.processingBody(count),
+        isRecording && state.jobCount ? copy.processingBody(state.jobCount) : null,
+        noteJobCount > 0 ? copy.noteJobsBody(noteJobCount) : null,
       ].filter(Boolean).join(' ');
-  const confirmLabel = isRecording ? t('quitDialog.recording.confirm') : t('quitDialog.processing.confirm');
+  const confirmLabel = isRecording ? copy.confirmRecording() : copy.confirm();
 
   return createPortal(
     <div
       data-modal-backdrop
-      onClick={(e) => { if (e.target === e.currentTarget) handleCancel(); }}
+      // The second click of a double click on "Restart" lands here, not on the button.
+      onClick={(e) => { if (e.target === e.currentTarget && e.detail < 2) handleCancel(); }}
       style={{
         position: 'fixed',
         inset: 0,

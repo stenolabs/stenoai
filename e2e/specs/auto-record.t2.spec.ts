@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../fixtures/electron';
-import { writeUserConfig } from '../fixtures/user-config';
+import { writeUserConfig, CLOSED_PORT_ASR } from '../fixtures/user-config';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { settleSetupGate } from '../fixtures/setup-gate';
 
@@ -17,10 +17,11 @@ import { settleSetupGate } from '../fixtures/setup-gate';
  *  - STENOAI_E2E_CALENDAR_EVENTS points meeting detection at a JSON file of
  *    calendar events (null = no calendar), for the browser rule (#262).
  *  - fakeAudio gives the renderer a microphone to capture, so the recording
- *    really starts; Whisper and no summary keep the post-stop work local.
+ *    really starts; a closed local ASR port and no summary keep the post-stop
+ *    work local and model-free.
  */
 
-test.skip(process.platform !== 'darwin', 'meeting detection is macOS-only');
+test.skip(process.platform === 'win32', 'meeting detection needs macOS or Linux');
 
 const CALL = { event: 'start', app_id: 'com.apple.avconferenced', app_name: 'avconferenced', pid: 4242 };
 const FACETIME = { event: 'start', app_id: 'com.apple.FaceTime', app_name: 'FaceTime', pid: 5151 };
@@ -29,7 +30,8 @@ const CHROME = { event: 'start', app_id: 'com.google.Chrome.helper', app_name: '
 function configure(userDataDir: string) {
   writeUserConfig(userDataDir, {
     ai_provider: 'local',
-    transcription_engine: 'whisper',
+    // The stopped recordings are processed, and no test reads the result.
+    ...CLOSED_PORT_ASR,
     system_audio_enabled: false,
     auto_summarize_enabled: false,
     privacy_notice_seen: true,
@@ -78,9 +80,27 @@ test('a detected call records without asking, leaves the view alone, and its toa
   expect(await hasRecording(page)).toBe(true);
 
   // Tapping the toast is the request to see the live note.
-  await toast.getByText('Recording started').click();
+  // It closes the toast, on Linux before Playwright has finished the click.
+  await toast.getByText('Recording started').click().catch((err) => {
+    if (!toast.isClosed()) throw err;
+  });
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe('#/recording');
 
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
+});
+
+test('a Linux call that goes on after a stop by hand does not record again', async ({ launchApp, userDataDir }) => {
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  // As linux-mic-monitor.js reports it: `held` until the app leaves the mic.
+  const zoom = { event: 'start', source: 'pipewire', app_id: 'zoom', app_name: 'ZOOM VoiceEngine' };
+  await detect(app, { ...zoom, held: true });
+  await page.waitForTimeout(1500);
+  expect(await hasRecording(page)).toBe(false);
+
+  await detect(app, zoom);
+  await expect.poll(() => hasRecording(page)).toBe(true);
   await page.evaluate(() => window.stenoai.recording.stop());
   await expect.poll(() => hasRecording(page)).toBe(false);
 });
@@ -117,7 +137,11 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   expect(await hasRecording(page)).toBe(true);
   expect(await page.evaluate(async () => (await window.stenoai.recording.getQueue()).sessionName)).toBe(sessionName);
 
-  await (await startedToasts(app))[0].getByRole('button', { name: 'Stop' }).click();
+  // Stop closes the toast, on Linux before Playwright has finished the click.
+  const [stopToast] = await startedToasts(app);
+  await stopToast.getByRole('button', { name: 'Stop' }).click().catch((err) => {
+    if (!stopToast.isClosed()) throw err;
+  });
   await expect.poll(() => hasRecording(page)).toBe(false);
 
   // Wait for the stopped capture to finish shutting down (its last state
@@ -130,7 +154,7 @@ test("a refused second start leaves the recording alone, the toast's Stop ends i
   await page.evaluate(() => window.stenoai.recording.stop());
 });
 
-// Record the auto-pause / auto-summarise requests main sends the renderer,
+// Record what main tells the renderer about pausing and stopping by itself,
 // read back with autoRequests().
 const recordAutoRequests = (app: ElectronApplication) =>
   app.evaluate(({ BrowserWindow }) => {
@@ -139,7 +163,7 @@ const recordAutoRequests = (app: ElectronApplication) =>
     const send = contents.send.bind(contents);
     (globalThis as any).__autoRequests = [];
     contents.send = (channel: string, ...args: unknown[]) => {
-      if (channel === 'auto-pause-requested' || channel === 'auto-summarise-requested') {
+      if (channel === 'auto-paused' || channel === 'auto-summarise-requested') {
         (globalThis as any).__autoRequests.push(channel);
       }
       return send(channel, ...args);
@@ -154,8 +178,8 @@ test("the call releasing the mic pauses the detected recording when nobody stopp
   userDataDir,
 }) => {
   // The positive control for the case below: without a stop by hand, the
-  // same release does send auto-pause-requested after the debounce, so an
-  // empty list there means the stop cleared it, not that nothing was wired.
+  // same release does pause it after the debounce, so an empty list there
+  // means the stop cleared it, not that nothing was wired.
   configure(userDataDir);
   const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
   await recordAutoRequests(app);
@@ -164,7 +188,29 @@ test("the call releasing the mic pauses the detected recording when nobody stopp
   await expect.poll(() => hasRecording(page)).toBe(true);
 
   await detect(app, { event: 'stop', app_id: CALL.app_id, pid: CALL.pid });
-  await expect.poll(() => autoRequests(app), { timeout: 10_000 }).toContain('auto-pause-requested');
+  await expect.poll(() => autoRequests(app), { timeout: 10_000 }).toContain('auto-paused');
+});
+
+test('a detected recording resumed by hand after the call ended is not stopped', async ({ launchApp, userDataDir }) => {
+  test.setTimeout(60_000);
+  configure(userDataDir);
+  const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
+  await recordAutoRequests(app);
+
+  await detect(app, CALL);
+  await expect.poll(() => hasRecording(page)).toBe(true);
+  await detect(app, { event: 'stop', app_id: CALL.app_id, pid: CALL.pid });
+  const isPaused = () => page.evaluate(async () => (await window.stenoai.recording.getQueue()).isPaused);
+  await expect.poll(isPaused, { timeout: 10_000 }).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.resume());
+  // Past the 10 s after which an ended call's recording is stopped.
+  await page.waitForTimeout(11_000);
+  expect(await autoRequests(app)).toEqual(['auto-paused']);
+  expect(await hasRecording(page)).toBe(true);
+  expect(await isPaused()).toBe(false);
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => hasRecording(page)).toBe(false);
 });
 
 test("stopping a detected call by hand ends its meeting, so the call's release does not pause anything later", async ({
@@ -172,8 +218,8 @@ test("stopping a detected call by hand ends its meeting, so the call's release d
   userDataDir,
 }) => {
   // #652: a stop by hand used to leave the auto-started session and its pause
-  // timer behind, so the call releasing the mic just before the stop still sent
-  // auto-pause-requested (and scheduled an auto-stop) about 3 s later.
+  // timer behind, so the call releasing the mic just before the stop still
+  // paused (and scheduled an auto-stop) about 3 s later.
   configure(userDataDir);
   const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
   await recordAutoRequests(app);
@@ -339,9 +385,9 @@ test('a browser meeting resumes after a short mic drop even when the calendar no
   // The calendar stops listing the event; the mic drops and comes back.
   writeCalendar(userDataDir, []);
   await detect(app, { event: 'stop', app_id: CHROME.app_id, pid: CHROME.pid });
-  await expect.poll(requests, { timeout: 10_000 }).toContain('auto-pause-requested');
+  await expect.poll(requests, { timeout: 10_000 }).toContain('auto-paused');
   await detect(app, CHROME);
-  await expect.poll(requests).toContain('auto-resume-requested');
+  await expect.poll(requests).toContain('auto-resumed');
 
   // Past the auto-stop grace: the recording is still running.
   await page.waitForTimeout(12_000);

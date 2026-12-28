@@ -21,6 +21,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { withoutBackendCredentials } = require('./backend-cli');
 
 const IMCP_DOWNLOAD_URL = 'https://imcp.app/download';
 const IMCP_HOMEBREW = 'brew install --cask mattt/tap/iMCP';
@@ -62,10 +63,10 @@ function findImcpServer({ env = process.env, exists = fs.existsSync, home = os.h
 }
 
 /** Whether the iMCP app is running. With a test bridge configured, assume so. */
-function isImcpRunning({ env = process.env } = {}) {
+function isImcpRunning({ env = process.env, execFile: run = execFile } = {}) {
   if (env.STENOAI_IMCP_SERVER) return Promise.resolve(true);
   return new Promise((resolve) => {
-    execFile('/usr/bin/pgrep', ['-x', IMCP_PROCESS_NAME], (error) => resolve(!error));
+    run('/usr/bin/pgrep', ['-x', IMCP_PROCESS_NAME], { env: withoutBackendCredentials(env) }, (error) => resolve(!error));
   });
 }
 
@@ -90,13 +91,24 @@ function defaultCreateClient(clientInfo) {
   return new Client(clientInfo, { capabilities: {} });
 }
 
-function defaultCreateTransport(command, env = process.env) {
-  const { StdioClientTransport } = require('@modelcontextprotocol/client/stdio');
+/**
+ * The real imcp-server gets the SDK's minimal default environment (undefined
+ * here). A test bridge (STENOAI_IMCP_SERVER) inherits the environment for its
+ * fixture settings, minus the backend credentials.
+ */
+function transportEnv(env = process.env) {
+  return env.STENOAI_IMCP_SERVER ? withoutBackendCredentials(env) : undefined;
+}
+
+function defaultCreateTransport(
+  command,
+  env = process.env,
+  Transport = require('@modelcontextprotocol/client/stdio').StdioClientTransport,
+) {
   const options = { command, args: [], stderr: 'ignore' };
-  // The real imcp-server gets the SDK's minimal default environment. A test
-  // bridge (STENOAI_IMCP_SERVER) gets everything, for its fixture settings.
-  if (env.STENOAI_IMCP_SERVER) options.env = { ...env };
-  return new StdioClientTransport(options);
+  const bridgeEnv = transportEnv(env);
+  if (bridgeEnv) options.env = bridgeEnv;
+  return new Transport(options);
 }
 
 class ImcpClient extends EventEmitter {
@@ -300,4 +312,6 @@ module.exports = {
   isImcpRunning,
   personName,
   toolJson,
+  transportEnv,
+  defaultCreateTransport,
 };

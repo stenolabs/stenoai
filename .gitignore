@@ -19,6 +19,7 @@ app/build/*
 !app/build/icon-dragonfly.icns
 !app/build/icon.ico
 !app/build/icon.png
+!app/build/rpm-after-remove.tpl
 develop-eggs/
 dist/
 downloads/

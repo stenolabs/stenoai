@@ -139,22 +139,32 @@ test('quitting the app asks first, then stops a note rewrite that is still runni
   });
 });
 
-test('closing the window under the quit dialog still quits, and stops the job', async ({ launchApp, userDataDir }) => {
-  // Linux (and Windows) close the window, and the last window closed quits.
-  // That quit comes while the first one waits on its dialog, which nobody can
-  // answer once its window is gone; it must not be swallowed and leave the app
-  // running with no window. macOS hides the window instead.
+test('closing the window asks first, and losing it under the dialog still quits and stops the job', async ({ launchApp, userDataDir }) => {
+  // On Linux (and Windows) the last window closed quits, so its X asks like any
+  // quit. Should the window go away with the question open, nobody can answer it
+  // any more; that quit must not be swallowed and leave the app running with no
+  // window. macOS hides the window instead.
   test.skip(process.platform !== 'linux', 'closing the last window quits only off macOS; reads ps');
   test.setTimeout(60_000);
 
   await withRunningReprocess(launchApp, userDataDir, async (app, page, jobPid) => {
-    await app.evaluate(({ app: electronApp }) => electronApp.quit());
-    await expect(page.getByText('Note update in progress')).toBeVisible();
+    const dialogTitle = page.getByText('Note update in progress');
+    const closeWindow = () => app.evaluate(({ BrowserWindow }) => {
+      for (const window of BrowserWindow.getAllWindows()) window.close();
+    });
+    await closeWindow();
+    await expect(dialogTitle).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialogTitle).toBeHidden();
+    expect(app.process().exitCode, 'Cancel keeps the app running').toBeNull();
+    expect(alive(jobPid), 'Cancel keeps the job running').toBe(true);
+    await closeWindow();
+    await expect(dialogTitle).toBeVisible();
 
     const exited = exitOf(app);
     const windows = await app.evaluate(({ BrowserWindow }) => {
       const all = BrowserWindow.getAllWindows();
-      for (const window of all) window.close();
+      for (const window of all) window.destroy();
       return all.length;
     });
     expect(windows, 'the main window is the only one').toBe(1);
@@ -165,7 +175,7 @@ test('closing the window under the quit dialog still quits, and stops the job', 
       exited,
       new Promise((resolve) => setTimeout(() => resolve('still running'), 15_000)),
     ]);
-    expect(outcome, 'the app quits cleanly once its window is closed').toEqual({ code: 0, signal: null });
+    expect(outcome, 'the app quits cleanly once its window is gone').toEqual({ code: 0, signal: null });
 
     await expectNoBackendLeft(userDataDir, jobPid);
   });

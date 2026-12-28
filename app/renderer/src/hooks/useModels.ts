@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   ipc,
   type DiarizationEngine,
@@ -787,6 +787,33 @@ function supersedeParakeetSelect() {
   parakeetPull.choices += 1;
 }
 
+// Apply, or after a failed download drop, the selection that `model` still owes.
+// Both the completion event and the request that started the download call this;
+// whichever comes first takes the selection, so it is applied once.
+async function settleParakeetSelect(qc: QueryClient, model: string, success: boolean) {
+  if (parakeetPull.pendingSelect !== model) return;
+  parakeetPull.pendingSelect = null;
+  if (!success) return;
+  // Same coercion as an explicit switch: auto-selecting Parakeet after a
+  // download must not leave a Whisper-only pin (e.g. 'ja') in config.
+  // An engine chosen while the language is coerced wins, and keeps
+  // its language pin.
+  const choices = parakeetPull.choices;
+  const stillWanted = () => parakeetPull.choices === choices;
+  await coerceLanguageForParakeet(stillWanted);
+  // Best-effort: the model is installed either way, and Settings shows the
+  // saved engine once it refetches.
+  try {
+    if (stillWanted()) unwrap(await ipc().transcriptionEngine.set('parakeet'));
+  } catch {
+    // Leave the engine setting to report the saved value.
+  }
+  // Coercion may have reset the pin to 'auto'; refresh the language query
+  // so the Settings dropdown + live dock toggle don't show the stale
+  // pre-coercion code. Mirrors useSetActiveTranscription's onSuccess.
+  qc.invalidateQueries({ queryKey: ['settings', 'language'] });
+}
+
 export function usePullParakeetModel() {
   const qc = useQueryClient();
   // Parakeet only has the one model today, but keyed-by-id state still
@@ -807,23 +834,7 @@ export function usePullParakeetModel() {
         const { [key]: _drop, ...rest } = prev;
         return rest;
       });
-      if (parakeetPull.pendingSelect === key) {
-        parakeetPull.pendingSelect = null;
-        const choices = parakeetPull.choices;
-        if (success) {
-          // Same coercion as an explicit switch: auto-selecting Parakeet after a
-          // download must not leave a Whisper-only pin (e.g. 'ja') in config.
-          // An engine chosen while the language is coerced wins, and keeps
-          // its language pin.
-          const stillWanted = () => parakeetPull.choices === choices;
-          await coerceLanguageForParakeet(stillWanted);
-          if (stillWanted()) await ipc().transcriptionEngine.set('parakeet');
-          // Coercion may have reset the pin to 'auto'; refresh the language query
-          // so the Settings dropdown + live dock toggle don't show the stale
-          // pre-coercion code. Mirrors useSetActiveTranscription's onSuccess.
-          qc.invalidateQueries({ queryKey: ['settings', 'language'] });
-        }
-      }
+      await settleParakeetSelect(qc, key, success);
       qc.invalidateQueries({ queryKey: parakeetKeys.all });
       qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
     });
@@ -846,6 +857,14 @@ export function usePullParakeetModel() {
     const pull = (async () => {
       try {
         unwrap(await ipc().parakeetModels.pull(id));
+        // The download is over: a request made while its selection is being
+        // applied starts anew instead of joining it.
+        parakeetPull.inFlight.delete(id);
+        // Does nothing if a mounted hook heard the completion event; with
+        // Settings closed there is none.
+        await settleParakeetSelect(qc, id, true);
+        qc.invalidateQueries({ queryKey: parakeetKeys.all });
+        qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
       } catch (err) {
         if (parakeetPull.pendingSelect === id) parakeetPull.pendingSelect = null;
         throw err;

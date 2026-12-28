@@ -224,6 +224,14 @@ export function Processing() {
           flushTimerRef.current = setTimeout(flushPending, 50);
         }
       }),
+      ipc().on.summaryDiscarded((e) => {
+        if (e.summaryFile) return;
+        if (activeSession && e.sessionName !== activeSession) return;
+        // Buffered chunks too, or the next flush would bring text back.
+        pendingChunkRef.current = '';
+        setStreamText('');
+        setChunkProgress(null);
+      }),
       ipc().on.summaryTitle((e) => {
         if (activeSession && e.sessionName !== activeSession) return;
         setStreamedTitle(e.title);

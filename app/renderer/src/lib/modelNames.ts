@@ -22,6 +22,9 @@ const KNOWN: Record<string, KnownModel> = {
   'gpt-4o': { name: 'GPT-4o', tier: 'balanced' },
   'gpt-4.1': { name: 'GPT-4.1', tier: 'balanced' },
   'gpt-5': { name: 'GPT-5', tier: 'best' },
+  'gpt-6-luna': { name: 'GPT-6 Luna', tier: 'fast' },
+  'gpt-6.1-terra': { name: 'GPT-6.1 Terra', tier: 'balanced' },
+  'gpt-6.2-sol': { name: 'GPT-6.2 Sol', tier: 'best' },
   // Anthropic
   'claude-haiku-4-5-20251001': { name: 'Claude Haiku 4.5', tier: 'fast' },
   'claude-3-5-haiku-latest': { name: 'Claude Haiku 3.5', tier: 'fast' },
@@ -57,7 +60,7 @@ const KNOWN: Record<string, KnownModel> = {
 /** Recommended cloud models per provider, fastest first, shown in the
  *  Settings picker before any connection test. Custom endpoints have none. */
 export const RECOMMENDED_CLOUD_MODELS: Record<CloudProvider, readonly string[]> = {
-  openai: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-5-mini', 'gpt-4.1', 'gpt-5'],
+  openai: ['gpt-6-luna', 'gpt-6.1-terra'],
   anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6', 'claude-opus-5-6'],
   bedrock: [],
   custom: [],
@@ -74,7 +77,7 @@ export const RECOMMENDED_CLOUD_MODELS: Record<CloudProvider, readonly string[]> 
 
 /** The model each provider starts on (CLOUD_MODEL_DEFAULTS in src/config.py). */
 export const DEFAULT_CLOUD_MODEL: Record<CloudProvider, string> = {
-  openai: 'gpt-4o-mini',
+  openai: 'gpt-6-luna',
   anthropic: 'claude-haiku-4-5-20251001',
   bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
   custom: 'gpt-4o-mini',

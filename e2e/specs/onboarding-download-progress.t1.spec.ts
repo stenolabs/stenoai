@@ -272,13 +272,16 @@ test('Settings displays Parakeet file progress next to the pending model selecti
   await page.getByTestId('transcription-model-select').click();
   await page.getByRole('option', { name: /Parakeet TDT v3/ }).click();
   await expect(page.getByTestId('transcription-model-select')).toBeDisabled();
-  await expect(page.getByRole('status')).toContainText('Current file: 120.0 MB available.');
+  // Scoped to the page content: the dock's recording-status live region is
+  // always mounted (empty while idle) and also has the status role.
+  const progress = page.getByRole('main').getByRole('status');
+  await expect(progress).toContainText('Current file: 120.0 MB available.');
   await app.evaluate(({ BrowserWindow }) => {
     const model = process.platform === 'darwin'
       ? 'mlx-community/parakeet-tdt-0.6b-v3' : 'istupakov/parakeet-tdt-0.6b-v3-onnx';
     BrowserWindow.getAllWindows()[0].webContents.send('parakeet-pull-progress', { model, stage: 'loading' });
   });
-  await expect(page.getByRole('status')).toContainText('Download complete. Preparing model…');
+  await expect(progress).toContainText('Download complete. Preparing model…');
 });
 
 for (const [platform, size] of [['darwin', '~2.5 GB'], ['win32', '~670 MB']] as const) {

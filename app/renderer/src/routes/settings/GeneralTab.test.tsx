@@ -484,6 +484,24 @@ describe('GeneralTab Record system audio', () => {
     ).toBeTruthy();
   });
 
+  test('auto-detect: Linux follows PipeWire support', () => {
+    // Linux watches PipeWire with pw-dump, the same requirement as system audio.
+    h.systemAudioSupport.data = { supported: true, osVersion: '6.17', platform: 'linux' };
+    const { unmount } = render(<GeneralTab />);
+    expect(screen.queryByText(/Requires PipeWire/)).toBeNull();
+    const row = screen.getByText('Auto-detected meetings').parentElement?.parentElement;
+    expect((row?.querySelector('[role="switch"]') as HTMLButtonElement | null)?.disabled).toBe(false);
+    unmount();
+
+    h.systemAudioSupport.data = { supported: false, osVersion: '6.17', platform: 'linux' };
+    render(<GeneralTab />);
+    expect(screen.getByText(/notify you when a call starts\. Requires PipeWire \(pw-dump and pw-record\)\./)).toBeTruthy();
+    expect(screen.getByText(/participants when necessary\. Requires PipeWire \(pw-dump and pw-record\)\./)).toBeTruthy();
+    expect(screen.queryByText(/Requires macOS 14/)).toBeNull();
+    const row2 = screen.getByText('Auto-detected meetings').parentElement?.parentElement;
+    expect((row2?.querySelector('[role="switch"]') as HTMLButtonElement | null)?.disabled).toBe(true);
+  });
+
   test('auto-detect: no macOS-14 note on macOS 14+', () => {
     h.systemAudioSupport.data = {
       supported: true,
@@ -646,4 +664,18 @@ describe('GeneralTab meeting sections', () => {
     expect(after).toBeLessThan(post);
     expect(post).toBeLessThan(recording);
   });
+});
+
+test('the auto-stop switch and its duration select have names of their own', () => {
+  render(<GeneralTab />);
+  const toggle = screen.getByRole('switch', { name: 'Auto-stop on silence' });
+  const duration = screen.getByRole('combobox', { name: 'Silence duration' });
+  // Both are described by the row's description.
+  for (const control of [toggle, duration]) {
+    const id = control.getAttribute('aria-describedby');
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id!)?.textContent).toBe(
+      'End the recording and start processing it once both the mic and system audio have been silent for the chosen duration. Useful when you forget to stop after a meeting ends.',
+    );
+  }
 });

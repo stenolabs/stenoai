@@ -31,6 +31,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { MeetingsShell } from '@/components/MeetingsShell';
 import { SpeakerReviewPanel } from '@/components/SpeakerReviewPanel';
 import { SuggestedActions } from '@/components/actions/SuggestedActions';
+import { ObsidianNotice } from '@/components/ObsidianNotice';
 import {
   Select,
   SelectContent,
@@ -333,6 +334,14 @@ function DetailContent({
   const [isEditingTitle, setIsEditingTitle] = React.useState(false);
   const [titleError, setTitleError] = React.useState<string | null>(null);
   const titleEditRef = React.useRef<HTMLSpanElement>(null);
+  // Set when the title edit ends from the keyboard (Enter or Escape): the
+  // edit field is replaced by the title button, and the button, also the one
+  // remounted after a rename, takes focus back so Tab continues from there.
+  // Cleared once focus leaves the title.
+  const refocusTitleRef = React.useRef(false);
+  const titleButtonRef = React.useCallback((el: HTMLSpanElement | null) => {
+    if (el && refocusTitleRef.current) el.focus();
+  }, []);
 
   React.useEffect(() => {
     const pending = pendingTitleRegens.get(summaryFile);
@@ -347,6 +356,7 @@ function DetailContent({
   }, [summaryFile]);
 
   React.useEffect(() => {
+    if (isEditingTitle) refocusTitleRef.current = false;
     if (isEditingTitle && titleEditRef.current) {
       const el = titleEditRef.current;
       el.focus();
@@ -460,6 +470,13 @@ function DetailContent({
       setStreamPhase((prev) => (prev === 'analyzing' || prev === 'idle' ? 'generating' : prev));
       setStreamText((prev) => prev + e.chunk);
     });
+    // The streamed text was cut off and is not kept. Only the text goes: the
+    // phase stays, because the job still owns the note until it completes.
+    const offDiscarded = ipc().on.summaryDiscarded((e) => {
+      if (e.summaryFile !== summaryFile) return;
+      setChunkProgress(null);
+      setStreamText('');
+    });
     const offComplete = ipc().on.summaryComplete((e) => {
       if (e.summaryFile !== summaryFile) return;
       if (!e.success) {
@@ -559,6 +576,7 @@ function DetailContent({
     });
     return () => {
       offChunk();
+      offDiscarded();
       offComplete();
       offProcessing();
       offProgress();
@@ -1576,7 +1594,7 @@ function DetailContent({
             aria-label={t('meeting.regenerateTitleAria')}
             title={t('meeting.regenerateTitleAria')}
             className={cn(
-              'inline-flex items-center justify-center opacity-0 transition-opacity group-hover:opacity-100 disabled:pointer-events-none',
+              'inline-flex items-center justify-center opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 disabled:pointer-events-none',
               titleRegening && 'opacity-100'
             )}
             style={{
@@ -1591,7 +1609,10 @@ function DetailContent({
             <RefreshCw className={cn('size-[0.45em]', titleRegening && 'animate-spin')} />
           </button>
           {isEditingTitle ? (
+            // Keyed apart from the title button: reusing the node would keep
+            // whatever was typed, an emptied title included, in the button.
             <span
+              key="title-edit"
               ref={titleEditRef}
               contentEditable
               suppressContentEditableWarning
@@ -1610,9 +1631,11 @@ function DetailContent({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
+                  refocusTitleRef.current = true;
                   (e.currentTarget as HTMLSpanElement).blur();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
+                  refocusTitleRef.current = true;
                   if (titleEditRef.current) titleEditRef.current.textContent = info.name;
                   setIsEditingTitle(false);
                 }
@@ -1622,7 +1645,24 @@ function DetailContent({
               {info.name}
             </span>
           ) : (
-            <span className="cursor-text" onClick={() => setIsEditingTitle(true)}>
+            <span
+              key="title-button"
+              ref={titleButtonRef}
+              role="button"
+              tabIndex={0}
+              onBlur={() => {
+                refocusTitleRef.current = false;
+              }}
+              className="cursor-text rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring)]"
+              onClick={() => setIsEditingTitle(true)}
+              onKeyDown={(e) => {
+                if (e.metaKey || e.ctrlKey || e.altKey) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setIsEditingTitle(true);
+                }
+              }}
+            >
               {info.name}
             </span>
           )}
@@ -1665,6 +1705,7 @@ function DetailContent({
             {titleError}
           </p>
         )}
+        <ObsidianNotice summaryFile={summaryFile} />
       </header>
 
       <div className="flex flex-col gap-3">

@@ -90,7 +90,8 @@ editor changes are not part of the export.
   once, its audio can end up set aside in an `import-*` folder under
   `.meeting-transfer`. Import it on one computer first.
   Failed imports remove their staging files. Deleting an imported meeting
-  retains audio during Undo and removes its owned tracks when deletion commits.
+  retains audio during Undo and moves its owned tracks to the trash when
+  deletion commits. A track that the trash refuses twice is removed for good.
 - File associations: macOS declares the `org.steno.meeting-transfer` type;
   the Windows installer registers `.stenomeeting`; the Linux .deb installs the
   `application/x-stenomeeting` MIME type and the AppImage desktop entry

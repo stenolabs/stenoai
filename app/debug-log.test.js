@@ -32,3 +32,18 @@ test('reads the accessor on every call (window created/destroyed after wiring)',
   sendDebugLog('gone'); // destroyed again — dropped
   assert.deepStrictEqual(real.sent, [['debug-log', 'after']]);
 });
+
+test('never throws, whether the window is destroyed or the send fails', () => {
+  const destroyed = {
+    isDestroyed: () => true,
+    get webContents() { throw new TypeError('Object has been destroyed'); },
+  };
+  const failing = {
+    isDestroyed: () => false,
+    webContents: { send: () => { throw new TypeError('Object has been destroyed'); } },
+  };
+  for (const win of [destroyed, failing]) {
+    const sendDebugLog = createDebugLog({ getMainWindow: () => win });
+    assert.doesNotThrow(() => sendDebugLog('dropped'));
+  }
+});

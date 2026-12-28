@@ -1,5 +1,6 @@
 {
   "name": "stenoai",
+  "desktopName": "stenoai.desktop",
   "version": "0.9.1",
   "description": "AI powered intelligence layer for confidential workflows",
   "main": "main.js",
@@ -262,11 +263,13 @@
       ]
     },
     "linux": {
+      "syncDesktopName": true,
       "category": "AudioVideo",
       "maintainer": "Steno <ruzin@stenoai.co>",
       "icon": "build/icon.png",
       "target": [
         { "target": "deb", "arch": ["x64"] },
+        { "target": "rpm", "arch": ["x64"] },
         { "target": "AppImage", "arch": ["x64"] }
       ],
       "artifactName": "stenoAI-linux-${version}-${arch}.${ext}",
@@ -290,7 +293,34 @@
         "libatspi2.0-0",
         "libuuid1",
         "libsecret-1-0",
-        "libportaudio2"
+        "libvulkan1",
+        "libasound2t64 | libasound2",
+        "libgbm1",
+        "libgomp1"
+      ]
+    },
+    "rpm": {
+      "depends": [
+        "gtk3",
+        "libnotify",
+        "nss",
+        "libXScrnSaver",
+        "libXtst",
+        "xdg-utils",
+        "at-spi2-core",
+        "libuuid",
+        "libsecret",
+        "alsa-lib",
+        "mesa-libgbm",
+        "vulkan-loader",
+        "libgomp",
+        "pipewire-utils"
+      ],
+      "afterRemove": "build/rpm-after-remove.tpl",
+      "fpm": [
+        "--directories=/opt/Steno",
+        "--rpm-compression-level=6",
+        "--rpm-rpmbuild-define=_build_id_links none"
       ]
     },
     "nsis": {

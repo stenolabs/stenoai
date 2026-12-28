@@ -111,8 +111,45 @@ function buildCaptureErrorBody({ name, phase = 'start', platform = process.platf
   return "Steno couldn't start the recording. Try again in a moment.";
 }
 
+/**
+ * Body of the "Recording mic-only" notice: wanted system audio is missing from
+ * a running recording. The System Settings hint is for a denied permission on
+ * macOS only; anywhere else it would send the user to a setting that is not
+ * the cause (#694).
+ */
+function buildMicOnlyBody({ permissionDenied = false, platform = process.platform } = {}) {
+  return platform === 'darwin' && permissionDenied === true
+    ? 'System audio could not be captured. Check Steno’s Screen & System Audio Recording access in System Settings.'
+    : 'System audio could not be captured. Continuing with the microphone only.';
+}
+
+/**
+ * The microphone disappeared during a recording. `label` is the one the
+ * recording goes on with, null when none could be opened. `systemAudio` says
+ * whether anything is still being recorded without it. The toast shows one line
+ * of about 35 characters, so the microphone's name stands alone.
+ */
+function buildMicrophoneChangedNotificationOptions({ label = null, systemAudio = false } = {}) {
+  if (typeof label === 'string') {
+    // Chromium labels the system default "Default - <name>".
+    const name = label.replace(/^Default - /, '').trim();
+    return {
+      title: 'Microphone switched',
+      body: name || 'Recording with another microphone',
+    };
+  }
+  return {
+    title: 'Microphone disconnected',
+    body: systemAudio
+      ? 'Connect a mic to record your voice'
+      : 'Connect a mic to keep recording',
+  };
+}
+
 module.exports = {
   buildNoteReadyNotificationOptions,
   buildTranscriptReadyBody,
   buildCaptureErrorBody,
+  buildMicOnlyBody,
+  buildMicrophoneChangedNotificationOptions,
 };

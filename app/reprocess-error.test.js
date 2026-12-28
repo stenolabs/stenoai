@@ -8,6 +8,7 @@ const { EventEmitter } = require('node:events');
 const ts = require('typescript');
 const { makeLineReader } = require('./backend-stream');
 const { classifyReprocessError } = require('./reprocess-error');
+const { createStorageGate } = require('./storage-gate');
 
 const cases = [
   ['Connection error.', 'generation_connection_failed'],
@@ -61,6 +62,7 @@ async function start(validationError) {
   vm.runInNewContext(watchdogDeclaration.getText(file) + '\n' + registration.getText(file), {
     ipcMain: { handle: (_channel, fn) => { handler = fn; } },
     classifyReprocessError, makeLineReader, Buffer,
+    storageGate: createStorageGate(),
     validateMeetingFilePath: async () => validationError ? { error: validationError } : { realPath: '/synthetic/meeting.md' },
     activeReprocessJobs: jobs, getAiEnv: () => ({}),
     getBackendEnv: () => ({}), getTranscriptionEnv: async () => ({}),

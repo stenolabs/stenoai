@@ -4,7 +4,13 @@ import {
   draftNotesFor,
   getLiveDraft,
   renameByHand,
+  renameMarkDepthForTest,
   takeManualRename,
+  noteRecordingFinished,
+  parkLiveTitle,
+  restoreDraft,
+  resetLiveTitleState,
+  takePendingTitle,
   useLiveDraftStore,
   type DraftEntry,
 } from './liveDraftStore';
@@ -42,6 +48,7 @@ describe('draftBelongsTo', () => {
 describe('ensure', () => {
   beforeEach(() => {
     useLiveDraftStore.setState({ drafts: {} });
+    resetLiveTitleState();
   });
 
   test('binds the recording id that arrives after the optimistic start', () => {
@@ -124,6 +131,15 @@ describe('renameByHand', () => {
     expect(takeManualRename('kept_summary.md', 0)).toBe(true);
   });
 
+  test('renames that went through do not keep a growing chain of marks', async () => {
+    for (let i = 0; i < 5; i += 1) await renameByHand('many_summary.md', async () => {});
+    expect(renameMarkDepthForTest('many_summary.md')).toBe(1);
+    await expect(
+      renameByHand('many_summary.md', async () => { throw new Error('then failed'); }),
+    ).rejects.toThrow('then failed');
+    expect(takeManualRename('many_summary.md', 0)).toBe(true);
+  });
+
   test('two renames that both fail leave no mark, whatever order they fail in', async () => {
     let failFirst: (e: Error) => void = () => {};
     let failSecond: (e: Error) => void = () => {};
@@ -137,3 +153,90 @@ describe('renameByHand', () => {
   });
 });
 
+describe('parkLiveTitle', () => {
+  const bound = (title: string, recordingId: string | null = 'rec-a'): DraftEntry => ({
+    title,
+    notes: '',
+    startedAtMs: 5,
+    recordingId,
+  });
+
+  beforeEach(() => {
+    resetLiveTitleState();
+  });
+
+  test('keeps a changed title of a bound draft once', () => {
+    parkLiveTitle('Note', bound('Budget review'));
+    expect(takePendingTitle('rec-a')).toEqual({ title: 'Budget review', startedAtMs: 5 });
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+  });
+
+  test('keeps nothing for an unbound draft, an empty title or the default name', () => {
+    parkLiveTitle('Note', bound('Budget review', null));
+    parkLiveTitle('Note', bound(''));
+    parkLiveTitle('Note', bound('Note'));
+    parkLiveTitle('Note', undefined);
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+    expect(takePendingTitle(null)).toBeUndefined();
+  });
+
+  test('a title changed back to the default drops what was kept', () => {
+    parkLiveTitle('Note', bound('Budget review'));
+    parkLiveTitle('Note', bound('Note'));
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+  });
+});
+
+describe('parked titles', () => {
+  beforeEach(() => {
+    resetLiveTitleState();
+  });
+
+  test('a parked title is not dropped however many others are parked after it', () => {
+    for (let i = 0; i < 30; i++) {
+      parkLiveTitle('Note', {
+        title: `Title ${i}`,
+        notes: '',
+        startedAtMs: i,
+        recordingId: `rec-${i}`,
+      });
+    }
+    expect(takePendingTitle('rec-0')).toEqual({ title: 'Title 0', startedAtMs: 0 });
+  });
+});
+
+describe('restoreDraft', () => {
+  const entry = (title: string, recordingId: string | null): DraftEntry => ({
+    title, notes: '', startedAtMs: 5, recordingId,
+  });
+
+  beforeEach(() => {
+    resetLiveTitleState();
+    useLiveDraftStore.setState({ drafts: {} });
+  });
+
+  test('puts back a draft whose recording is still processing and drops its parked title', () => {
+    parkLiveTitle('Note', entry('Budget review', 'rec-a'));
+    useLiveDraftStore.getState().restore('Note', entry('', null));
+    restoreDraft('Note', entry('Budget review', 'rec-a'));
+    expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-a');
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+  });
+
+  test('leaves a draft another recording took meanwhile, and the parked title with it', () => {
+    parkLiveTitle('Note', entry('Budget review', 'rec-a'));
+    useLiveDraftStore.getState().restore('Note', entry('Design sync', 'rec-c'));
+    restoreDraft('Note', entry('Budget review', 'rec-a'));
+    expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-c');
+    expect(takePendingTitle('rec-a')).toEqual({ title: 'Budget review', startedAtMs: 5 });
+  });
+
+  test('does not put back a finished recording, and parks nothing for it', () => {
+    noteRecordingFinished('rec-a');
+    parkLiveTitle('Note', entry('Budget review', 'rec-a'));
+    expect(takePendingTitle('rec-a')).toBeUndefined();
+    useLiveDraftStore.getState().restore('Note', entry('', null));
+    restoreDraft('Note', entry('Budget review', 'rec-a'));
+    expect(useLiveDraftStore.getState().drafts.Note).toBeUndefined();
+  });
+});

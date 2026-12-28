@@ -8,7 +8,7 @@ const { EventEmitter } = require('node:events');
 const { writePackage, readPackage } = require('./meeting-transfer-codec');
 const { registerMeetingTransferIpc } = require('./meeting-transfer-ipc');
 const ID = '11111111-2222-4333-8444-555555555555';
-async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio, whenStorageReady, isDeletePending } = {}) {
+async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio, enterStorage, isDeletePending } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'steno-transfer-ipc-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const handlers = {};
@@ -36,7 +36,8 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
       showSaveDialog: async () => { if (onSave) await onSave(); return { canceled: false, filePath: destination }; },
     },
     getMainWindow: () => win, exposeMainWindow() {}, isBusy: () => busy,
-    getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root, whenStorageReady, isDeletePending,
+    ...(enterStorage ? { enterStorage } : {}),
+    getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root, isDeletePending,
     readMeeting: async () => ({ realPath: path.join(root, 'output', 'original_summary.json'), fingerprint: fingerprint ? fingerprint() : 'same',
       meeting }),
     findAudioSource: findAudio || (async () => source),
@@ -57,16 +58,6 @@ async function until(check) {
   }
   assert.fail('Expected queued transfer completion');
 }
-test('an import confirmed before the storage location is known waits for it', async t => {
-  let ready;
-  const ctx = await setup(t, { whenStorageReady: () => new Promise(resolve => { ready = resolve; }) });
-  ctx.service.openFile(ctx.file);
-  await ctx.invoke('meeting-transfer-ready');
-  await until(() => ready);
-  assert.equal(ctx.events.length, 0);
-  ready();
-  await until(() => ctx.events.length === 1);
-});
 test('cold open-file waits for subscribed renderer, reload waits for a fresh ready handshake', async t => {
   const ctx = await setup(t);
   let prevented = false;
@@ -344,4 +335,16 @@ test('an export whose own audio cannot be converted does not tell the user to as
   assert.equal(result.error_code, 'unsupported_audio');
   assert.match(result.error, /without audio/);
   assert.doesNotMatch(result.error, /sender/);
+});
+
+test('an import holds the storage location while it writes, and says so when a change hangs', async t => {
+  const notes = () => require('node:fs').readdirSync(path.join(ctx.root, 'output'), { recursive: true })
+    .filter((name) => String(name).endsWith('_summary.json')).length;
+  const seen = [];
+  const ctx = await setup(t, { enterStorage: async () => () => seen.push(notes()) });
+  assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).success, true);
+  assert.deepEqual(seen, [1], 'let go once, with the note in place');
+  const hanging = await setup(t, { enterStorage: async () => null });
+  assert.equal((await hanging.invoke('import-meeting-package', hanging.file)).error_code, 'storage_changing');
+  await assert.rejects(fs.readdir(path.join(hanging.root, 'output')));
 });

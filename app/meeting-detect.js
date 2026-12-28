@@ -34,8 +34,33 @@ const BROWSER_ALLOWLIST = [
   /^org\.mozilla\./,                   // Firefox
 ];
 
+// The same two lists for Linux (linux-mic-monitor.js), where a Flatpak app is
+// named by its app ID and anything else by its executable. Kept apart, because
+// macOS bundle ids and Flatpak app IDs look alike.
+const LINUX_MEETING_APP_ALLOWLIST = [
+  /^us\.zoom\.Zoom$/,                  // Zoom (Flatpak)
+  /^com\.slack\.Slack$/,               // Slack (Flatpak)
+  /^com\.discordapp\.Discord$/,        // Discord (Flatpak)
+  /^com\.github\.IsmaelMartinez\.teams_for_linux$/, // Teams for Linux (Flatpak)
+  /^(zoom|ZoomWebviewHost|teams-for-linux|slack|discord|Discord|webex|CiscoCollabHost|skypeforlinux)$/,
+];
+const LINUX_BROWSER_ALLOWLIST = [
+  /^org\.mozilla\.firefox$/,           // Firefox (Flatpak)
+  /^com\.google\.Chrome$/,             // Chrome (Flatpak)
+  /^org\.chromium\.Chromium$/,         // Chromium (Flatpak)
+  /^com\.brave\.Browser$/,             // Brave (Flatpak)
+  /^com\.microsoft\.Edge$/,            // Edge (Flatpak)
+  /^com\.vivaldi\.Vivaldi$/,           // Vivaldi (Flatpak)
+  /^io\.gitlab\.librewolf-community$/, // LibreWolf (Flatpak)
+  /^(firefox|firefox-bin|firefox-esr|librewolf|chrome|chromium|chromium-browser|google-chrome|brave|msedge|vivaldi-bin|opera)$/,
+];
+
+const matches = (list, evt) => list.some((re) => re.test(evt.app_id));
+const isLinuxEvent = (evt) => evt.source === 'pipewire';
+
 function isBrowserApp(evt) {
-  return Boolean(evt && evt.app_id) && BROWSER_ALLOWLIST.some((re) => re.test(evt.app_id));
+  if (!evt || !evt.app_id) return false;
+  return matches(isLinuxEvent(evt) ? LINUX_BROWSER_ALLOWLIST : BROWSER_ALLOWLIST, evt);
 }
 
 // Decide whether an app_id-less ("device-level") mic event should still be
@@ -54,7 +79,8 @@ function allowsDeviceLevelFallback(platform, systemVersion) {
 // only has a reliable per-app signal on macOS 14+; on macOS 12/13 it falls back
 // to a coarse device-level ("an app") signal that misfires (see #116, #262), so
 // we gate the whole feature to macOS 14+ and never spawn the watcher below it.
-// Non-darwin returns false — auto-detect is a macOS-only feature.
+// Non-darwin returns false here; Linux has its own watcher (PipeWire, see
+// linux-mic-monitor.js) and main.js checks it separately.
 //
 // Parse direction on failure is PERMISSIVE: an unparseable version returns true.
 // Auto-detect is opt-in and the <14 device-level path is exactly what we're
@@ -71,7 +97,7 @@ function isMacos14Plus(platform, systemVersion) {
 function isMeetingApp(evt, { allowDeviceLevelFallback = false } = {}) {
   if (!evt) return false;
   if (!evt.app_id) return allowDeviceLevelFallback;
-  return MEETING_APP_ALLOWLIST.some((re) => re.test(evt.app_id)) || isBrowserApp(evt);
+  return matches(isLinuxEvent(evt) ? LINUX_MEETING_APP_ALLOWLIST : MEETING_APP_ALLOWLIST, evt) || isBrowserApp(evt);
 }
 
 module.exports = {
