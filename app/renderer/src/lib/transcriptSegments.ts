@@ -15,13 +15,16 @@ export interface Segment {
 }
 
 // A diarised line: an optional `[MM:SS[.sss]]` / `[H:MM:SS[.sss]]` timestamp,
-// then a `[You]` / `[Others]` / `[Speaker N]` speaker marker, then the text up
-// to the next marker (or end). Fractional seconds make sub-second merge bounds
-// testable and remain compatible with the backend's whole-second output.
-// Matched globally rather than split so the optional timestamp stays attached
-// to its own segment instead of trailing the previous one.
+// then a speaker marker (`[You]`, `[Others]`, `[Speaker N]` or a name the user
+// gave), then the text up to the next marker (or end). The backend starts every
+// turn on its own line, so only a marker at the start of a line is a speaker:
+// a sound tag such as `[Music]` inside a turn stays part of its text.
+// Fractional seconds make sub-second merge bounds testable and remain
+// compatible with the backend's whole-second output. Matched globally rather
+// than split so the optional timestamp stays attached to its own segment
+// instead of trailing the previous one.
 const DIARISED_SEGMENT_RE =
-  /(?:\[(\d{1,3}:\d{2}(?::\d{2})?(?:\.\d+)?)\]\s*)?\[([^\]]+)\]\s*([\s\S]*?)(?=(?:\[\d{1,3}:\d{2}(?::\d{2})?(?:\.\d+)?\]\s*)?\[[^\]]+\]|$)/g;
+  /(?<=^|\n)[ \t]*(?:\[(\d{1,3}:\d{2}(?::\d{2})?(?:\.\d+)?)\]\s*)?\[([^\]\n]+)\][ \t]*([\s\S]*?)(?=\n[ \t]*(?:\[\d{1,3}:\d{2}(?::\d{2})?(?:\.\d+)?\]\s*)?\[[^\]\n]+\]|$)/g;
 
 export function parseTranscript(text: string, isDiarised: boolean): Segment[] {
   if (isDiarised) {
