@@ -21,8 +21,8 @@ type ChatProviderFields = {
 /**
  * Whether the cloud/local/remote provider is configured well enough to answer
  * chat: local always works, remote needs its Ollama URL, cloud needs its key.
- * Callers layer their own adapter / org-scope rules on top (those differ
- * between the Chat tab and a conversation), so this covers only the shared core.
+ * The adapter is not covered here (it needs a session) and neither is the org
+ * shared scope: see chatComposerReady and its callers.
  */
 export function chatProviderReady(p: ChatProviderFields | undefined): boolean {
   if (!p) return false;
@@ -36,6 +36,15 @@ export function chatProviderReady(p: ChatProviderFields | undefined): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * Readiness of the Chat tab and conversation composers: the above, plus the
+ * organisation adapter while signed in (signed out it could only fail). Both
+ * must use this, or a chat can be started that refuses follow-up questions.
+ */
+export function chatComposerReady(p: ChatProviderFields | undefined, orgSignedIn: boolean): boolean {
+  return chatProviderReady(p) || (p?.ai_provider === 'adapter' && orgSignedIn);
 }
 
 /**
