@@ -37,6 +37,9 @@ on:
       - 'scripts/license_bundle_guard.py'
       - 'scripts/check-linux-setup-output.js'
       - 'scripts/check-linux-update-feed.js'
+      - 'scripts/build-rpm-repo.sh'
+      - 'scripts/check-rpm-repo.sh'
+      - 'website/public/rpm/**'
       - 'stenoai.spec'
       - 'THIRD_PARTY_NOTICES.md'
       - 'requirements.txt'
@@ -449,13 +452,36 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # What release-linux does with the .rpm, tried on a small one.
+  check-rpm-repo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install rpm and createrepo
+        run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c
+
+      - name: Sign, publish, install and update with dnf
+        run: scripts/check-rpm-repo.sh
+
   release-linux:
-    needs: build-linux
+    needs: [build-linux, check-rpm-repo]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: linux-release # has the signing key, for v* tags only
+    # Two runs for a tag would mix their packages and checksums.
+    concurrency:
+      group: release-linux-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
+      actions: write # to start deploy-website.yml
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       # By name, not by pattern: a missing package then fails the step.
       - name: Download verified Linux AppImage
         uses: actions/download-artifact@v4
@@ -480,6 +506,35 @@ jobs:
         with:
           name: stenoai-linux-${{ needs.build-linux.outputs.version }}-feed
           path: app/dist
+
+      # A second run for a tag would build another file, and dnf remembers the
+      # checksum of the first one.
+      - name: Keep an .rpm that is already published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          RPM=$(basename app/dist/*.rpm)
+          PUBLISHED=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq "
+            .[] | select(.tag_name == \"$GITHUB_REF_NAME\" and (.draft | not)) | .assets[]
+            | select(.name == \"$RPM\" and .state == \"uploaded\").name")
+          if [ -n "$PUBLISHED" ]; then
+            gh release download "$GITHUB_REF_NAME" --pattern "$RPM" --dir app/dist --clobber
+            echo "RPM_IS_PUBLISHED=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install rpm and createrepo
+        run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c
+
+      # Here and not in the build job, where packages from npm and PyPI run code
+      # that could read the key.
+      - name: Sign the .rpm and make the dnf repository
+        env:
+          LINUX_PACKAGE_SIGNING_KEY: ${{ secrets.LINUX_PACKAGE_SIGNING_KEY }}
+        run: |
+          scripts/build-rpm-repo.sh app/dist \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" \
+            website/public/rpm/RPM-GPG-KEY-steno
 
       # Mirrors build-windows.yml's attach step.
       - name: Attach Linux assets to the release (tags only)
@@ -535,10 +590,14 @@ jobs:
                 gh release delete-asset "$TAG" latest-linux.yml --yes
               fi
               for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
+                if [ -n "${RPM_IS_PUBLISHED:-}" ] && [ "$f" = "$RPM" ]; then continue; fi
                 gh release upload "$TAG" "$f" --clobber
               done
-              # Last: from here on, installed apps fetch the packages it names.
+              # Last: from here on, installed apps fetch the packages it names, and
+              # the website offers the .rpm to dnf.
+              gh release upload "$TAG" app/dist/stenoAI-linux-rpm-repodata.tar.gz --clobber
               gh release upload "$TAG" app/dist/latest-linux.yml --clobber
+              gh workflow run deploy-website.yml --ref main
               echo "Uploaded Linux assets to release $TAG."
               exit 0
             fi
