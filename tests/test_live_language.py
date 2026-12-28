@@ -100,6 +100,9 @@ class TranscribeInLanguageTests(unittest.TestCase):
         text, _ = self.run_with({"text": "Should not.", "unsure": True}, RuntimeError("no memory"))
         self.assertEqual(text, "Should not.")
 
+    def test_german_is_not_taken_for_dutch(self):
+        self.assertTrue(live_language.is_other_language("Der Mann kommt jetzt.", "nl"))
+
     def test_short_everyday_words_are_not_foreign(self):
         for language, text in (
             ("de", "Na klar."), ("de", "Na super."), ("en", "Also."), ("en", "Man."),

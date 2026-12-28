@@ -101,7 +101,7 @@ _WORDS = {
             zo heel erg veel meer hier daar er nu toch even in op aan van voor
             naar met bij uit over om te door tot goed goedendag hallo dank graag
             omdat iets niets alles na alle man werden want per ter
-            der den t s n
+            haag t s n
         """,
         "pt": """
             o a os as um uma uns umas de do da dos das em no na nos nas ao aos à
