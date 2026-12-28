@@ -716,6 +716,10 @@ let shortcutQueue = [];
 let pendingShortcutUrls = [];
 let rendererShortcutReady = false;
 let launchedByShortcut = false;
+// Whether the window being created stays hidden at first because a Shortcuts
+// deep link started Steno: set with launchedByShortcut, which the dispatched
+// action clears, possibly before the window is ready. A Dock click clears it.
+let shortcutHidesFirstShow = false;
 // true when this launch was triggered by the OS login item (auto-launch).
 // Set once at startup (before the app_opened event). On a login launch we
 // suppress the first window show so Steno starts hidden in the tray/menu bar,
@@ -983,6 +987,7 @@ async function handleShortcutUrl(incomingUrl) {
 
     if (!ensureMainWindow()) {
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
       pendingShortcutUrls.push(incomingUrl);
       return;
     }
@@ -1000,6 +1005,7 @@ async function handleShortcutUrl(incomingUrl) {
 
   if (!ensureMainWindow()) {
     launchedByShortcut = true;
+    shortcutHidesFirstShow = true;
     pendingShortcutUrls.push(incomingUrl);
     return;
   }
@@ -2337,32 +2343,33 @@ function createWindow(options = {}) {
     .catch(() => { /* reporting the failure failed */ });
 
   windowReadyToShow = false;
+  shortcutHidesFirstShow = launchedByShortcut;
 
-  const showWhenReady = (show) => {
+  const showWhenReady = () => {
     // Always mark readiness so activate/focus handlers (which gate on
     // windowReadyToShow) can reveal the window later — even on a login or
     // Shortcuts launch where we skip the initial show. Only the show() itself
     // is suppressed then, so Steno starts in the tray/menu bar; a tray/Dock
     // click then brings it up normally.
     windowReadyToShow = true;
-    if (launchedHidden || !show) {
+    if (launchedHidden || shortcutHidesFirstShow) {
       return;
     }
     exposeMainWindow({ focus: false });
   };
 
   mainWindow.once('ready-to-show', () => {
-    // A Shortcuts deep link records without showing the window.
-    const show = !launchedByShortcut;
+    // A Shortcuts deep link records without showing the window
+    // (shortcutHidesFirstShow, read once the interface is ready).
     // Wait until React signals it has mounted. Fall back to showing after
     // 4s in case the signal never arrives.
     const onRendererReady = () => {
       clearTimeout(fallback);
-      showWhenReady(show);
+      showWhenReady();
     };
     const fallback = setTimeout(() => {
       ipcMain.removeListener('renderer-ready-to-show', onRendererReady);
-      showWhenReady(show);
+      showWhenReady();
     }, 4000);
     ipcMain.once('renderer-ready-to-show', onRendererReady);
     mainWindow.once('closed', () => {
@@ -2797,6 +2804,7 @@ if (!gotSingleInstanceLock) {
         });
       } else {
         launchedByShortcut = true;
+        shortcutHidesFirstShow = true;
         pendingShortcutUrls.push(shortcutUrl);
       }
     }
@@ -2835,6 +2843,7 @@ if (!gotSingleInstanceLock) {
 
     if (!app.isReady()) {
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
       pendingShortcutUrls.push(incomingUrl);
       return;
     }
@@ -3249,6 +3258,7 @@ if (!gotSingleInstanceLock) {
     if (argvShortcutUrl) {
       pendingShortcutUrls.push(argvShortcutUrl);
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
     }
   }
 
@@ -3320,6 +3330,8 @@ if (!gotSingleInstanceLock) {
       if (windowReadyToShow) {
         exposeMainWindow();
       }
+      // Still loading: the window then shows once it is ready.
+      shortcutHidesFirstShow = false;
       launchedByShortcut = false;
     } else {
       launchedByShortcut = false;
