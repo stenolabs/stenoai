@@ -8,6 +8,7 @@ const path = require('node:path');
 const {
   isOSUpdateEligible,
   isFlatpakManagedInstall,
+  updateNeedsPassword,
   MIN_MACOS_FOR_AUTOUPDATE,
   darwinFloorForMacos,
 } = require('./update-os-gate');
@@ -183,4 +184,13 @@ test('FLATPAK_ID never disables updates on macOS or Windows', () => {
 test('missing arguments fail safe to not-Flatpak', () => {
   assert.strictEqual(isFlatpakManagedInstall(), false);
   assert.strictEqual(isFlatpakManagedInstall({ platform: 'linux', env: FLATPAK_ENV }), false);
+});
+
+test('only an installed .deb or .rpm asks for a password to update', () => {
+  for (const packageType of ['deb', 'rpm']) {
+    assert.strictEqual(updateNeedsPassword({ platform: 'linux', packageType }), true);
+    assert.strictEqual(updateNeedsPassword({ platform: 'win32', packageType }), false);
+  }
+  assert.strictEqual(updateNeedsPassword({ platform: 'linux', packageType: null }), false);
+  assert.strictEqual(updateNeedsPassword(), false);
 });

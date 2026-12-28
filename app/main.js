@@ -1,3 +1,7 @@
+// Steno 0.9.1 starts the AppImage it has just installed on its way out, which is to
+// exit again at once: it waits for that.
+if (process.platform === 'linux' && process.env.APPIMAGE_EXIT_AFTER_INSTALL === 'true') process.exit(0);
+
 const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard, nativeTheme } = require('electron');
 
 // safeStorage is accessed lazily via getSafeStorage(), NOT destructured from the
@@ -98,8 +102,9 @@ const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
-const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const { isOSUpdateEligible, updateNeedsPassword, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const linuxAutostart = require('./linux-autostart');
+const { isUpdatedByDnf, setUpLinuxUpdater } = require('./linux-updater');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { PW_DUMP_MONITOR_ARGS, createLinuxMicTracker } = require('./linux-mic-monitor');
@@ -124,7 +129,7 @@ const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = re
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
-const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
+const { finalLiveSegments, formatLiveTranscript, hasLiveSpeech, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { safeSessionStem, userNotesFilePath, setDraftAside, takeDraft } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
@@ -992,7 +997,7 @@ async function handleShortcutUrl(incomingUrl) {
   }
 
   // A start that is not through yet is stopped too: stopRecordingUi cancels it.
-  if (!recording && pendingRecordingStarts === 0) {
+  if (!recording && pendingRecordingStarts === 0 && !waitingMeeting()) {
     await showShortcutNotification('Recording already stopped');
     launchedByShortcut = false;
     return;
@@ -3263,6 +3268,7 @@ if (!gotSingleInstanceLock) {
     if (!installingUpdate && quitHold.holdExit(event)) return;
     globalShortcut.unregisterAll();
     destroyTray();
+    try { stopMeetingDetection(); } catch (_) {}
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
     // computer): kill each process tree so none outlives the app.
     try { if (mcpActionsService) mcpActionsService.shutdown(); } catch (_) {}
@@ -6623,6 +6629,8 @@ function handleLiveTranscribeLine(line) {
         // channel (mic vs system) produced this segment — a structural
         // fact, not a client-side RMS guess.
         speaker: seg.speaker,
+        // Speech the model could not make out; text is empty.
+        ...(seg.unclear ? { unclear: true } : {}),
       };
       // Invariant maintained on liveTranscriptState.segments: chronologically
       // sorted finals first, followed by at most one in-progress partial per
@@ -7575,7 +7583,7 @@ async function processNextInQueue() {
 // because that's where the batch length and failure markers are known.
 //
 // Returns the temp file path, or null when there's no usable live transcript
-// (different session, too short, or write failed — never blocks processing).
+// (different session, nobody heard, or write failed — never blocks processing).
 const LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS = 100;
 // Bound the fallback snapshot's wait for the sidecar to flush its FINAL
 // utterance. The drain primarily awaits the per-process `_drainPromise` (which
@@ -7639,17 +7647,21 @@ async function snapshotLiveTranscriptForFallback(sessionName) {
     // fallback path, save it with the same You/Others labels as the batch note.
     const finals = finalLiveSegments(liveTranscriptState.segments);
     const { plainText } = formatLiveTranscript(finals);
-    if (plainText.length < LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS) {
+    if (!hasLiveSpeech(liveTranscriptState.segments)) {
       return null;
     }
+    // Too little text cannot stand in for the transcript. That somebody spoke
+    // is still passed on: Python must not take the recording for silent and
+    // delete it.
+    const usable = plainText.length >= LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS;
     // Write to the OS temp dir (cross-platform) with a unique name so
     // overlapping recordings can't clobber each other's snapshot. The .txt
     // name is kept so the orphan sweep (live-snapshot-sweep.js) still matches.
     const fileName = `stenoai-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`;
     const filePath = path.join(os.tmpdir(), fileName);
     // A write cut off half way leaves no partial snapshot behind.
-    if (!writePrivateTemp(filePath, buildLiveSnapshot(finals))) return null;
-    sendDebugLog(`Captured live transcript fallback (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
+    if (!writePrivateTemp(filePath, buildLiveSnapshot(usable ? finals : [], true))) return null;
+    sendDebugLog(`Captured live transcript ${usable ? 'fallback' : 'too short for a fallback'} (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
     return filePath;
   } catch (e) {
     sendDebugLog(`Failed to snapshot live transcript fallback: ${e.message}`);
@@ -7907,6 +7919,7 @@ function abandonCaptureForRenderer(webContents) {
   }
   captureClaimedRecordingId = null;
   captureOwnerWebContents = null;
+  if (autoStartedSession?.recording) clearAutoStartedSession();
   if (systemAudioRecordingActive && String(recordingRuntimeState.startedAtMs) === abandonedId) {
     systemAudioRecordingActive = false;
     currentRecordingSessionName = null;
@@ -7924,10 +7937,12 @@ function abandonCaptureForRenderer(webContents) {
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
 ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
-  if (meetingId && meetingId <= stoppedMeetingCount) {
+  const requestVersion = recordingRequestVersion;
+  const isCancelled = () => requestVersion !== recordingRequestVersion
+    || Boolean(meetingId && meetingId <= stoppedMeetingCount);
+  if (isCancelled()) {
     return { success: false, cancelled: true, error: 'Recording start cancelled' };
   }
-  const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
   // The detected meeting this start was requested for (requestAutoRecord),
   // unless another one has taken its place since.
@@ -7948,7 +7963,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
   try {
     if (pendingCaptureStop) {
       await pendingCaptureStop.promise;
-      if (requestVersion !== recordingRequestVersion) {
+      if (isCancelled()) {
         return refuse({ cancelled: true, error: 'Recording start cancelled' });
       }
       if (pendingCaptureStop) {
@@ -7960,6 +7975,11 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     }
     if (systemAudioRecordingActive) {
       return refuse({ error: 'Recording already in progress' });
+    }
+    // An auto-record request or a notification tap (Take Notes, Join) that
+    // arrives after the person agreed to quit.
+    if ((trigger === 'auto_record' || trigger === 'notification_click') && (isQuitting || backendJobs.quitting)) {
+      return refuse({ cancelled: true, error: 'The app is quitting' });
     }
     // Not while the storage location changes: the recording would be split
     // between the old one and the new one. Refused instead of kept waiting, so
@@ -7992,7 +8012,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
         sendDebugLog('[append] invalid or missing append target; recording as a new note');
       }
     }
-    if (requestVersion !== recordingRequestVersion) {
+    if (isCancelled()) {
       return refuse({ cancelled: true, error: 'Recording start cancelled' });
     }
     // A second start can pass the first guard while the append-path check is
@@ -8055,6 +8075,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     // hook to fire startCapture. reportSystemAudioState then re-affirms it on
     // success / clears it on failure.
     systemAudioRecordingActive = true;
+    if (meeting?.endedBy && meeting === autoStartedSession) handleMicStop(meeting.endedBy);
     applyRecordingBackgroundThrottling();
     // Reset the live transcript buffer before the sidecar starts emitting.
     // On a resume/continue into the SAME note, preserve the previous session's
@@ -8070,7 +8091,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
       liveTranscriptState.summaryFile === currentRecordingAppendTarget
         ? [
             ...(liveTranscriptState.priorSegments || []),
-            ...(liveTranscriptState.segments || []).filter((s) => s && s.isFinal && s.text),
+            ...(liveTranscriptState.segments || []).filter((s) => s && s.isFinal && (s.text || s.unclear)),
           ]
         : [];
     liveTranscriptState = {
@@ -8603,7 +8624,7 @@ const IDLE_AUTO_INSTALL_CHECK_MS = 60 * 1000;
 //     map means one of those is in flight and a relaunch would kill it.
 function gatherIdleInstallState() {
   return {
-    enabled: loadAutoInstallWhenIdleEnabled(),
+    enabled: loadAutoInstallWhenIdleEnabled() && !installAsksForPassword(),
     updateReady: updateDownloadedReady,
     // Between Stop and its hand-over to the queue, a recording is still in flight.
     isRecording: currentRecordingProcess !== null || Boolean(pendingCaptureStop || sysAudioHandoff)
@@ -8710,6 +8731,26 @@ function isFlatpakInstall() {
   });
 }
 
+// 'deb', 'rpm', or null for anything else: an AppImage has no such file. Read
+// once, as removing the package takes the file from the running app.
+let packageType;
+function linuxPackageType() {
+  if (packageType !== undefined) return packageType;
+  packageType = null;
+  if (process.platform === 'linux' && app.isPackaged) {
+    try {
+      packageType = fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+    } catch (_) { /* an AppImage */ }
+  }
+  return packageType;
+}
+
+// See update-os-gate.js. Such an update is downloaded, but only installed when
+// the user asks for it: nobody may be there to answer a password prompt.
+function installAsksForPassword() {
+  return updateNeedsPassword({ platform: process.platform, packageType: linuxPackageType() });
+}
+
 // Looks for an update and lets a download of it run to its end. The check settles
 // while that download is still running (`downloadPromise`), and a connection that
 // drops then rejects it. Nothing else handles that, and an unhandled rejection
@@ -8752,7 +8793,8 @@ function setupAutoUpdater() {
   }
 
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoInstallOnAppQuit = !installAsksForPassword();
+  if (process.platform === 'linux') setUpLinuxUpdater(autoUpdater, { packageType: linuxPackageType(), app });
 
   // Drop a stale non-sticky failure AND tell a mounted About tab, so the banner
   // never outlives the state it describes. Sticky ones are left alone: a full
@@ -8890,11 +8932,10 @@ function setupAutoUpdater() {
     // progress bar with no way to tell it failed.
     pendingDownloadPercent = null;
     // Until a release carrying this platform's update feed is published
-    // (latest.yml on Windows, latest-linux*.yml on Linux — which ships none
-    // at all today), the updater 404s on the feed file. That's an expected
-    // state, not a real failure — log it quietly so it doesn't read as a
-    // scary stack trace for alpha testers, and don't surface it to the
-    // renderer as an error. See isMissingUpdateFeedError for why the match
+    // (latest.yml on Windows, latest-linux.yml on Linux), the updater 404s on
+    // the feed file. That's an expected state, not a real failure — log it
+    // quietly so it doesn't read as a scary stack trace for alpha testers, and
+    // don't surface it to the renderer as an error. See isMissingUpdateFeedError for why the match
     // is not spelled out inline any more.
     if (isMissingUpdateFeedError(msg)) {
       sendDebugLog('Auto-updater: no update feed published for this release yet — skipping.');
@@ -8904,16 +8945,21 @@ function setupAutoUpdater() {
     // the About tab is one sentence naming the phase that failed and whether
     // the user has to do anything — see update-error-copy.js.
     sendDebugLog(`Auto-updater error: ${msg}`);
-    const { message: userMessage, sticky } = describeUpdateError(msg, { phase });
+    const installFailed = installingUpdate;
+    const canRetry = installFailed && installAsksForPassword()
+      && fs.existsSync(autoUpdater.downloadedUpdateHelper?.file ?? '');
+    const { message: userMessage, sticky } = describeUpdateError(msg, { phase, canRetry });
     // The install attempt (if any) is over — a later error is a fresh cycle.
     // The app stays open then, so quitting has to ask about running work again
     // and closing the window on macOS has to hide it again. The restart is no
-    // longer offered, until the next check has found the update once more.
-    const installFailed = installingUpdate;
+    // longer offered, until the next check has found the update once more. Except
+    // where the usual reason is a password prompt that was cancelled.
     if (installFailed) {
       isQuitting = false;
-      updateDownloadedReady = false;
-      pendingUpdateVersion = null;
+      if (!canRetry) {
+        updateDownloadedReady = false;
+        pendingUpdateVersion = null;
+      }
     }
     installingUpdate = false;
     if (updateHoldsQueue) {
@@ -8927,7 +8973,7 @@ function setupAutoUpdater() {
     pendingUpdateError = userMessage;
     pendingUpdateErrorSticky = sticky;
     if (mainWindow) {
-      mainWindow.webContents.send('update-error', { message: userMessage, installFailed });
+      mainWindow.webContents.send('update-error', { message: userMessage, installFailed, canRetry });
     }
   });
 
@@ -8958,7 +9004,8 @@ ipcMain.on('install-update', async () => {
   // "Restart" must not drop a recording or running work without a word.
   if (!(await confirmQuit({ restart: true }))) return;
   // The window was closed instead of answering: that leaves the app, so do not
-  // bring it back. The update is installed on the way out, as with any quit.
+  // bring it back. The update is installed on the way out, as with any quit; a
+  // .deb or .rpm, which would ask for a password, is offered again next time.
   if (!mainWindow || mainWindow.isDestroyed()) {
     isQuitting = true;
     app.quit();
@@ -9053,6 +9100,10 @@ let linuxMicTracker = null;
 // Linux: set until the renderer listens. A call that is already on when Steno
 // starts is reported at once, and its recording request would be lost before that.
 let micMonitorAwaitsRenderer = false;
+let detectionOffTimer = null; // set-auto-detect-meetings: waits for a recording on its way
+// Detection was turned off while a detected meeting is recorded or about to be:
+// nothing new is detected, but the monitor still has to tell when it ends.
+let micMonitorEndsWithMeeting = false;
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9219,6 +9270,8 @@ function isOwnLinuxAudioStream(stream) {
 }
 
 function stopMicMonitor() {
+  clearTimeout(detectionOffTimer);
+  micMonitorEndsWithMeeting = false;
   micMonitorAwaitsRenderer = false;
   if (micMonitorRespawnTimer) {
     clearTimeout(micMonitorRespawnTimer);
@@ -9236,6 +9289,9 @@ function stopMicMonitor() {
   clearBrowserRechecks();
   lastNotifiedAt.clear();
   micActiveApps.clear();
+  // A detected recording that starts only now would not end by itself.
+  autoStarts.startRefused(autoStarts.pendingId());
+  stoppedMeetingCount = detectedMeetingCount;
   clearAutoStartedSession();
 }
 
@@ -9394,9 +9450,11 @@ async function handleMicEvent(line) {
   pendingMicStarts.start(evt);
 
   if (ownMeeting() && evt.app_id === autoStartedSession.app_id) {
+    autoStartedSession.endedBy = null;
     await resumeAutoStartedSession(evt);
     return;
   }
+  if (micMonitorEndsWithMeeting) return;
 
   if (evt.held) {
     sendDebugLog(`[auto-detect] ignoring start (${humanizeAppName(evt)}): its recording was stopped by hand`);
@@ -9437,7 +9495,7 @@ async function evaluateMicStart(evt) {
   pendingMicStarts.prune();
   const current = pendingMicStarts.isCurrent(startToken);
   pendingMicStarts.done(startToken);
-  if (!current) {
+  if (!current || micMonitorEndsWithMeeting) {
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
     return;
   }
@@ -9505,6 +9563,11 @@ function handleMicStop(evt) {
   // Its recording has not begun yet (it waits for the previous one to close):
   // only its own app can end it.
   if (!autoStartedSession.recording && !matches) return;
+  // It is over before its recording begins: the start handler ends that one then.
+  if (waitingMeeting()) {
+    autoStartedSession.endedBy = evt;
+    return;
+  }
   // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
   // stop-recording-ui, which already cleared the session (#652). This guard
   // covers a recording that ended any other way (say, its recorder exited):
@@ -9616,6 +9679,13 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
     if (focus) exposeMainWindow();
     return false;
   }
+  // Detection runs until will-quit. Once the person has agreed to quit, a
+  // start (unattended, or a tap on a toast left on screen) would begin a
+  // recording the quit then cuts off.
+  if (isQuitting || backendJobs.quitting) {
+    sendDebugLog('[auto-detect] auto-record not started: the app is quitting');
+    return false;
+  }
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   sendDebugLog(
     `[auto-detect] ${focus ? 'user requested record' : 'auto-record starting'} ` +
@@ -9712,6 +9782,12 @@ function clearAutoStartedSession() {
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
   if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
   autoStartedSession = null;
+  // Not at once: this can run inside the tracker's own report of what ended.
+  if (micMonitorEndsWithMeeting) {
+    setImmediate(() => {
+      if (micMonitorEndsWithMeeting && !autoStartedSession) stopMicMonitor();
+    });
+  }
 }
 
 // Opt-in dev tool: global shortcuts to fire each completion notification on
@@ -9786,14 +9862,18 @@ function setupAutoMeetingDetector() {
   else micMonitorAwaitsRenderer = true;
 }
 
-app.on('before-quit', () => {
+// The mic monitor and the pre-meeting timers stop in will-quit, not in
+// before-quit: before-quit also runs for a quit the person then cancels in the
+// quit dialog, and nothing would start them again (stopMicMonitor also forgets
+// the auto-started session that auto-stop follows).
+function stopMeetingDetection() {
   stopMicMonitor();
   if (premeetingRescheduleTimer) {
     clearInterval(premeetingRescheduleTimer);
     premeetingRescheduleTimer = null;
   }
   clearPreMeetingTimers();
-});
+}
 
 // sendDebugLog now comes from ./debug-log via createDebugLog(...) wired near the
 // top of this file (the main-window sink is injected as an accessor).
@@ -11201,7 +11281,7 @@ ipcMain.handle('pull-parakeet-model', async (event, modelId) => {
 // behavior are identical to the inline handlers this replaces. Settings-shaped
 // handlers coupled to another domain (telemetry, models, mic-monitor, calendar,
 // tray) deliberately stay in main.js until that domain's own extraction.
-registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog });
+registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended: () => !installAsksForPassword(), updatesComeFromSystem: () => isFlatpakInstall() || isUpdatedByDnf(linuxPackageType()) });
 registerPersonSampleIpc({ ipcMain, runPythonScript });
 registerSpeakerIpc({ ipcMain, runPythonScript, parsePythonFailureJson });
 
@@ -11740,6 +11820,7 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
     // doesn't accidentally start the watcher.
     if (parsed.success) {
       if (enabled) {
+        micMonitorEndsWithMeeting = false;
         if (IS_E2E) {
           sendDebugLog('[auto-detect] E2E mode; setting saved but watcher not started');
         } else if (!app.isPackaged && !process.env[AUTO_DETECT_ENV]) {
@@ -11749,6 +11830,14 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         } else {
           startMicMonitor();
         }
+      } else if (ownMeeting()) {
+        micMonitorEndsWithMeeting = true;
+        clearBrowserRechecks();
+        // Unless its recording never comes.
+        clearTimeout(detectionOffTimer);
+        detectionOffTimer = setTimeout(() => {
+          if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
+        }, MEETING_START_WAIT_MS);
       } else {
         stopMicMonitor();
       }
@@ -12981,6 +13070,7 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     // to the recording that is still running, so it is left alone.
     autoStarts.startFailed();
     if (!currentRecordingProcess) currentRecordingSessionName = null;
+    if (autoStartedSession?.recording) clearAutoStartedSession();
   }
   if (phase === 'request' && message === STORAGE_CHANGING_ERROR) {
     showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
@@ -13231,7 +13321,7 @@ ipcMain.handle('pull-model', async (event, modelName) => {
       });
       activeProcs.set(modelName, proc);
 
-      let lastStdoutLine = '';
+      let stdoutTail = '';
 
       // Ollama's own pull-progress stream can emit dozens of updates per
       // second on a large download (multi-GB models like the NVFP4/MLX
@@ -13254,9 +13344,10 @@ ipcMain.handle('pull-model', async (event, modelName) => {
       };
 
       proc.stdout.on('data', (data) => {
-        const output = data.toString().trim();
+        const text = data.toString();
+        stdoutTail = (stdoutTail + text).slice(-65536);
+        const output = text.trim();
         sendDebugLog(output);
-        if (output) lastStdoutLine = output;
         sendProgress(output);
       });
 
@@ -13294,13 +13385,10 @@ ipcMain.handle('pull-model', async (event, modelName) => {
           return;
         }
 
-        // The backend prints a JSON result as the last stdout line.
-        // Check it even on exit code 0, since the Python CLI may
-        // catch errors and still exit cleanly.
-        let pullResult = null;
-        try { pullResult = JSON.parse(lastStdoutLine); } catch (_) {}
-
-        const succeeded = code === 0 && (!pullResult || pullResult.success !== false);
+        // Success needs the CLI to say so: it exits 0 after a failed download
+        // too, and only its result line tells the two apart.
+        const pullResult = lastJsonResultLine(stdoutTail);
+        const succeeded = code === 0 && pullResult?.success === true;
 
         if (succeeded) {
           sendDebugLog(`Successfully pulled model: ${modelName}`);
@@ -13315,7 +13403,8 @@ ipcMain.handle('pull-model', async (event, modelName) => {
 
           resolve({ success: true, model: modelName });
         } else {
-          const errorMsg = (pullResult && pullResult.error) || `Process exited with code ${code}`;
+          const errorMsg = (pullResult && pullResult.error)
+            || (code === 0 ? 'The download ended without a result' : `Process exited with code ${code}`);
           sendDebugLog(`Failed to pull model: ${modelName} - ${errorMsg}`);
           completedPulls.set(modelName, { success: false, error: errorMsg });
 

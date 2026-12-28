@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   load: vi.fn(),
   save: vi.fn(),
   handlers: null as Handlers | null,
+  provider: 'local',
+  orgSignedIn: false,
 }));
 vi.mock('@/lib/ipc', () => ({
   ipc: () => ({
@@ -28,7 +30,8 @@ vi.mock('@tanstack/react-virtual', () => ({
     scrollToIndex: () => {},
   }),
 }));
-vi.mock('@/hooks/useAi', () => ({ useAiProvider: () => ({ data: { ai_provider: 'local' } }) }));
+vi.mock('@/hooks/useAi', () => ({ useAiProvider: () => ({ data: { ai_provider: h.provider } }) }));
+vi.mock('@/hooks/useOrg', () => ({ useOrgSession: () => ({ data: { signedIn: h.orgSignedIn } }) }));
 vi.mock('@/hooks/useRecipes', () => ({ useRecipes: () => [] }));
 vi.mock('@/components/MeetingsShell', () => ({
   MeetingsShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -46,7 +49,11 @@ const { ChatConversation } = await import('./ChatConversation');
 const { ChatTurnPersister } = await import('@/components/ChatTurnPersister');
 const { StreamingProvider } = await import('@/hooks/useStreamingQuery');
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  h.provider = 'local';
+  h.orgSignedIn = false;
+});
 
 const ANSWER = 'The team ships on Friday.';
 
@@ -117,4 +124,51 @@ test('an answer whose save was rejected stays on screen once', async () => {
 
   await screen.findByTestId('chat-save-failed', {}, { timeout: 4000 });
   expect(screen.getAllByText(ANSWER)).toHaveLength(1);
+});
+
+function renderConversation(sessionId: string, scopeFolderId: string | null) {
+  h.load.mockResolvedValue({
+    success: true,
+    data: {
+      sessions: [{
+        id: sessionId,
+        name: 'Chat',
+        summaryFile: '__global__',
+        scopeFolderId,
+        messages: [{ role: 'user', content: 'First question', ts: 1 }],
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+    },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <StreamingProvider>
+        <ChatConversation sessionId={sessionId} />
+      </StreamingProvider>
+    </QueryClientProvider>,
+  );
+}
+
+// The organisation provider answers every scope, so a chat that started on the
+// Chat tab must accept follow-ups outside the shared-notes scope too.
+test.each([
+  ['all notes', null],
+  ['a personal folder', 'folder-1'],
+])('a signed-in organisation user can follow up in %s', async (_label, scope) => {
+  h.provider = 'adapter';
+  h.orgSignedIn = true;
+  renderConversation(`s-org-${scope ?? 'all'}`, scope);
+
+  await screen.findByText('First question');
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(false));
+});
+
+test('a signed-out organisation user cannot follow up outside the shared notes', async () => {
+  h.provider = 'adapter';
+  renderConversation('s-org-signed-out', null);
+
+  await screen.findByText('First question');
+  expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(true);
 });

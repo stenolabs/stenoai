@@ -468,7 +468,7 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
    git push origin v0.3.0
    ```
    (If using `-m` instead of `-F`, pass `--cleanup=whitespace` anyway — the comment-stripping default applies to both.)
-9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. An AppImage, `.deb` or `.rpm` of 2 GiB or more (GitHub's asset limit) fails the build. `build-release.yml`:
+9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. An AppImage, `.deb` or `.rpm` of 2 GiB or more (GitHub's asset limit) fails the build. `build-linux.yml` also signs the `.rpm` (secret `LINUX_PACKAGE_SIGNING_KEY` of the environment `linux-release`, public key in `website/public/rpm/`) and makes the dnf repository at `stenoai.co/rpm`, which `deploy-website.yml` publishes (`scripts/build-rpm-repo.sh`). `build-release.yml`:
    - Builds the signed + notarized macOS arm64 DMG and ZIP; the release workflow is Apple-Silicon-only
    - Creates a GitHub Release with the tag message in the body (see step 6 for the subject)
    - Uploads the DMG, ZIP, stable download alias, and `latest-mac.yml` update manifest as release assets

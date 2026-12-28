@@ -33,6 +33,7 @@ import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { AgentRecord, LiveAgentTrail } from '@/components/chat/ChatAgentTrail';
 import { chatTurnInMessages, setChatTurnSaveFailed, trackChatTurn, untrackChatTurn, useChatTurn } from '@/lib/chatTurns';
 import { useAiProvider } from '@/hooks/useAi';
+import { useOrgSession } from '@/hooks/useOrg';
 import { navigate } from '@/lib/router';
 import {
   GLOBAL_SCOPE,
@@ -40,7 +41,7 @@ import {
   bucketKey,
   deriveSessionName,
   toBucketLabel,
-  chatProviderReady,
+  chatComposerReady,
 } from '@/lib/chat';
 import { consumePendingNewChat } from '@/routes/Chat';
 import { renderMarkdown } from '@/lib/markdown';
@@ -62,6 +63,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
   const { setActiveId } = chat;
   const streaming = useGlobalStreaming();
   const provider = useAiProvider();
+  const orgSession = useOrgSession();
 
   const [input, setInput] = React.useState('');
   // The live answer for this session, if any (it outlives this page: see lib/chatTurns).
@@ -77,9 +79,9 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
-  // Shared cloud/local/remote readiness; local/remote answer over a
-  // context-capped, most-recent slice (see hint).
-  const providerReady = chatProviderReady(provider.data);
+  // Same rule as the Chat tab; local/remote answer over a context-capped,
+  // most-recent slice (see hint).
+  const providerReady = chatComposerReady(provider.data, orgSession.data?.signedIn === true);
   // Org-scoped follow-ups go through the adapter and don't need the local
   // cloud provider configured — the cloud-key gate becomes irrelevant.
   const isOrgScope = (s: string | null | undefined) => s === ORG_SHARED_SCOPE;
