@@ -58,7 +58,9 @@ test('a quit cancelled in the quit dialog leaves meeting detection running', asy
     windowBuilds: { busy: false },
     installingUpdate: false,
     quitHold: { holdRepeatedQuit: () => false },
-    premeetingRescheduleTimer: null,
+    // A running reschedule timer, so that clearing it shows up as a call.
+    premeetingRescheduleTimer: 7,
+    clearInterval: (timer) => calls.push(`clearInterval:${timer}`),
     isQuitting: false,
     quitFlowRunning: false,
     pendingCaptureStop: null,
@@ -120,41 +122,57 @@ test('an auto-record or notification start that arrives after the quit was agree
     node.expression.getText(file) === 'ipcMain.handle' &&
     ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === 'start-recording-ui')[0];
   assert.ok(handlerNode, 'start-recording-ui must exist in main.js');
-  const run = async (trigger, quitting) => {
+  const run = async (trigger, quitting, { isQuitting = false, storageBusy = quitting } = {}) => {
     let handler;
     const refusedIds = [];
+    let failed = 0;
+    let notices = 0;
     const sandbox = {
       ipcMain: { handle: (_name, fn) => { handler = fn; } },
       recordingRequestVersion: 0,
       pendingCaptureStop: null,
       currentRecordingProcess: null,
       systemAudioRecordingActive: false,
-      isQuitting: false,
+      isQuitting,
       backendJobs: { quitting },
       pendingRecordingStarts: 0,
-      storageGate: { tryEnter: () => () => {} },
+      // The storage location is changing during the quit runs: the quit still
+      // answers first, so no "storage is changing" notice shows while quitting.
+      storageGate: { tryEnter: () => (storageBusy ? null : () => {}) },
+      STORAGE_CHANGING_ERROR: 'storage changing', STORAGE_CHANGING_NOTICE: [],
+      showRecordingFailedNotification: () => { notices++; }, mainWindow: null,
       autoStartedSession: null,
       clearAutoStartedSession() {},
-      autoStarts: { pendingId: () => 5, startRefused: (id) => { refusedIds.push(id); }, startFailed() {} },
+      autoStarts: { pendingId: () => 5, startRefused: (id) => { refusedIds.push(id); }, startFailed: () => { failed++; } },
       // Past the guard the handler is not stubbed: it fails there.
       console: { log() {}, error() {}, warn() {} },
       sendDebugLog() {}, trackEvent() {}, resetRecordingRuntimeState() {}, updateTrayIcon() {},
       classifyErrorReason: () => 'x',
     };
     vm.runInNewContext(`${handlerNode.getText(file)};`, sandbox);
-    return { result: await handler({}, 'Note', trigger), refusedIds };
+    return { result: await handler({}, 'Note', trigger), refusedIds, failed, notices };
   };
   const refused = await run('auto_record', true);
   assert.equal(refused.result.success, false);
   assert.equal(refused.result.cancelled, true);
   // The pending unattended start is dropped, so the next detection is not held back.
   assert.deepEqual(refused.refusedIds, [5]);
+  // Only the pending start goes: startFailed would also drop the start bound
+  // to a recording that is running.
+  assert.equal(refused.failed, 0);
   // A tapped notification is refused too, with no unattended start to fail.
   const tapped = await run('notification_click', true);
   assert.equal(tapped.result.success, false);
   assert.equal(tapped.result.cancelled, true);
   assert.equal(tapped.result.error, 'The app is quitting');
   assert.deepEqual(tapped.refusedIds, [null], 'no unattended start to drop');
+  assert.equal(tapped.failed, 0);
+  assert.equal(tapped.notices, 0, 'no storage notice while quitting');
+  // isQuitting alone, with the storage location not changing, refuses as well.
+  const agreed = await run('auto_record', false, { isQuitting: true, storageBusy: false });
+  assert.equal(agreed.result.error, 'The app is quitting');
+  assert.deepEqual(agreed.refusedIds, [5]);
+  assert.equal(agreed.failed, 0);
   // Before the agreement, and for a start by hand, the guard is not what answers.
   assert.notEqual((await run('auto_record', false)).result.error, 'The app is quitting');
   assert.notEqual((await run('notification_click', false)).result.error, 'The app is quitting');

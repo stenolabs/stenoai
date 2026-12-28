@@ -7959,6 +7959,11 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     if (systemAudioRecordingActive) {
       return refuse({ error: 'Recording already in progress' });
     }
+    // An auto-record request or a notification tap (Take Notes, Join) that
+    // arrives after the person agreed to quit.
+    if ((trigger === 'auto_record' || trigger === 'notification_click') && (isQuitting || backendJobs.quitting)) {
+      return refuse({ cancelled: true, error: 'The app is quitting' });
+    }
     // Not while the storage location changes: the recording would be split
     // between the old one and the new one. Refused instead of kept waiting, so
     // that a Stop or the end of a detected meeting has no waiting start to deal
@@ -7971,11 +7976,6 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
         showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
       }
       return refuse({ error: STORAGE_CHANGING_ERROR });
-    }
-    // An auto-record request or a notification tap (Take Notes, Join) that
-    // arrives after the person agreed to quit.
-    if ((trigger === 'auto_record' || trigger === 'notification_click') && (isQuitting || backendJobs.quitting)) {
-      return refuse({ cancelled: true, error: 'The app is quitting' });
     }
 
     // Validate the append target up front: it must be an existing, canonical
