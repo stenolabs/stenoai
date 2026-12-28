@@ -13231,7 +13231,7 @@ ipcMain.handle('pull-model', async (event, modelName) => {
       });
       activeProcs.set(modelName, proc);
 
-      let lastStdoutLine = '';
+      let stdoutTail = '';
 
       // Ollama's own pull-progress stream can emit dozens of updates per
       // second on a large download (multi-GB models like the NVFP4/MLX
@@ -13254,9 +13254,10 @@ ipcMain.handle('pull-model', async (event, modelName) => {
       };
 
       proc.stdout.on('data', (data) => {
-        const output = data.toString().trim();
+        const text = data.toString();
+        stdoutTail = (stdoutTail + text).slice(-65536);
+        const output = text.trim();
         sendDebugLog(output);
-        if (output) lastStdoutLine = output;
         sendProgress(output);
       });
 
@@ -13294,13 +13295,10 @@ ipcMain.handle('pull-model', async (event, modelName) => {
           return;
         }
 
-        // The backend prints a JSON result as the last stdout line.
-        // Check it even on exit code 0, since the Python CLI may
-        // catch errors and still exit cleanly.
-        let pullResult = null;
-        try { pullResult = JSON.parse(lastStdoutLine); } catch (_) {}
-
-        const succeeded = code === 0 && (!pullResult || pullResult.success !== false);
+        // Success needs the CLI to say so: it exits 0 after a failed download
+        // too, and only its result line tells the two apart.
+        const pullResult = lastJsonResultLine(stdoutTail);
+        const succeeded = code === 0 && pullResult?.success === true;
 
         if (succeeded) {
           sendDebugLog(`Successfully pulled model: ${modelName}`);
@@ -13315,7 +13313,8 @@ ipcMain.handle('pull-model', async (event, modelName) => {
 
           resolve({ success: true, model: modelName });
         } else {
-          const errorMsg = (pullResult && pullResult.error) || `Process exited with code ${code}`;
+          const errorMsg = (pullResult && pullResult.error)
+            || (code === 0 ? 'The download ended without a result' : `Process exited with code ${code}`);
           sendDebugLog(`Failed to pull model: ${modelName} - ${errorMsg}`);
           completedPulls.set(modelName, { success: false, error: errorMsg });
 
