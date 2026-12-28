@@ -1899,11 +1899,16 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         from src.live_snapshot import parse_live_snapshot
         live_snapshot = None
         live_transcript_text = None
+        live_speech_unclear = False
         if live_transcript:
             try:
                 live_snapshot = parse_live_snapshot(
                     Path(live_transcript).read_text(encoding='utf-8')
                 )
+                if live_snapshot:
+                    live_speech_unclear = live_snapshot.unclear
+                    if not live_snapshot.transcript_text:
+                        live_snapshot = None
                 if live_snapshot:
                     live_transcript_text = live_snapshot.transcript_text
                     logger.info(f"Loaded live transcript fallback ({len(live_transcript_text)} chars)")
@@ -1984,7 +1989,10 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # Words the batch run skipped exist only in the recording: keep it
         # (see _batch_has_gaps). Read here, before the fallback below swaps
         # transcript_data for the live text.
-        batch_has_gaps = _batch_has_gaps(transcript_data)
+        batch_has_gaps = _batch_has_gaps(transcript_data) or (
+            # The live model heard somebody, it only could not tell what they said.
+            live_speech_unclear and batch_text.strip() == _SILENCE_SENTINEL
+        )
         if batch_has_gaps:
             logger.warning(
                 "Batch transcript is missing part of the audio; keeping the recording"
