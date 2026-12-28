@@ -28,6 +28,7 @@ function harness(overrides = {}) {
     },
     sendDebugLog: (msg) => { calls.debug.push(msg); },
     canInstallUnattended: () => overrides.unattended ?? true,
+    updatesComeFromSystem: () => overrides.fromSystem ?? false,
   };
   registerSettingsIpc(deps);
   return { handlers, calls };
@@ -73,10 +74,12 @@ test('every spread getter reads its own subcommand silently and spreads the pars
 });
 
 test('get-auto-install-when-idle says whether this install can do that at all', async () => {
-  for (const unattended of [true, false]) {
-    const { handlers, calls } = harness({ pyResult: '{"auto_install_when_idle": true}', unattended });
+  for (const [unattended, fromSystem, supported] of [[true, false, true], [false, false, false], [true, true, false]]) {
+    const { handlers, calls } = harness({ pyResult: '{"auto_install_when_idle": true}', unattended, fromSystem });
     assert.deepStrictEqual(await handlers['get-auto-install-when-idle'](),
-      { success: true, auto_install_when_idle: true, supported: unattended });
+      { success: true, auto_install_when_idle: true, supported, from_system: fromSystem });
+    assert.deepStrictEqual(calls.py[0].args, ['get-auto-install-when-idle']);
+    assert.strictEqual(calls.py[0].script, 'simple_recorder.py');
     assert.strictEqual(calls.py[0].silent, true);
   }
 });

@@ -608,6 +608,7 @@
   "settings.general.installUpdatesAutomatically": "Install updates automatically",
   "settings.general.whenAppIdle": "When the app is idle and not recording, download and install updates in the background, then restart. You'll still be notified when an update is available.",
   "settings.general.whenAppIdleUnsupported": "Updates download in the background. Installing one needs your administrator password, so Steno waits until you choose Restart.",
+  "settings.general.whenAppIdleFromSystem": "Your system updates Steno along with your other apps. Restart Steno after an update to use the new version.",
   "settings.general.showMenuBar": "Show in menu bar",
   "settings.general.showSystemTray": "Show in system tray",
   "settings.general.hideBothIcons": "Both your dock icon and menu bar icon will be hidden. Reopen Steno from Applications or Spotlight to bring the window back.",

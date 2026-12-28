@@ -49,16 +49,12 @@ const PACKAGE_VERSION = {
 
 function installedVersion(packageType) {
   const [command, ...args] = PACKAGE_VERSION[packageType];
-  try {
-    return execFileSync(command, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch (_) {
-    return null; // install as usual
-  }
+  return execFileSync(command, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 }
 
 function isWritable(dir) {
   try {
-    fs.accessSync(dir, fs.constants.W_OK);
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK);
     return true;
   } catch (_) {
     return false;
@@ -92,9 +88,11 @@ function setUpLinuxUpdater(updater, {
     }
     const install = updater.doInstall.bind(updater);
     updater.doInstall = (options) => {
+      // Throws if it cannot tell: dnf would install an older package without asking.
       const installed = getInstalledVersion(packageType);
       const offered = updater.updateInfoAndProvider?.info.version;
-      if (!installed || !offered || installed.localeCompare(offered, 'en', { numeric: true }) < 0) return install(options);
+      if (!installed || !offered) throw new Error('Could not compare the update with the installed version');
+      if (installed.localeCompare(offered, 'en', { numeric: true }) < 0) return install(options);
       if (options.isForceRunAfter) updater.app.relaunch();
       return true;
     };

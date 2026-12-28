@@ -515,7 +515,7 @@ export function useAutoInstallWhenIdleSetting() {
     queryKey: [...settingsKeys.all, 'autoInstallWhenIdle'] as const,
     queryFn: async () => {
       const res = unwrap(await ipc().settings.getAutoInstallWhenIdle());
-      return { enabled: res.auto_install_when_idle, supported: res.supported };
+      return { enabled: res.auto_install_when_idle, supported: res.supported, fromSystem: res.from_system };
     },
   });
 }
