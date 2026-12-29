@@ -24,16 +24,16 @@ def _saved(md):
 class SummaryListItemTests(unittest.TestCase):
     def test_other_list_markers_are_read(self):
         for points, actions in (
-            ("* Launch in March\n* Budget is fixed", "* Ana books the venue\n* Ben writes the brief"),
-            ("1. Launch in March\n2. Budget is fixed", "1) Ana books the venue\n2) Ben writes the brief"),
-            ("+ Launch in March\n+ Budget is fixed", "  * Ana books the venue\n  * Ben writes the brief"),
-            ("• Launch in March\n• Budget is fixed", "- [ ] Ana books the venue\n* [x] Ben writes the brief"),
+            ("* Launch in March\n* Budget is fixed", "* Ana books the venue\n* Bo writes the brief"),
+            ("1. Launch in March\n2. Budget is fixed", "1) Ana books the venue\n2) Bo writes the brief"),
+            ("+ Launch in March\n+ Budget is fixed", "  * Ana books the venue\n  * Bo writes the brief"),
+            ("• Launch in March\n• Budget is fixed", "- [ ] Ana books the venue\n* [x] Bo writes the brief"),
         ):
             with self.subTest(points=points):
                 md = _summary_from_model([f"## Summary\nS\n\n## Key Points\n{points}\n\n## Action Items\n{actions}"])
                 for parsed in (MeetingPipeline._parse_streamed_markdown(md), _saved(md)):
                     self.assertEqual(parsed["key_points"], ["Launch in March", "Budget is fixed"])
-                    self.assertEqual(parsed["action_items"], ["Ana books the venue", "Ben writes the brief"])
+                    self.assertEqual(parsed["action_items"], ["Ana books the venue", "Bo writes the brief"])
 
     def test_the_saved_note_has_plain_items(self):
         md = _summary_from_model(["## Summary\nS\n## Key Points\n* One\n1. Two\n## Action Items\n2) Three"])
