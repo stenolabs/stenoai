@@ -27,7 +27,7 @@ function createSpeakerModelPreparer({
   let queue = null;
 
   function run(engine) {
-    if (platform !== 'darwin') {
+    if (platform !== 'darwin' && platform !== 'linux') {
       return Promise.resolve({
         success: false,
         ready: false,

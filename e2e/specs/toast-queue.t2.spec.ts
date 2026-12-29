@@ -58,7 +58,10 @@ test('a second toast waits for the first instead of replacing it (#412)', async 
   expect(toastWindows(app)).toHaveLength(1);
 
   // Closing the first brings up the second.
-  await toastWindows(app)[0].getByTitle('Close').click({ force: true });
+  // The window can be gone before Playwright hears back from the click.
+  await toastWindows(app)[0].getByTitle('Close').click({ force: true }).catch((error: Error) => {
+    if (!error.message.includes('has been closed')) throw error;
+  });
   await expect.poll(() => toastText(app)).toContain('Queued note');
   expect(await toastText(app)).not.toContain('Recording stopped');
 });
