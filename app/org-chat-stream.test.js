@@ -75,7 +75,13 @@ test('a connection that breaks off mid-answer is a network failure without its r
   const done = sent.at(-1);
   assert.equal(done.success, false);
   assert.equal(done.errorCode, 'network');
-  assert.doesNotMatch(done.error, /ERR_/);
+  assert.equal(done.error, 'The answer was cut off. Please try again.');
+});
+
+test('a last "done" line without its newline still ends the answer when the connection then breaks', async () => {
+  const sent = await run([], { raw: `${JSON.stringify({ type: 'chunk', text: 'Hallo' })}\n${JSON.stringify({ type: 'done' })}`, breakOff: true });
+  assert.deepEqual(sent.map((e) => e.chunk).filter(Boolean), ['Hallo']);
+  assert.equal(sent.at(-1).success, true);
 });
 
 test('a last "done" line without its newline still ends the answer', async () => {

@@ -17025,6 +17025,12 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
   };
   sender.once('destroyed', onDestroyed);
 
+  let buffer = '';
+  let success = true;
+  let errorMsg = null;
+  // The adapter ends every answer with a "done" line. A stream that stops
+  // before it was cut off (connection lost, adapter restarted).
+  let sawDone = false;
   try {
     const res = await net.fetch(session.adapterUrl + '/ai/chat/stream', {
       method: 'POST',
@@ -17051,12 +17057,6 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '';
-    let success = true;
-    let errorMsg = null;
-    // The adapter ends every answer with a "done" line. A stream that stops
-    // before it was cut off (connection lost, adapter restarted).
-    let sawDone = false;
     while (true) {
       if (sender.isDestroyed()) {
         try { controller.abort(); } catch (_) {}
@@ -17100,6 +17100,14 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     if (e.name === 'AbortError') {
       safeSend('query-done', { queryId: streamId, success: false, error: 'cancelled' });
     } else {
+      // A last "done" line that came without its newline before the
+      // connection broke: the answer was complete.
+      let lastDone = false;
+      try { lastDone = JSON.parse(buffer.trim()).type === 'done'; } catch (_) {}
+      if (lastDone) {
+        safeSend('query-done', { queryId: streamId, success, error: errorMsg });
+        return;
+      }
       // The connection failed or broke off mid-answer: a network failure the
       // chat offers to retry, not the raw error text under the answer.
       safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });

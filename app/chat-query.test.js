@@ -128,7 +128,7 @@ test('a cloud provider without its key fails with the auth code, not as answer t
   let thrown;
   try { chatProviderEnv({ ai_provider: 'cloud' }, {}); } catch (e) { thrown = e; }
   assert.ok(thrown);
-  assert.deepEqual(queryFailure(thrown), { success: false, error: thrown.message, errorCode: 'auth' });
+  assert.deepEqual(queryFailure(thrown), { success: false, error: 'Unable to answer. Check your AI provider and try again.', errorCode: 'auth' });
 });
 
 test('a refused question keeps its own message and gets no failure code', () => {
