@@ -223,6 +223,16 @@ class SummaryTruncatedError(RuntimeError):
         )
 
 
+class SummaryCutOffError(SummaryTruncatedError):
+    """The stream ended before the provider said it was done (a dropped
+    connection, a restarted adapter). The text ends mid-way just like at a
+    length limit, so it takes the same path: the transcript is kept and the
+    half summary is not saved as a finished one."""
+
+    def __init__(self, source: str):
+        RuntimeError.__init__(self, f"{source} stream ended before it was done")
+
+
 def _raise_if_truncated(stop_reason) -> None:
     if stop_reason in _LENGTH_STOP_REASONS:
         raise SummaryTruncatedError()
@@ -1433,6 +1443,8 @@ class OllamaSummarizer:
         error record, an HTTP error, or a transport error) it logs and then
         RAISES so the consumer surfaces the real error via STREAM_ERROR —
         matching the streaming-error contract of the cloud and ollama paths.
+        A stream that ends without its done record was cut off and raises
+        too, so half a note is not saved as a finished one.
         """
         import urllib.request
         import urllib.error
@@ -1451,7 +1463,7 @@ class OllamaSummarizer:
         try:
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-                for raw_line in resp:
+                for raw_line in self._adapter_lines(resp):
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
@@ -1470,6 +1482,7 @@ class OllamaSummarizer:
                         raise RuntimeError(f"Adapter stream error: {record.get('error')}")
                     elif kind == "done":
                         return
+            raise SummaryCutOffError("Adapter")
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 logger.error("Adapter stream rejected: session expired or unauthorized")
@@ -1479,6 +1492,18 @@ class OllamaSummarizer:
         except Exception as e:
             logger.error(f"Adapter streaming failed: {e}")
             raise
+
+    @staticmethod
+    def _adapter_lines(resp):
+        """The lines of an adapter stream. A connection that breaks while they
+        come in (reset, timeout, a short read) cut the text off just like a
+        stream that ends without its done record."""
+        import http.client
+
+        try:
+            yield from resp
+        except (OSError, http.client.HTTPException) as e:
+            raise SummaryCutOffError("Adapter") from e
 
     def _anthropic_chat(self, prompt: str, timeout_seconds: int = 300) -> str:
         """Send a chat request via the Anthropic Messages API."""
@@ -2098,7 +2123,8 @@ TRANSCRIPT:
 
         Raises ``SummaryTruncatedError`` when the provider reports that it
         stopped at a length limit: half a note must not be saved as a finished
-        one. The org adapter does not report why it stopped.
+        one. The org adapter does not report why it stopped, but a stream of
+        its that ends without the done record raises ``SummaryCutOffError``.
         """
         logger.info(f"Starting streaming summary with {self.ai_provider} model: {self.model_name}")
 

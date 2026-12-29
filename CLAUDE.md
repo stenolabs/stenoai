@@ -48,7 +48,9 @@ The Electron build pulls the bundled backend from `../dist/stenoai` via `extraRe
 
 For setup from a clean checkout, see `CONTRIBUTING.md` and `README.md`.
 
-### Speaker diarization (macOS only)
+### Speaker diarization (macOS and Linux)
+Linux has a sidecar of its own, see the end of this section; the rest is macOS.
+
 Per-channel acoustic speaker diarization (splitting multiple speakers sharing
 one side of a call — e.g. two people around one mic, or multiple remote
 participants on system audio) runs through `bin/steno-diarize`, a Swift/
@@ -79,9 +81,9 @@ pyinstaller stenoai.spec --noconfirm
 there it is required: `scripts/diarize_bundle_guard.py` fails the build when it
 is missing or not executable. The release workflow also checks the bundled
 copy. A failed individual
-diarization run still falls back without failing the meeting. Windows/Linux
-never get acoustic diarization;
-`_resolve_steno_diarize()` returns `None` immediately off-darwin.
+diarization run still falls back without failing the meeting. Windows
+never gets acoustic diarization;
+`_steno_diarize_command()` returns `None` there.
 
 FluidAudio models are prepared explicitly during macOS onboarding with
 `prepare-speaker-models` and checked without writes via `speaker-model-status`.
@@ -94,6 +96,15 @@ sidecar enables FluidAudio's offline-only mode before loading them and falls
 back to channel labels when the cache is unavailable. The cache lives below
 the Steno user-data directory and therefore honors `STENOAI_USER_DATA_DIR` in
 tests; `STENOAI_DIARIZE_MODEL_DIR` is the lower-level sidecar override.
+
+**Linux** (`src/speaker_onnx.py`): the backend starts itself again with the hidden
+`speaker-sidecar` command, which speaks the same contract (subcommands, JSON on
+stdout, exit code 3 without models, progress lines on stderr). It runs an 8-bit ONNX
+export of Nemotron 3 Diarization and WeSpeaker's voiceprint model on the CPU, so
+there is nothing to build. There is one engine: `diarization_engine` is ignored, and
+Settings shows no picker. The model files are pinned to a revision and SHA-256 in
+`MODEL_FILES`, and only `prepare-models` downloads them. Voiceprints are computed only
+while speaker identification is on (`STENOAI_DIARIZE_VOICEPRINTS=0` otherwise).
 
 ### Suggested actions (remote MCP client)
 Connect page -> "Turn meetings into actions", plus the action cards under a note.

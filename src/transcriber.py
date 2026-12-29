@@ -555,6 +555,31 @@ def _resolve_steno_diarize() -> Optional[str]:
         return None
 
 
+_OWN_SIDECAR = "speaker-sidecar"
+
+
+def _steno_diarize_command() -> Optional[list[str]]:
+    """How to start the speaker-separation sidecar here, or None if there is none.
+
+    macOS runs the bundled steno-diarize. Linux runs this same backend again
+    with its ``speaker-sidecar`` command (src/speaker_onnx.py), which speaks the
+    same contract. Not enabled on Windows yet.
+    """
+    binary = _resolve_steno_diarize()
+    if binary:
+        return [binary]
+    if sys.platform != "linux":
+        return None
+    # Lets a T2 e2e spec use a fixture, as on macOS.
+    override = os.environ.get("STENOAI_DIARIZE_SIDECAR_PATH")
+    if override:
+        return [override]
+    if getattr(sys, "frozen", False):
+        return [sys.executable, _OWN_SIDECAR]
+    entry = Path(__file__).resolve().parent.parent / "simple_recorder.py"
+    return [sys.executable, str(entry), _OWN_SIDECAR]
+
+
 def _audio_filter_chain(*, include_highpass: bool = True) -> str:
     """The ffmpeg ``-af`` chain applied to mono audio before transcription."""
     filters = []
@@ -1135,6 +1160,7 @@ def _run_steno_diarize(
     channel_path: Path, timeout: int,
     progress_sink: Optional[Callable[[int, int], None]] = None,
     extra_env: Optional[dict[str, str]] = None,
+    voiceprints: bool = True,
 ) -> Optional[tuple[list[dict], dict[str, list[float]]]]:
     """Run the steno-diarize sidecar on a single mono channel WAV.
 
@@ -1167,13 +1193,28 @@ def _run_steno_diarize(
     resolveComputeUnits()). Callers on the normal per-meeting pipeline
     should leave this unset.
 
+    ``voiceprints=False`` keeps the Linux sidecar from computing any: without
+    speaker identification nobody uses them. The macOS one has no such switch.
+
+    ``timeout`` counts from the last progress line, so a long recording whose
+    length is unknown is not cut off while it is getting on.
+
     Returns None on ANY failure — missing binary, timeout, non-zero exit,
     or unparseable output — so callers always have a safe fallback to
     legacy channel-only labeling and this can never fail a meeting.
     """
-    binary = _resolve_steno_diarize()
-    if not binary:
+    command = _steno_diarize_command()
+    if not command:
         return None
+    if command[-1] == _OWN_SIDECAR:
+        # Speaker separation is opt-in. Without its models, every recording would
+        # start the backend twice more just to learn that they are missing.
+        from src import speaker_onnx
+
+        if not speaker_onnx.can_separate():
+            return None
+    if not voiceprints:
+        extra_env = {**(extra_env or {}), "STENOAI_DIARIZE_VOICEPRINTS": "0"}
     proc: Optional[subprocess.Popen] = None
     try:
         process_group_options = (
@@ -1182,26 +1223,32 @@ def _run_steno_diarize(
             else {"start_new_session": True}
         )
         proc = subprocess.Popen(
-            [binary, "diarize", str(channel_path)],
+            [*command, "diarize", str(channel_path)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=_steno_diarize_env(extra_env),
             **process_group_options,
         )
         stdout_chunks: list[bytes] = []
         stderr_chunks: list[bytes] = []
+        last_progress = time.monotonic()
 
         def _read_stdout():
             for chunk in iter(lambda: proc.stdout.read(65536), b""):
                 stdout_chunks.append(chunk)
 
         def _read_stderr():
+            nonlocal last_progress
             buf = b""
-            for chunk in iter(lambda: proc.stderr.read(4096), b""):
+            # Not read(4096), which waits for that many bytes.
+            for chunk in iter(lambda: proc.stderr.read1(4096), b""):
                 stderr_chunks.append(chunk)
                 buf += chunk
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
-                    if progress_sink and line.startswith(b"PROGRESS:embedding:"):
+                    if not line.startswith(b"PROGRESS:embedding:"):
+                        continue
+                    last_progress = time.monotonic()
+                    if progress_sink:
                         try:
                             i_str, n_str = line[len(b"PROGRESS:embedding:"):].split(b"/", 1)
                             progress_sink(int(i_str), int(n_str))
@@ -1213,7 +1260,14 @@ def _run_steno_diarize(
         t_out.start()
         t_err.start()
         try:
-            proc.wait(timeout=timeout)
+            while True:
+                waiting_since = last_progress
+                try:
+                    proc.wait(timeout=max(0.0, waiting_since + timeout - time.monotonic()))
+                    break
+                except subprocess.TimeoutExpired:
+                    if last_progress == waiting_since:
+                        raise
         except subprocess.TimeoutExpired:
             _terminate_process_tree(proc)
             try:
@@ -1775,7 +1829,9 @@ def _tag_channel_segments(
                 print(f"PROGRESS:diarize:{_label}:embedding:{i}/{n}", flush=True)
 
             with _heartbeat_while_waiting(f"diarize:{legacy_label}"):
-                diarize_result = _run_steno_diarize(channel_path, timeout, progress_sink=_progress_sink)
+                diarize_result = _run_steno_diarize(
+                    channel_path, timeout, progress_sink=_progress_sink, voiceprints=clusters_out is not None,
+                )
             if diarize_result:
                 diar_segments, speaker_embeddings = diarize_result
                 cluster_labels, eligible_speaker_ids = _cluster_channel_label_plan(
@@ -4138,7 +4194,7 @@ class WhisperTranscriber:
             # Chronologically interleave segments from both channels and
             # collapse runs of consecutive same-speaker segments into a
             # single labelled turn. Each channel is first run through
-            # acoustic diarization (steno-diarize, macOS only) to split
+            # acoustic diarization (steno-diarize, not on Windows) to split
             # multiple speakers sharing one side of the call; any failure
             # or a single-cluster result falls back to the legacy
             # "You"/"Others" channel-only labeling.

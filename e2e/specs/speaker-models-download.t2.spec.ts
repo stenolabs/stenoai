@@ -11,7 +11,7 @@ import path from 'node:path';
  * STENO_PROGRESS stderr lines arrive in the renderer as validated
  * speaker-models-progress events (stderr noise and malformed lines dropped),
  * and that the status flips to ready once the files are on disk.
- * macOS-only: main.js reports speaker models unavailable elsewhere.
+ * Not on Windows, where main.js reports speaker models unavailable.
  */
 
 type Status = { success: boolean; ready: boolean; error?: string };
@@ -28,7 +28,7 @@ type StenoWindow = Window & {
 };
 
 test('speaker model download relays sidecar progress and ends ready', async ({ launchApp, userDataDir }) => {
-  test.skip(process.platform !== 'darwin', 'speaker diarization models are macOS-only');
+  test.skip(process.platform === 'win32', 'no speaker diarization on Windows');
 
   const marker = path.join(userDataDir, 'models', 'speaker-diarization', 'fixture-ready');
   const status = (ready: boolean) => JSON.stringify({
@@ -90,7 +90,7 @@ test('a download prepares the engine Settings asked for, not the saved one', asy
   launchApp,
   userDataDir,
 }) => {
-  test.skip(process.platform !== 'darwin', 'speaker diarization models are macOS-only');
+  test.skip(process.platform === 'win32', 'no speaker diarization on Windows');
 
   // The sidecar records the engine its environment selected. Downloads stream
   // progress through their own runner, so this pins the engine reaching the

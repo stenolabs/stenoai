@@ -2,6 +2,7 @@ import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync } from 'fs';
 import path from 'path';
+import { createHash } from 'crypto';
 
 /**
  * T2 — single-summary tombstone soft-delete (#234, pivot). Deleting a note HIDES
@@ -380,6 +381,19 @@ test('commit (explicit dismiss) permanently removes the summary + transcript + r
     ...seed.corruptReports,
   ];
 
+  // The note's suggested-action cards (app/mcp-actions.js keeps them per note
+  // under mcp-actions/) hold argument text taken from the note. They go with
+  // it; the audit log of sent actions stays.
+  const cardsDir = path.join(userDataDir, 'mcp-actions');
+  mkdirSync(cardsDir, { recursive: true });
+  const cardsId = createHash('sha256').update(path.basename(seed.summaryFile)).digest('hex').slice(0, 32);
+  const cardsFile = path.join(cardsDir, `${cardsId}.json`);
+  writeFileSync(cardsFile, JSON.stringify({ version: 1, note: path.basename(seed.summaryFile), cards: [] }));
+  const otherCards = path.join(cardsDir, `${'0'.repeat(32)}.json`);
+  writeFileSync(otherCards, JSON.stringify({ version: 1, note: 'other_summary.json', cards: [] }));
+  const auditLog = path.join(userDataDir, 'mcp-actions-audit.jsonl');
+  writeFileSync(auditLog, '{"tool":"create_issue"}\n');
+
   const { page } = await launchApp();
 
   const del = await page.evaluate(
@@ -387,6 +401,8 @@ test('commit (explicit dismiss) permanently removes the summary + transcript + r
     seed.meeting,
   );
   expect(del.success).toBe(true);
+  // Undo can still bring the note back with its cards.
+  expect(existsSync(cardsFile)).toBe(true);
 
   const commit = await page.evaluate(
     (id) => (window as StenoWindow).stenoai.meetings.commitDelete(id),
@@ -396,6 +412,9 @@ test('commit (explicit dismiss) permanently removes the summary + transcript + r
 
   // Everything is gone for good, and the scaffold is removed.
   for (const f of all) expect(existsSync(f)).toBe(false);
+  expect(existsSync(cardsFile)).toBe(false);
+  expect(existsSync(otherCards)).toBe(true);
+  expect(readFileSync(auditLog, 'utf8')).toContain('create_issue');
   expect(existsSync(path.join(seed.outputDir, '.pending-delete'))).toBe(false);
 
   // commit is idempotent — a second call on the same id still succeeds.

@@ -299,6 +299,25 @@ test('runPythonScript (non-silent) sanitizes the echoed argv and streams output'
   assert.strictEqual(await p, 'one\ntwo');
 });
 
+test('a packaged app keeps backend stdout (note lists, answers) off the console', async (t) => {
+  const resourcesPath = process.resourcesPath;
+  Object.defineProperty(process, 'resourcesPath', { value: '/opt/steno/resources', configurable: true });
+  t.after(() => Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true }));
+  for (const isPackaged of [true, false]) {
+    stubChild = fakeChild();
+    const { run } = recordingDeps({ app: { isPackaged } });
+    const consoleLog = mock.method(console, 'log', () => {});
+    const p = run('simple_recorder.py', ['list-meetings'], false);
+    stubChild.emit('stdout', 'data', Buffer.from('{"meetings":[{"title":"Salary talk"}]}'));
+    stubChild.emit('proc', 'close', 0);
+    await p;
+    const logged = consoleLog.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+    if (isPackaged) assert.doesNotMatch(logged, /Salary talk/);
+    else assert.match(logged, /Salary talk/, 'a development build still echoes it');
+    consoleLog.mock.restore();
+  }
+});
+
 test('runPythonScript (silent) suppresses all debug-panel logging', async () => {
   stubChild = fakeChild();
   const { rec, run } = recordingDeps();

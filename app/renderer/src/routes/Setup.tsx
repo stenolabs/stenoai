@@ -66,6 +66,7 @@ import {
   useSetCloudApiUrl,
 } from '@/hooks/useAi';
 import { ipc, type CloudProvider } from '@/lib/ipc';
+import { connectionTarget, isConnectionCurrent, latestOnlyRunner } from '@/lib/setupConnection';
 import { unwrap } from '@/lib/result';
 import {
   cloudErrorKind,
@@ -83,7 +84,11 @@ import {
 } from '@/lib/transcriptionReadiness';
 import { whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
-import { cn, isMac } from '@/lib/utils';
+import { canSeparateSpeakers, cn, isMac, SPEAKER_MODELS_SIZE } from '@/lib/utils';
+
+// One queue for every mount of the setup page: left and opened again while a
+// test runs, the next test still waits for it.
+const runConnectionTest = latestOnlyRunner();
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
@@ -175,12 +180,14 @@ function cloudErrorMessage(kind: CloudErrorKind, provider: string, message: stri
 }
 
 /** Result of the live key test on the "How Steno thinks" screen. A success is
- *  only valid for the exact key + provider it was made with. */
+ *  only valid for the exact key, provider and target (see connectionTarget)
+ *  it was made with. */
+type Tested = { key: string; provider: CloudProvider; url: string; target: string };
 type Connection =
   | { state: 'idle' }
-  | { state: 'testing'; key: string; provider: CloudProvider; url: string }
-  | { state: 'ok'; key: string; provider: CloudProvider; url: string; model: string; warning?: 'no_credit' }
-  | { state: 'error'; key: string; provider: CloudProvider; url: string; message: string };
+  | ({ state: 'testing' } & Tested)
+  | ({ state: 'ok'; model: string; warning?: 'no_credit' } & Tested)
+  | ({ state: 'error'; message: string } & Tested);
 
 /** Real byte-progress bar for the local summarization-model download. Ollama
  *  streams per-blob progress, so `pct` can step back toward 0 as each new layer
@@ -517,14 +524,14 @@ export function Setup() {
     pct: number;
   } | null>(null);
   const [speakerProgress, setSpeakerProgress] = React.useState<SpeakerModelsProgressEvent | null>(null);
-  // Speaker separation is opt-in: its models are an extra ~250 MB most people
+  // Speaker separation is opt-in: its models are an extra download most people
   // can skip, and Settings -> AI offers the same download later.
   const [includeSpeakers, setIncludeSpeakers] = React.useState(false);
   // Models already on disk (e.g. downloaded from Settings): show it on --
   // unless the user has already flipped the switch themselves, since the
   // status check can take a few seconds to answer.
   const speakerStatus = useSpeakerModelsStatus();
-  const speakersInstalled = isMac && speakerStatus.data?.success === true && speakerStatus.data.ready;
+  const speakersInstalled = canSeparateSpeakers && speakerStatus.data?.success === true && speakerStatus.data.ready;
   const speakerSwitchTouched = React.useRef(false);
   React.useEffect(() => {
     if (speakersInstalled && !speakerSwitchTouched.current) setIncludeSpeakers(true);
@@ -689,20 +696,19 @@ export function Setup() {
   const trimmedKey = cloudApiKey.trim();
   const connectionCurrent =
     connection.state !== 'idle' &&
-    connection.key === trimmedKey &&
-    connection.provider === cloudProvider &&
-    (cloudProvider !== 'custom' || connection.url === apiUrl.trim());
+    isConnectionCurrent(connection, trimmedKey, cloudProvider, { apiUrl, bedrockRegion, bedrockProfile });
   const keyConnected = connection.state === 'ok' && connectionCurrent;
   const connected = cloudProvider === 'litellm' ? litellmModel !== null : keyConnected;
   const setCloudProviderAsync = setCloudProviderMut.mutateAsync;
-  const connectRun = React.useRef(0);
   const ensureLitellmProvider = React.useCallback(async () => {
     // From here on the gateway is the configured service, so a key connected
-    // on another card has to be tested again before setup can begin with it,
-    // and a test still under way there no longer counts.
-    connectRun.current += 1;
+    // on another card has to be tested again before setup can begin with it.
+    // In the queue of the tests: one still under way there ends first, and no
+    // longer counts.
     setConnection({ state: 'idle' });
-    await setCloudProviderAsync('litellm');
+    await runConnectionTest(async () => {
+      await setCloudProviderAsync('litellm');
+    });
   }, [setCloudProviderAsync]);
   const cloudFieldsReady = (() => {
     if (!trimmedKey) return false;
@@ -824,7 +830,7 @@ export function Setup() {
   };
 
   const ensureSpeakers = (): Promise<void> => {
-    if (!isMac || !includeSpeakers || statusRef.current.speakers === 'done') return Promise.resolve();
+    if (!canSeparateSpeakers || !includeSpeakers || statusRef.current.speakers === 'done') return Promise.resolve();
     if (!speakersTask.current) {
       speakersTask.current = runSpeakers().finally(() => {
         speakersTask.current = null;
@@ -871,6 +877,8 @@ export function Setup() {
     setApiUrl(value);
   };
 
+  // One test at a time: each saves the provider settings it tests, and only
+  // the newest may report.
   const connect = async (keyOverride?: string) => {
     const key = (keyOverride ?? cloudApiKey).trim();
     if (!key) return;
@@ -879,45 +887,46 @@ export function Setup() {
     if (provider === 'bedrock' && !bedrockRegion.trim()) return;
     if (provider === 'custom' && !apiUrl.trim()) return;
     const url = provider === 'custom' ? apiUrl.trim() : '';
-    const run = (connectRun.current += 1);
-    setConnection({ state: 'testing', key, provider, url });
-    try {
-      await setCloudProviderMut.mutateAsync(provider);
-      if (provider === 'bedrock') {
-        await setBedrockRegion.mutateAsync(bedrockRegion.trim());
-        await setBedrockProfile.mutateAsync(bedrockProfile.trim());
-      } else if (provider === 'custom') {
-        await setCloudUrl.mutateAsync({ url, provider: 'custom' });
+    const target = connectionTarget(provider, { apiUrl, bedrockRegion, bedrockProfile });
+    setConnection({ state: 'testing', key, provider, url, target });
+    await runConnectionTest(async (isLatest) => {
+      try {
+        await setCloudProviderMut.mutateAsync(provider);
+        if (provider === 'bedrock') {
+          await setBedrockRegion.mutateAsync(bedrockRegion.trim());
+          await setBedrockProfile.mutateAsync(bedrockProfile.trim());
+        } else if (provider === 'custom') {
+          await setCloudUrl.mutateAsync({ url, provider: 'custom' });
+        }
+        await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
+        // unwrap throws on { success: false }, so reaching the next line means
+        // the provider accepted the key.
+        const result = await testCloudApi.mutateAsync();
+        const snapshot = unwrap(await ipc().ai.getProvider());
+        let model = snapshot.cloud_model;
+        const offered = result.models ?? [];
+        // OpenRouter's picks are filtered to what it still serves; move off a
+        // remembered model it no longer lists.
+        if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
+          model = offered[0];
+          await setCloudModelMut.mutateAsync({ model, provider });
+        }
+        void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
+        if (!isLatest()) return;
+        setConnection({ state: 'ok', key, provider, url, target, model, warning: result.warning });
+      } catch (err) {
+        if (!isLatest()) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setConnection({
+          state: 'error',
+          key,
+          provider,
+          url,
+          target,
+          message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
+        });
       }
-      await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
-      // unwrap throws on { success: false }, so reaching the next line means
-      // the provider accepted the key.
-      const result = await testCloudApi.mutateAsync();
-      const snapshot = unwrap(await ipc().ai.getProvider());
-      if (connectRun.current !== run) return;
-      let model = snapshot.cloud_model;
-      const offered = result.models ?? [];
-      // OpenRouter's picks are filtered to what it still serves; move off a
-      // remembered model it no longer lists.
-      if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
-        model = offered[0];
-        // Names its service: another connection may have been started by now.
-        await setCloudModelMut.mutateAsync({ model, provider });
-      }
-      void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
-      if (connectRun.current !== run) return;
-      setConnection({ state: 'ok', key, provider, url, model, warning: result.warning });
-    } catch (err) {
-      if (connectRun.current !== run) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setConnection({
-        state: 'error',
-        key,
-        provider,
-        url,
-        message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
-      });
-    }
+    });
   };
 
   // ---- the "Begin setup" run ---------------------------------------------
@@ -1074,7 +1083,7 @@ export function Setup() {
     },
   ];
 
-  if (isMac && includeSpeakers) {
+  if (canSeparateSpeakers && includeSpeakers) {
     steps.splice(2, 0, {
       id: 'speakers',
       title: t('settings.ai.speakers.label'),
@@ -1202,12 +1211,12 @@ export function Setup() {
                       className="w-[160px]"
                     />
                   </PrefRow>
-                  {isMac && (
+                  {canSeparateSpeakers && (
                     <>
                       <Divider />
                       <PrefRow
                         title={t('setup.speakers.optInTitle')}
-                        hint={t('setup.speakers.optInDescription')}
+                        hint={t('setup.speakers.optInDescription', { size: SPEAKER_MODELS_SIZE })}
                         data-setup-speakers-opt-in
                       >
                         <Switch

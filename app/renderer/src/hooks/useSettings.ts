@@ -36,6 +36,7 @@ export const settingsKeys = {
   language: () => [...settingsKeys.all, 'language'] as const,
   microphone: () => [...settingsKeys.all, 'microphone'] as const,
   storagePath: () => [...settingsKeys.all, 'storagePath'] as const,
+  storageStatus: () => [...settingsKeys.all, 'storageStatus'] as const,
   appVersion: () => [...settingsKeys.all, 'appVersion'] as const,
   userName: () => [...settingsKeys.all, 'userName'] as const,
   // Previously spelled inline at both the query and the mutation. The optimistic
@@ -417,7 +418,7 @@ export function useSetStoragePath() {
     // Notes and folders are read from the new location from now on.
     onSuccess: () =>
       Promise.all(
-        [settingsKeys.storagePath(), meetingsKeys.all, foldersKeys.all].map((queryKey) =>
+        [settingsKeys.storagePath(), settingsKeys.storageStatus(), meetingsKeys.all, foldersKeys.all].map((queryKey) =>
           qc.invalidateQueries({ queryKey }),
         ),
       ),

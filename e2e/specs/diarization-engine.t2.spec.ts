@@ -187,3 +187,22 @@ test('downloaded FluidAudio 0.17 Sortformer bundles are ready without metadata.j
   );
   expect(status).toMatchObject({ success: true, ready: true, missing_models: [] });
 });
+
+test('on Linux the backend is its own sidecar and names the models it needs', async ({ launchApp, userDataDir }) => {
+  test.skip(process.platform !== 'linux', 'src/speaker_onnx.py runs on Linux only');
+  const { page } = await launchApp({ env: { STENOAI_DIARIZE_MODEL_DIR: '' } });
+  const readStatus = () => page.evaluate(() => (window as StenoWindow).stenoai.setup.speakerModelsStatus());
+  const status = await readStatus();
+  expect(status).toMatchObject({ success: true, ready: false });
+  expect(status.missing_models).toEqual([
+    'nemotron-3-diarization-onnx/model_quantized.onnx',
+    'nemotron-3-diarization-onnx/model_quantized.onnx_data',
+    'wespeaker-onnx/voxceleb_resnet34_LM.onnx',
+  ]);
+
+  // A download that was cut off does not count.
+  const cut = path.join(userDataDir, 'models', 'speaker-diarization', status.missing_models![2]);
+  mkdirSync(path.dirname(cut), { recursive: true });
+  writeFileSync(cut, 'x');
+  expect((await readStatus()).missing_models).toHaveLength(3);
+});

@@ -51,6 +51,7 @@ function load() {
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
     isQuitting: false, backendJobs: { quitting: false },
     pausedBySleep: false, linuxMicTracker: null,
+    offeredDetection: null, trackNotificationLifecycle: noop,
     micMonitorEndsWithMeeting: false, micMonitorAwaitsRenderer: false, detectionOffTimer: null, micMonitorRespawnTimer: null,
     micMonitorProc: { kill() { sandbox.monitorStopped = true; } }, lastNotifiedAt: new Map(),
     STENO_BUNDLE_ID: 'steno', callerId: null, isMeetingApp: () => true, ALLOW_DEVICE_LEVEL_FALLBACK: false,
@@ -65,7 +66,7 @@ function load() {
   };
   vm.runInNewContext([
     constant('MEETING_END_DEBOUNCE_MS'), constant('MEETING_END_AUTOSTOP_GRACE_MS'),
-    fn('requestAutoRecord'), fn('handleMicEvent'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
+    fn('requestAutoRecord'), fn('showMeetingDetectedNotification'), fn('handleMicEvent'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
     constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'), fn('stopMicMonitor'),
     fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
     fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
@@ -228,6 +229,35 @@ test('the automatic stop of an ended meeting does not drop the announcement of a
   t.detect(ZOOM);
   await t.sandbox.stopRecordingUi({}, { meetingEnded: true });
   assert.notEqual(t.autoStarts.pendingId(), null);
+});
+
+test('a newer detection or turning detection off closes the one still offered, also while a meeting is recorded', async () => {
+  for (const recorded of [false, true]) {
+    const t = load();
+    const closed = [];
+    const taps = [];
+    t.sandbox.Notification = class {
+      constructor({ body }) { this.body = body; }
+      on(event, tap) { if (event === 'action') taps.push(tap); }
+      show() {}
+      close() { closed.push(this.body); }
+    };
+    if (recorded) {
+      t.detect(ZOOM);
+      await t.start('auto_record');
+    }
+    const requested = [];
+    t.sandbox.requestAutoRecord = (appName) => requested.push(appName);
+    t.sandbox.showMeetingDetectedNotification('First', OTHER, null);
+    t.sandbox.showMeetingDetectedNotification('Second', OTHER, null);
+    assert.deepEqual(closed, ['First']);
+    taps.forEach((tap) => tap());
+    assert.deepEqual(requested, ['Second'], 'a tap on the first one came too late');
+    await t.detectionOff();
+    assert.deepEqual(closed, ['First', 'Second']);
+    taps.forEach((tap) => tap());
+    assert.deepEqual(requested, ['Second']);
+  }
 });
 
 test('with detection turned off meanwhile, the monitor stops once the meeting is over', async () => {

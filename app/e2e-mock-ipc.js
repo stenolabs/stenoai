@@ -1194,9 +1194,26 @@ function install({ ipcMain, noteWrites }) {
   const launchUnsupported = process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED === '1';
   let mockLaunchOnLogin = !launchUnsupported && process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN !== '0';
   global.__mockLaunchOnLoginWrites = [];
+  // My notes of a running recording: every write lands in
+  // global.__mockNotesSaves; global.__mockNotesSaveFails makes them fail.
+  global.__mockNotesSaves = [];
+  global.__mockNotesSaveFails = false;
+
+  // The chosen storage folder: STENOAI_E2E_MOCK_STORAGE_UNREACHABLE=<path>
+  // reports it missing until a spec sets global.__mockStorageReachable.
+  global.__mockStorageReachable = !process.env.STENOAI_E2E_MOCK_STORAGE_UNREACHABLE;
 
   const MOCKS = {
     ...ACTIONS_MOCKS,
+    'save-meeting-notes': async (_event, _name, notes) => {
+      global.__mockNotesSaves.push(notes);
+      return global.__mockNotesSaveFails ? { success: false, error: 'disk full' } : { success: true };
+    },
+    'get-storage-status': async () => ({
+      success: true,
+      reachable: Boolean(global.__mockStorageReachable),
+      path: process.env.STENOAI_E2E_MOCK_STORAGE_UNREACHABLE || null,
+    }),
     'get-launch-on-login': async () => {
       const delay = Number(process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_DELAY_MS) || 0;
       if (delay > 0) await new Promise((r) => setTimeout(r, delay));
