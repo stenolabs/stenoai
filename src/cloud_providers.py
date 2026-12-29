@@ -141,6 +141,11 @@ def openai_client_kwargs(provider: str, api_key: str, custom_url: str = "") -> d
     return kwargs
 
 
+# How long a gateway's address may take to accept a connection while there is
+# another one to try.
+NEXT_ADDRESS_AFTER_S = 5.0
+
+
 def _private_http_client():
     """An HTTP client for a gateway on plain http. The form of a host name
     (``gpu-box``) proves nothing about where it resolves, so every request
@@ -176,12 +181,18 @@ def _private_http_client():
                     f"{url.host} is outside this computer and your private network; use https://", request=request
                 )
             # The Host header keeps the name; only the connection goes to the address.
+            # One that stays silent must not use up the time of the ones after it.
+            timeout = request.extensions.get("timeout") or {}
+            connect = timeout.get("connect")
+            short = {**timeout, "connect": min(connect or NEXT_ADDRESS_AFTER_S, NEXT_ADDRESS_AFTER_S)}
             for address in addresses[:-1]:
+                request.extensions = {**request.extensions, "timeout": short}
                 try:
                     request.url = url.copy_with(host=address)
                     return super().handle_request(request)
                 except (httpx.ConnectError, httpx.ConnectTimeout):
                     continue
+            request.extensions = {**request.extensions, "timeout": timeout}
             request.url = url.copy_with(host=addresses[-1])
             return super().handle_request(request)
 

@@ -248,14 +248,35 @@ class LiteLlmClientTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         port = server.server_port
-        # The first address does not answer, the second does.
-        answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in ("127.0.0.2", "127.0.0.1")]
+        # Nothing listens on the first address (the server is IPv4 only).
+        answer = [(socket.AF_UNSPEC, socket.SOCK_STREAM, 6, "", (a, port)) for a in ("::1", "127.0.0.1")]
         real = socket.getaddrinfo
         lookup = lambda host, *a, **k: answer if host == "gpu-box" else real(host, *a, **k)  # noqa: E731
         with mock.patch("socket.getaddrinfo", side_effect=lookup):
             out = check_gateway_completion(f"http://gpu-box:{port}", "sk-v", "m")
         self.assertEqual(out, {"success": True, "model": "m"})
         self.assertEqual(seen, [f"gpu-box:{port}"])
+
+    def test_a_silent_address_gives_way_to_the_next_one(self):
+        import socket
+
+        from src.cloud_providers import NEXT_ADDRESS_AFTER_S, _private_http_client
+        client = _private_http_client()
+        self.addCleanup(client.close)
+        base = next(c for c in type(client._transport).__mro__ if c.__name__ == "HTTPTransport")
+        timeout_error = __import__(base.__module__.split(".")[0]).ConnectTimeout
+        tried = []
+
+        def silent(transport, request):
+            tried.append((request.url.host, request.extensions["timeout"]["connect"]))
+            raise timeout_error("silent", request=request)
+
+        answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, 4000)) for a in ("10.0.0.1", "10.0.0.2")]
+        with mock.patch("socket.getaddrinfo", return_value=answer), \
+                mock.patch.object(base, "handle_request", autospec=True, side_effect=silent), \
+                self.assertRaises(timeout_error):
+            client.get("http://gpu-box:4000/v1", timeout=60)
+        self.assertEqual(tried, [("10.0.0.1", NEXT_ADDRESS_AFTER_S), ("10.0.0.2", 60)])
 
     def test_custom_and_litellm_keep_their_own_address(self):
         with tempfile.TemporaryDirectory() as tmp:
