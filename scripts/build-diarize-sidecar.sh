@@ -43,15 +43,21 @@ file "$OUT"
 # exact checkout SwiftPM built (#695). Bundled under licenses/ by stenoai.spec.
 FLUID_SRC="$PKG/.build/checkouts/FluidAudio"
 FLUID_LICENSES="$ROOT/bin/licenses/fluidaudio"
+# Remove the old copy first, check both before copying either, and copy into a
+# staging folder that is moved into place at the end, so a failed run leaves
+# nothing behind that the bundle guard could accept.
+rm -rf "$FLUID_LICENSES" "$FLUID_LICENSES.tmp"
+trap 'rm -rf "$FLUID_LICENSES.tmp"' EXIT
 if [ ! -s "$FLUID_SRC/LICENSE" ]; then
     echo "FluidAudio's LICENSE is missing from $FLUID_SRC" >&2
     exit 1
 fi
-rm -rf "$FLUID_LICENSES"
-mkdir -p "$FLUID_LICENSES"
-cp "$FLUID_SRC/LICENSE" "$FLUID_LICENSES/LICENSE"
-if [ ! -d "$FLUID_SRC/ThirdPartyLicenses" ] || [ -z "$(ls -A "$FLUID_SRC/ThirdPartyLicenses")" ]; then
-    echo "FluidAudio's ThirdPartyLicenses/ is missing or empty in $FLUID_SRC" >&2
+if [ ! -d "$FLUID_SRC/ThirdPartyLicenses" ] \
+    || [ -z "$(find "$FLUID_SRC/ThirdPartyLicenses" -type f -size +0 ! -name '.*' -print)" ]; then
+    echo "FluidAudio's ThirdPartyLicenses/ is missing or holds no licence text in $FLUID_SRC" >&2
     exit 1
 fi
-cp -R "$FLUID_SRC/ThirdPartyLicenses" "$FLUID_LICENSES/ThirdPartyLicenses"
+mkdir -p "$FLUID_LICENSES.tmp"
+cp "$FLUID_SRC/LICENSE" "$FLUID_LICENSES.tmp/LICENSE"
+cp -R "$FLUID_SRC/ThirdPartyLicenses" "$FLUID_LICENSES.tmp/ThirdPartyLicenses"
+mv "$FLUID_LICENSES.tmp" "$FLUID_LICENSES"

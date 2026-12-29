@@ -19,8 +19,9 @@ REQUIRED_LICENSES = {
     "darwin": {
         "ffmpeg": _FFMPEG_SOURCE_BUILD,
         "ollama": _OLLAMA_MAC,
-        # written by scripts/build-diarize-sidecar.sh
-        "steno-diarize": ("fluidaudio/LICENSE",),
+        # written by scripts/build-diarize-sidecar.sh; a trailing "/" names a
+        # directory that must hold at least one non-empty text
+        "steno-diarize": ("fluidaudio/LICENSE", "fluidaudio/ThirdPartyLicenses/"),
     },
     "linux": {"ffmpeg": (*_FFMPEG_SOURCE_BUILD, "musl/COPYRIGHT"), "ollama": _OLLAMA},
     # COPYING.winpthreads only exists with some toolchains;
@@ -29,6 +30,15 @@ REQUIRED_LICENSES = {
 }
 
 _SCRIPT = {"steno-diarize": "scripts/build-diarize-sidecar.sh"}
+
+
+def _present(path: Path, *, directory: bool) -> bool:
+    if directory:
+        # Hidden files such as .DS_Store are no licence texts.
+        return path.is_dir() and any(
+            p.is_file() and not p.name.startswith(".") and p.stat().st_size > 0 for p in path.rglob("*")
+        )
+    return path.is_file() and path.stat().st_size > 0
 
 
 def require_licenses(bin_dir: Path, *, platform: str = sys.platform) -> None:
@@ -41,7 +51,7 @@ def require_licenses(bin_dir: Path, *, platform: str = sys.platform) -> None:
             continue
         for text in texts:
             path = bin_dir / "licenses" / text
-            if not path.is_file() or path.stat().st_size == 0:
+            if not _present(path, directory=text.endswith("/")):
                 raise SystemExit(
                     f"bin/{binary} cannot be bundled: bin/licenses/{text} is missing or empty. "
                     f"Run {_SCRIPT.get(binary, 'scripts/download-ollama.sh')} again."

@@ -14,6 +14,8 @@ class LicenseBundleGuardTests(unittest.TestCase):
             (bin_dir / binary).write_bytes(b"binary")
             for text in texts:
                 path = bin_dir / "licenses" / text
+                if text.endswith("/"):
+                    path = path / "Some-Library.txt"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("licence", encoding="utf-8")
         return bin_dir
@@ -26,6 +28,8 @@ class LicenseBundleGuardTests(unittest.TestCase):
                     require_licenses(bin_dir, platform=platform)
 
                     path = bin_dir / "licenses" / text
+                    if text.endswith("/"):
+                        path = path / "Some-Library.txt"
                     path.write_bytes(b"")
                     with self.assertRaisesRegex(SystemExit, text):
                         require_licenses(bin_dir, platform=platform)
@@ -46,7 +50,34 @@ class LicenseBundleGuardTests(unittest.TestCase):
             self.assertIn("llama.cpp/LICENSE", ollama)
         self.assertIn("mlx/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
         self.assertIn("mlx-c/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
-        self.assertEqual(REQUIRED_LICENSES["darwin"]["steno-diarize"], ("fluidaudio/LICENSE",))
+        self.assertEqual(
+            REQUIRED_LICENSES["darwin"]["steno-diarize"],
+            ("fluidaudio/LICENSE", "fluidaudio/ThirdPartyLicenses/"),
+        )
+
+    def test_a_directory_of_texts_needs_a_text_in_it(self):
+        bin_dir = self._bin("darwin")
+        third_party = bin_dir / "licenses/fluidaudio/ThirdPartyLicenses"
+        (third_party / "Some-Library.txt").unlink()
+        (third_party / "sub").mkdir()
+        with self.assertRaisesRegex(SystemExit, "ThirdPartyLicenses"):
+            require_licenses(bin_dir, platform="darwin")
+        (third_party / ".DS_Store").write_bytes(b"finder")
+        with self.assertRaisesRegex(SystemExit, "ThirdPartyLicenses"):
+            require_licenses(bin_dir, platform="darwin")
+        (third_party / "sub/Other.txt").write_text("licence", encoding="utf-8")
+        require_licenses(bin_dir, platform="darwin")
+
+    def test_a_missing_directory_or_a_file_in_its_place_stops_the_build(self):
+        bin_dir = self._bin("darwin")
+        third_party = bin_dir / "licenses/fluidaudio/ThirdPartyLicenses"
+        (third_party / "Some-Library.txt").unlink()
+        third_party.rmdir()
+        with self.assertRaisesRegex(SystemExit, "build-diarize-sidecar.sh"):
+            require_licenses(bin_dir, platform="darwin")
+        third_party.write_text("licence", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "ThirdPartyLicenses"):
+            require_licenses(bin_dir, platform="darwin")
 
     def test_the_silero_licence_sits_beside_the_weights(self):
         text = (Path(__file__).resolve().parents[1] / "src/data/silero_vad.LICENSE").read_text()
