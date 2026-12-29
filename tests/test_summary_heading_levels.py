@@ -103,7 +103,7 @@ class SummaryHeadingLevelTests(unittest.TestCase):
 
     def test_headings_in_a_repeated_transcript_are_left_alone(self):
         reply = ("## Summary\nS\n## Key Points\n- P\n## Action Items\n- A\n"
-                 "## Transcript\nAna: hello\n### Action Items\nBen: the rest of the call")
+                 "## Transcript\nAna: hello\n### Action Items\nBo: the rest of the call")
         md = _summary_from_model([reply])
         self.assertNotIn("the rest of the call", md)
         self.assertEqual(_parse(md)["action_items"], ["A"])
