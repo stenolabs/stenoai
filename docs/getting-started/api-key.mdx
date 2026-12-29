@@ -4,7 +4,7 @@ description: "Use a cloud AI model for notes and chat. Create an OpenRouter, Ope
 icon: "key"
 ---
 
-Steno writes notes and answers chat with a local model by default. To use a faster cloud model instead, bring your own API key from OpenRouter, OpenAI or Anthropic. Your audio still never leaves your computer.
+Steno writes notes and answers chat with a local model by default. To use a faster cloud model instead, bring your own API key from OpenRouter, OpenAI or Anthropic, or connect your organisation's LiteLLM gateway. Your audio still never leaves your computer.
 
 ## Choose a provider
 
@@ -67,7 +67,7 @@ Treat your key like a password. Don't share it or paste it anywhere except Steno
 
 ## Add the key to Steno
 
-**During setup**: on **How should Steno think?**, choose **Cloud**, then pick **OpenRouter** or **Anthropic or OpenAI** (use the **Anthropic | OpenAI** toggle to choose which). Paste the key in **Paste your API key** and click **Connect**. Steno recognises `sk-ant-` keys as Anthropic and other `sk-` keys as OpenAI, and moves the toggle for you.
+**During setup**: on **How should Steno think?**, choose **Cloud**, then pick **OpenRouter** or **Anthropic or OpenAI** (use the **Anthropic | OpenAI** toggle to choose which). Paste the key in **Paste your API key** and click **Connect**. Steno recognises `sk-or-` keys as OpenRouter, `sk-ant-` keys as Anthropic and other `sk-` keys as OpenAI, and switches to that provider for you.
 
 **Later**: open **Settings → AI**, set **AI provider** to **Cloud API**, choose the **Service**, and paste the key in **API key**. Click **Test connection**.
 

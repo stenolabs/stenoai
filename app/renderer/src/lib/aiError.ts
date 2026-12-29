@@ -87,6 +87,8 @@ export function aiProviderName(provider: AiErrorProviderFields | undefined): str
 
 export function aiErrorCopy(code: AiErrorCode, provider: AiErrorProviderFields | undefined): AiErrorCopy {
   const name = aiProviderName(provider);
+  // Where the name opens a sentence: "Your LiteLLM gateway …".
+  const opening = name.charAt(0).toUpperCase() + name.slice(1);
   const kind = provider?.ai_provider;
   const settings = (label = t('aiError.action.openAiSettings'), route = AI_SETTINGS): AiErrorAction =>
     ({ kind: 'settings', route, label });
@@ -101,7 +103,7 @@ export function aiErrorCopy(code: AiErrorCode, provider: AiErrorProviderFields |
     case 'auth':
       return kind === 'adapter'
         ? { title: t('aiError.orgAuth.title'), body: t('aiError.orgAuth.body'), action: settings(t('aiError.action.openOrganisation'), '/settings?tab=organisation') }
-        : { title: t('aiError.auth.title'), body: t('aiError.auth.body', { provider: name }), action: settings(t('aiError.action.updateKey')) };
+        : { title: t('aiError.auth.title'), body: t('aiError.auth.body', { provider: opening }), action: settings(t('aiError.action.updateKey')) };
     case 'quota': {
       const url = kind === 'cloud' ? BILLING_URLS[String(provider?.cloud_provider ?? '')] : undefined;
       return {
@@ -114,7 +116,7 @@ export function aiErrorCopy(code: AiErrorCode, provider: AiErrorProviderFields |
       };
     }
     case 'rate-limit':
-      return { title: t('aiError.rateLimit.title'), body: t('aiError.rateLimit.body', { provider: name }), action: { kind: 'retry' } };
+      return { title: t('aiError.rateLimit.title'), body: t('aiError.rateLimit.body', { provider: opening }), action: { kind: 'retry' } };
     case 'network':
       return { title: t('aiError.network.title', { provider: name }), body: t('aiError.network.body'), action: { kind: 'retry' } };
     case 'timeout':

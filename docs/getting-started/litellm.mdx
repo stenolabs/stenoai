@@ -14,7 +14,7 @@ Ask whoever runs the gateway for these.
 |-------|---------------|
 | **Gateway URL** | The gateway's address, for example `https://litellm.example.com`. With or without `/v1`: Steno adds it. A pasted `…/v1/chat/completions` works too. It must start with `https://`; `http://` works only for a gateway on this computer or in your private network. |
 | **Virtual key** | Optional. A LiteLLM virtual key (it starts with `sk-`) if your gateway uses them. A gateway admin creates it in the LiteLLM UI or with `POST /key/generate`; it decides which models you can reach and how much you can spend. Leave it empty if your gateway needs no key. |
-| **Model** | Picked from the gateway's model list. Names are whatever the gateway's `model_list` defines, not necessarily the upstream provider's id. |
+| **Model** | Picked from the gateway's model list, or typed by hand if the list does not load. Names are whatever the gateway's `model_list` defines, not necessarily the upstream provider's id. |
 
 ## Set it up
 
