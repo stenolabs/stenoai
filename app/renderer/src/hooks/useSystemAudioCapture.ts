@@ -989,7 +989,8 @@ export function useSystemAudioCapture() {
               return;
             }
             await new Promise((resolve) => { setTimeout(resolve, waitMs); });
-            if (!isRunning()) return;
+            // System audio can be back too, on another output.
+            if (!isRunning() || sysSources.size > 0) return;
           }
           warnMicOnly(error);
         };

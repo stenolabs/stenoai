@@ -221,7 +221,10 @@ test('on Windows, system audio follows the default output to another device', as
   await expect.poll(() => sendsOn(app, 'system-audio-recording-state'), SLOW).toContain('true');
 
   await page.evaluate(() => {
-    (window as Window & { __output?: string }).__output = 'Speakers';
+    const w = window as Window & { __output?: string; __lastTone?: MediaStream };
+    // What was playing moves along, so the first capture falls silent.
+    w.__lastTone!.getAudioTracks()[0].enabled = false;
+    w.__output = 'Speakers';
     navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
   });
   await expect.poll(() => requests(page), SLOW).toBe(2);

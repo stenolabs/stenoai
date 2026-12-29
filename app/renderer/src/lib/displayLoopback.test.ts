@@ -259,8 +259,8 @@ describe('keepLoopbackAlive', () => {
   });
 
   describe('when the default output changes', () => {
-    let output = '';
-    const change = async (label: string) => {
+    let output: string | null = '';
+    const change = async (label: string | null) => {
       output = label;
       navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
       await vi.advanceTimersByTimeAsync(0);
@@ -270,10 +270,10 @@ describe('keepLoopbackAlive', () => {
       Object.defineProperty(navigator, 'mediaDevices', {
         configurable: true,
         value: Object.assign(new EventTarget(), {
-          enumerateDevices: async () => [
+          enumerateDevices: vi.fn(async () => [
             { kind: 'audioinput', deviceId: 'default', label: `Mic of ${output}`, groupId: 'm' },
-            { kind: 'audiooutput', deviceId: 'default', label: output, groupId: 'g' },
-          ],
+            ...(output ? [{ kind: 'audiooutput', deviceId: 'default', label: output, groupId: 'g' }] : []),
+          ]),
         }),
       });
     });
@@ -330,6 +330,62 @@ describe('keepLoopbackAlive', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(first.all[0].stop).toHaveBeenCalled();
       expect(recorded).toEqual([second]);
+    });
+
+    test('one that cannot be captured is no loss while the earlier one goes on', async () => {
+      const third = audio();
+      const answers: LoopbackResult[] = [{ kind: 'failed', error: timeout() }, got(third)];
+      const { stream, recorded, onLost } = setUp(async () => answers.shift()!, false);
+      await vi.advanceTimersByTimeAsync(0);
+      await change('Speakers');
+      expect(recorded).toEqual([stream]);
+      expect(onLost).not.toHaveBeenCalled();
+      await change('Monitor');
+      expect(recorded).toEqual([stream, third]);
+    });
+
+    test('it is one once the earlier one ends too, said once, and can still come back', async () => {
+      const back = audio();
+      let answer: LoopbackResult = { kind: 'failed', error: timeout() };
+      const { stream, recorded, onLost } = setUp(async () => answer, false);
+      await vi.advanceTimersByTimeAsync(0);
+      await change('Speakers');
+      await end(stream);
+      await change('Speakers');
+      expect(onLost).toHaveBeenCalledTimes(1);
+      answer = got(back);
+      await change('Monitor');
+      expect(recorded).toEqual([back]);
+    });
+
+    test('a moment without any output does not hide the change', async () => {
+      const speakers = audio();
+      const { stream, recorded, acquire } = setUp(async () => got(speakers), false);
+      await vi.advanceTimersByTimeAsync(0);
+      await change(null);
+      expect(acquire).not.toHaveBeenCalled();
+      await change('Speakers');
+      expect(recorded).toEqual([stream, speakers]);
+    });
+
+    test('is captured once when the end of the earlier one is seen first', async () => {
+      const speakers = audio();
+      const { stream, recorded, acquire } = setUp(async () => got(speakers), false);
+      await vi.advanceTimersByTimeAsync(0);
+      const { mediaDevices } = navigator;
+      const list = await mediaDevices.enumerateDevices();
+      let answer: (devices: unknown) => void = () => {};
+      vi.mocked(mediaDevices.enumerateDevices).mockImplementationOnce(
+        () => new Promise((resolve) => { answer = resolve as typeof answer; }),
+      );
+      output = 'Speakers';
+      await end(stream);
+      mediaDevices.dispatchEvent(new Event('devicechange'));
+      await vi.advanceTimersByTimeAsync(0);
+      answer(list);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recorded).toEqual([speakers]);
+      expect(acquire.mock.calls.length).toBeLessThanOrEqual(2);
     });
   });
 });
