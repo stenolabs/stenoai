@@ -195,6 +195,28 @@ describe('useSystemAudioCapture on Linux', () => {
       expect(h.stop).toHaveBeenCalledTimes(1);
     });
 
+    test.each([
+      ['after', ['system', 'microphone']],
+      ['before', ['microphone', 'system']],
+    ])('stops once while devices keep coming and going, the microphone lost %s', async (_when, order) => {
+      const microphone = fakeStream();
+      h.getUserMedia.mockResolvedValueOnce(microphone);
+      const { end } = await start();
+      noMicrophone();
+      for (const source of order) {
+        if (source === 'system') end();
+        else microphone.audio.onended!();
+        await advance(1_000);
+      }
+      for (let i = 0; i < 10; i++) {
+        navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+        await advance(2_000);
+      }
+      expect(h.stop).toHaveBeenCalledTimes(1);
+      await advance(30_000);
+      expect(h.stop).toHaveBeenCalledTimes(1);
+    });
+
     test('goes on when a microphone lost after it comes back in time', async () => {
       const microphone = fakeStream();
       h.getUserMedia.mockResolvedValueOnce(microphone);

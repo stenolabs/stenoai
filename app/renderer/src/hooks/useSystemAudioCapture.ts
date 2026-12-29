@@ -362,6 +362,7 @@ export function useSystemAudioCapture() {
           bridge.recording.reportLoopbackStatus(`only audio source lost, stopping the recording (${reason})`);
           const stopped = await bridge.recording.stop().then((r) => r.success, () => false);
           bridge.recording.reportCaptureError(reason, undefined, stopped ? 'sources-lost' : 'stop');
+          return stopped;
         };
 
         // The recording goes on without system audio although it was wanted:
@@ -938,11 +939,37 @@ export function useSystemAudioCapture() {
 
         if (micOnlyReason) warnMicOnly(micOnlyReason);
 
+        let loopbackLost: { error: unknown; atMs: number } | null = micOnlyReason ? { error: micOnlyReason, atMs: 0 } : null;
+        let micLostAtMs = 0;
+        const isRunning = () => !cancelled() && !startFailed && activeRef.current;
+        // System audio is lost. True if there is a microphone, or one comes in
+        // time: it may just be changing to another one. Else the recording is
+        // stopped. Whichever of the two was lost last asks.
+        let waitingFor: typeof loopbackLost = null;
+        const sourceReturns = async () => {
+          const lost = loopbackLost;
+          // One wait is enough: it sees by itself that a microphone came and went.
+          if (!lost || waitingFor === lost) return false;
+          waitingFor = lost;
+          while (!micSource) {
+            const waitMs = Math.max(lost.atMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
+            if (waitMs <= 0) {
+              const stopped = await stopWithoutSource(describeError(lost.error));
+              if (!stopped && waitingFor === lost) waitingFor = null;
+              return false;
+            }
+            await new Promise((resolve) => { setTimeout(resolve, waitMs); });
+            // System audio can have been back too. Its next loss is another ask.
+            if (!isRunning() || loopbackLost !== lost) return false;
+          }
+          waitingFor = null;
+          return true;
+        };
+
         // A microphone that is unplugged or switched off ends its track and
         // would leave the user's side silent to the end of the recording. Go
         // on with the next one, and say so. Without one at the start, take the
         // first that appears.
-        let micLostAtMs = 0;
         const microphone = keepMicrophoneAlive({
           stream: micStream,
           open: (callDeviceId) => openMicrophone(pinnedDeviceId ?? callDeviceId, {
@@ -958,6 +985,7 @@ export function useSystemAudioCapture() {
             micSource?.connect(micAnalyser);
             micStreamRef.current = stream;
             if (followsCall && stream) followedMicrophone.set(deviceIdOf(stream));
+            if (!stream) void sourceReturns();
           },
           onChange: (change) => {
             if (change.kind === 'preferred') {
@@ -980,7 +1008,6 @@ export function useSystemAudioCapture() {
                 sysStreamsRef.current.some((s) => s.getAudioTracks().some((t) => t.readyState !== 'ended')),
               ),
             });
-            if (!switched && loopbackLost) void sourceReturns();
           },
           ...(followsCall && { preferredDevice: callMicrophone }),
         });
@@ -1000,7 +1027,6 @@ export function useSystemAudioCapture() {
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now. One whose
         //    capture ends is asked for again (Linux reports that by itself).
-        let loopbackLost: { error: unknown; atMs: number } | null = micOnlyReason ? { error: micOnlyReason, atMs: 0 } : null;
         const attachLoopback = (stream: MediaStream) => {
           loopbackLost = null;
           const source = ctx.createMediaStreamSource(stream);
@@ -1014,30 +1040,6 @@ export function useSystemAudioCapture() {
           sysSources.get(stream)?.disconnect();
           sysSources.delete(stream);
           sysStreamsRef.current = [...sysSources.keys()];
-        };
-        const isRunning = () => !cancelled() && !startFailed && activeRef.current;
-        // System audio is lost. True if there is a microphone, or one comes in
-        // time: it may just be changing to another one. Else the recording is
-        // stopped. Whichever of the two was lost last asks.
-        let waitingFor: typeof loopbackLost = null;
-        const sourceReturns = async () => {
-          const lost = loopbackLost;
-          // One wait is enough: it sees by itself that a microphone came and went.
-          if (!lost || waitingFor === lost) return false;
-          waitingFor = lost;
-          while (!micSource) {
-            const waitMs = Math.max(lost.atMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
-            if (waitMs <= 0) {
-              await stopWithoutSource(describeError(lost.error));
-              waitingFor = null;
-              return false;
-            }
-            await new Promise((resolve) => { setTimeout(resolve, waitMs); });
-            // System audio can have been back too. Its next loss is another ask.
-            if (!isRunning() || loopbackLost !== lost) return false;
-          }
-          waitingFor = null;
-          return true;
         };
         const onLoopbackLost = async (error: unknown) => {
           loopbackLost = { error, atMs: performance.now() };
