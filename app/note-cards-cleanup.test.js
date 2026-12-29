@@ -34,7 +34,7 @@ test('a failed removal is tried again until it works', () => {
   t.run('/out/a_summary.json');
   t.timers.shift().cb();
   t.timers.shift().cb();
-  assert.equal(t.calls.length, 3);
+  assert.deepEqual(t.calls, Array(3).fill(['/data', '/out/a_summary.json']));
   assert.equal(t.timers.length, 0);
   assert.deepEqual(t.logs, []);
 });
@@ -57,15 +57,23 @@ test('a note of the same name made before the next try keeps its cards', () => {
 });
 
 test('a note path that cannot be checked just now is asked again on the next try', () => {
-  let broken = true;
+  let broken = false;
   const t = load([false, true], {
     exists: () => (broken ? Object.assign(new Error('EIO'), { code: 'EIO' }) : false),
   });
   t.run('/out/a_summary.json');
+  broken = true;
   t.timers.shift().cb();
   assert.equal(t.calls.length, 1);
   broken = false;
   t.timers.shift().cb();
   assert.equal(t.calls.length, 2);
   assert.deepEqual(t.logs, []);
+});
+
+test('a newer note the delete left at that path keeps its cards', () => {
+  const t = load([true], { exists: (p) => p === '/out/a_summary.json' });
+  t.run('/out/a_summary.json');
+  assert.equal(t.calls.length, 0);
+  assert.equal(t.timers.length, 0);
 });
