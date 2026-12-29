@@ -2528,10 +2528,13 @@ function createWindow(options = {}) {
   // Elsewhere that is a setting, and only for a window somebody can see: a close
   // that reaches a hidden one comes from the system (an installer, for example)
   // and means Steno itself.
+  let hiddenAt = -Infinity;
   mainWindow.on('close', (event) => {
-    const shown = mainWindow.isVisible() || mainWindow.isMinimized();
+    // The second half of a double click on the close button is the same person.
+    const shown = mainWindow.isVisible() || mainWindow.isMinimized() || performance.now() - hiddenAt < 1500;
     if (!isQuitting && (process.platform === 'darwin' || (shown && !quitFlowRunning && keepsRunning()))) {
       event.preventDefault();
+      hiddenAt = performance.now();
       mainWindow.hide();
       return;
     }
@@ -12109,7 +12112,8 @@ let savingFlags = Promise.resolve();
 function saveFlag(command, enabled) {
   savingFlags = savingFlags.then(async () => {
     try {
-      return JSON.parse(await runPythonScript('simple_recorder.py', [command, String(Boolean(enabled))]));
+      return JSON.parse(await runPythonScript(
+        'simple_recorder.py', [command, String(Boolean(enabled))], false, {}, null, 30000 /* or a hung one would hold up the next */));
     } catch (error) {
       sendDebugLog(`Error in ${command}: ${error.message}`);
       return { success: false, error: error.message };

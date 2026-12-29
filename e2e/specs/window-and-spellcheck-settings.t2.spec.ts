@@ -41,7 +41,8 @@ test('closing the window quits, unless Steno is to keep running', async ({ launc
   // Tests run with the window hidden. A close there would quit.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
   await close();
-  await page.waitForTimeout(1_000);
+  await close(); // a double click
+  await page.waitForTimeout(2_000);
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.isVisible()))).toEqual([false]);
 
   // Nobody can click a hidden window away: this close is meant for Steno.
