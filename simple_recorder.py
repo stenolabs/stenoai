@@ -51,6 +51,10 @@ if sys.platform == "win32":
 # machine, so the adapter request in summarizer.py could otherwise fail with
 # CERTIFICATE_VERIFY_FAILED.
 from src import tls_bootstrap  # noqa: F401
+# The local Ollama is always Steno's own server on 127.0.0.1, whatever
+# OLLAMA_HOST or a proxy say (src/local_ollama.py). Before anything imports
+# ollama, which reads OLLAMA_HOST when it is imported.
+from src import local_ollama  # noqa: F401
 
 # Import modules with graceful fallback for missing dependencies
 try:

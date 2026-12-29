@@ -13685,6 +13685,15 @@ function getOllamaEnv() {
     ollamaDir = path.join(__dirname, '..', 'bin');
   }
   const env = getBackendEnv();
+  // The server Steno probes and talks to is 127.0.0.1:11434: an OLLAMA_HOST
+  // left by another Ollama install must not move it (src/local_ollama.py does
+  // the same for the backend's own clients).
+  // Windows names are case-insensitive, so a differently spelled one
+  // (ollama_host) would stay beside ours in the plain object.
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'OLLAMA_HOST') delete env[key];
+  }
+  env.OLLAMA_HOST = '127.0.0.1:11434';
   if (process.platform === 'darwin') {
     const existing = env.DYLD_LIBRARY_PATH || '';
     env.DYLD_LIBRARY_PATH = existing ? `${ollamaDir}:${existing}` : ollamaDir;
