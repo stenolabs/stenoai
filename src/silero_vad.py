@@ -27,7 +27,7 @@ import logging
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 import numpy as np
 
@@ -252,7 +252,7 @@ class SpeechEnd:
     end_timestamp_samples: int
 
 
-SpeechEvent = SpeechStart | SpeechEnd
+SpeechEvent = Union[SpeechStart, SpeechEnd]
 
 
 class SileroProcessor:
