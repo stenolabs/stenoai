@@ -340,6 +340,8 @@ if os.path.exists(ollama_bin_dir):
 datas += [(os.path.join(SPECPATH, 'THIRD_PARTY_NOTICES.md'), 'licenses')]
 # The fonts are inside the renderer's bundle; their licence travels here.
 datas += [(os.path.join(SPECPATH, 'app', 'renderer', 'src', 'lib', 'pdfFonts.LICENSE.txt'), 'licenses/fonts')]
+# The Silero VAD weights live in src/data/ with their licence beside them (#695).
+datas += [(os.path.join(SPECPATH, 'src', 'data', 'silero_vad.LICENSE'), 'licenses/silero-vad')]
 _license_dir = os.path.join(ollama_bin_dir, 'licenses')
 require_licenses(Path(ollama_bin_dir))
 if os.path.isdir(_license_dir):
