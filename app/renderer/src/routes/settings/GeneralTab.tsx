@@ -778,7 +778,7 @@ export function GeneralTab() {
           <Switch
             checked={keepRunning.data ?? false}
             onCheckedChange={(v) => setKeepRunning.mutate(v)}
-            disabled={keepRunning.data === undefined}
+            disabled={keepRunning.data === undefined || setKeepRunning.isPending}
           />
         </SettingRow>
       )}
@@ -825,7 +825,7 @@ export function GeneralTab() {
           <Switch
             checked={spellcheck.data ?? false}
             onCheckedChange={(v) => setSpellcheck.mutate(v)}
-            disabled={spellcheck.data === undefined}
+            disabled={spellcheck.data === undefined || setSpellcheck.isPending}
           />
         </SettingRow>
       )}

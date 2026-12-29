@@ -26,7 +26,15 @@ test.beforeEach(({ userDataDir }) => {
   writeUserConfig(userDataDir, { privacy_notice_seen: true });
 });
 
-test('closing the window quits, unless Steno is to keep running', async ({ launchApp, userDataDir }) => {
+test('closing the window quits', async ({ launchApp }) => {
+  const { app } = await launchApp({ releaseHighlightsSeen: true });
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
+  const exited = app.waitForEvent('close');
+  await app.evaluate(({ BrowserWindow }) => { setImmediate(() => BrowserWindow.getAllWindows()[0].close()); });
+  await exited;
+});
+
+test('closing the window hides it when Steno is to keep running', async ({ launchApp, userDataDir }) => {
   const { app, page } = await launchApp({ releaseHighlightsSeen: true });
   const close = () =>
     app.evaluate(({ BrowserWindow }) => { setImmediate(() => BrowserWindow.getAllWindows()[0].close()); });

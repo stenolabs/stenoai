@@ -30,10 +30,10 @@ function setUpSpellcheck({ app, isEnabled, platform = process.platform }) {
   if (platform === 'darwin') return { apply() {} };
   const sessions = new Set();
   const applyTo = (session, enabled) => {
-    session.setSpellCheckerLanguages(
-      enabled ? pickLanguages(app.getPreferredSystemLanguages(), session.availableSpellCheckerLanguages) : [],
-    );
-    session.setSpellCheckerEnabled(enabled);
+    const languages = enabled
+      ? pickLanguages(app.getPreferredSystemLanguages(), session.availableSpellCheckerLanguages) : [];
+    session.setSpellCheckerLanguages(languages);
+    session.setSpellCheckerEnabled(languages.length > 0);
   };
   // Right when a session is created, before it looks for its dictionary.
   app.on('session-created', (session) => {

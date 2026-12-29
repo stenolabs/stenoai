@@ -6,8 +6,8 @@ const { pickLanguages, setUpSpellcheck } = require('./spellcheck');
 
 const AVAILABLE = ['de', 'de-DE', 'en-GB', 'en-US', 'es', 'pt-BR', 'pt-PT'];
 
-function setUp({ enabled = false, platform = 'linux' } = {}) {
-  const app = Object.assign(new EventEmitter(), { getPreferredSystemLanguages: () => ['de-DE', 'en-US'] });
+function setUp({ enabled = false, platform = 'linux', preferred = ['de-DE', 'en-US'] } = {}) {
+  const app = Object.assign(new EventEmitter(), { getPreferredSystemLanguages: () => preferred });
   const seen = { enabled };
   const spellcheck = setUpSpellcheck({ app, isEnabled: () => seen.enabled, platform });
   const createSession = () => {
@@ -27,6 +27,12 @@ test('no session has a language while the setting is off, so none gets a diction
   const { createSession } = setUp();
   assert.deepEqual(stateOf(createSession()), { languages: [], on: false });
   assert.deepEqual(stateOf(createSession()), { languages: [], on: false });
+});
+
+test('a session that starts with the setting on has the languages of the system', () => {
+  assert.deepEqual(stateOf(setUp({ enabled: true }).createSession()), { languages: ['de-DE', 'en-US'], on: true });
+  // None of them has a dictionary: no spell checking, rather than an English one.
+  assert.deepEqual(stateOf(setUp({ enabled: true, preferred: ['tlh'] }).createSession()), { languages: [], on: false });
 });
 
 test('the setting applies to running sessions, on and off', () => {
