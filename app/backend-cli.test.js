@@ -427,7 +427,8 @@ test('runPythonScript ends a command that does not answer within its limit', asy
   await new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual(settled, false);
   stubChild.emit('proc', 'close', null);
-  await assert.rejects(result, /did not answer within 15000 ms/);
+  // Marked, so callers can tell a timeout from a failure (connection tests).
+  await assert.rejects(result, (e) => /did not answer within 15000 ms/.test(e.message) && e.timedOut === true);
 });
 
 test('runPythonScript does not wait for ever for a killed command that does not go', async () => {

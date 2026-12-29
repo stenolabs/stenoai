@@ -39,6 +39,7 @@ import { useSlashMenu } from '@/hooks/useSlashMenu';
 import { trackChatTurn } from '@/lib/chatTurns';
 import { getRouteParam, navigate, useRoute } from '@/lib/router';
 import { t } from '@/i18n';
+import { isComposingKey } from '@/lib/ime';
 
 function TypewriterPlaceholder({ index, setIndex }: { index: number, setIndex: React.Dispatch<React.SetStateAction<number>> }) {
   const [text, setText] = React.useState('');
@@ -342,6 +343,7 @@ export function Chat() {
                   onChange={(e) => setInput(e.target.value)}
                   onPaste={attach.onPaste}
                   onKeyDown={(e) => {
+                    if (isComposingKey(e)) return;
                     if (slash.onKeyDown(e)) return;
                     if (e.key === 'Tab' && input === '' && ready) {
                       e.preventDefault();

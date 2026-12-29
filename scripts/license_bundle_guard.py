@@ -14,6 +14,8 @@ _OLLAMA = (
     "llama.cpp/LICENSE-cpp-httplib",
 )
 _OLLAMA_MAC = (*_OLLAMA, "mlx/LICENSE", "mlx-c/LICENSE")
+# Vulkan-Hpp inside libggml-vulkan.so, which only the Linux bundle keeps
+_OLLAMA_LINUX = (*_OLLAMA, "vulkan-hpp/LICENSE.md", "vulkan-hpp/LICENSE-MIT")
 _FFMPEG_SOURCE_BUILD = ("ffmpeg/COPYING.LGPLv2.1", "ffmpeg/LICENSE.md")
 REQUIRED_LICENSES = {
     "darwin": {
@@ -23,7 +25,7 @@ REQUIRED_LICENSES = {
         # directory that must hold at least one non-empty text
         "steno-diarize": ("fluidaudio/LICENSE", "fluidaudio/ThirdPartyLicenses/"),
     },
-    "linux": {"ffmpeg": (*_FFMPEG_SOURCE_BUILD, "musl/COPYRIGHT"), "ollama": _OLLAMA},
+    "linux": {"ffmpeg": (*_FFMPEG_SOURCE_BUILD, "musl/COPYRIGHT"), "ollama": _OLLAMA_LINUX},
     # COPYING.winpthreads only exists with some toolchains;
     # build-ffmpeg-minimal.sh checks when it is needed.
     "win32": {"ffmpeg.exe": (*_FFMPEG_SOURCE_BUILD, "mingw-w64/COPYING"), "ollama.exe": _OLLAMA},

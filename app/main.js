@@ -4613,7 +4613,7 @@ ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
 
 const activeQueryProcs = new Map();
 const contextQueries = new Map();
-const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode } = require('./chat-query');
+const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode, refusal: chatRefusal, queryFailure } = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   const sender = event.sender;
@@ -4664,7 +4664,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     const env = getChatEnv();
     if (payload.scope === 'live') {
       if (!systemAudioRecordingActive || request.recordingId !== String(recordingRuntimeState.startedAtMs)
-          || !recordingRuntimeState.startedAtMs) throw new Error('This recording is no longer active.');
+          || !recordingRuntimeState.startedAtMs) throw chatRefusal('This recording is no longer active.');
       payload.transcript = liveSnapshot(liveTranscriptState);
       // A continued recording can start after a cold launch, with no in-memory
       // prior segments. Read its saved transcript via the validated note path.
@@ -4674,7 +4674,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
       }
     } else if (payload.scope === 'meeting') {
       const validated = await validateMeetingFilePath(request.file);
-      if (validated.error) throw new Error('This meeting is unavailable.');
+      if (validated.error) throw chatRefusal('This meeting is unavailable.');
       payload.file = validated.realPath;
     }
     // Documents attached to the conversation: the renderer sends ids, main
@@ -4700,7 +4700,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, env, entry, send, cleanup, runPlain });
     else runPlain();
   } catch (error) {
-    if (!cancelled) send('query-done', { success: false, error: error.message });
+    if (!cancelled) send('query-done', queryFailure(error));
     cleanup();
   }
 });
@@ -13197,16 +13197,27 @@ ipcMain.handle('set-bedrock-inference-profile', async (event, profile) => {
   }
 });
 
+// Setup runs its connection tests one after another, so one that never answers
+// (an endpoint that takes the connection and says nothing, an address whose
+// packets go nowhere) would hold up every later one. The provider clients wait
+// far longer on their own (minutes, with retries).
+const CONNECTION_TEST_TIMEOUT_MS = 45_000;
+
+function connectionTestFailure(error) {
+  if (error?.timedOut) return { success: false, error: 'The connection test timed out.', error_code: 'network' };
+  return { success: false, error: error.message };
+}
+
 ipcMain.handle('test-remote-ollama', async (event, url) => {
   try {
     sendDebugLog(`Testing remote Ollama at: ${url}`);
-    const result = await runPythonScript('simple_recorder.py', ['test-remote-ollama', url]);
+    const result = await runPythonScript('simple_recorder.py', ['test-remote-ollama', url], false, {}, null, CONNECTION_TEST_TIMEOUT_MS);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Remote Ollama test failed: ${error.message}`);
-    return { success: false, error: error.message };
+    return connectionTestFailure(error);
   }
 });
 
@@ -13214,13 +13225,13 @@ ipcMain.handle('test-cloud-api', async () => {
   try {
     sendDebugLog('Testing cloud API connection...');
     const env = cloudKeyEnv();
-    const result = await runPythonScript('simple_recorder.py', ['test-cloud-api'], false, env);
+    const result = await runPythonScript('simple_recorder.py', ['test-cloud-api'], false, env, null, CONNECTION_TEST_TIMEOUT_MS);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Cloud API test failed: ${error.message}`);
-    return { success: false, error: error.message };
+    return connectionTestFailure(error);
   }
 });
 
@@ -16255,7 +16266,10 @@ async function adapterFetch(pathname, opts = {}) {
     body = { detail: text };
   }
   if (!res.ok) {
-    if (res.status === 401) {
+    // Only for the session this request went out with (same adapter,
+    // organisation and token): a late 401 from an organisation the user has
+    // left must not sign them out of the new one.
+    if (res.status === 401 && sameOrgSession(loadOrgSession(), session) && loadOrgSession()?.token === session.token) {
       // Server-side session revocation / token reuse / org removed our
       // user. Same response surface as a sign-out: clear the local
       // session AND restore the pre-adapter provider. Without the
@@ -16687,7 +16701,26 @@ ipcMain.handle('org-unshare-by-summary', async (_event, summaryFile) => {
 // attempt state. Centralised in main so the renderer doesn't have to do
 // raw PUT (and so we can keep the bytes off the renderer when the bucket
 // has stricter CORS).
+// The upload of one note is several requests. Signed in to another
+// organisation between them, the rest are not sent: they would carry this
+// note there (#803 stops the same before the first request).
+function sameOrgSession(a, b) {
+  return Boolean(a && b && a.adapterUrl === b.adapterUrl && (a.orgId || null) === (b.orgId || null));
+}
+
 async function uploadMeetingToOrg({ title, body, transcript = '', visibility = 'org' }) {
+  const startedIn = loadOrgSession();
+  const stillThere = () => {
+    const now = loadOrgSession();
+    // Signed out (or the adapter revoked the session): a failure, as before.
+    if (!now) throw new Error('not signed in to org adapter');
+    if (!sameOrgSession(startedIn, now)) {
+      throw Object.assign(
+        new Error('You switched organisation while this note was being shared. Share it again to send it there.'),
+        { notAFailure: true },
+      );
+    }
+  };
   const safeTitle = String(title)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -16696,6 +16729,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   const filename = `${safeTitle}.md`;
 
   // Step 1: presign — adapter returns a 15-minute PUT URL + s3_key
+  stillThere();
   const presign = await adapterFetch('/uploads/presign', {
     method: 'POST',
     body: JSON.stringify({ filename, content_type: 'text/markdown' }),
@@ -16703,6 +16737,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
 
   // Step 2: PUT the markdown bytes straight to S3. Bucket has SSE-AES256
   // by default; the upload inherits that.
+  stillThere();
   const putRes = await net.fetch(presign.upload_url, {
     method: 'PUT',
     headers: { 'content-type': 'text/markdown' },
@@ -16727,6 +16762,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   const transcriptText = String(transcript || '').trim();
   if (transcriptText) {
     try {
+      stillThere();
       const tPresign = await adapterFetch('/uploads/presign', {
         method: 'POST',
         body: JSON.stringify({
@@ -16734,6 +16770,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
           content_type: 'text/plain',
         }),
       });
+      stillThere();
       const tPut = await net.fetch(tPresign.upload_url, {
         method: 'PUT',
         headers: { 'content-type': 'text/plain' },
@@ -16747,6 +16784,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
         console.warn(`transcript upload failed (${tPut.status}): ${detail.slice(0, 200)}`);
       }
     } catch (err) {
+      if (err?.notAFailure) throw err;
       console.warn(
         'transcript upload skipped:',
         err instanceof Error ? err.message : String(err),
@@ -16758,6 +16796,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   // the adapter holds only the s3_key (+ optional transcript_s3_key) and
   // serves a presigned GET / inlined body when someone in the org opens
   // the note.
+  stillThere();
   const meeting = await adapterFetch('/meetings', {
     method: 'POST',
     body: JSON.stringify({
@@ -17084,6 +17123,9 @@ async function tryOrgAutoBackup(payload) {
       if (skipped) return { attempted: false, reason: skipped };
       return { attempted: true, meeting: uploaded.meeting, s3_key: uploaded.s3_key };
     } catch (e) {
+      // Signed in to another organisation mid-upload: nothing failed, and the
+      // note stays due for the one it was written in.
+      if (e.notAFailure) return { attempted: false, reason: 'not-due' };
       // Persist the failure (without marking the note attempted) so the
       // renderer can surface a "Backup failed · Retry" affordance instead
       // of the failure being silently console.warn'd. Scoped to the actual
@@ -17142,6 +17184,12 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
   };
   sender.once('destroyed', onDestroyed);
 
+  let buffer = '';
+  let success = true;
+  let errorMsg = null;
+  // The adapter ends every answer with a "done" line. A stream that stops
+  // before it was cut off (connection lost, adapter restarted).
+  let sawDone = false;
   try {
     const res = await net.fetch(session.adapterUrl + '/ai/chat/stream', {
       method: 'POST',
@@ -17156,7 +17204,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     if (!res.ok) {
       let detail = '';
       try { detail = await res.text(); } catch (_) {}
-      if (res.status === 401) {
+      if (res.status === 401 && sameOrgSession(loadOrgSession(), session) && loadOrgSession()?.token === session.token) {
         // Same reasoning as the orgFetch 401 path above — clear the
         // session AND restore pre-adapter provider so future processing
         // doesn't hit "adapter not configured".
@@ -17168,17 +17216,15 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '';
-    let success = true;
-    let errorMsg = null;
     while (true) {
       if (sender.isDestroyed()) {
         try { controller.abort(); } catch (_) {}
         return;
       }
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      // At the end, the last line may come without its newline.
+      if (done) buffer += decoder.decode() + '\n';
+      else buffer += decoder.decode(value, { stream: true });
       let nl;
       while ((nl = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, nl);
@@ -17192,16 +17238,38 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
         } else if (obj.type === 'error') {
           success = false;
           errorMsg = obj.error;
+        } else if (obj.type === 'done') {
+          // Carries usage info; we don't surface it for now.
+          sawDone = true;
         }
-        // 'done' lines carry usage info; we don't surface it for now.
       }
+      if (done) break;
+      // The answer is complete: whatever the connection does next is not a failure.
+      if (sawDone) {
+        reader.cancel().catch(() => {});
+        break;
+      }
+    }
+    if (success && !sawDone) {
+      safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });
+      return;
     }
     safeSend('query-done', { queryId: streamId, success, error: errorMsg });
   } catch (e) {
     if (e.name === 'AbortError') {
       safeSend('query-done', { queryId: streamId, success: false, error: 'cancelled' });
     } else {
-      safeSend('query-done', { queryId: streamId, success: false, error: e.message });
+      // A last "done" line that came without its newline before the
+      // connection broke: the answer was complete.
+      let lastDone = false;
+      try { lastDone = JSON.parse(buffer.trim()).type === 'done'; } catch (_) {}
+      if (lastDone) {
+        safeSend('query-done', { queryId: streamId, success, error: errorMsg });
+        return;
+      }
+      // The connection failed or broke off mid-answer: a network failure the
+      // chat offers to retry, not the raw error text under the answer.
+      safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });
     }
   } finally {
     orgStreamAborters.delete(streamId);

@@ -31,6 +31,7 @@ import type { ChatRequest } from '@/lib/ipc';
 import { buildTranscriptBundle } from '@/lib/transcriptBundle';
 import { aiErrorCode, aiErrorSavedText } from '@/lib/aiError';
 import { AiErrorNotice } from '@/components/chat/AiErrorNotice';
+import { isComposingKey } from '@/lib/ime';
 
 // ---------------------------------------------------------------------------
 // Transcript bar — rendered separately above the chat bar
@@ -529,6 +530,7 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
           onChange={(e) => setInput(e.target.value)}
           onFocus={handleInputFocus}
           onKeyDown={(e) => {
+            if (isComposingKey(e)) return;
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               if (isStreaming) stop();
