@@ -11,7 +11,7 @@ import {
 } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { DEFAULT_RECORD_ACCELERATOR } from '@/lib/accelerator';
-import { isLinux } from '@/lib/utils';
+import { isLinux, isMac } from '@/lib/utils';
 import { meetingsKeys } from './meetingKeys';
 import { foldersKeys } from './folderKeys';
 
@@ -23,6 +23,8 @@ export const settingsKeys = {
   privacyNoticeSeen: () => [...settingsKeys.all, 'privacyNoticeSeen'] as const,
   dockIcon: () => [...settingsKeys.all, 'dockIcon'] as const,
   menuBarIcon: () => [...settingsKeys.all, 'menuBarIcon'] as const,
+  keepRunning: () => [...settingsKeys.all, 'keepRunning'] as const,
+  spellcheck: () => [...settingsKeys.all, 'spellcheck'] as const,
   systemAudio: () => [...settingsKeys.all, 'systemAudio'] as const,
   systemAudioSupport: () => [...settingsKeys.all, 'systemAudioSupport'] as const,
   autoDetectMeetings: () => [...settingsKeys.all, 'autoDetectMeetings'] as const,
@@ -224,6 +226,36 @@ export function useShowMenuBarIconSetting() {
 export function useSetShowMenuBarIcon() {
   return useToggleSetting(settingsKeys.menuBarIcon(), async (v) =>
     unwrap(await ipc().settings.setMenuBarIcon(v)),
+  );
+}
+
+/** Linux and Windows only. */
+export function useKeepRunningSetting() {
+  return useQuery({
+    queryKey: settingsKeys.keepRunning(),
+    queryFn: async () => unwrap(await ipc().settings.getKeepRunning()).keep_running_enabled,
+    enabled: !isMac,
+  });
+}
+
+export function useSetKeepRunning() {
+  return useToggleSetting(settingsKeys.keepRunning(), async (v) =>
+    unwrap(await ipc().settings.setKeepRunning(v)),
+  );
+}
+
+/** Linux and Windows only. */
+export function useSpellcheckSetting() {
+  return useQuery({
+    queryKey: settingsKeys.spellcheck(),
+    queryFn: async () => unwrap(await ipc().settings.getSpellcheck()).spellcheck_enabled,
+    enabled: !isMac,
+  });
+}
+
+export function useSetSpellcheck() {
+  return useToggleSetting(settingsKeys.spellcheck(), async (v) =>
+    unwrap(await ipc().settings.setSpellcheck(v)),
   );
 }
 

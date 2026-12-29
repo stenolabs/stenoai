@@ -51,7 +51,7 @@ function load() {
     resetRecordingRuntimeState: noop, closeSleepPausedNotification: noop, updateTrayMenu: noop,
     isQuitting: false, backendJobs: { quitting: false },
     pausedBySleep: false, linuxMicTracker: null,
-    offeredDetection: null, trackNotificationLifecycle: noop,
+    offeredDetection: null, trackNotificationLifecycle: noop, closeSilentCallNotice: noop,
     micMonitorEndsWithMeeting: false, micMonitorAwaitsRenderer: false, detectionOffTimer: null, micMonitorRespawnTimer: null,
     micMonitorProc: { kill() { sandbox.monitorStopped = true; } }, lastNotifiedAt: new Map(),
     STENO_BUNDLE_ID: 'steno', callerId: null, isMeetingApp: () => true, ALLOW_DEVICE_LEVEL_FALLBACK: false,

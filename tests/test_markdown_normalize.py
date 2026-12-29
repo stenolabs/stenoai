@@ -43,7 +43,9 @@ class SummaryFromModelTests(unittest.TestCase):
             self.assertEqual(_summary_from_model([text]), "## Summary\nBody")
         self.assertEqual(
             _summary_from_model(["## Key Points\n- a\n  ## Transcript\nx\n  ## Summary\nBody"]),
-            "## Key Points\n- a\n  ## Summary\nBody",
+            # The section heading comes out without its indent, which the
+            # saved-note parser would not read.
+            "## Key Points\n- a\n## Summary\nBody",
         )
 
     def test_the_end_of_the_reasoning_stays(self):

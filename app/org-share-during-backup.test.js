@@ -31,6 +31,7 @@ function app() {
   const failures = {};
   const config = { org_auto_backup_enabled: true };
   const failing = new Set();
+  const switchedDuring = new Set();
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   let session = { adapterUrl: 'https://org', orgId: 'acme' };
@@ -41,6 +42,7 @@ function app() {
       const n = uploads.push(`${title}: ${body}`);
       await gate;
       if (failing.has(n)) throw new Error('s3 upload failed (503)');
+      if (switchedDuring.has(n)) throw Object.assign(new Error('You switched organisation'), { notAFailure: true });
       return { meeting: { id: `m${n}` }, s3_key: `k${n}` };
     },
     recordOrgBackupAttempt: (note, id) => { attempts[note] = id; },
@@ -57,7 +59,7 @@ function app() {
   };
   vm.runInNewContext(pieces.join('\n'), sandbox);
   const call = (name, payload) => handlers[name]({}, payload);
-  return { call, uploads, attempts, failures, release, config, failing, switchOrg: (id) => sandbox.switchOrg(id) };
+  return { call, uploads, attempts, failures, release, config, failing, switchedDuring, switchOrg: (id) => sandbox.switchOrg(id) };
 }
 
 // Enough turns for a call to get through its awaits and join the queue.
@@ -234,4 +236,16 @@ test('an auto-backup through the real path after a Share through another spellin
   assert.deepEqual(uploads, ['Weekly: # Weekly']);
   assert.deepEqual({ ...b }, { attempted: false, reason: 'already-attempted' });
   assert.equal(attempts[NOTE.summaryFile], 'm1');
+});
+
+test('an auto-backup stopped by a switch of organisation records no failure', async () => {
+  const { call, attempts, failures, release, switchedDuring } = app();
+  switchedDuring.add(1);
+  const backup = call('org-try-auto-backup', NOTE);
+  release();
+  const result = await backup;
+  assert.equal(result.attempted, false);
+  assert.equal(result.reason, 'not-due');
+  assert.deepEqual(failures, {});
+  assert.deepEqual(attempts, {});
 });

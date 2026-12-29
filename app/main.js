@@ -109,6 +109,7 @@ const { isOSUpdateEligible, updateNeedsPassword, isFlatpakManagedInstall, MIN_MA
 const linuxAutostart = require('./linux-autostart');
 const { isUpdatedByDnf, setUpLinuxUpdater } = require('./linux-updater');
 const processingLog = require('./processing-log');
+const { createSilentCallWatch, createBrowserCall } = require('./silent-call');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { PW_DUMP_MONITOR_ARGS, createLinuxMicTracker } = require('./linux-mic-monitor');
 const { recordingStartFromStem } = require('./meeting-start');
@@ -120,6 +121,7 @@ const {
 } = require('./calendar-now');
 const { createMicActivity, micSourceKey } = require('./mic-activity');
 
+const { setUpSpellcheck } = require('./spellcheck');
 const { readConfigFile, readConfigFileAtLaunch, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -2529,10 +2531,18 @@ function createWindow(options = {}) {
 
 
 
-  // On macOS, hide to tray instead of destroying (like Slack, Spotify)
+  // On macOS, hide to tray instead of destroying (like Slack, Spotify).
+  // Elsewhere that is a setting, and only for a window somebody can see: a close
+  // that reaches a hidden one comes from the system (an installer, for example)
+  // and means Steno itself.
+  let hiddenAt = -Infinity;
   mainWindow.on('close', (event) => {
-    if (process.platform === 'darwin' && !isQuitting) {
+    // The second half of a double click on the close button is the same person.
+    const present = mainWindow.isVisible() || mainWindow.isMinimized();
+    const shown = present || performance.now() - hiddenAt < 1500;
+    if (!isQuitting && (process.platform === 'darwin' || (shown && !quitFlowRunning && keepsRunning()))) {
       event.preventDefault();
+      if (present) hiddenAt = performance.now();
       mainWindow.hide();
       return;
     }
@@ -2592,9 +2602,9 @@ function createTray() {
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
-  // On Linux the desktop decides what a left click does. KDE only passes it on,
-  // so without this nothing would happen there.
-  if (process.platform === 'linux') tray.on('click', showAndFocusWindow);
+  // Windows and KDE only pass a left click on, so without this nothing would
+  // happen there. Other Linux desktops decide for themselves.
+  if (process.platform !== 'darwin') tray.on('click', showAndFocusWindow);
 
   updateTrayMenu();
 }
@@ -2926,6 +2936,13 @@ function quitAgain() {
   app.quit();
 }
 
+let spellcheck = null; // see spellcheck.js
+
+// Linux and Windows: whether closing the window leaves Steno running.
+function keepsRunning() {
+  return readConfigFlag(configJsonPath(), 'keep_running_enabled');
+}
+
 // Linux and Windows: closing the window quits the app (window-all-closed), and
 // once the window is gone there is nowhere left to ask. So while there is
 // something to ask about, or a recording is still being saved, turn the close
@@ -2958,6 +2975,9 @@ if (!gotSingleInstanceLock) {
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
   app.on('select-client-certificate', declineClientCertificate);
+  spellcheck = setUpSpellcheck({
+    app, isEnabled: () => readConfigFlag(configJsonPath(), 'spellcheck_enabled'),
+  });
   app.on('second-instance', (event, argv, workingDirectory) => {
     for (const arg of argv.slice(1)) meetingTransfer.openFile(arg, workingDirectory);
     const shortcutUrl = extractShortcutUrlFromArgv(argv);
@@ -3165,7 +3185,8 @@ if (!gotSingleInstanceLock) {
             helpSubmenu
           ]
         : [
-            { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit' }] },
+            // Electron gives this role a shortcut on Linux only.
+            { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit', accelerator: 'CommandOrControl+Q' }] },
             { role: 'editMenu' },
             viewItem,
             { role: 'windowMenu' },
@@ -4628,7 +4649,7 @@ ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
 
 const activeQueryProcs = new Map();
 const contextQueries = new Map();
-const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode } = require('./chat-query');
+const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode, refusal: chatRefusal, queryFailure } = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   const sender = event.sender;
@@ -4679,7 +4700,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     const env = getChatEnv();
     if (payload.scope === 'live') {
       if (!systemAudioRecordingActive || request.recordingId !== String(recordingRuntimeState.startedAtMs)
-          || !recordingRuntimeState.startedAtMs) throw new Error('This recording is no longer active.');
+          || !recordingRuntimeState.startedAtMs) throw chatRefusal('This recording is no longer active.');
       payload.transcript = liveSnapshot(liveTranscriptState);
       // A continued recording can start after a cold launch, with no in-memory
       // prior segments. Read its saved transcript via the validated note path.
@@ -4689,7 +4710,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
       }
     } else if (payload.scope === 'meeting') {
       const validated = await validateMeetingFilePath(request.file);
-      if (validated.error) throw new Error('This meeting is unavailable.');
+      if (validated.error) throw chatRefusal('This meeting is unavailable.');
       payload.file = validated.realPath;
     }
     // Documents attached to the conversation: the renderer sends ids, main
@@ -4715,7 +4736,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, env, entry, send, cleanup, runPlain });
     else runPlain();
   } catch (error) {
-    if (!cancelled) send('query-done', { success: false, error: error.message });
+    if (!cancelled) send('query-done', queryFailure(error));
     cleanup();
   }
 });
@@ -8265,6 +8286,7 @@ function abandonCaptureForRenderer(webContents) {
   // pw-record here rather than leave it capturing system audio. Queue it even
   // with no capture referenced: a start still in the queue sets one later.
   if (process.platform === 'linux') void stopActiveLinuxLoopback();
+  closeSilentCallNotice();
   if (ownsStop) {
     const stop = pendingCaptureStop;
     if (sysAudioHandoff) sysAudioHandoff.finally(() => stop.settle());
@@ -8659,6 +8681,7 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Every stop ends the detected meeting it belonged to, so its pause and
   // auto-stop timers cannot act on a recording that no longer exists.
   clearAutoStartedSession();
+  closeSilentCallNotice();
   // Not once the meeting has ended: another call may have begun since.
   if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
@@ -11737,6 +11760,39 @@ ipcMain.handle('show-system-audio-mic-only-notification', async (_event, payload
   }
 });
 
+// A call is on, but nothing of it has been heard (see silent-call.js).
+let silentCallNotice = null;
+
+// It may still be waiting behind another one when its recording ends.
+function closeSilentCallNotice() {
+  if (silentCallNotice) {
+    try { silentCallNotice.close(); } catch (_) {}
+    silentCallNotice = null;
+  }
+}
+
+function showSilentCallNotice(isRecording) {
+  sendDebugLog('[sysaudio] nothing heard of the call yet');
+  processingLog.logLine('sysaudio', 'nothing heard of the call yet');
+  void (async () => {
+    try {
+      if (!(await notificationsEnabled()) || !isRecording()) return;
+      const notif = new Notification({
+        title: 'No sound from the call yet',
+        // On macOS too, only what plays on the default output is recorded.
+        body: "Check your call app's speaker.",
+        iconType: 'alert',
+      });
+      notif.on('click', () => exposeMainWindow());
+      trackNotificationLifecycle(notif, 'silent_call');
+      silentCallNotice = notif;
+      notif.show();
+    } catch (e) {
+      sendDebugLog(`Failed to show the silent-call notification: ${e.message}`);
+    }
+  })();
+}
+
 // The mirror image (#517): no audio input device at all, so the recording runs
 // on system audio alone. Fired by useSystemAudioCapture.ts only once the
 // recorder is actually running; with no system audio either, the start fails
@@ -12122,6 +12178,32 @@ ipcMain.handle('set-dock-icon', async (event, hidden) => {
     sendDebugLog(`Error setting dock icon: ${error.message}`);
     return { success: false, error: error.message };
   }
+});
+
+// Two settings of Linux and Windows. main reads both from config.json itself.
+// Saved one after the other: of two quick clicks the second has to win.
+let savingFlags = Promise.resolve();
+function saveFlag(command, enabled) {
+  savingFlags = savingFlags.then(async () => {
+    try {
+      return JSON.parse(await runPythonScript(
+        'simple_recorder.py', [command, String(Boolean(enabled))], false, {}, null, 30000 /* or a hung one would hold up the next */));
+    } catch (error) {
+      sendDebugLog(`Error in ${command}: ${error.message}`);
+      return { success: false, error: error.message };
+    }
+  });
+  return savingFlags;
+}
+ipcMain.handle('get-keep-running', () => ({ success: true, keep_running_enabled: keepsRunning() }));
+ipcMain.handle('set-keep-running', (_event, enabled) => saveFlag('set-keep-running', enabled));
+ipcMain.handle('get-spellcheck', () => (
+  { success: true, spellcheck_enabled: readConfigFlag(configJsonPath(), 'spellcheck_enabled') }
+));
+ipcMain.handle('set-spellcheck', async (_event, enabled) => {
+  const saved = await saveFlag('set-spellcheck', enabled);
+  if (saved.success) spellcheck?.apply();
+  return saved;
 });
 
 ipcMain.handle('get-menu-bar-icon', async () => {
@@ -13152,16 +13234,27 @@ ipcMain.handle('set-bedrock-inference-profile', async (event, profile) => {
   }
 });
 
+// Setup runs its connection tests one after another, so one that never answers
+// (an endpoint that takes the connection and says nothing, an address whose
+// packets go nowhere) would hold up every later one. The provider clients wait
+// far longer on their own (minutes, with retries).
+const CONNECTION_TEST_TIMEOUT_MS = 45_000;
+
+function connectionTestFailure(error) {
+  if (error?.timedOut) return { success: false, error: 'The connection test timed out.', error_code: 'network' };
+  return { success: false, error: error.message };
+}
+
 ipcMain.handle('test-remote-ollama', async (event, url) => {
   try {
     sendDebugLog(`Testing remote Ollama at: ${url}`);
-    const result = await runPythonScript('simple_recorder.py', ['test-remote-ollama', url]);
+    const result = await runPythonScript('simple_recorder.py', ['test-remote-ollama', url], false, {}, null, CONNECTION_TEST_TIMEOUT_MS);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Remote Ollama test failed: ${error.message}`);
-    return { success: false, error: error.message };
+    return connectionTestFailure(error);
   }
 });
 
@@ -13169,13 +13262,13 @@ ipcMain.handle('test-cloud-api', async () => {
   try {
     sendDebugLog('Testing cloud API connection...');
     const env = cloudKeyEnv();
-    const result = await runPythonScript('simple_recorder.py', ['test-cloud-api'], false, env);
+    const result = await runPythonScript('simple_recorder.py', ['test-cloud-api'], false, env, null, CONNECTION_TEST_TIMEOUT_MS);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Cloud API test failed: ${error.message}`);
-    return { success: false, error: error.message };
+    return connectionTestFailure(error);
   }
 });
 
@@ -13497,6 +13590,7 @@ ipcMain.handle('stop-linux-loopback', (_event, id) => stopActiveLinuxLoopback(id
 // The one refusal whose cause the person can act on. The toast cuts a line off
 // after about 35 characters.
 const STORAGE_CHANGING_NOTICE = ['Try recording again in a moment', 'Storage location is changing'];
+const SOURCES_LOST_NOTICE = ['System audio lost, no microphone', 'Recording stopped'];
 
 function showRecordingFailedNotification(body, title = 'Steno') {
   try {
@@ -13536,6 +13630,10 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
     return;
   }
+  if (phase === 'sources-lost') {
+    showRecordingFailedNotification(...SOURCES_LOST_NOTICE);
+    return;
+  }
   showRecordingFailedNotification(buildCaptureErrorBody({ name, phase }));
 });
 
@@ -13544,6 +13642,36 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
 ipcMain.on('recording-loopback-status', (_event, message) => {
   sendDebugLog(`[sysaudio] ${message}`);
   processingLog.logLine('sysaudio', message);
+});
+
+// Voice Memos holds the microphone like a call, but nobody speaks through it.
+const isCallApp = (appId) => isMeetingApp({ app_id: appId }) && !appId.startsWith('com.apple.VoiceMemos');
+
+let silentCallWatch = null; // { recordingId, call, browserCall }
+ipcMain.on('system-audio-heard', (_event, recordingId, ms, heard) => {
+  const isRecording = () => systemAudioRecordingActive
+    && String(recordingRuntimeState.startedAtMs) === recordingId;
+  if (!isRecording()) return;
+  if (silentCallWatch?.recordingId !== recordingId) {
+    silentCallWatch = {
+      recordingId,
+      call: createSilentCallWatch({ onSilent: () => showSilentCallNotice(isRecording) }),
+      // As for detection: a browser by itself is a call only while a calendar
+      // event is running (#262).
+      browserCall: createBrowserCall({
+        getEvents: () => detectionCalendar.getEvents(),
+        isInEvent: (events) => isCalendarEventInProgress(pickCurrentCalendarEvent(events)),
+      }),
+    };
+  }
+  const { call, browserCall } = silentCallWatch;
+  if (call.settled) return;
+  pendingMicStarts.prune();
+  const apps = pendingMicStarts.openAppIds().filter(isCallApp);
+  const onlyBrowsers = apps.length > 0 && apps.every((appId) => isBrowserApp({ app_id: appId }));
+  const inCall = onlyBrowsers ? browserCall.isOn(ms) : apps.length > 0;
+  if (!onlyBrowsers) browserCall.reset();
+  call.hear({ ms, heard, inCall, paused: recordingRuntimeState.isPaused, over: onlyBrowsers && !inCall });
 });
 
 ipcMain.handle('process-system-audio-recording', (_event, audioFilePath, sessionName) => {
@@ -16175,7 +16303,10 @@ async function adapterFetch(pathname, opts = {}) {
     body = { detail: text };
   }
   if (!res.ok) {
-    if (res.status === 401) {
+    // Only for the session this request went out with (same adapter,
+    // organisation and token): a late 401 from an organisation the user has
+    // left must not sign them out of the new one.
+    if (res.status === 401 && sameOrgSession(loadOrgSession(), session) && loadOrgSession()?.token === session.token) {
       // Server-side session revocation / token reuse / org removed our
       // user. Same response surface as a sign-out: clear the local
       // session AND restore the pre-adapter provider. Without the
@@ -16607,7 +16738,26 @@ ipcMain.handle('org-unshare-by-summary', async (_event, summaryFile) => {
 // attempt state. Centralised in main so the renderer doesn't have to do
 // raw PUT (and so we can keep the bytes off the renderer when the bucket
 // has stricter CORS).
+// The upload of one note is several requests. Signed in to another
+// organisation between them, the rest are not sent: they would carry this
+// note there (#803 stops the same before the first request).
+function sameOrgSession(a, b) {
+  return Boolean(a && b && a.adapterUrl === b.adapterUrl && (a.orgId || null) === (b.orgId || null));
+}
+
 async function uploadMeetingToOrg({ title, body, transcript = '', visibility = 'org' }) {
+  const startedIn = loadOrgSession();
+  const stillThere = () => {
+    const now = loadOrgSession();
+    // Signed out (or the adapter revoked the session): a failure, as before.
+    if (!now) throw new Error('not signed in to org adapter');
+    if (!sameOrgSession(startedIn, now)) {
+      throw Object.assign(
+        new Error('You switched organisation while this note was being shared. Share it again to send it there.'),
+        { notAFailure: true },
+      );
+    }
+  };
   const safeTitle = String(title)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -16616,6 +16766,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   const filename = `${safeTitle}.md`;
 
   // Step 1: presign — adapter returns a 15-minute PUT URL + s3_key
+  stillThere();
   const presign = await adapterFetch('/uploads/presign', {
     method: 'POST',
     body: JSON.stringify({ filename, content_type: 'text/markdown' }),
@@ -16623,6 +16774,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
 
   // Step 2: PUT the markdown bytes straight to S3. Bucket has SSE-AES256
   // by default; the upload inherits that.
+  stillThere();
   const putRes = await net.fetch(presign.upload_url, {
     method: 'PUT',
     headers: { 'content-type': 'text/markdown' },
@@ -16647,6 +16799,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   const transcriptText = String(transcript || '').trim();
   if (transcriptText) {
     try {
+      stillThere();
       const tPresign = await adapterFetch('/uploads/presign', {
         method: 'POST',
         body: JSON.stringify({
@@ -16654,6 +16807,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
           content_type: 'text/plain',
         }),
       });
+      stillThere();
       const tPut = await net.fetch(tPresign.upload_url, {
         method: 'PUT',
         headers: { 'content-type': 'text/plain' },
@@ -16667,6 +16821,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
         console.warn(`transcript upload failed (${tPut.status}): ${detail.slice(0, 200)}`);
       }
     } catch (err) {
+      if (err?.notAFailure) throw err;
       console.warn(
         'transcript upload skipped:',
         err instanceof Error ? err.message : String(err),
@@ -16678,6 +16833,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   // the adapter holds only the s3_key (+ optional transcript_s3_key) and
   // serves a presigned GET / inlined body when someone in the org opens
   // the note.
+  stillThere();
   const meeting = await adapterFetch('/meetings', {
     method: 'POST',
     body: JSON.stringify({
@@ -17004,6 +17160,9 @@ async function tryOrgAutoBackup(payload) {
       if (skipped) return { attempted: false, reason: skipped };
       return { attempted: true, meeting: uploaded.meeting, s3_key: uploaded.s3_key };
     } catch (e) {
+      // Signed in to another organisation mid-upload: nothing failed, and the
+      // note stays due for the one it was written in.
+      if (e.notAFailure) return { attempted: false, reason: 'not-due' };
       // Persist the failure (without marking the note attempted) so the
       // renderer can surface a "Backup failed · Retry" affordance instead
       // of the failure being silently console.warn'd. Scoped to the actual
@@ -17062,6 +17221,12 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
   };
   sender.once('destroyed', onDestroyed);
 
+  let buffer = '';
+  let success = true;
+  let errorMsg = null;
+  // The adapter ends every answer with a "done" line. A stream that stops
+  // before it was cut off (connection lost, adapter restarted).
+  let sawDone = false;
   try {
     const res = await net.fetch(session.adapterUrl + '/ai/chat/stream', {
       method: 'POST',
@@ -17076,7 +17241,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     if (!res.ok) {
       let detail = '';
       try { detail = await res.text(); } catch (_) {}
-      if (res.status === 401) {
+      if (res.status === 401 && sameOrgSession(loadOrgSession(), session) && loadOrgSession()?.token === session.token) {
         // Same reasoning as the orgFetch 401 path above — clear the
         // session AND restore pre-adapter provider so future processing
         // doesn't hit "adapter not configured".
@@ -17088,17 +17253,15 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '';
-    let success = true;
-    let errorMsg = null;
     while (true) {
       if (sender.isDestroyed()) {
         try { controller.abort(); } catch (_) {}
         return;
       }
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      // At the end, the last line may come without its newline.
+      if (done) buffer += decoder.decode() + '\n';
+      else buffer += decoder.decode(value, { stream: true });
       let nl;
       while ((nl = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, nl);
@@ -17112,16 +17275,38 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
         } else if (obj.type === 'error') {
           success = false;
           errorMsg = obj.error;
+        } else if (obj.type === 'done') {
+          // Carries usage info; we don't surface it for now.
+          sawDone = true;
         }
-        // 'done' lines carry usage info; we don't surface it for now.
       }
+      if (done) break;
+      // The answer is complete: whatever the connection does next is not a failure.
+      if (sawDone) {
+        reader.cancel().catch(() => {});
+        break;
+      }
+    }
+    if (success && !sawDone) {
+      safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });
+      return;
     }
     safeSend('query-done', { queryId: streamId, success, error: errorMsg });
   } catch (e) {
     if (e.name === 'AbortError') {
       safeSend('query-done', { queryId: streamId, success: false, error: 'cancelled' });
     } else {
-      safeSend('query-done', { queryId: streamId, success: false, error: e.message });
+      // A last "done" line that came without its newline before the
+      // connection broke: the answer was complete.
+      let lastDone = false;
+      try { lastDone = JSON.parse(buffer.trim()).type === 'done'; } catch (_) {}
+      if (lastDone) {
+        safeSend('query-done', { queryId: streamId, success, error: errorMsg });
+        return;
+      }
+      // The connection failed or broke off mid-answer: a network failure the
+      // chat offers to retry, not the raw error text under the answer.
+      safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });
     }
   } finally {
     orgStreamAborters.delete(streamId);

@@ -2691,6 +2691,8 @@ function install({ ipcMain, noteWrites }) {
     // field), and GeneralTab's disabled={...data === undefined} leaves both
     // switches permanently disabled under mock IPC.
     'get-system-audio': { success: true, system_audio_enabled: true },
+    'get-keep-running': { success: true, keep_running_enabled: false },
+    'get-spellcheck': { success: true, spellcheck_enabled: false },
     'get-menu-bar-icon': { success: true, show_menu_bar_icon: true },
     'get-premeeting-notifications': { success: true, premeeting_notifications_enabled: true },
     // Global record shortcut toggle (GeneralTab's "Global record shortcut"
@@ -2988,6 +2990,7 @@ function install({ ipcMain, noteWrites }) {
     'live-transcribe-stop',
     'recording-capture-error',
     'recording-loopback-status',
+    'system-audio-heard',
     'system-audio-recording-state',
   ]);
   global.__mockIpcSends = [];

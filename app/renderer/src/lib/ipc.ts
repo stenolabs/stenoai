@@ -894,6 +894,8 @@ export type GetTelemetryResponse = Result<{
 }>;
 export type GetPrivacyNoticeSeenResponse = Result<{ privacy_notice_seen: boolean }>;
 export type GetDockIconResponse = Result<{ hide_dock_icon: boolean }>;
+export type GetKeepRunningResponse = Result<{ keep_running_enabled: boolean }>;
+export type GetSpellcheckResponse = Result<{ spellcheck_enabled: boolean }>;
 export type GetMenuBarIconResponse = Result<{ show_menu_bar_icon: boolean }>;
 export type GetSystemAudioResponse = Result<{ system_audio_enabled: boolean }>;
 export type GetAutoDetectMeetingsResponse = Result<{ auto_detect_meetings_enabled: boolean }>;
@@ -1568,11 +1570,15 @@ export interface StenoaiBridge {
     /** Report a renderer-side capture failure so main can surface a native
      *  notification (a failed start would otherwise be silent). Fire-and-forget.
      *  'request': start-recording-ui refused or failed the start, so main's
-     *  state is already right; 'start': capture failed after main accepted it. */
-    reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop']>;
+     *  state is already right; 'start': capture failed after main accepted it;
+     *  'sources-lost': the recording was stopped, nothing was left to record. */
+    reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop' | 'sources-lost']>;
     /** What happened to system audio around a recording's start (failed
      *  attempts, late join). main writes it to processing.log. */
     reportLoopbackStatus: SendFn<[message: string]>;
+    /** Whether the last `ms` of system audio had any sound (macOS), for the
+     *  notice about a call nothing is heard of. */
+    reportSystemAudioHeard: SendFn<[recordingId: string, ms: number, heard: boolean]>;
     processSystemAudio: RequestFn<[filePath: string, name: string], Result<{ message: string }>>;
     // Fire-and-forget: the handler copies the file into recordings/ and queues
     // it (addToProcessingQueue), then resolves immediately with no payload —
@@ -1795,6 +1801,10 @@ export interface StenoaiBridge {
     >;
     getDockIcon: RequestFn<[], GetDockIconResponse>;
     setDockIcon: RequestFn<[v: boolean], Result<Record<string, never>>>;
+    getKeepRunning: RequestFn<[], GetKeepRunningResponse>;
+    setKeepRunning: RequestFn<[v: boolean], Result<Record<string, never>>>;
+    getSpellcheck: RequestFn<[], GetSpellcheckResponse>;
+    setSpellcheck: RequestFn<[v: boolean], Result<Record<string, never>>>;
     getMenuBarIcon: RequestFn<[], GetMenuBarIconResponse>;
     setMenuBarIcon: RequestFn<[v: boolean], Result<Record<string, never>>>;
     getSystemAudio: RequestFn<[], GetSystemAudioResponse>;

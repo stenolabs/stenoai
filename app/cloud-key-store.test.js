@@ -331,3 +331,14 @@ test('a new key replaces the single key of earlier versions', (t) => {
   assert.deepEqual(save(''), { success: true });
   assert.equal(store.has(), false);
 });
+
+test('a pasted key is saved without the spaces and line breaks around it', (t) => {
+  // A key copied from a provider's page often carries a trailing newline or
+  // space; sent as is, every request fails with "invalid API key".
+  const { store, save } = setup(t, { cloud_provider: 'openai' });
+  assert.deepEqual(save('  sk-openai\n'), { success: true });
+  assert.equal(store.load().key, 'sk-openai');
+  // Only blanks is no key, and does not remove the one saved.
+  assert.equal(save(' \n\t').success, false);
+  assert.equal(store.load().key, 'sk-openai');
+});
