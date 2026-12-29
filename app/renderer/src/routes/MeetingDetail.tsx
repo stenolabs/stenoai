@@ -3376,7 +3376,7 @@ function formatDuration(seconds?: number): string | undefined {
   if (!seconds || seconds <= 0) return undefined;
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
+  const s = Math.max(1, Math.floor(seconds % 60)); // imported meetings have fractions
   if (h > 0) return t('meeting.duration.hoursMinutes', { hours: h, minutes: m });
   if (m > 0) return t('meeting.duration.minutes', { minutes: m });
   return t('meeting.duration.seconds', { seconds: s });

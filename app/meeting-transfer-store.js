@@ -146,16 +146,18 @@ function transcriptText(snapshot) {
   }).join('\n');
 }
 
-async function existingImport(summaryFile, sourceID, digest, { recover = false } = {}) {
+// reservedBefore: whether an empty file is old enough to be left over.
+async function existingImport(summaryFile, sourceID, digest, { reservedBefore } = {}) {
   let existing;
   try { existing = await readJSON(summaryFile); } catch (error) {
     if (error.code === 'ENOENT') return null;
     // An empty file at this name is a reservation left by an import that was
-    // interrupted before its rename (imports run one at a time in the single
-    // app instance). Clear it so the import can be retried.
-    if (recover && error instanceof SyntaxError) {
+    // interrupted before its rename. Clear it so the import can be retried,
+    // unless it is new: another computer may be about to publish.
+    if (reservedBefore && error instanceof SyntaxError) {
       const stale = await fs.lstat(summaryFile, { bigint: true }).catch(() => null);
       if (stale?.isFile() && stale.size === 0n) {
+        if (!await reservedBefore(stale)) throw new StoreError('import_unfinished');
         await unlinkIfSame(summaryFile, stale);
         return null;
       }
@@ -265,7 +267,12 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
   // the native realpath expands Windows 8.3 names (RUNNER~1), which the
   // realpathSync containment checks on delete and reveal do not.
   const summaryFile = transferSummaryPath(path.resolve(outputDir), sourceID);
-  const duplicate = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest, { recover: true });
+  // Timed against a directory made now on the same volume, see removeInterruptedMedia.
+  const reservedBefore = async stale => {
+    const probe = await fs.mkdtemp(path.join(await privateDirectory(output, '.meeting-transfer'), 'import-'));
+    try { return (await fs.lstat(probe)).mtimeMs - Number(stale.mtimeMs) >= interruptedAfter; } finally { await fs.rmdir(probe).catch(() => {}); }
+  };
+  const duplicate = await existingImport(summaryFile, sourceID, pkg.manifest.contentDigest, { reservedBefore });
   if (duplicate) return duplicate;
   const root = await privateDirectory(output, '.meeting-transfer');
   let owned = await fs.mkdtemp(path.join(root, 'import-'));

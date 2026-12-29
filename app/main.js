@@ -8976,7 +8976,8 @@ const IDLE_AUTO_INSTALL_CHECK_MS = 60 * 1000;
 //   - otherJobsActive: reprocess (re-summarize), report generation, and title
 //     regeneration all run OUTSIDE isProcessing/processingQueue; each handler
 //     registers its job in activeReprocessJobs for the duration, so a non-empty
-//     map means one of those is in flight and a relaunch would kill it.
+//     map means one of those is in flight and a relaunch would kill it. The
+//     same goes for a package import and the converter of an audio export.
 function gatherIdleInstallState() {
   return {
     enabled: loadAutoInstallWhenIdleEnabled() && !installAsksForPassword(),
@@ -8988,7 +8989,7 @@ function gatherIdleInstallState() {
     queueLength: processingQueue.length,
     liveActive: liveTranscribeProcess != null,
     streaming: activeQueryProcs.size > 0 || contextQueries.size > 0,
-    otherJobsActive: activeReprocessJobs.size > 0 || Boolean(meetingTransfer?.isWriting()),
+    otherJobsActive: activeReprocessJobs.size > 0 || Boolean(meetingTransfer?.isWriting()) || transferJobs.size > 0,
     idleSeconds: powerMonitor.getSystemIdleTime(),
     idleThresholdSeconds: IDLE_AUTO_INSTALL_THRESHOLD_SECONDS,
   };

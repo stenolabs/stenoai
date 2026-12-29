@@ -45,6 +45,7 @@ test("dropping a .stenomeeting package imports it through the meeting-transfer p
     const input = document.createElement("input");
     input.type = "file";
     input.id = "meeting-transfer-drop-fixture";
+    document.getElementById(input.id)?.remove();
     document.body.appendChild(input);
   });
   await page.setInputFiles("#meeting-transfer-drop-fixture", packagePath);
@@ -213,6 +214,7 @@ const dropOnComposer = async (
     input.type = "file";
     input.multiple = true;
     input.id = "chat-drop-fixture";
+    document.getElementById(input.id)?.remove();
     document.body.appendChild(input);
   });
   await page.setInputFiles(
@@ -258,5 +260,14 @@ test("a package dropped on the chat during a recording says why nothing happens"
   await dropOnComposer(page, userDataDir, ["dropped.stenomeeting"]);
   await expect(page.getByText("Stop recording to import")).toBeVisible();
   await expect(page.getByText("Stop recording to import")).toBeHidden();
+  // The next drag ends it at once.
+  await dropOnComposer(page, userDataDir, ["dropped.stenomeeting"]);
+  await expect(page.getByText("Stop recording to import")).toBeVisible();
+  await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["x"], "plan.pdf", { type: "application/pdf" }));
+    window.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  });
+  await expect(page.getByText("Stop recording to import")).toBeHidden({ timeout: 1000 });
   expect(await mockCalls(app)).not.toContain("import-meeting-package");
 });

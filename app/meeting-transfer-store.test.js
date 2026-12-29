@@ -223,6 +223,12 @@ test('an empty reservation left by an interrupted import does not block a retry'
   await fs.writeFile(summary, '');
   const pkg = await packageAt(t, root, 'stale', fixture());
   const noLinks = async () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }); };
+  // A new one can be another computer's, which is about to publish.
+  await assert.rejects(importIntoLibrary(pkg, output, { link: noLinks }), { code: 'import_unfinished' });
+  assert.equal(await fs.readFile(summary, 'utf8'), '');
+  assert.deepEqual(await fs.readdir(path.join(output, '.meeting-transfer')), []);
+  const interrupted = new Date(Date.now() - 2 * 60 * 1000);
+  await fs.utimes(summary, interrupted, interrupted);
   const result = await importIntoLibrary(pkg, output, { link: noLinks });
   assert.equal(result.duplicate, false);
   assert.equal(JSON.parse(await fs.readFile(summary, 'utf8')).user_notes, 'Synthetic private agenda');

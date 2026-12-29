@@ -68,8 +68,8 @@ editor changes are not part of the export.
   recognisably cut short fails the audio export: ffmpeg runs with `-v error`
   and any message it prints fails the conversion (it exits 0 for a truncated
   WebM), and a WAV whose data chunk is shorter than its header declares is
-  refused before conversion, with the converted length checked against the
-  declared one. Known limit: a WebM that was never finalised and ends exactly
+  refused before conversion. For PCM and float WAV the converted length is also
+  checked against the declared one. Known limit: a WebM that was never finalised and ends exactly
   between two clusters cannot be told from a complete one, so its export is
   shorter than the original recording without an error.
   Imported tracks are retained for package export; the maintenance command

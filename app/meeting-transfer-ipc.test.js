@@ -320,6 +320,7 @@ test('command-line arguments become packages only for local .stenomeeting files'
     // Reserved device names.
     'NUL.stenomeeting', 'con.stenomeeting', 'C:\\x\\com1.stenomeeting',
   ]) assert.equal(packageFromArgument(ignored, win, 'win32'), null, ignored);
+  assert.equal(packageFromArgument('COM0.stenomeeting', win, 'win32'), path.win32.resolve(win, 'COM0.stenomeeting'));
   assert.equal(packageFromArgument('stenoai:x.stenomeeting', cwd, 'linux'), null);
   // The launching directory itself must be fully qualified and local.
   for (const directory of ['\\\\server\\share', '\\Data', 'C:', 'relative']) {

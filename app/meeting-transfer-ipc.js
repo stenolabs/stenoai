@@ -272,7 +272,7 @@ function packageFromArgument(arg, workingDirectory, platform = process.platform)
   if (paths.extname(file).toLowerCase() !== '.stenomeeting') return null;
   // Reserved device names open a device on Windows, whatever the extension or
   // trailing spaces, and a colon after the drive names an alternate stream.
-  if (windows && (/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\.|$)/i.test(paths.basename(file))
+  if (windows && (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\s*(\.|$)/i.test(paths.basename(file))
     || file.replace(/^[a-z]:[\\/]/i, '').includes(':'))) return null;
   // A Windows path is either fully qualified (C:\...) or relative to the
   // launching directory. Root-relative (\dir\x) and drive-relative (C:x)

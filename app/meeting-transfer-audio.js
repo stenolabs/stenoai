@@ -243,6 +243,7 @@ async function convertTransferAudio(input, target, {
   const { inspectCAF } = require('./meeting-transfer-codec');
   let pcm = input;
   let original;
+  let normalizedBytes = 0;
   // maxBytes is what the caller can spare for everything written here.
   const copyTrack = async (source, spent = 0) => {
     if (maxBytes !== undefined && (await fs.stat(source)).size + spent > maxBytes) throw { code: 'insufficient_space' };
@@ -291,8 +292,9 @@ async function convertTransferAudio(input, target, {
       return converted;
     }
     const normalized = await inspectCAF(pcm);
+    normalizedBytes = normalized.byteCount;
     if (normalized.channelCount > 2) {
-      return copyTrack(pcm, normalized.byteCount);
+      return copyTrack(pcm, normalizedBytes);
     }
   }
   const metadata = await encodeNativeAudio(pcm, target, nativeHelper, { spawnProcess });
@@ -300,6 +302,7 @@ async function convertTransferAudio(input, target, {
     await fs.unlink(target);
     return copyTrack(input);
   }
+  if (maxBytes !== undefined && normalizedBytes + metadata.byteCount > maxBytes) throw { code: 'insufficient_space' };
   return metadata;
 }
 module.exports.runNativeAudioConverter = runNativeAudioConverter;

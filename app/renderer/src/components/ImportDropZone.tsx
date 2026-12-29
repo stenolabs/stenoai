@@ -75,8 +75,13 @@ export function ImportDropZone() {
     let hideLater: number | undefined;
 
     const onEnter = (e: DragEvent) => {
+      // Another drag: what the last drop said is over.
+      if (hideLater !== undefined) {
+        window.clearTimeout(hideLater);
+        hideLater = undefined;
+        setDragging(false);
+      }
       if (!hasFiles(e)) return;
-      window.clearTimeout(hideLater);
       depth += 1;
       setDragging(true);
     };
@@ -102,7 +107,10 @@ export function ImportDropZone() {
         if (!hasFiles(e) && files.some((file) => isAudioFile(file.name) || isMeetingPackage(file.name))) {
           setDragging(true);
           window.clearTimeout(hideLater);
-          hideLater = window.setTimeout(() => setDragging(false), 3000);
+          hideLater = window.setTimeout(() => {
+            hideLater = undefined;
+            setDragging(false);
+          }, 3000);
         }
         return;
       }
