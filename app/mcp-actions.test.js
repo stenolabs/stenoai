@@ -301,6 +301,7 @@ test('OAuth: a refusal the server sends back to Steno drops the registration', a
   // The authorize page answers error=invalid_client on the redirect: a
   // refusal, not a sign-in the user cancelled or that timed out.
   await assert.rejects(svc.authorize(c.id), (e) => {
+    assert.equal(typeof e.code, 'string', String(e));
     assert.ok(!['cancelled', 'timeout'].includes(e.code), e.code);
     return true;
   });
