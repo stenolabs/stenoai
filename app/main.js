@@ -13408,7 +13408,7 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       onLog: (text) => sendDebugLog(`[linux-loopback] ${text}`),
       isOwn: isOwnLinuxAudioStream,
     });
-    // Whole frames: the renderer would swap left and right after a partial one.
+    // Chunks of any size: the renderer cuts them into equal blocks.
     capture.stdout.on('data', (chunk) => mainWindow?.webContents.send('linux-loopback-chunk', chunk));
     capture.proc.on('exit', (code, signal) => {
       // stop() clears the ref before killing, so reaching here still-referenced
