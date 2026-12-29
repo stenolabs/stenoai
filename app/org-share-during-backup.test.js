@@ -181,9 +181,10 @@ test('the same note under another spelling of its path waits as well', async () 
 test('the same note reached through a link to its folder waits as well', async (ctx) => {
   const real = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'org-share-'));
   const link = `${real}-link`;
+  let linked = false;
   try {
     fs.writeFileSync(path.join(real, 'a_summary.json'), '{}');
-    try { fs.symlinkSync(real, link, 'dir'); } catch (_) { ctx.skip('no symlinks here'); return; }
+    try { fs.symlinkSync(real, link, 'dir'); linked = true; } catch (_) { ctx.skip('no symlinks here'); return; }
     const { call, uploads, release } = app();
     const backup = call('org-try-auto-backup', { ...NOTE, summaryFile: path.join(real, 'a_summary.json') });
     await tick();
@@ -192,7 +193,8 @@ test('the same note reached through a link to its folder waits as well', async (
     await Promise.all([backup, share]);
     assert.deepEqual(uploads, ['Weekly: # Weekly']);
   } finally {
-    fs.rmSync(link, { force: true });
+    // Only the link made here.
+    if (linked) fs.rmSync(link, { force: true });
     fs.rmSync(real, { recursive: true, force: true });
   }
 });
