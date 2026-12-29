@@ -16138,7 +16138,9 @@ async function adapterFetch(pathname, opts = {}) {
     body = { detail: text };
   }
   if (!res.ok) {
-    if (res.status === 401) {
+    // Only for the session this request went out with: a late 401 from an
+    // organisation the user has left must not sign them out of the new one.
+    if (res.status === 401 && loadOrgSession()?.token === session.token) {
       // Server-side session revocation / token reuse / org removed our
       // user. Same response surface as a sign-out: clear the local
       // session AND restore the pre-adapter provider. Without the
@@ -16580,7 +16582,10 @@ function sameOrgSession(a, b) {
 async function uploadMeetingToOrg({ title, body, transcript = '', visibility = 'org' }) {
   const startedIn = loadOrgSession();
   const stillThere = () => {
-    if (!sameOrgSession(startedIn, loadOrgSession())) {
+    const now = loadOrgSession();
+    // Signed out (or the adapter revoked the session): a failure, as before.
+    if (!now) throw new Error('not signed in to org adapter');
+    if (!sameOrgSession(startedIn, now)) {
       throw Object.assign(
         new Error('You switched organisation while this note was being shared. Share it again to send it there.'),
         { notAFailure: true },
@@ -17064,7 +17069,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     if (!res.ok) {
       let detail = '';
       try { detail = await res.text(); } catch (_) {}
-      if (res.status === 401) {
+      if (res.status === 401 && loadOrgSession()?.token === session.token) {
         // Same reasoning as the orgFetch 401 path above — clear the
         // session AND restore pre-adapter provider so future processing
         // doesn't hit "adapter not configured".
