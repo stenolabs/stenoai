@@ -2582,6 +2582,9 @@ function createTray() {
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
+  // On Linux the desktop decides what a left click does. KDE only passes it on,
+  // so without this nothing would happen there.
+  if (process.platform === 'linux') tray.on('click', showAndFocusWindow);
 
   updateTrayMenu();
 }
