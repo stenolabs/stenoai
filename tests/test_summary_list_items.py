@@ -58,6 +58,8 @@ class SummaryListItemTests(unittest.TestCase):
     def test_a_rule_is_not_an_item(self):
         reply = "## Summary\nS\n## Key Points\n* P\n* * *\n## Action Items\n- A"
         self.assertEqual(_summary_from_model([reply]), reply.replace("* P", "- P"))
+        # '+' makes no rule in Markdown: '+ ++' is an item.
+        self.assertIn("- ++", _summary_from_model(["## Summary\nS\n## Key Points\n+ ++"]))
 
     def test_items_in_the_reasoning_are_left_alone(self):
         reply = "## Summary\nS\n## Key Points\n<think>\n* draft\n</think>\n- P"

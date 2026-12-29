@@ -283,7 +283,7 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
 
 # A list item written with another marker: '* ', '+ ', '• ', '1. ' or '1) '.
 _OTHER_LIST_ITEM = re.compile(r'\s*(?:[*+\u2022]|\d{1,3}[.)])\s+(\S.*)')
-_THEMATIC_BREAK = re.compile(r'\s*([*+_-])(?:\s*\1){2,}\s*')
+_THEMATIC_BREAK = re.compile(r'\s*([*_-])(?:\s*\1){2,}\s*')
 # The sections whose items the parsers read as '- ' lines.
 _LIST_SECTIONS = ('## Key Points', '## Action Items')
 
