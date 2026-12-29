@@ -42,9 +42,14 @@ function liveSnapshot(state, maxChars = 100000) {
     .filter(Boolean).join('\n\n').slice(-maxChars);
 }
 
-/** Names the AI provider a question is asked for; the backend checks it. */
-function chatProviderEnv(cfg) {
-  const provider = typeof cfg.ai_provider === 'string' ? cfg.ai_provider : 'local';
+/**
+ * Names the AI provider a question is asked for; the backend checks it. For a
+ * cloud provider `aiEnv` must already name the service (cloud-key-store.js):
+ * without it, a later change of the service would go unnoticed.
+ */
+function chatProviderEnv(cfg, aiEnv) {
+  const provider = typeof cfg.ai_provider === 'string' && cfg.ai_provider ? cfg.ai_provider : 'local';
+  if (provider === 'cloud' && !aiEnv.STENOAI_CLOUD_API_KEY_PROVIDER) throw new Error(ERROR);
   return {
     STENOAI_CHAT_AI_PROVIDER: provider,
     STENOAI_CHAT_REMOTE_URL: provider === 'remote' && typeof cfg.remote_ollama_url === 'string' ? cfg.remote_ollama_url : '',
