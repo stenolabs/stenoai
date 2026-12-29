@@ -2901,6 +2901,8 @@ async function confirmQuit({ restart = false } = {}) {
         }
         systemAudioRecordingActive = false;
         updateTrayIcon(false);
+        // The yes was for this recording, not for one started from here on.
+        agreed = workQuitWouldStop();
       }
       // A package being imported needs no question, only a moment; none starts
       // from here on. Then look again: more work may have begun meanwhile.
@@ -2942,7 +2944,7 @@ if (!gotSingleInstanceLock) {
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
     getOutputDir, getUserDataDir, enterStorage: storageGate.enter,
     isStorageReachable: () => !unreachableStorageLocation(),
-    isQuitting: () => isQuitting || backendJobs.quitting,
+    isQuitting: () => isQuitting || installingUpdate || backendJobs.quitting,
     isDeletePending: summaryFile => pendingDeleteBySummary.has(canonicalPathForCompare(summaryFile)),
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
