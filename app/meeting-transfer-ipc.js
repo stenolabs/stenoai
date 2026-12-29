@@ -43,7 +43,7 @@ function safeFailure(error, copy = COPY) {
 
 function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, exposeMainWindow,
   isBusy, getOutputDir, getUserDataDir, readMeeting, findAudioSource, prepareAudio,
-  makeShareMenu, quitWaitMs = 20000, enterStorage = async () => () => {}, isStorageReachable = () => true, isDeletePending = () => false, platform = process.platform }) {
+  makeShareMenu, quitWaitMs = 20000, enterStorage = async () => () => {}, isStorageReachable = () => true, isQuitting = () => false, isDeletePending = () => false, platform = process.platform }) {
   const pendingFiles = [];
   let readyContents = null;
   const observedContents = new WeakSet();
@@ -97,6 +97,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       let result;
       try {
         guard();
+        if (isQuitting()) throw { code: 'busy' };
         // Without its drive the library would be created anew on another disk.
         if (!isStorageReachable()) throw { code: 'storage_unreachable' };
         writing = new Promise(resolve => { written = resolve; });

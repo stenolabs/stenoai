@@ -696,3 +696,25 @@ test('Cancel stands, although a package is being imported and quit was pressed t
   assert.equal(t.sandbox.isQuitting, false);
   assert.equal(t.quits.length, 0);
 });
+
+test('Stop & quit stops the recording at once, then waits for an import', async () => {
+  const t = load({ recording: true });
+  let finish;
+  let importing = new Promise((resolve) => { finish = () => { importing = null; resolve(); }; });
+  t.sandbox.meetingTransfer = { isWriting: () => importing !== null, whenWritten: () => importing };
+  t.quit();
+  await settle();
+  t.answer(true);
+  await settle();
+  assert.equal(t.stops.length, 1);
+  assert.equal(t.sandbox.isQuitting, false);
+  // Work that began during the wait is asked about.
+  t.sandbox.activeReprocessJobs.set('note', {});
+  finish();
+  await settle();
+  assert.equal(t.sandbox.isQuitting, false);
+  t.answer(true);
+  await settle();
+  assert.equal(t.sandbox.isQuitting, true);
+  assert.equal(t.stops.length, 1);
+});

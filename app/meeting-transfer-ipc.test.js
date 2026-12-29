@@ -374,3 +374,9 @@ test('a quit can wait for a running import, but not forever', async t => {
     assert.equal(ctx.service.isWriting(), false);
   }
 });
+
+test('nothing is imported any more once the app is on its way out', async t => {
+  const ctx = await setup(t, { extra: { isQuitting: () => true } });
+  assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).error_code, 'busy');
+  await assert.rejects(fs.readdir(path.join(ctx.root, 'output')), { code: 'ENOENT' });
+});

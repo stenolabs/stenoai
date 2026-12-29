@@ -2868,45 +2868,45 @@ async function confirmQuit({ restart = false } = {}) {
       // The question may have been open for long. Work that began since then (a
       // detected meeting, the hotkey, a shortcut) was not part of it.
       const work = workQuitWouldStop();
-      if (!work || coversWork(agreed, work)) {
-        // A package being imported needs no question, only a moment. Then look
-        // again: more work may have begun meanwhile.
-        const importing = meetingTransfer?.whenWritten();
-        if (!importing) break;
-        await importing;
+      if (work && !coversWork(agreed, work)) {
+        // Not quitting after all: what a Stop handed over while the question
+        // was open runs now (finally below).
+        if (!(await quitDialog.ask({ ...work, restart }))) return false;
+        agreed = work;
+        // Agreed to quit: a Stop that hands a recording over from here on (the
+        // wait above included) marks it for the next launch, but no run of it
+        // may start.
+        if (!backendJobs.quitting) held = true;
+        backendJobs.quitting = true;
         continue;
       }
-      // Not quitting after all: what a Stop handed over while the question
-      // was open runs now (finally below).
-      if (!(await quitDialog.ask({ ...work, restart }))) return false;
-      agreed = work;
-      // Agreed to quit: a Stop that hands a recording over from here on (the
-      // wait above included) marks it for the next launch, but no run of it
-      // may start.
       if (!backendJobs.quitting) held = true;
       backendJobs.quitting = true;
-    }
-    if (!backendJobs.quitting) held = true;
-    backendJobs.quitting = true;
-    if (systemAudioRecordingActive) {
-      // Stop the way the Stop button does, so the renderer finalises its WebM,
-      // flushes the typed notes and hands the recording over (and a Parakeet
-      // recording gets its instant note) before the app goes. Bounded: a
-      // wedged renderer must not keep the app from quitting; the file is on
-      // disk either way (written as it was recorded) and the next launch
-      // shows a recording that was never processed (pending-recordings.js).
-      try {
-        await Promise.race([
-          // A Stop pressed while the dialog was open is still handing over.
-          stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
-            .then(() => pendingCaptureStop?.promise),
-          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-        ]);
-      } catch (err) {
-        sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
+      if (systemAudioRecordingActive) {
+        // Stop the way the Stop button does, so the renderer finalises its WebM,
+        // flushes the typed notes and hands the recording over (and a Parakeet
+        // recording gets its instant note) before the app goes. Bounded: a
+        // wedged renderer must not keep the app from quitting; the file is on
+        // disk either way (written as it was recorded) and the next launch
+        // shows a recording that was never processed (pending-recordings.js).
+        try {
+          await Promise.race([
+            // A Stop pressed while the dialog was open is still handing over.
+            stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
+              .then(() => pendingCaptureStop?.promise),
+            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+          ]);
+        } catch (err) {
+          sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
+        }
+        systemAudioRecordingActive = false;
+        updateTrayIcon(false);
       }
-      systemAudioRecordingActive = false;
-      updateTrayIcon(false);
+      // A package being imported needs no question, only a moment; none starts
+      // from here on. Then look again: more work may have begun meanwhile.
+      const importing = meetingTransfer?.whenWritten();
+      if (!importing) break;
+      await importing;
     }
     going = true;
     return true;
@@ -2942,6 +2942,7 @@ if (!gotSingleInstanceLock) {
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
     getOutputDir, getUserDataDir, enterStorage: storageGate.enter,
     isStorageReachable: () => !unreachableStorageLocation(),
+    isQuitting: () => isQuitting || backendJobs.quitting,
     isDeletePending: summaryFile => pendingDeleteBySummary.has(canonicalPathForCompare(summaryFile)),
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
