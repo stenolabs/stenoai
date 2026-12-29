@@ -70,6 +70,23 @@ class SummaryHeadingLevelTests(unittest.TestCase):
         md = _summary_from_model(["### Summary\nS\n### Key Topics\n### Plan\nx\n### Action Items\n- A"])
         self.assertEqual(md, "## Summary\nS\n## Key Topics\n### Plan\nx\n## Action Items\n- A")
 
+    def test_later_sections_deeper_than_key_topics(self):
+        md = _summary_from_model(["## Summary\nS\n## Key Topics\n### Release\nx\n### Key Points\n- P\n#### Action Items\n- A"])
+        self.assertEqual(md, "## Summary\nS\n## Key Topics\n### Release\nx\n## Key Points\n- P\n## Action Items\n- A")
+
+    def test_key_topics_at_level_one_with_its_topics_one_below(self):
+        md = _summary_from_model(["# Summary\nS\n# Key Topics\n## Action Items\nFollow-ups.\n## Budget\nx\n"
+                                  "# Key Points\n- P\n# Action Items\n- A"])
+        self.assertEqual(md, "## Summary\nS\n## Key Topics\n### Action Items\nFollow-ups.\n### Budget\nx\n"
+                             "## Key Points\n- P\n## Action Items\n- A")
+        parsed = _parse(md)
+        self.assertEqual([a["title"] for a in parsed["discussion_areas"]], ["Action Items", "Budget"])
+        self.assertEqual(parsed["action_items"], ["A"])
+
+    def test_an_unknown_section_between_them(self):
+        md = _summary_from_model(["## Summary\nS\n## Key Topics\n### Release\nx\n## Decisions\ny\n### Action Items\n- A"])
+        self.assertEqual(_parse(md)["action_items"], ["A"])
+
     def test_only_ascii_names_match(self):
         line = "### ACTION \u0130TEMS"
         self.assertEqual(_summary_from_model([f"## Summary\nS\n{line}\n- x"]), f"## Summary\nS\n{line}\n- x")

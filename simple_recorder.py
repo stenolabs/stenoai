@@ -228,34 +228,49 @@ def _normalize_markdown_for_parsing(md_text: str) -> str:
     return _REASONING_TAG_HEADER_PATTERN.sub(r'\1\n\2', md_text)
 
 
-# The sections the summary prompt asks for (and Participants, which older
-# prompts asked for). The parsers here and in app/meeting-markdown.js read them
-# at level two only.
-_SUMMARY_SECTIONS = {n.lower(): n for n in ('Summary', 'Participants', 'Key Topics', 'Key Points', 'Action Items')}
+# The sections the summary prompt asks for. The parsers here and in
+# app/meeting-markdown.js read them at level two, and topics under Key Topics
+# at level three.
+_SUMMARY_SECTIONS = {n.lower(): n for n in ('Summary', 'Key Topics', 'Key Points', 'Action Items')}
 # ASCII only, so that every match is one of the names above.
 _SUMMARY_SECTION_HEADING = re.compile(
     r'\s*(#{1,6})\s+(' + '|'.join(_SUMMARY_SECTIONS) + r')\s*:?\s*', re.IGNORECASE | re.ASCII)
+_HEADING = re.compile(r'\s*(#{1,6})\s+(\S.*?)\s*')
+# Before Key Topics come the first headings of these names, after it the last:
+# a topic may be named like a later section ('### Action Items'), never the
+# section itself.
+_FIRST_SECTIONS = ('Summary', 'Key Topics')
 
 
-def _summary_section_level_fixed(line: str, state: dict) -> str:
-    """A known section heading written at another level, as '## Name'.
+def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
+    """The reply's lines with its section headings at level two.
 
-    Small models sometimes write '### Key Points' or '# Summary:'. Under Key
-    Topics a heading deeper than the Key Topics heading is a topic, whatever
-    its name ('### Action Items' as a topic of a '## Key Topics'), and so is a
-    second heading of a section already seen.
+    Small models sometimes write '### Key Points' or '# Summary:'. Each section
+    is taken once: the first heading of Summary and Key Topics, the last of Key
+    Points and Action Items. When Key Topics itself is at another level, the
+    headings one level below it are its topics and become '### '. Headings in
+    the model's reasoning (``outside`` false) are left alone.
     """
-    match = _SUMMARY_SECTION_HEADING.fullmatch(line)
-    if not match:
-        return line
-    level = len(match.group(1))
-    name = _SUMMARY_SECTIONS[match.group(2).lower()]
-    topics_level = state.get('topics_level')
-    if (topics_level is not None and level > topics_level) or name in state.setdefault('seen', set()):
-        return line
-    state['seen'].add(name)
-    state['topics_level'] = level if name == 'Key Topics' else None
-    return line if level == 2 else f'## {name}'
+    found: dict = {}
+    for i, line in enumerate(lines):
+        match = _SUMMARY_SECTION_HEADING.fullmatch(line) if outside[i] else None
+        if match:
+            name = _SUMMARY_SECTIONS[match.group(2).lower()]
+            if name not in _FIRST_SECTIONS or name not in found:
+                found[name] = i
+    at = {i: name for name, i in found.items()}
+    fixed = list(lines)
+    topics_level = None
+    for i, line in enumerate(lines):
+        if i in at:
+            level = len(_SUMMARY_SECTION_HEADING.fullmatch(line).group(1))
+            fixed[i] = line if level == 2 else f'## {at[i]}'
+            topics_level = level if at[i] == 'Key Topics' and level != 2 else None
+        elif topics_level is not None and outside[i]:
+            heading = _HEADING.fullmatch(line)
+            if heading and len(heading.group(1)) == topics_level + 1:
+                fixed[i] = f'### {heading.group(2)}'
+    return fixed
 
 
 # Steno writes these two sections itself, below the model's markdown.
@@ -275,11 +290,15 @@ def _summary_from_model(chunks) -> str:
     text = (_apply_chinese_variant(''.join(chunks)) or '').replace('\r\n', '\n').replace('\r', '\n')
     kept = []
     sections = skipping = has_text = False
+    lines = _normalize_markdown_for_parsing(text.strip()).split('\n')
+    # Which lines are outside the model's reasoning, counted as below.
+    outside, depth = [], 0
+    for line in lines:
+        outside.append(depth == 0)
+        for slash in _REASONING_TAG_PATTERN.findall(line):
+            depth = max(0, depth - 1) if slash else depth + 1
     open_tags = 0
-    sections_state: dict = {}
-    for line in _normalize_markdown_for_parsing(text.strip()).split('\n'):
-        if not open_tags:  # not inside the model's reasoning
-            line = _summary_section_level_fixed(line, sections_state)
+    for line in _summary_heading_levels_fixed(lines, outside):
         tags = _REASONING_TAG_PATTERN.findall(line)
         if re.match(r'\s*##\s', line):
             sections = True
