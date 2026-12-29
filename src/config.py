@@ -3387,6 +3387,32 @@ def get_config() -> Config:
     return _config_instance
 
 
+def storage_location_reachable(base: Path) -> bool:
+    """Whether a chosen storage folder is there to write into.
+
+    Choosing a folder creates recordings/, transcripts/ and output/ in it
+    (set_storage_path). A folder that is missing, or that has none of the
+    three, is a drive or share that is not there right now, or the empty
+    mount point it leaves behind. Creating the folders then would put the
+    notes on another disk, where they vanish from Steno once the drive is
+    back. Mirrored by storageLocationReachable() in app/main.js.
+    """
+    try:
+        if not base.is_dir():
+            return False
+        return any((base / sub).is_dir() for sub in ("recordings", "transcripts", "output"))
+    except OSError:
+        return False
+
+
+class StorageLocationUnavailable(OSError):
+    """The chosen storage folder is not there (a drive or share not mounted)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        super().__init__(f"Storage location not reachable: {path}")
+
+
 def get_data_dirs() -> Dict[str, Path]:
     """
     Centralised path resolution for recordings, transcripts, and output.
@@ -3416,6 +3442,9 @@ def get_data_dirs() -> Dict[str, Path]:
         "transcripts": base / "transcripts",
         "output": base / "output",
     }
+
+    if custom and not os.environ.get("STENOAI_USER_DATA_DIR") and not storage_location_reachable(base):
+        raise StorageLocationUnavailable(base)
 
     for d in dirs.values():
         d.mkdir(parents=True, exist_ok=True)

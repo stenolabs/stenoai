@@ -1578,9 +1578,37 @@ const obsidianSync = registerObsidianSync({
 // by the async `get-recordings-dir` handler (custom storage > packaged data
 // dir > dev scratch). Use this anywhere we need the path inside an IPC
 // handler that can't `await runPythonScript`.
+// A chosen storage folder that is missing, or has none of the recordings/,
+// transcripts/ and output/ folders choosing it created, is a drive or share
+// that is not there right now, or the empty mount point it leaves behind.
+// Creating folders there would put notes and recordings on another disk,
+// where they vanish from Steno once the drive is back. Mirrors
+// storage_location_reachable() in src/config.py. Returns that folder, or null
+// when the default location is in use or the chosen one is there.
+function unreachableStorageLocation(base = _cachedCustomStoragePath) {
+  if (!base || process.env.STENOAI_USER_DATA_DIR) return null;
+  const isDir = (p) => {
+    try { return fs.statSync(p).isDirectory(); } catch { return false; }
+  };
+  if (isDir(base) && ['recordings', 'transcripts', 'output'].some((sub) => isDir(path.join(base, sub)))) {
+    return null;
+  }
+  return base;
+}
+
+class StorageUnreachableError extends Error {
+  constructor(dir) {
+    super(`Storage location not reachable: ${dir}`);
+    this.code = 'STORAGE_UNREACHABLE';
+    this.path = dir;
+  }
+}
+
 function resolveRecordingsDir() {
   let dir;
   if (_cachedCustomStoragePath && !process.env.STENOAI_USER_DATA_DIR) {
+    const gone = unreachableStorageLocation();
+    if (gone) throw new StorageUnreachableError(gone);
     dir = path.join(_cachedCustomStoragePath, 'recordings');
   } else {
     // getUserDataDir() resolves the per-OS data dir when packaged (Windows
@@ -5237,6 +5265,10 @@ ipcMain.handle('save-meeting-notes', async (event, sessionName, notes) => {
     // INSIDE the app bundle: read-only in a packaged/signed app (so saving notes
     // failed for real users on macOS + Windows), and a dir the Python pipeline
     // never reads notes from, so reprocess's _load_user_notes couldn't find them.
+    // Not on a chosen storage folder that is gone (unreachableStorageLocation):
+    // the folder made here would put the draft on the empty mount point.
+    const gone = unreachableStorageLocation();
+    if (gone) return { success: false, error: new StorageUnreachableError(gone).message, unreachable: true };
     const outputDir = getOutputDir();
     if (!fs.existsSync(outputDir)) fs.mkdirSync(outputDir, { recursive: true });
     const notesFile = userNotesFilePath(outputDir, sessionName);
@@ -12970,6 +13002,39 @@ ipcMain.handle('test-cloud-api', async () => {
   }
 });
 
+// Whether the chosen storage folder is there (StorageUnreachableNotice in the
+// renderer asks on launch and whenever the window comes back to the front).
+// Asked on every focus, so it does not block the main process on a share
+// that does not answer (fs.promises, not statSync).
+// A share that does not answer holds its stat calls in libuv's small thread
+// pool (four threads), so one probe runs at a time and asks the folder itself
+// first: a share that hangs holds one thread, not all four. One that takes
+// too long counts as not reachable; the next focus asks again once that call
+// is back.
+const STORAGE_PROBE_TIMEOUT_MS = 5000;
+let storageProbe = null;
+function probeStorageLocation(base) {
+  if (storageProbe?.base === base) return storageProbe.result;
+  const isDir = (p) => fs.promises.stat(p).then((st) => st.isDirectory(), () => false);
+  const probe = isDir(base).then((there) => there
+    && Promise.all(['recordings', 'transcripts', 'output'].map((sub) => isDir(path.join(base, sub))))
+      .then((subs) => subs.some(Boolean)));
+  const entry = { base, result: null };
+  let timer;
+  entry.result = Promise.race([probe, new Promise((resolve) => { timer = setTimeout(() => resolve(false), STORAGE_PROBE_TIMEOUT_MS); })])
+    .finally(() => clearTimeout(timer));
+  storageProbe = entry;
+  // Kept until the stat calls themselves are back, not just the timeout.
+  probe.finally(() => { if (storageProbe === entry) storageProbe = null; });
+  return entry.result;
+}
+
+ipcMain.handle('get-storage-status', async () => {
+  const base = _cachedCustomStoragePath;
+  if (!base || process.env.STENOAI_USER_DATA_DIR) return { success: true, reachable: true, path: base || null };
+  return { success: true, reachable: await probeStorageLocation(base), path: base };
+});
+
 ipcMain.handle('get-recordings-dir', async () => {
   try {
     // Get recordings directory from Python config
@@ -12990,7 +13055,12 @@ ipcMain.handle('get-recordings-dir', async () => {
       recordingsDir = path.join(getUserDataDir(), 'recordings');
     }
 
-    // Ensure directory exists
+    // Ensure directory exists, unless it is on a chosen storage folder that
+    // is not there (see unreachableStorageLocation).
+    if (jsonData.storage_path && !process.env.STENOAI_USER_DATA_DIR) {
+      const gone = unreachableStorageLocation(jsonData.storage_path);
+      if (gone) return { success: false, error: new StorageUnreachableError(gone).message, unreachable: true };
+    }
     if (!fs.existsSync(recordingsDir)) {
       fs.mkdirSync(recordingsDir, { recursive: true });
     }
