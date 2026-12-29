@@ -6,14 +6,17 @@ import type { Locator } from '@playwright/test';
  * input) only commits the text; it does not send the half-typed question.
  * Covers the chat home composer and the follow-up composer of a conversation.
  * Playwright cannot drive a real IME, so the test dispatches the keydown an
- * IME sends: Enter with isComposing set (keyCode 229 in Safari-style engines).
+ * IME sends: Enter with isComposing set, or keyCode 229 in Safari-style engines.
  */
-async function composingEnter(input: Locator, keyCode = 13) {
-  await input.evaluate((el, code) => {
+// Chromium marks the key with isComposing; Safari-style engines leave that
+// false on the confirming Enter and report keyCode 229 instead.
+async function composingEnter(input: Locator, style: 'isComposing' | 'keyCode229' = 'isComposing') {
+  await input.evaluate((el, s) => {
     el.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'Enter', code: 'Enter', keyCode: code, isComposing: true, bubbles: true, cancelable: true,
+      key: 'Enter', code: 'Enter', keyCode: s === 'keyCode229' ? 229 : 13,
+      isComposing: s === 'isComposing', bubbles: true, cancelable: true,
     }));
-  }, keyCode);
+  }, style);
 }
 
 test('Enter during IME composition does not send a chat question', async ({ launchApp }) => {
@@ -23,7 +26,7 @@ test('Enter during IME composition does not send a chat question', async ({ laun
 
   await input.fill('会議のまとめ');
   await composingEnter(input);
-  await composingEnter(input, 229);
+  await composingEnter(input, 'keyCode229');
   await expect(input).toHaveValue('会議のまとめ');
   await expect(page).toHaveURL(/#\/chat$/);
 
