@@ -155,7 +155,7 @@ test('Share after signing in to another organisation is not passed off as the fi
   assert.equal(b.meeting.id, 'm2');
 });
 
-test('Share that waited while the user switched organisation uploads to the new one', async () => {
+test('Share that waited while the user switched organisation sends nothing to the new one', async () => {
   const { call, uploads, release, switchOrg } = app();
   const backup = call('org-try-auto-backup', NOTE);
   await tick();
@@ -164,8 +164,9 @@ test('Share that waited while the user switched organisation uploads to the new 
   switchOrg('other');
   release();
   const [, s] = await Promise.all([backup, share]);
-  assert.equal(uploads.length, 2, 'the copy in the first organisation is not the share');
-  assert.equal(s.meeting.id, 'm2');
+  assert.equal(uploads.length, 1, 'only the backup into the first organisation');
+  assert.equal(s.success, false);
+  assert.match(s.error, /switched organisation/);
 });
 
 test('the same note under another spelling of its path waits as well', async () => {

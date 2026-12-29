@@ -16188,10 +16188,14 @@ async function shareMeetingToOrg(payload) {
     if (!title) return { success: false, error: 'title is required' };
     if (typeof body !== 'string') return { success: false, error: 'body is required' };
 
+    // The organisation the user shared into. Signed in to another one while
+    // this waited for a backup of the note, nothing is sent there unasked.
+    const clickedIn = orgUploadContent({ title, body, transcript, visibility });
     const { meeting, s3_key } = await runOrgNoteUpload(summaryFile, async (previous) => {
-      // Taken once the wait is over: signed in to another organisation
-      // meanwhile, the note goes there.
       const content = orgUploadContent({ title, body, transcript, visibility });
+      if (content !== clickedIn) {
+        throw new Error('You switched organisation while this note was being shared. Share it again to send it there.');
+      }
       // The upload this one waited for already put this very note into the
       // org: that copy is the share. Edited since, it is shared again.
       if (previous?.meeting && previous.content === content) return previous;
