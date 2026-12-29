@@ -41,7 +41,9 @@ class ContextTooLargeError(ValueError):
 # Machine-readable provider codes / error types (never message text).
 # The Bedrock entries are the ``x-amzn-ErrorType`` / event-stream
 # ``:exception-type`` class names (lower-cased), e.g. ``throttlingException``.
-_QUOTA_CODES = {'insufficient_quota', 'billing_error', 'billing_hard_limit_reached', 'credit_balance_too_low'}
+# ``budget_exceeded`` is LiteLLM's type for a virtual key / team over budget.
+_QUOTA_CODES = {'insufficient_quota', 'billing_error', 'billing_hard_limit_reached', 'credit_balance_too_low',
+                'budget_exceeded'}
 _CONTEXT_CODES = {'context_length_exceeded', 'request_too_large', 'string_above_max_length'}
 _AUTH_CODES = {'invalid_api_key', 'authentication_error', 'permission_error', 'invalid_x_api_key',
                'accessdeniedexception'}

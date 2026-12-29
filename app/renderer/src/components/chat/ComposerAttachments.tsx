@@ -203,6 +203,8 @@ function cloudProviderLabel(provider: CloudProvider | undefined): string {
       return t('chat.attach.provider.bedrock');
     case 'openrouter':
       return t('chat.attach.provider.openrouter');
+    case 'litellm':
+      return t('aiError.provider.litellm');
     default:
       return t('chat.attach.provider.custom');
   }

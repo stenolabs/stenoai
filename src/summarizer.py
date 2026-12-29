@@ -14,6 +14,7 @@ from typing import Optional, Dict, Any
 from .models import MeetingTranscript, ActionItem, Decision
 from .config import Config, resolve_runtime_tag, BEDROCK_REGION_RE
 from . import ollama_manager
+from .cloud_providers import error_text
 from .ai_errors import ModelNotAvailableError, OllamaNotRunningError
 
 logger = logging.getLogger(__name__)
@@ -427,7 +428,10 @@ class OllamaSummarizer:
             cloud_api_url = config.get_cloud_api_url()
             self.model_name = model_name or config.get_cloud_model()
 
-            if not cloud_api_key:
+            from .cloud_providers import key_required
+            if not cloud_api_key and config.cloud_api_key_withheld():
+                raise ValueError("The cloud service was changed while this request was waiting. Try again.")
+            if not cloud_api_key and key_required(self.cloud_provider):
                 raise ValueError("Cloud API key is not configured. Set it in Settings > AI.")
 
             if self.cloud_provider == "anthropic":
@@ -457,8 +461,9 @@ class OllamaSummarizer:
                     from openai import OpenAI
                 except ImportError:
                     raise ImportError("openai package is required for cloud mode. pip install openai")
-                # openai, custom (user base URL) and openrouter (OpenRouter's
-                # OpenAI-compatible gateway + its attribution headers).
+                # openai, custom (user base URL), openrouter (OpenRouter's
+                # OpenAI-compatible gateway + its attribution headers) and
+                # litellm (an organisation's gateway; the virtual key is optional).
                 from .cloud_providers import openai_client_kwargs
                 self.cloud_client = OpenAI(
                     **openai_client_kwargs(self.cloud_provider, cloud_api_key, cloud_api_url)
@@ -1367,7 +1372,7 @@ class OllamaSummarizer:
                 return _openai_content_text(response.choices[0].message.content).strip()
 
             except Exception as e:
-                logger.error(f"Cloud API attempt {attempt + 1} failed: {e}")
+                logger.error(f"Cloud API attempt {attempt + 1} failed: {error_text(e)}")
                 if attempt == max_retries - 1:
                     raise
         raise RuntimeError("OpenAI chat failed after all retries")
@@ -2167,7 +2172,7 @@ TRANSCRIPT:
                             yield content
                         _raise_if_truncated(getattr(chunk.choices[0], "finish_reason", None))
                 except Exception as e:
-                    logger.error(f"OpenAI streaming failed: {e}")
+                    logger.error(f"OpenAI streaming failed: {error_text(e)}")
                     raise
             return
 
@@ -2544,7 +2549,7 @@ ANSWER:"""
             )
         except Exception as e:
             logger.error(f"Streaming query failed: {e}")
-            yield f"\n[Error: {e}]"
+            yield f"\n[Error: {error_text(e)}]"
 
     def query_transcript(self, transcript: str, question: str, language: str = "en") -> Optional[str]:
         """

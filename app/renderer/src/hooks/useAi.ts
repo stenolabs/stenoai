@@ -56,7 +56,8 @@ export function useTestRemoteOllama() {
 export function useSetCloudApiUrl() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (url: string) => unwrap(await ipc().ai.setCloudApiUrl(url)),
+    mutationFn: async ({ url, provider }: { url: string; provider: 'custom' | 'litellm' }) =>
+      unwrap(await ipc().ai.setCloudApiUrl(url, provider)),
     onSuccess: () => qc.invalidateQueries({ queryKey: aiKeys.provider() }),
   });
 }
@@ -81,7 +82,9 @@ export function useSetCloudProvider() {
 export function useSetCloudModel() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (m: string) => unwrap(await ipc().ai.setCloudModel(m)),
+    // `provider` when the model belongs to that service whatever is selected by now.
+    mutationFn: async (m: string | { model: string; provider: 'litellm' | 'openrouter' }) =>
+      unwrap(await (typeof m === 'string' ? ipc().ai.setCloudModel(m) : ipc().ai.setCloudModel(m.model, m.provider))),
     onSuccess: () => qc.invalidateQueries({ queryKey: aiKeys.provider() }),
   });
 }
@@ -106,5 +109,12 @@ export function useSetBedrockInferenceProfile() {
 export function useTestCloudApi() {
   return useMutation({
     mutationFn: async () => unwrap(await ipc().ai.testCloudApi()),
+  });
+}
+
+/** LiteLLM: the models the configured gateway lists (GET /v1/models). */
+export function useListCloudModels() {
+  return useMutation({
+    mutationFn: async () => unwrap(await ipc().ai.listCloudModels()),
   });
 }

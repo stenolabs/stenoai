@@ -415,7 +415,7 @@ export type MicPermissionStatus =
   | 'unknown';
 
 export type AiProvider = 'local' | 'remote' | 'cloud' | 'adapter';
-export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter';
+export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter' | 'litellm';
 
 /** The service a cloud API key is for; `url` counts for `custom` only. */
 export type CloudKeyService = { provider: CloudProvider; url: string };
@@ -1961,15 +1961,18 @@ export interface StenoaiBridge {
     setProvider: RequestFn<[p: AiProvider], Result<Record<string, never>>>;
     setRemoteOllamaUrl: RequestFn<[url: string], Result<Record<string, never>>>;
     testRemoteOllama: RequestFn<[url: string], Result<{ ok: boolean; message?: string }>>;
-    setCloudApiUrl: RequestFn<[url: string], Result<Record<string, never>>>;
+    /** `provider`: the service the address was typed for; each keeps its own. */
+    setCloudApiUrl: RequestFn<[url: string, provider?: 'custom' | 'litellm'], Result<{ cloud_api_url?: string }>>;
     /** Refused (`service_changed`) when `service` is no longer the configured one. */
     setCloudApiKey: RequestFn<[key: string, service: CloudKeyService], Result<Record<string, never>>>;
     setCloudProvider: RequestFn<[p: CloudProvider], Result<Record<string, never>>>;
-    setCloudModel: RequestFn<[m: string], Result<Record<string, never>>>;
+    setCloudModel: RequestFn<[m: string, provider?: 'litellm' | 'openrouter'], Result<Record<string, never>>>;
     setBedrockRegion: RequestFn<[region: string], Result<Record<string, never>>>;
     setBedrockInferenceProfile: RequestFn<[profile: string], Result<Record<string, never>>>;
     /** `warning: 'no_credit'`: the key works but its spending limit is used up (OpenRouter). */
     testCloudApi: RequestFn<[], Result<{ models?: string[]; warning?: 'no_credit' }>>;
+    /** LiteLLM only: the models the configured gateway lists (GET /v1/models). */
+    listCloudModels: RequestFn<[], Result<{ models: string[] }>>;
   };
 
   calendar: {

@@ -29,7 +29,14 @@ import sys
 import uuid
 
 from src.ai_errors import UNKNOWN, classify_ai_error, configured_provider
-from src.chat_query import MAX_PAYLOAD, build_prompt_parts, emit_step, user_turn_text, validate_request
+from src.chat_query import (
+    MAX_PAYLOAD,
+    build_prompt_parts,
+    emit_step,
+    require_same_provider,
+    user_turn_text,
+    validate_request,
+)
 
 MAX_TOOLS = 64
 MAX_TURNS = 40
@@ -374,6 +381,7 @@ def run_chat_agent_step(load_note, load_corpus, resolve_language=None, make_summ
         if make_summarizer is None:
             from src.summarizer import OllamaSummarizer
             make_summarizer = OllamaSummarizer
+        require_same_provider(get_config())
         parts = build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language)
         if not data.get('turns'):
             emit_step(parts['step'])

@@ -4589,7 +4589,7 @@ ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
 
 const activeQueryProcs = new Map();
 const contextQueries = new Map();
-const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, aiErrorCode } = require('./chat-query');
+const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode } = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   const sender = event.sender;
@@ -4635,6 +4635,9 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   };
   try {
     const payload = validateChatRequest(request);
+    // One environment for the whole answer, its plain-chat fallback included:
+    // it names the AI service the question was asked for.
+    const env = getChatEnv();
     if (payload.scope === 'live') {
       if (!systemAudioRecordingActive || request.recordingId !== String(recordingRuntimeState.startedAtMs)
           || !recordingRuntimeState.startedAtMs) throw new Error('This recording is no longer active.');
@@ -4661,7 +4664,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     const runPlain = () => {
       const query = runChatQuery({
         spawn,
-        backend: getBackendPath(), env: getBackendEnv(getAiEnv()), cwd: getBackendCwd(),
+        backend: getBackendPath(), env, cwd: getBackendCwd(),
         payload, send, onFinish: cleanup,
       });
       entry.cancel = query.cancel;
@@ -4670,7 +4673,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     // as an agent (chat-agent.js); otherwise exactly as before.
     const agentTools = await prepareChatAgentTools(payload, send);
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
-    if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, entry, send, cleanup, runPlain });
+    if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, env, entry, send, cleanup, runPlain });
     else runPlain();
   } catch (error) {
     if (!cancelled) send('query-done', { success: false, error: error.message });
@@ -4706,9 +4709,8 @@ async function prepareChatAgentTools(payload, send = () => {}) {
   }
 }
 
-function runChatAgent({ queryId, payload, tools, entry, send, cleanup, runPlain }) {
+function runChatAgent({ queryId, payload, tools, env, entry, send, cleanup, runPlain }) {
   const spawn = require('child_process').spawn;
-  const env = getBackendEnv(getAiEnv());
   const service = getMcpActionsService();
   const chatKey = `chat-${crypto.createHash('sha256').update(String(queryId)).digest('hex').slice(0, 24)}`;
   const procs = new Set();
@@ -12406,13 +12408,7 @@ function getCloudKeyStore() {
 // address from config.json itself and drops the key when they are no longer
 // the ones named here (src/config.py get_cloud_api_key).
 function cloudKeyEnv() {
-  const cloud = getCloudKeyStore().load();
-  if (!cloud) return {};
-  return {
-    STENOAI_CLOUD_API_KEY: cloud.key,
-    STENOAI_CLOUD_API_KEY_PROVIDER: cloud.provider,
-    STENOAI_CLOUD_API_KEY_URL: cloud.url,
-  };
+  return getCloudKeyStore().env();
 }
 
 function hasCloudApiKey() {
@@ -12578,6 +12574,19 @@ function getAiEnv() {
     env.STENOAI_ADAPTER_TOKEN = session.token;
   }
   return env;
+}
+
+// A chat answer can take several backend calls and wait for an approval in
+// between. The backend refuses the next call when another AI provider (or
+// remote Ollama server) is configured by then (src/chat_query.py
+// require_same_provider), so a question asked of a local model, with the notes
+// and files in it, does not go to a cloud service chosen meanwhile.
+function getChatEnv() {
+  // With a second try, like the backend's own read: taking a file that is busy
+  // for a moment for "local" would get the question refused.
+  const cfg = readConfigFileAtLaunch(configJsonPath()) || {};
+  const aiEnv = getAiEnv();
+  return getBackendEnv({ ...aiEnv, ...chatProviderEnv(cfg, aiEnv) });
 }
 
 function getBackendEnv(extra = {}) {
@@ -12961,11 +12970,18 @@ ipcMain.handle('set-remote-ollama-url', async (event, url) => {
   }
 });
 
-ipcMain.handle('set-cloud-api-url', async (event, url) => {
+// `provider` is the service the address was typed for ('custom' or 'litellm'):
+// each keeps its own, whatever is selected by the time this runs.
+ipcMain.handle('set-cloud-api-url', async (event, url, provider) => {
   try {
     // While config.json still names the service the earlier single key is for.
     getCloudKeyStore().decideEarlierKeyOwner();
-    const result = await runPythonScript('simple_recorder.py', ['set-cloud-api-url', url]);
+    const result = await runPythonScript('simple_recorder.py', [
+      'set-cloud-api-url',
+      ...(provider === 'custom' || provider === 'litellm' ? ['--provider', provider] : []),
+      '--',
+      url,
+    ]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: true };
@@ -12999,9 +13015,14 @@ ipcMain.handle('set-cloud-provider', async (event, provider) => {
   }
 });
 
-ipcMain.handle('set-cloud-model', async (event, model) => {
+ipcMain.handle('set-cloud-model', async (event, model, provider) => {
   try {
-    const result = await runPythonScript('simple_recorder.py', ['set-cloud-model', model]);
+    const result = await runPythonScript('simple_recorder.py', [
+      'set-cloud-model',
+      ...(provider === 'litellm' || provider === 'openrouter' ? ['--provider', provider] : []),
+      '--',
+      model,
+    ]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: true };
@@ -13060,6 +13081,20 @@ ipcMain.handle('test-cloud-api', async () => {
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Cloud API test failed: ${error.message}`);
+    return { success: false, error: error.message };
+  }
+});
+
+// LiteLLM model picker: GET <gateway>/v1/models, sent to the configured
+// gateway only, with the virtual key (when one is stored) as the bearer.
+ipcMain.handle('list-cloud-models', async () => {
+  try {
+    const env = cloudKeyEnv();
+    const result = await runPythonScript('simple_recorder.py', ['list-cloud-models'], false, env);
+    const jsonMatch = result.match(/\{.*\}/s);
+    if (jsonMatch) return JSON.parse(jsonMatch[0]);
+    return { success: false, error: 'No response' };
+  } catch (error) {
     return { success: false, error: error.message };
   }
 });

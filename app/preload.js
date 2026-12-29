@@ -447,13 +447,14 @@ const stenoai = {
     setProvider: (p) => invoke('set-ai-provider', p),
     setRemoteOllamaUrl: (url) => invoke('set-remote-ollama-url', url),
     testRemoteOllama: (url) => invoke('test-remote-ollama', url),
-    setCloudApiUrl: (url) => invoke('set-cloud-api-url', url),
+    setCloudApiUrl: (url, provider) => invoke('set-cloud-api-url', url, provider),
     setCloudApiKey: (key, service) => invoke('set-cloud-api-key', key, service),
     setCloudProvider: (p) => invoke('set-cloud-provider', p),
-    setCloudModel: (m) => invoke('set-cloud-model', m),
+    setCloudModel: (m, provider) => invoke('set-cloud-model', m, provider),
     setBedrockRegion: (region) => invoke('set-bedrock-region', region),
     setBedrockInferenceProfile: (profile) => invoke('set-bedrock-inference-profile', profile),
     testCloudApi: () => invoke('test-cloud-api'),
+    listCloudModels: () => invoke('list-cloud-models'),
   },
 
   calendar: {

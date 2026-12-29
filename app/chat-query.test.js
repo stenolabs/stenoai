@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { validateRequest, liveSnapshot, runQuery } = require('./chat-query');
+const { validateRequest, liveSnapshot, runQuery, chatProviderEnv } = require('./chat-query');
 
 test('snapshot excludes partials, keeps prior speech distinct, and caps context', () => {
   const segment = { text: 'Friday release', speaker: 'You', start: 12, isFinal: true };
@@ -112,4 +112,13 @@ test('aiErrorCode accepts only known codes', () => {
   assert.equal(aiErrorCode('failed'), 'unknown');
   assert.equal(aiErrorCode('tools-unsupported'), 'unknown');
   assert.equal(aiErrorCode(undefined), 'unknown');
+});
+
+test('a question names the provider it is asked for, and the server only for remote Ollama', () => {
+  const url = 'http://10.0.0.2:11434';
+  assert.deepEqual(chatProviderEnv({}, {}), { STENOAI_CHAT_AI_PROVIDER: 'local', STENOAI_CHAT_REMOTE_URL: '' });
+  assert.deepEqual(chatProviderEnv({ ai_provider: '' }, {}), { STENOAI_CHAT_AI_PROVIDER: 'local', STENOAI_CHAT_REMOTE_URL: '' });
+  assert.throws(() => chatProviderEnv({ ai_provider: 'cloud' }, {}), /Unable to answer/);
+  assert.deepEqual(chatProviderEnv({ ai_provider: 'cloud', remote_ollama_url: url }, { STENOAI_CLOUD_API_KEY_PROVIDER: 'openai' }), { STENOAI_CHAT_AI_PROVIDER: 'cloud', STENOAI_CHAT_REMOTE_URL: '' });
+  assert.deepEqual(chatProviderEnv({ ai_provider: 'remote', remote_ollama_url: url }, {}), { STENOAI_CHAT_AI_PROVIDER: 'remote', STENOAI_CHAT_REMOTE_URL: url });
 });

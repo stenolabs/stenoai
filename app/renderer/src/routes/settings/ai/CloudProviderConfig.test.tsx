@@ -157,9 +157,13 @@ describe('CloudProviderConfig key field', () => {
     enter(url, TWO);
     fireEvent.change(key, { target: { value: 'key-t' } });
     await act(async () => release());
+    expect(await screen.findByText(/This address could not be saved/)).toBeTruthy();
+    // A test would ask the earlier address.
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
     enter(key, 'key-two');
-    expect((await screen.findByRole('alert')).textContent).toContain('the service or its address changed');
+    expect(await screen.findByText(/the service or its address changed/)).toBeTruthy();
     expect(key.value).toBe('');
+    expect(backend.tested).toEqual([]);
     expect(backend.saved).toEqual([]);
   });
 

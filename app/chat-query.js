@@ -56,6 +56,20 @@ function liveSnapshot(state, maxChars = 100000) {
     .filter(Boolean).join('\n\n').slice(-maxChars);
 }
 
+/**
+ * Names the AI provider a question is asked for; the backend checks it. For a
+ * cloud provider `aiEnv` must already name the service (cloud-key-store.js):
+ * without it, a later change of the service would go unnoticed.
+ */
+function chatProviderEnv(cfg, aiEnv) {
+  const provider = typeof cfg.ai_provider === 'string' && cfg.ai_provider ? cfg.ai_provider : 'local';
+  if (provider === 'cloud' && !aiEnv.STENOAI_CLOUD_API_KEY_PROVIDER) throw new Error(ERROR);
+  return {
+    STENOAI_CHAT_AI_PROVIDER: provider,
+    STENOAI_CHAT_REMOTE_URL: provider === 'remote' && typeof cfg.remote_ollama_url === 'string' ? cfg.remote_ollama_url : '',
+  };
+}
+
 /** Own a query's child/timeout/protocol lifecycle, independently of recording. */
 function runQuery({ spawn, backend, env, cwd, payload, send, onFinish, timeoutMs = 300000 }) {
   let proc;
@@ -116,4 +130,4 @@ function runQuery({ spawn, backend, env, cwd, payload, send, onFinish, timeoutMs
   return { cancel: () => finish(false, 'Answer stopped.') };
 }
 
-module.exports = { validateRequest, liveSnapshot, runQuery, aiErrorCode, AI_ERROR_CODES };
+module.exports = { validateRequest, liveSnapshot, runQuery, chatProviderEnv, aiErrorCode, AI_ERROR_CODES };

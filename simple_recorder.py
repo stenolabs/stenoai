@@ -67,12 +67,24 @@ try:
 except ImportError:
     OllamaSummarizer = None
 
+from src.cloud_providers import error_text
 from src.language_detect import detect_transcript_language
 from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
 from src.note_sections import my_notes_text, transcript_line, user_notes_line
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+
+
+class _WithoutCloudKey(logging.Formatter):
+    """Some gateways repeat the key in their error text, tracebacks included."""
+
+    def format(self, record):
+        return error_text(super().format(record))
+
+
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(_WithoutCloudKey('%(asctime)s - %(levelname)s - %(message)s'))
 logger = logging.getLogger(__name__)
 
 def resolve_output_language(
@@ -2267,7 +2279,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 # the same "try a smaller model" recommendation it shows for
                 # reprocess — instead of a generic processing failure.
                 logger.error(f"Summarization failed: {_stream_error}")
-                err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+                err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
                 print(f"STREAM_ERROR:{err_msg}", flush=True)
                 sys.exit(1)
 
@@ -4743,7 +4755,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # message containing newlines (tracebacks can) would be truncated
             # to its first line. Flatten newlines into spaces so the whole
             # message survives on one line.
-            err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+            err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
             print(f"STREAM_ERROR:{err_msg}", flush=True)
             sys.exit(1)
 
@@ -5373,7 +5385,7 @@ def generate_report(summary_file, template_id):
 
     if _stream_error is not None:
         logger.error(f"Report generation failed: {_stream_error}")
-        err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+        err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
         print(f"STREAM_ERROR:{err_msg}", flush=True)
         sys.exit(1)
 
@@ -5694,7 +5706,7 @@ def query_streaming(transcript_file, question):
             sys.stdout.flush()
         print("CHAT_STREAM_COMPLETE", flush=True)
     except Exception as e:
-        print(f"CHAT_STREAM_ERROR:{e}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(e)}", flush=True)
 
 
 def _chat_corpus_char_budget(ai_provider: str, model: str) -> int:
@@ -5861,7 +5873,7 @@ def chat_global_streaming(question, folder):
     if not corpus:
         error = ("No notes in this folder yet. Pick another or remove the filter."
                  if folder and folder != 'all' else "No notes found yet. Record a meeting first.")
-        print(f"CHAT_STREAM_ERROR:{error}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(error)}", flush=True)
         return
 
     language = config.get_language()
@@ -5876,7 +5888,7 @@ def chat_global_streaming(question, folder):
             sys.stdout.flush()
         print("CHAT_STREAM_COMPLETE", flush=True)
     except Exception as e:
-        print(f"CHAT_STREAM_ERROR:{e}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(e)}", flush=True)
 
 
 @cli.command(name='chat-context-streaming')
@@ -11119,11 +11131,28 @@ def set_remote_ollama_url(url):
 
 @cli.command()
 @click.argument('url')
-def set_cloud_api_url(url):
-    """Set the cloud API URL"""
+@click.option('--provider', type=click.Choice(['custom', 'litellm']), default=None,
+              help='The service the URL was entered for (default: the selected one)')
+def set_cloud_api_url(url, provider):
+    """Set the cloud API URL (http/https only; empty clears it). For a LiteLLM
+    gateway the URL is stored as its OpenAI-compatible /v1 base."""
     from src.config import get_config
+    from src.cloud_providers import InsecureGatewayUrl, is_http_url, normalize_gateway_url
     config = get_config()
-    success = config.set_cloud_api_url(url)
+    provider = provider or config.get_cloud_provider()
+    url = (url or "").strip()
+    if url:
+        if not is_http_url(url):
+            print(json.dumps({"success": False, "error": "The URL must start with http:// or https://."}))
+            return
+        if provider == "litellm":
+            try:
+                url = normalize_gateway_url(url)
+            except ValueError as e:
+                code = "insecure_url" if isinstance(e, InsecureGatewayUrl) else "invalid_url"
+                print(json.dumps({"success": False, "error": str(e), "error_code": code}))
+                return
+    success = config.set_cloud_api_url(url, provider)
     if success:
         print(json.dumps({"success": True, "cloud_api_url": url}))
     else:
@@ -11133,7 +11162,7 @@ def set_cloud_api_url(url):
 @cli.command()
 @click.argument('provider')
 def set_cloud_provider(provider):
-    """Set the cloud provider type (openai, anthropic, bedrock, custom or openrouter)"""
+    """Set the cloud provider type (openai, anthropic, bedrock, custom, openrouter or litellm)"""
     from src.config import get_config
     config = get_config()
 
@@ -11153,11 +11182,13 @@ def set_cloud_provider(provider):
 
 @cli.command()
 @click.argument('model')
-def set_cloud_model(model):
+@click.option('--provider', type=click.Choice(['litellm', 'openrouter']), default=None,
+              help='The service the model was chosen for (default: the selected one)')
+def set_cloud_model(model, provider):
     """Set the cloud model name"""
     from src.config import get_config
     config = get_config()
-    success = config.set_cloud_model(model)
+    success = config.set_cloud_model(model, provider)
     if success:
         print(json.dumps({"success": True, "cloud_model": model}))
     else:
@@ -11260,6 +11291,16 @@ def test_cloud_api():
     cloud_provider = config.get_cloud_provider()
     cloud_api_url = config.get_cloud_api_url()
 
+    if cloud_provider == "litellm":
+        # The virtual key is optional, so this branch runs before the key
+        # check. A real (tiny) completion proves URL + key + model together.
+        from src.cloud_providers import check_gateway_completion
+        if config.cloud_api_key_withheld():
+            print(json.dumps({"success": False, "error": "The service was changed meanwhile. Try again.", "error_code": "unknown"}))
+            return
+        print(json.dumps(check_gateway_completion(cloud_api_url, cloud_api_key, config.get_cloud_model())))
+        return
+
     if not cloud_api_key:
         print(json.dumps({"success": False, "error": "No API key configured"}))
         return
@@ -11345,6 +11386,29 @@ def test_cloud_api():
             "error": str(e),
             "error_code": classify_cloud_error(str(e)),
         }))
+
+
+@cli.command()
+def list_cloud_models():
+    """List the models the configured LiteLLM gateway offers.
+
+    Calls GET <gateway URL>/models on the configured gateway only. A failure
+    comes back with an error_code so the UI can fall back to typing a name."""
+    from src.config import get_config
+    from src.cloud_providers import list_gateway_models
+    config = get_config()
+    provider = config.get_cloud_provider()
+    if provider != "litellm":
+        print(json.dumps({
+            "success": False,
+            "error": f"Model listing is only for a LiteLLM gateway, not {provider}.",
+            "error_code": "unknown",
+        }))
+        return
+    if config.cloud_api_key_withheld():
+        print(json.dumps({"success": False, "error": "The service was changed meanwhile. Try again.", "error_code": "unknown"}))
+        return
+    print(json.dumps(list_gateway_models(config.get_cloud_api_url(), config.get_cloud_api_key())))
 
 
 def _test_openrouter_key(api_key, urlopen=None):
