@@ -61,6 +61,16 @@ test('token errors keep the messages callers already show', async () => {
   await assert.rejects(h.exchangeOutlookCode('c', 'v', 7000), { message: 'Token exchange failed: invalid_grant' });
 });
 
+test('token errors carry the OAuth error code next to the description', async () => {
+  const { fetch } = fakeFetch([
+    { error: 'invalid_grant', error_description: 'AADSTS70000: The provided grant is expired.' },
+    { error: 'temporarily_unavailable' },
+  ]);
+  const h = http(fetch);
+  await assert.rejects(h.refreshOutlookToken('r'), { oauthError: 'invalid_grant' });
+  await assert.rejects(h.refreshGoogleToken('r'), { oauthError: 'temporarily_unavailable' });
+});
+
 test('Outlook refresh asks for no scope and uses the configured token URL', async () => {
   const { fetch, calls } = fakeFetch([{ access_token: 'a' }]);
   await http(fetch).refreshOutlookToken('r');

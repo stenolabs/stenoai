@@ -14130,7 +14130,8 @@ async function getValidAccessToken() {
   } catch (error) {
     if (googleTokenGeneration !== tokenGeneration) return null;
     console.error('Token refresh failed:', error.message);
-    if (error.message && (error.message.includes('invalid_grant') || error.message.includes('Token has been expired or revoked'))) {
+    if (error.oauthError === 'invalid_grant'
+      || (error.message && (error.message.includes('invalid_grant') || error.message.includes('Token has been expired or revoked')))) {
       deleteGoogleTokens();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('google-auth-changed');
@@ -14417,8 +14418,10 @@ async function getValidOutlookAccessToken() {
     if (outlookTokenGeneration !== tokenGeneration) return null;
     console.error('Outlook token refresh failed:', error.message);
     // Only delete tokens for irrecoverable errors (revoked/expired grant)
-    // Transient network errors should not force re-authentication
-    if (error.message && (error.message.includes('invalid_grant') || error.message.includes('interaction_required'))) {
+    // Transient network errors should not force re-authentication. Microsoft
+    // puts AADSTS text in the description, so the code is checked on its own.
+    if (['invalid_grant', 'interaction_required'].includes(error.oauthError)
+      || (error.message && (error.message.includes('invalid_grant') || error.message.includes('interaction_required')))) {
       deleteOutlookTokens();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('outlook-auth-changed');
@@ -14955,8 +14958,13 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // A token getter returns null both when nothing is connected and when a
+    // refresh failed for a moment; only in the second case are tokens still
+    // stored. That is a fetch blip, not a disconnect, so the reminders stay,
+    // unless the other calendar gives a token.
     const googleToken = await getValidAccessToken();
     if (generation !== calendarConnectionGeneration) return null;
+    const googleBlip = !googleToken && Boolean(loadGoogleTokens());
     if (googleToken) {
       const raw = await fetchCalendarEvents(googleToken, 50, controller.signal);
       if (generation !== calendarConnectionGeneration) return null;
@@ -14964,12 +14972,13 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
     }
     const outlookToken = await getValidOutlookAccessToken();
     if (generation !== calendarConnectionGeneration) return null;
+    if (!outlookToken && loadOutlookTokens()) return SCHEDULER_FETCH_FAILED;
     if (outlookToken) {
       const raw = await fetchOutlookCalendarEvents(outlookToken, 50, controller.signal);
       if (generation !== calendarConnectionGeneration) return null;
       return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
-    return null; // no calendar connected
+    return googleBlip ? SCHEDULER_FETCH_FAILED : null; // null: no calendar connected
   } catch (err) {
     if (generation !== calendarConnectionGeneration) return null;
     sendDebugLog(`[premeeting] calendar fetch failed: ${err.message}`);
