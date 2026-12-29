@@ -978,14 +978,15 @@ export function useSystemAudioCapture() {
           }),
           isActive: () => !cancelled() && activeRef.current,
           attach: (stream) => {
-            if (!stream && micSource) micLostAtMs = performance.now();
+            const isLost = !stream && Boolean(micSource);
+            if (isLost) micLostAtMs = performance.now();
             micSource?.disconnect();
             micSource = stream ? ctx.createMediaStreamSource(stream) : null;
             micSource?.connect(micGain);
             micSource?.connect(micAnalyser);
             micStreamRef.current = stream;
             if (followsCall && stream) followedMicrophone.set(deviceIdOf(stream));
-            if (!stream) void sourceReturns();
+            if (isLost) void sourceReturns();
           },
           onChange: (change) => {
             if (change.kind === 'preferred') {
