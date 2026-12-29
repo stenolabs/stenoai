@@ -307,4 +307,50 @@ describe('LiteLlmFields', () => {
     rerender(fields('https://two.example.com/v1'));
     expect(screen.getByLabelText<HTMLInputElement>('Gateway URL').value).toBe('https://one.example.com/v1');
   });
+
+  test('a key typed for the first address does not go to the one saved in between', async () => {
+    let answer = (_: { models: string[] }) => {};
+    let savedSecond = () => {};
+    backend.list.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderFields(saved);
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await waitFor(() => expect(calls.log).toContain('list'));
+    const url = screen.getByLabelText<HTMLInputElement>('Gateway URL');
+    fireEvent.change(url, { target: { value: 'https://two.example.com/v1' } });
+    fireEvent.blur(url);
+    fireEvent.change(url, { target: { value: 'https://gw.example.com/v1' } });
+    fireEvent.blur(url);
+    const key = screen.getByLabelText('Virtual key (optional)');
+    fireEvent.change(key, { target: { value: 'sk-one' } });
+    // The first address is not saved again before the key field is left.
+    backend.url
+      .mockResolvedValueOnce({})
+      .mockReturnValueOnce(new Promise((resolve) => (savedSecond = () => resolve({}))));
+    answer({ models: [] });
+    await waitFor(() => expect(calls.log.filter((c) => c.startsWith('url:'))).toHaveLength(3));
+    expect(url.value).toBe('https://gw.example.com/v1');
+    fireEvent.blur(key);
+    savedSecond();
+    await waitFor(() => expect(calls.log).toContain('key:sk-one for litellm https://gw.example.com/v1'));
+    expect(calls.log.some((c) => c.startsWith('key:') && c.includes('two.example.com'))).toBe(false);
+  });
+
+  test('an address typed back but not left yet is not replaced by the one just saved', async () => {
+    const client = new QueryClient();
+    const fields = (initialUrl: string) => (
+      <QueryClientProvider client={client}>
+        <LiteLlmFields variant="settings" initialUrl={initialUrl} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(fields('https://one.example.com/v1'));
+    const url = screen.getByLabelText<HTMLInputElement>('Gateway URL');
+    fireEvent.change(url, { target: { value: 'https://two.example.com/v1' } });
+    fireEvent.blur(url);
+    fireEvent.change(url, { target: { value: 'https://one.example.com/v1' } });
+    await waitFor(() => expect(calls.log).toContain('url:https://two.example.com/v1 (litellm)'));
+    rerender(fields('https://two.example.com/v1'));
+    expect(url.value).toBe('https://one.example.com/v1');
+    fireEvent.blur(url);
+    await waitFor(() => expect(calls.log).toContain('url:https://one.example.com/v1 (litellm)'));
+  });
 });

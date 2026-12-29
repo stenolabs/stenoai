@@ -103,6 +103,8 @@ export function LiteLlmFields({
   const testCloudApi = useTestCloudApi();
 
   const [url, setUrl] = React.useState(() => pendingUrls.get(queryClient)?.url ?? initialUrl);
+  // Typed in and not saved yet.
+  const [urlTouched, setUrlTouched] = React.useState(false);
   const [urlError, setUrlError] = React.useState('');
   const [key, setKey] = React.useState('');
   const [keyError, setKeyError] = React.useState('');
@@ -118,7 +120,7 @@ export function LiteLlmFields({
     setSeen({ url: initialUrl, model: initialModel });
     // Text typed meanwhile stays, and so does an address that waits to be
     // saved or that a typed key is meant for.
-    const keep = pendingUrls.has(queryClient) || key.trim() !== '';
+    const keep = urlTouched || pendingUrls.has(queryClient) || key.trim() !== '';
     if (url.trim() === '' || (url === seen.url && !keep)) setUrl(initialUrl);
     if (model.trim() === '' || model === seen.model) setModel(initialModel);
   }
@@ -173,8 +175,9 @@ export function LiteLlmFields({
   // Typing starts a new one, and a save that waits keeps the one it was asked for.
   const typedKey = React.useRef<{ origin: string | null }>({ origin: null });
 
-  /** Save provider, address and a typed key; the saved address, or null when it was refused. */
-  const saveGateway = async (entry: { origin: string | null }): Promise<string | null> => {
+  /** Save provider, address and a typed key; the saved address, or null when it was refused.
+   *  `asked` is what `edits` was when the save was asked for, which can be long before it runs. */
+  const saveGateway = async (entry: { origin: string | null }, asked: number): Promise<string | null> => {
     // Setup saves only while it is open; there is no saving on leaving a field.
     if (!mounted.current && variant === 'setup') return null;
     const base = normalizeGatewayUrl(url);
@@ -184,7 +187,6 @@ export function LiteLlmFields({
     }
     setUrlError('');
     setKeyError('');
-    const started = edits.current;
     await ensureProvider?.();
     if (!mounted.current && variant === 'setup') return null;
     let saved = base;
@@ -195,7 +197,10 @@ export function LiteLlmFields({
       setUrlError(urlErrorMessage(err));
       return null;
     }
-    if (edits.current === started) setUrl(saved);
+    if (edits.current === asked) {
+      setUrl(saved);
+      setUrlTouched(false);
+    }
     // An empty field keeps a key stored for this gateway (Remove key clears it).
     if (trimmedKey) {
       const origin = new URL(saved).origin;
@@ -215,9 +220,13 @@ export function LiteLlmFields({
   // Settings saves on leaving a field, like the other services' fields.
   const saveOnBlur = () => {
     if (variant !== 'settings' || !url.trim()) return;
-    if (normalized === (pendingUrls.get(queryClient)?.url ?? initialUrl) && !trimmedKey) return;
+    if (normalized === (pendingUrls.get(queryClient)?.url ?? initialUrl) && !trimmedKey) {
+      setUrlTouched(false);
+      return;
+    }
     const entry = typedKey.current;
-    void enqueueGateway(() => saveGateway(entry)).catch((err) => setKeyError(gatewayErrorMessage(err)));
+    const asked = edits.current;
+    void enqueueGateway(() => saveGateway(entry, asked)).catch((err) => setKeyError(gatewayErrorMessage(err)));
   };
 
   const saveModel = (next: string) => {
@@ -231,7 +240,7 @@ export function LiteLlmFields({
     const entry = typedKey.current;
     setList({ state: 'loading' });
     try {
-      const result = await enqueueGateway(async () => ((await saveGateway(entry)) && mounted.current ? listModels.mutateAsync() : null));
+      const result = await enqueueGateway(async () => ((await saveGateway(entry, started)) && mounted.current ? listModels.mutateAsync() : null));
       if (!result || !mounted.current || edits.current !== started) {
         setList({ state: 'idle' });
         return;
@@ -271,7 +280,7 @@ export function LiteLlmFields({
     setTest({ state: 'testing' });
     try {
       const base = await enqueueGateway(async () => {
-        const saved = await saveGateway(entry);
+        const saved = await saveGateway(entry, started);
         if (!saved) return null;
         await setCloudModel.mutateAsync({ model: trimmedModel, provider: 'litellm' });
         if (!mounted.current) return null;
@@ -337,6 +346,7 @@ export function LiteLlmFields({
           onChange={(e) => {
             edits.current += 1;
             setUrl(e.target.value);
+            setUrlTouched(true);
             // The models belong to the address they were loaded from.
             setList({ state: 'idle' });
             if (urlError) setUrlError('');
