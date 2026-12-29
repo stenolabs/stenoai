@@ -19,7 +19,7 @@ function load(results, { exists = () => false } = {}) {
   const calls = [];
   const sandbox = {
     getUserDataDir: () => '/data',
-    fs: { existsSync: (p) => exists(p) },
+    fs: { lstatSync: (p) => { const r = exists(p); if (r instanceof Error) throw r; return r ? {} : undefined; } },
     removeNoteCards: (dir, p) => { calls.push([dir, p]); return results.shift(); },
     logDelete: (m) => logs.push(m),
     setTimeout: (cb, ms) => { timers.push({ cb, ms }); return {}; },
@@ -52,6 +52,13 @@ test('a note of the same name made before the next try keeps its cards', () => {
   const t = load([false, true], { exists: () => made });
   t.run('/out/a_summary.json');
   made = true;
+  t.timers.shift().cb();
+  assert.equal(t.calls.length, 1);
+});
+
+test('a note path that cannot be checked just now keeps the cards', () => {
+  const t = load([false, true], { exists: () => Object.assign(new Error('EIO'), { code: 'EIO' }) });
+  t.run('/out/a_summary.json');
   t.timers.shift().cb();
   assert.equal(t.calls.length, 1);
 });
