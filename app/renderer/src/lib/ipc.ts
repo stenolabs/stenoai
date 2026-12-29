@@ -979,6 +979,8 @@ export type StoragePathResponse = Result<{
   custom_path: string | null;
   default_path: string;
 }>;
+/** Whether the chosen storage folder is there (a drive or share may be missing). */
+export type StorageStatusResponse = Result<{ reachable: boolean; path: string | null }>;
 export type PickStorageFolderResponse = Result<{ folderPath: string }>;
 /** Steno MCP server (Connect page). */
 export type ConnectClientId = 'claudeDesktop' | 'claudeCode' | 'codex' | 'cursor';
@@ -1889,6 +1891,7 @@ export interface StenoaiBridge {
     getUserName: RequestFn<[], GetUserNameResponse>;
     setUserName: RequestFn<[name: string], Result<Record<string, never>>>;
     getStoragePath: RequestFn<[], StoragePathResponse>;
+    getStorageStatus: RequestFn<[], StorageStatusResponse>;
     setStoragePath: RequestFn<[p: string], Result<Record<string, never>>>;
     pickStorageFolder: RequestFn<[], PickStorageFolderResponse>;
     getObsidianSync: RequestFn<[], GetObsidianSyncResponse>;

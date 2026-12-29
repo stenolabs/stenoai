@@ -957,8 +957,10 @@ class Config:
         self._save()
 
     # Models their provider has switched off, mapped to a current successor.
-    # Applies to the direct OpenAI and Anthropic APIs only: Bedrock, OpenRouter
-    # and custom endpoints use other ids and have their own retirement dates.
+    # Applies to the direct OpenAI and Anthropic APIs: Bedrock, OpenRouter and
+    # custom endpoints use other ids and have their own retirement dates. The
+    # one Bedrock entry is no retirement but a wrong id: the curated list once
+    # offered Sonnet 4.5 as "-v2:0", and Bedrock only serves "-v1:0".
     # Claude Opus moves to 5.5, not 5.6: 5.6 refuses organisations without
     # 30-day data retention. OpenAI shut GPT-5, GPT-5 mini and nano down on
     # 11 December 2026 and shuts GPT-4o, GPT-4o mini, GPT-4.1 and GPT-4.1 mini
@@ -969,6 +971,9 @@ class Config:
             "claude-sonnet-4-5": "claude-sonnet-5-6",
             "claude-opus-4-1-20250805": "claude-opus-5-5",
             "claude-opus-4-1": "claude-opus-5-5",
+        },
+        "bedrock": {
+            "anthropic.claude-sonnet-4-5-20250929-v2:0": "anthropic.claude-sonnet-4-5-20250929-v1:0",
         },
         "openai": {
             "gpt-5": "gpt-6.1-terra",
@@ -3143,7 +3148,7 @@ class Config:
     # time when set. Keep this list small and current; users who want a model
     # not on the list can paste it into the "Custom…" entry.
     SUPPORTED_BEDROCK_MODELS = (
-        "anthropic.claude-sonnet-4-5-20250929-v2:0",
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "anthropic.claude-haiku-4-5-20251001-v1:0",
         "anthropic.claude-opus-4-1-20250805-v1:0",
         "anthropic.claude-3-5-sonnet-20241022-v2:0",
@@ -3382,6 +3387,32 @@ def get_config() -> Config:
     return _config_instance
 
 
+def storage_location_reachable(base: Path) -> bool:
+    """Whether a chosen storage folder is there to write into.
+
+    Choosing a folder creates recordings/, transcripts/ and output/ in it
+    (set_storage_path). A folder that is missing, or that has none of the
+    three, is a drive or share that is not there right now, or the empty
+    mount point it leaves behind. Creating the folders then would put the
+    notes on another disk, where they vanish from Steno once the drive is
+    back. Mirrored by storageLocationReachable() in app/main.js.
+    """
+    try:
+        if not base.is_dir():
+            return False
+        return any((base / sub).is_dir() for sub in ("recordings", "transcripts", "output"))
+    except OSError:
+        return False
+
+
+class StorageLocationUnavailable(OSError):
+    """The chosen storage folder is not there (a drive or share not mounted)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        super().__init__(f"Storage location not reachable: {path}")
+
+
 def get_data_dirs() -> Dict[str, Path]:
     """
     Centralised path resolution for recordings, transcripts, and output.
@@ -3411,6 +3442,9 @@ def get_data_dirs() -> Dict[str, Path]:
         "transcripts": base / "transcripts",
         "output": base / "output",
     }
+
+    if custom and not os.environ.get("STENOAI_USER_DATA_DIR") and not storage_location_reachable(base):
+        raise StorageLocationUnavailable(base)
 
     for d in dirs.values():
         d.mkdir(parents=True, exist_ok=True)

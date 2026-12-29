@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createMainHttp } = require('./main-http');
+const { createMainHttp, declineClientCertificate } = require('./main-http');
 
 function fakeFetch(responses) {
   const calls = [];
@@ -59,6 +59,16 @@ test('token errors keep the messages callers already show', async () => {
   await assert.rejects(h.refreshGoogleToken('r'), { message: 'Refresh failed: Token has been revoked' });
   await assert.rejects(h.refreshGoogleToken('r'), { message: 'Failed to parse refresh response' });
   await assert.rejects(h.exchangeOutlookCode('c', 'v', 7000), { message: 'Token exchange failed: invalid_grant' });
+});
+
+test('token errors carry the OAuth error code next to the description', async () => {
+  const { fetch } = fakeFetch([
+    { error: 'invalid_grant', error_description: 'AADSTS70000: The provided grant is expired.' },
+    { error: 'temporarily_unavailable' },
+  ]);
+  const h = http(fetch);
+  await assert.rejects(h.refreshOutlookToken('r'), { oauthError: 'invalid_grant' });
+  await assert.rejects(h.refreshGoogleToken('r'), { oauthError: 'temporarily_unavailable' });
 });
 
 test('Outlook refresh asks for no scope and uses the configured token URL', async () => {
@@ -164,4 +174,20 @@ test('update check follows redirects and reports timeouts and bad JSON', async (
   assert.deepEqual(await http(slow).fetchLatestRelease('https://api.example/latest', { timeoutMs: 20 }),
     { success: false, error: 'Update check timeout' });
   clearTimeout(keepAlive);
+});
+
+test('a main-process request never sends a client certificate; a window keeps the default', () => {
+  const run = (webContents) => {
+    const seen = { prevented: 0, answers: [] };
+    declineClientCertificate(
+      { preventDefault: () => { seen.prevented += 1; } },
+      webContents,
+      'https://example.test',
+      [{ subjectName: 'personal' }],
+      (...args) => seen.answers.push(args),
+    );
+    return seen;
+  };
+  assert.deepEqual(run(null), { prevented: 1, answers: [[]] });
+  assert.deepEqual(run({ id: 1 }), { prevented: 0, answers: [] });
 });

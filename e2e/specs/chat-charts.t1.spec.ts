@@ -150,8 +150,11 @@ test("a live chat reply renders a stacked multi-series bar and a pie with legend
   );
   await bar.getByRole("button", { name: "Copy as image" }).click();
   await expect(bar.getByRole("status")).toHaveText("Copied");
-  const image = await app.evaluate(({ clipboard }) => {
-    const copied = clipboard.readImage();
+  const image = await app.evaluate(async ({ clipboard, nativeImage }) => {
+    const item = (await clipboard.read()).find((entry) => entry.types.includes("image/png"));
+    if (!item) throw new Error("no PNG on the clipboard");
+    const png = Buffer.from(await (await item.getType("image/png")).arrayBuffer());
+    const copied = nativeImage.createFromBuffer(png);
     return { size: copied.getSize(), png: copied.toPNG().toString("base64") };
   });
   expect(image.size.width).toBeGreaterThan(300);

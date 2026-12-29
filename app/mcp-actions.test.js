@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createActionsService, allowedByList } = require('./mcp-actions');
+const { createActionsService, removeNoteCards, allowedByList } = require('./mcp-actions');
 const { startMockMcpServer, followAuthorizeRedirect } = require('../e2e/fixtures/mock-mcp-server');
 
 const fakeSafeStorage = {
@@ -236,6 +236,108 @@ test('OAuth: discovery, DCR, PKCE + resource, loopback, tools; refresh rotates; 
     const text = fs.readFileSync(f, 'utf8');
     assert.ok(!/\b(at|rt)-[A-Za-z0-9_-]{10,}/.test(text), `plaintext OAuth token in ${f}`);
   }
+});
+
+for (const issuerTrailingSlash of [false, true]) test(`OAuth: a server that forgot the registered client gets a new registration at the next sign-in${issuerTrailingSlash ? ' (issuer spelt with a slash)' : ''}`, async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600, issuerTrailingSlash });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  assert.equal(c.status, 'ok');
+  assert.equal(mock.registrations().length, 1);
+
+  // The server drops the client: the refresh answers invalid_client.
+  mock.forgetAllClients();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  assert.equal((await svc.list()).connections.find((x) => x.id === c.id).status, 'needs-auth');
+
+  // Signing in again registers anew instead of reusing the rejected client id.
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+  assert.equal(mock.authorizeRequests().at(-1).client_id, mock.registrations()[1].client_id);
+});
+
+test('OAuth: a sign-in the forgetful server never sends back registers anew the next time', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  let svc;
+  // Like a browser: an authorize page that does not redirect leaves the user
+  // looking at an error, and they cancel.
+  svc = service({
+    now: () => clock,
+    openAuthorizeUrl: async (url) => {
+      const res = await fetch(url, { redirect: 'manual' });
+      const location = res.headers.get('location');
+      if (location) await fetch(location);
+      else setTimeout(() => svc.cancelAuthorize(), 10);
+    },
+  });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  assert.equal(c.status, 'ok');
+  // Signed out by an expired refresh token, which keeps the registration ...
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  // ... and then the server forgets the client: its authorize page refuses it.
+  mock.forgetAllClients();
+  await assert.rejects(svc.authorize(c.id), { code: 'cancelled' });
+  assert.equal(mock.registrations().length, 1);
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+});
+
+test('OAuth: a refusal the server sends back to Steno drops the registration', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600, redirectClientErrors: true });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  mock.forgetAllClients();
+  // The authorize page answers error=invalid_client on the redirect: a
+  // refusal, not a sign-in the user cancelled or that timed out.
+  await assert.rejects(svc.authorize(c.id), (e) => {
+    assert.equal(typeof e.code, 'string', String(e));
+    assert.ok(!['cancelled', 'timeout'].includes(e.code), e.code);
+    return true;
+  });
+  assert.equal(mock.authorizeRequests().length, 2);
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+});
+
+test('OAuth: a rejected registration that cannot be deleted is not used again', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  const { secrets } = svc._stores;
+  const remove = secrets.remove;
+  secrets.remove = (key) => (key.startsWith('dcr:') ? false : remove(key));
+  mock.forgetAllClients();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+  assert.equal(mock.authorizeRequests().at(-1).client_id, mock.registrations()[1].client_id);
+});
+
+test('OAuth: invalid_grant keeps the stored registration', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'revoked', url: mock.url, auth: 'oauth' });
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  await svc.authorize(c.id);
+  assert.equal(mock.registrations().length, 1, 'the client is still good');
 });
 
 test('OAuth: CIMD is used when the server advertises it and offers no DCR', async () => {
@@ -667,4 +769,43 @@ test('two approvals of one card at the same moment run it once', async () => {
   assert.equal(first.status, 'fulfilled');
   assert.equal(second.reason?.code, 'invalid-state');
   assert.deepEqual(titles(), ['Prep release notes']);
+});
+
+test('a deleted note takes its action cards along; other notes and the audit log stay', async () => {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      return { success: true, note: NOTE, proposals: [{ connection_id: id, tool: 'create_issue', arguments: { title: 'Prep release notes' }, action_item: 1 }] };
+    },
+  });
+  await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  const other = path.join(dir, 'output', 'other_summary.json');
+  fs.writeFileSync(other, '{}');
+  await svc.suggest(summary);
+  await svc.suggest(other);
+  const { cardsFile } = svc._stores;
+  assert.ok(fs.existsSync(cardsFile(summary)));
+  assert.equal(removeNoteCards(dir, summary), true);
+  assert.equal(fs.existsSync(cardsFile(summary)), false);
+  assert.ok(fs.existsSync(cardsFile(other)), 'another note keeps its cards');
+  assert.equal(removeNoteCards(dir, summary), true, 'nothing left is fine');
+  assert.equal((await svc.getCards(summary)).length, 0);
+});
+
+test('a suggestion still running when its note is deleted writes no cards', async () => {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      // The user deletes the note while the model works.
+      fs.rmSync(summary);
+      removeNoteCards(dir, summary);
+      return { success: true, note: NOTE, proposals: [{ connection_id: id, tool: 'create_issue', arguments: { title: 'Prep release notes' }, action_item: 1 }] };
+    },
+  });
+  await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  const result = await svc.suggest(summary);
+  assert.equal(result.skipped, true);
+  assert.equal(fs.existsSync(svc._stores.cardsFile(summary)), false);
 });

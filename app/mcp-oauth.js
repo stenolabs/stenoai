@@ -56,9 +56,12 @@ class OAuthFlowError extends Error {
 
 /** Sign-in is needed again: no refresh token, `invalid_grant`, or a 401 after refresh. */
 class ReauthRequiredError extends OAuthFlowError {
-  constructor(message = 'Sign in again to continue') {
+  constructor(message = 'Sign in again to continue', { oauthError = null } = {}) {
     super('reauth-required', message);
     this.name = 'ReauthRequiredError';
+    // The token endpoint's `error`, when it gave one: invalid_client means the
+    // server no longer knows the client Steno signs in as.
+    this.oauthError = oauthError;
   }
 }
 
@@ -291,7 +294,7 @@ async function chooseClient({
     if (cacheable && registrations) {
       const cached = await registrations.get(issuer);
       if (cached && cached.client_id && cached.redirect_uri === redirectUri) {
-        return { ...cached, method: 'dcr' };
+        return { ...cached, method: 'dcr', reused: true };
       }
     }
     const res = await fetchJson(fetchImpl, asMeta.registration_endpoint, {
@@ -389,7 +392,11 @@ async function tokenRequest({ fetch: fetchImpl, asMeta, client, params }) {
   if (!res.ok) {
     const error = typeof res.body?.error === 'string' ? res.body.error : null;
     if (error === 'invalid_grant' || error === 'invalid_client' || error === 'unauthorized_client') {
-      throw new ReauthRequiredError();
+      const err = new ReauthRequiredError(undefined, { oauthError: error });
+      // Which client the server rejected, so only that registration is dropped.
+      err.issuer = asMeta.issuer || null;
+      err.clientId = client.client_id;
+      throw err;
     }
     throw new OAuthFlowError('token-failed', `Token request failed (HTTP ${res.status}${error ? `, ${error}` : ''})`);
   }
