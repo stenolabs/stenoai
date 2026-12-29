@@ -24,6 +24,7 @@ const COPY = {
   import_unfinished: 'Another import of this meeting is still running or was just interrupted. Wait a minute and import the package again.',
   delete_pending: 'This meeting was just deleted. Undo the deletion, or wait a few seconds and import the package again.',
   storage_changing: STORAGE_CHANGING_ERROR,
+  storage_unreachable: 'The storage location is not reachable. Reconnect the drive or share, then import the package again.',
   busy: 'Wait until recording and processing have finished, then try again.',
   transfer_failed: 'The Steno package could not be transferred. Check available disk space and try again.',
 };
@@ -42,11 +43,13 @@ function safeFailure(error, copy = COPY) {
 
 function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, exposeMainWindow,
   isBusy, getOutputDir, getUserDataDir, readMeeting, findAudioSource, prepareAudio,
-  makeShareMenu, enterStorage = async () => () => {}, isDeletePending = () => false, platform = process.platform }) {
+  makeShareMenu, quitWaitMs = 20000, enterStorage = async () => () => {}, isStorageReachable = () => true, isDeletePending = () => false, platform = process.platform }) {
   const pendingFiles = [];
   let readyContents = null;
   const observedContents = new WeakSet();
   let serial = Promise.resolve();
+  let writing = null; // settles once the running import has left the library
+  let quitWaitedFor = null;
   const run = (operation) => {
     const next = serial.then(operation, operation);
     serial = next.catch(() => {});
@@ -67,6 +70,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
 
   async function importFile(filePath) {
     let pkg;
+    let written = () => {};
     try {
       guard();
       const win = currentWindow();
@@ -93,6 +97,9 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       let result;
       try {
         guard();
+        // Without its drive the library would be created anew on another disk.
+        if (!isStorageReachable()) throw { code: 'storage_unreachable' };
+        writing = new Promise(resolve => { written = resolve; });
         // During the undo window the deleted meeting is hidden, not gone. A second
         // copy under its name would block Undo and lose the edited original.
         // Asked again right before publishing, for a deletion during the import.
@@ -106,8 +113,27 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       currentWindow().webContents.send('meeting-transfer-imported', result);
       return { success: true, ...result };
     } catch (error) { return safeFailure(error); }
-    finally { if (pkg) await pkg.cleanup(); }
+    finally {
+      try { if (pkg) await pkg.cleanup(); } finally { writing = null; written(); }
+    }
   }
+
+  // Quitting in the middle of an import would leave copies of its audio in the
+  // library. Holds the quit until the import is done, but not forever.
+  const holdQuit = (event, quitAgain) => {
+    if (!writing || quitWaitedFor?.done === writing) return false;
+    event.preventDefault();
+    if (quitWaitedFor?.running === writing) return true;
+    const running = writing;
+    quitWaitedFor = { running };
+    let timer;
+    void Promise.race([running, new Promise(resolve => { timer = setTimeout(resolve, quitWaitMs); })]).then(() => {
+      clearTimeout(timer);
+      quitWaitedFor = { done: running };
+      quitAgain();
+    });
+    return true;
+  };
 
   async function exportFile(summaryFile) {
     let prepared;
@@ -227,7 +253,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
     drain();
     return { success: true };
   });
-  return { openFile };
+  return { openFile, holdQuit };
 }
 
 // macOS delivers absolute paths through open-file. Windows and Linux pass the

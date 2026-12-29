@@ -56,6 +56,8 @@ test('a quit cancelled in the quit dialog leaves meeting detection running', asy
   const sandbox = {
     app,
     windowBuilds: { busy: false },
+    meetingTransfer: { holdQuit: () => false },
+    quitAgain() {},
     installingUpdate: false,
     quitHold: { holdRepeatedQuit: () => false },
     // A running reschedule timer, so that clearing it shows up as a call.

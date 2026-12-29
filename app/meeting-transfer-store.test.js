@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { writePackage, readPackage } = require('./meeting-transfer-codec');
-const { importIntoLibrary, makeExportContent, importedAudioSources, sweepTransferScratch, STORE_DOCUMENT_LIMIT } = require('./meeting-transfer-store');
+const { importIntoLibrary, makeExportContent, importedAudioSources, sweepTransferScratch, sweepAbandonedImports, STORE_DOCUMENT_LIMIT } = require('./meeting-transfer-store');
 const ID = '11111111-2222-4333-8444-555555555555';
 const fixture = (notes = 'Synthetic private agenda') => ({
   meeting: { sourceMeetingID: ID, title: 'Synthetic meeting', createdAt: 500000000, sourceStatus: 'ready' }, notes,
@@ -579,4 +579,33 @@ test('the launch sweep removes only abandoned export scratch, never through a li
   sweepTransferScratch(link);
   assert.deepEqual(await fs.readdir(elsewhere), ['export-audio-Ab12Cd']);
   sweepTransferScratch(path.join(base, 'missing'));
+});
+
+test('the library sweep removes only day-old copies of imports that never got to publish', async t => {
+  const output = await fs.mkdtemp(path.join(os.tmpdir(), 'steno-sweep-'));
+  t.after(() => fs.rm(output, { recursive: true, force: true }));
+  const root = path.join(output, '.meeting-transfer');
+  const now = Date.now();
+  const put = async (name, files, ageHours) => {
+    const directory = path.join(root, name);
+    await fs.mkdir(directory, { recursive: true });
+    const when = new Date(now - ageHours * 3600 * 1000);
+    for (const file of files) {
+      await fs.writeFile(path.join(directory, file), 'x');
+      await fs.utimes(path.join(directory, file), when, when);
+    }
+    await fs.utimes(directory, when, when);
+  };
+  await put('import-Old001', ['track-1.caf', 'meeting.json'], 25);
+  await put('import-Old002', [], 25);
+  await put('import-New001', ['track-1.caf'], 23);
+  await put('import-Aside1', [], 25);
+  await fs.mkdir(path.join(root, 'import-Aside1', 'media'));
+  await fs.writeFile(path.join(root, 'import-Aside1', 'media', 'track-1.caf'), 'x');
+  await fs.utimes(path.join(root, 'import-Aside1'), new Date(0), new Date(0));
+  await put('transfer_11111111-2222-4333-8444-555555555555', ['track-1.caf'], 25);
+  sweepAbandonedImports(output, now);
+  assert.deepEqual((await fs.readdir(root)).sort(),
+    ['import-Aside1', 'import-New001', 'transfer_11111111-2222-4333-8444-555555555555']);
+  sweepAbandonedImports(path.join(output, 'missing'));
 });

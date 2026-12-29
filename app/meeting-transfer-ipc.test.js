@@ -8,7 +8,7 @@ const { EventEmitter } = require('node:events');
 const { writePackage, readPackage } = require('./meeting-transfer-codec');
 const { registerMeetingTransferIpc } = require('./meeting-transfer-ipc');
 const ID = '11111111-2222-4333-8444-555555555555';
-async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio, enterStorage, isDeletePending } = {}) {
+async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, fingerprint, prepareAudio, enterStorage, isDeletePending, extra = {} } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'steno-transfer-ipc-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const handlers = {};
@@ -36,7 +36,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
       showSaveDialog: async () => { if (onSave) await onSave(); return { canceled: false, filePath: destination }; },
     },
     getMainWindow: () => win, exposeMainWindow() {}, isBusy: () => busy,
-    ...(enterStorage ? { enterStorage } : {}),
+    ...(enterStorage ? { enterStorage } : {}), ...extra,
     getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root, isDeletePending,
     readMeeting: async () => ({ realPath: path.join(root, 'output', 'original_summary.json'), fingerprint: fingerprint ? fingerprint() : 'same',
       meeting }),
@@ -347,4 +347,33 @@ test('an import holds the storage location while it writes, and says so when a c
   const hanging = await setup(t, { enterStorage: async () => null });
   assert.equal((await hanging.invoke('import-meeting-package', hanging.file)).error_code, 'storage_changing');
   await assert.rejects(fs.readdir(path.join(hanging.root, 'output')));
+});
+
+test('nothing is imported while the storage location is not reachable', async t => {
+  const ctx = await setup(t, { extra: { isStorageReachable: () => false } });
+  assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).error_code, 'storage_unreachable');
+  await assert.rejects(fs.readdir(path.join(ctx.root, 'output')), { code: 'ENOENT' });
+  assert.equal(ctx.service.holdQuit({ preventDefault() { assert.fail('nothing to wait for'); } }), false);
+});
+
+test('a quit during an import waits for it once, and not forever', async t => {
+  for (const quitWaitMs of [20000, 1]) {
+    const quits = [];
+    let prevented = 0;
+    const quit = () => ctx.service.holdQuit({ preventDefault() { prevented += 1; } }, () => {
+      quits.push(quit());
+    });
+    let held;
+    const ctx = await setup(t, { extra: { quitWaitMs }, isDeletePending: () => {
+      // Asked while the library is being written.
+      held ??= [quit(), quit()];
+      return false;
+    } });
+    const importing = ctx.invoke('import-meeting-package', ctx.file);
+    await until(() => quits.length > 0);
+    assert.deepEqual(held, [true, true]);
+    assert.equal(prevented, 2);
+    assert.deepEqual(quits, [false], 'then the quit goes through');
+    assert.equal((await importing).success, true);
+  }
 });

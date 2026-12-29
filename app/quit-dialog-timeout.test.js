@@ -74,6 +74,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {}, cra
     ipcMain,
     isQuitting: false,
     windowBuilds: createWindowBuilds(),
+    meetingTransfer: { holdQuit: () => false },
     quitHold: createQuitHold({ quit: () => app.quit() }),
     installingUpdate: false,
     updateHoldsQueue: false,

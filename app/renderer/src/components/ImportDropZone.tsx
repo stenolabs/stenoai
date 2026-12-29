@@ -9,7 +9,7 @@ import {
   notifyImportFailed,
 } from '@/hooks/useImportAudio';
 import { useRecording } from '@/hooks/useRecording';
-import { importMeetingPackage, MEETING_TRANSFER_COPY } from '@/hooks/useMeetingTransfer';
+import { importMeetingPackage, isMeetingPackage, MEETING_TRANSFER_COPY } from '@/hooks/useMeetingTransfer';
 
 /**
  * Full-window drag-and-drop target for importing audio files. Mounted once at
@@ -72,9 +72,11 @@ export function ImportDropZone() {
     // enter/leave fire per child element crossed; a depth counter avoids the
     // overlay flickering as the cursor moves over nested elements.
     let depth = 0;
+    let hideLater: number | undefined;
 
     const onEnter = (e: DragEvent) => {
       if (!hasFiles(e)) return;
+      window.clearTimeout(hideLater);
       depth += 1;
       setDragging(true);
     };
@@ -91,15 +93,23 @@ export function ImportDropZone() {
       e.preventDefault();
       depth = 0;
       setDragging(false);
-      // Mirror the picker's guard: never start an import concurrent with a
-      // live recording. The overlay already shows the "stop recording" state,
-      // so silently ignoring the drop here is the right call.
-      if (isRecordingRef.current) return;
       const files = Array.from(e.dataTransfer!.files);
+      // Mirror the picker's guard: never start an import concurrent with a
+      // live recording. The overlay already showed the "stop recording" state,
+      // so the drop can be ignored without a word. Where the drag had no overlay
+      // (documentsOnly), show it now for a moment.
+      if (isRecordingRef.current) {
+        if (!hasFiles(e) && files.some((file) => isAudioFile(file.name) || isMeetingPackage(file.name))) {
+          setDragging(true);
+          window.clearTimeout(hideLater);
+          hideLater = window.setTimeout(() => setDragging(false), 3000);
+        }
+        return;
+      }
       for (const file of files) {
         const path = ipc().recording.getPathForFile(file);
         if (!path) continue;
-        if (file.name.toLowerCase().endsWith('.stenomeeting')) {
+        if (isMeetingPackage(file.name)) {
           void importMeetingPackage(path).catch(() => {
             // importMeetingPackage already surfaced the failure.
           });
@@ -119,6 +129,7 @@ export function ImportDropZone() {
     window.addEventListener('dragover', onOver);
     window.addEventListener('drop', onDrop);
     return () => {
+      window.clearTimeout(hideLater);
       window.removeEventListener('dragenter', onEnter);
       window.removeEventListener('dragleave', onLeave);
       window.removeEventListener('dragover', onOver);

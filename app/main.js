@@ -90,7 +90,7 @@ const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
 const { registerSettingsIpc } = require('./settings-ipc');
 const { registerMeetingTransferIpc, copyRegularFile } = require('./meeting-transfer-ipc');
-const { STORE_DOCUMENT_LIMIT, sweepTransferScratch } = require('./meeting-transfer-store');
+const { STORE_DOCUMENT_LIMIT, sweepTransferScratch, sweepAbandonedImports } = require('./meeting-transfer-store');
 const { registerPersonSampleIpc } = require('./person-sample-ipc');
 const { registerSpeakerIpc } = require('./speaker-ipc');
 const { registerObsidianSync } = require('./obsidian-sync');
@@ -2933,6 +2933,7 @@ if (!gotSingleInstanceLock) {
   const meetingTransfer = registerMeetingTransferIpc({
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
     getOutputDir, getUserDataDir, enterStorage: storageGate.enter,
+    isStorageReachable: () => !unreachableStorageLocation(),
     isDeletePending: summaryFile => pendingDeleteBySummary.has(canonicalPathForCompare(summaryFile)),
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
@@ -2971,6 +2972,7 @@ if (!gotSingleInstanceLock) {
       windowBuilds.whenIdle(quitAgain);
       return;
     }
+    if (!installingUpdate && meetingTransfer.holdQuit(event, quitAgain)) return;
     // An update's own quit goes through, as in will-quit.
     if (!installingUpdate && quitHold.holdRepeatedQuit(event)) return;
     if (isQuitting) return;
@@ -3219,6 +3221,7 @@ if (!gotSingleInstanceLock) {
     recoverLastRun();
     // Before the window exists, so no export can be running yet.
     sweepTransferScratch(path.join(getUserDataDir(), 'meeting-transfer'));
+    sweepAbandonedImports(getOutputDir());
     createWindow();
     if (useLinuxNativeNotifications()) checkNotificationServer({ env: withoutBackendCredentials(process.env) });
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
