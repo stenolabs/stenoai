@@ -119,10 +119,12 @@ def _read_text(path: Path) -> str:
 def _may_be_windows_text(ch: str, following: str) -> bool:
     """Whether the bytes of this UTF-8 character also read naturally in the old
     Windows encoding: a letter and then closing punctuation or a no-break
-    space, as in \u201cCaf\u00e9\u2026\u201d, with no letter right after it."""
+    space, as in \u201cCaf\u00e9\u2026\u201d, with no letter right after it
+    unless it is \u00c9, \u00d6, \u00dc or \u00df, which start only rare UTF-8 characters."""
     lead, *rest = ch.encode('utf-8', 'replace')
     # 0xC2 and 0xC3 start the common accented letters of UTF-8.
-    return lead > 0xC3 and all(b in _WINDOWS_PUNCTUATION for b in rest) and not following.isalpha()
+    return lead > 0xC3 and all(b in _WINDOWS_PUNCTUATION for b in rest) and (
+        lead in b'\xc9\xd6\xdc\xdf' or not following.isalpha())
 
 
 def _read_csv(path: Path) -> str:

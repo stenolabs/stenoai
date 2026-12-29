@@ -164,7 +164,8 @@ class ExtractAttachmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'old.txt'
             for text in ('Café “CAFÉ” für Müller', '“CAFÉ”', '„Gruß“', '»Gruß«',
-                         'Müller besuchte “Café…” für Größe', '« Café\xa0» für Größe'):
+                         'Müller besuchte “Café…” für Größe', '« Café\xa0» für Größe',
+                         'Weiß–Blau;5 €', 'Gruß\xa0aus Köln'):
                 path.write_bytes(text.encode('cp1252'))
                 self.assertEqual(extract_attachment(path)['text'], text)
             # Real UTF-8 with bad bytes stays UTF-8, and so does a file that says so.
