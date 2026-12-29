@@ -211,10 +211,46 @@ function createActionsService({
   const secretKey = (id) => `conn:${id}`;
   const registrationKey = (issuer) => `dcr:${issuer}`;
 
+  // Registrations a server rejected that could not be deleted: not offered
+  // again in this run, so the next sign-in registers anew.
+  const rejectedClients = new Set();
+  const rejectedKey = (issuer, clientId) => `${issuer}\u0000${clientId}`;
   const registrations = {
-    get: async (issuer) => secrets.load(registrationKey(issuer), originOf(issuer)),
+    get: async (issuer) => {
+      const cached = secrets.load(registrationKey(issuer), originOf(issuer));
+      return cached && rejectedClients.has(rejectedKey(issuer, cached.client_id)) ? null : cached;
+    },
     save: async (issuer, record) => secrets.save(registrationKey(issuer), originOf(issuer), record),
+    remove: async (issuer) => secrets.remove(registrationKey(issuer)),
   };
+
+  /**
+   * The server answered invalid_client: it has forgotten the client Steno
+   * registered with it (deleted, expired, server reset). Drop that stored
+   * registration so the next sign-in registers again instead of reusing a
+   * client id the server rejects every time. Only the registration for this
+   * client id goes; a newer one saved meanwhile stays.
+   */
+  async function forgetRejectedRegistration(e, issuer, clientId) {
+    if (e?.oauthError !== 'invalid_client') return;
+    await forgetRegistration(issuer, clientId);
+  }
+
+  async function forgetRegistration(issuer, clientId) {
+    if (!issuer || !clientId) return;
+    try {
+      // Compared and deleted in one go, with no await between: a sign-in
+      // that saves a new registration meanwhile keeps it.
+      const cached = secrets.load(registrationKey(issuer), originOf(issuer));
+      if (cached?.client_id !== clientId) return;
+      if (secrets.remove(registrationKey(issuer))) {
+        log(`[actions] ${originOf(issuer)} no longer knows the registered client; it registers again at the next sign-in`);
+        return;
+      }
+    } catch (_) { /* below */ }
+    rejectedClients.add(rejectedKey(issuer, clientId));
+    log(`[actions] ${originOf(issuer)} no longer knows the registered client, which could not be deleted; it is not used again`);
+  }
 
   // ── policy ────────────────────────────────────────────────────────────
   async function policy() {
@@ -341,8 +377,25 @@ function createActionsService({
     return tm;
   }
 
-  function markNeedsReauth(connection) {
+  function markNeedsReauth(connection, e) {
+    const record = secrets.load(secretKey(connection.id), originOf(connection.url));
+    // A refresh that failed for a client this connection no longer signs in
+    // as: a newer sign-in replaced it meanwhile and the connection is fine.
+    if (e?.clientId && record?.client?.client_id && record.client.client_id !== e.clientId) {
+      return forgetRejectedRegistration(e, String(e.issuer || '').replace(/\/$/, ''), e.clientId);
+    }
     connections.update(connection.id, { status: 'needs-auth' });
+    // The client of the request that failed, not whatever is stored now: a
+    // sign-in may have saved a new one while that request ran. Registrations
+    // are kept under the issuer the resource named, which need not be spelt
+    // like the authorization server's own.
+    if (e?.oauthError !== 'invalid_client') return undefined;
+    // A record saved before registrationIssuer existed: the issuer as the
+    // resource names it is the authorization server's without a trailing slash.
+    const issuer = record?.client?.client_id === e.clientId && record?.registrationIssuer
+      ? record.registrationIssuer
+      : String(e.issuer || '').replace(/\/$/, '');
+    return forgetRejectedRegistration(e, issuer, e.clientId);
   }
 
   /** { authProvider?, headers } for one connection. Throws if its secret is gone. */
@@ -365,7 +418,7 @@ function createActionsService({
             last = await tm.accessToken();
             return last;
           } catch (e) {
-            if (e instanceof oauth.ReauthRequiredError) markNeedsReauth(connection);
+            if (e instanceof oauth.ReauthRequiredError) await markNeedsReauth(connection, e);
             throw e;
           }
         },
@@ -373,7 +426,7 @@ function createActionsService({
           try {
             await tm.refresh(last);
           } catch (e) {
-            if (e instanceof oauth.ReauthRequiredError) markNeedsReauth(connection);
+            if (e instanceof oauth.ReauthRequiredError) await markNeedsReauth(connection, e);
             throw e;
           }
         },
@@ -571,6 +624,8 @@ function createActionsService({
     const vendor = connectorById(connection.kind);
 
     let flow;
+    let dcrIssuer = null;
+    let reusedClient = null;
     try {
       const { challenge } = await probe(connection.url);
       const pr = await oauth.discoverProtectedResource({ serverUrl: connection.url, fetch: fetchImpl, challenge, allowLoopbackHttp });
@@ -589,15 +644,25 @@ function createActionsService({
       const client = await oauth.chooseClient({
         asMeta, issuer: pr.issuer, redirectUri: flow.redirectUri, scope, fetch: fetchImpl, registrations, vendor, clientMetadataUrl,
       });
+      if (client.method === 'dcr') {
+        dcrIssuer = pr.issuer;
+        if (client.reused) reusedClient = client;
+      }
       const pkce = oauth.pkcePair();
       const authorizeUrl = oauth.buildAuthorizeUrl({
         asMeta, client, redirectUri: flow.redirectUri, state, challenge: pkce.challenge, scope, resource: pr.resource,
       });
       await openAuthorizeUrl(authorizeUrl);
       const { code } = await flow.result;
-      const tokens = await oauth.exchangeCode({
-        fetch: fetchImpl, asMeta, client, code, verifier: pkce.verifier, redirectUri: flow.redirectUri, resource: pr.resource, now: now(),
-      });
+      let tokens;
+      try {
+        tokens = await oauth.exchangeCode({
+          fetch: fetchImpl, asMeta, client, code, verifier: pkce.verifier, redirectUri: flow.redirectUri, resource: pr.resource, now: now(),
+        });
+      } catch (e) {
+        await forgetRejectedRegistration(e, pr.issuer, e?.clientId);
+        throw e;
+      }
       secrets.save(secretKey(id), originOf(connection.url), {
         type: 'oauth',
         tokens,
@@ -605,6 +670,9 @@ function createActionsService({
         client: { client_id: client.client_id, client_secret: client.client_secret, token_endpoint_auth_method: client.token_endpoint_auth_method },
         asMeta: { issuer: asMeta.issuer, token_endpoint: asMeta.token_endpoint, authorization_endpoint: asMeta.authorization_endpoint },
         resource: pr.resource,
+        // Where a dynamic registration of this client is kept, to drop it once
+        // the server no longer knows the client.
+        ...(client.method === 'dcr' ? { registrationIssuer: pr.issuer } : {}),
       });
       tokenManagers.delete(id);
       connections.update(id, { status: 'ok', lastError: null });
@@ -616,6 +684,14 @@ function createActionsService({
         : '';
       log(`[actions] ${originOf(connection.url)} sign-in failed (${code})${provider}`);
       connections.update(id, { status: 'needs-auth' });
+      // A server that forgot the client usually shows an error page and never
+      // comes back to Steno. A sign-in with a stored registration that did not
+      // come back, or that the server refused as unknown, registers anew next
+      // time; the worst case is one spare registration.
+      if (reusedClient && (code === 'timeout' || code === 'cancelled'
+        || e?.providerError === 'invalid_client' || e?.providerError === 'unauthorized_client')) {
+        await forgetRegistration(dcrIssuer, reusedClient.client_id);
+      }
       if (e instanceof ActionError) throw e;
       const mapped = authorizeFailureCode(connection.kind, e);
       if (mapped) throw new ActionError(mapped, 'Sign-in did not complete');
