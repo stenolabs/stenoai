@@ -1,6 +1,6 @@
 // Shared helpers for the Chat tab + conversation view.
 
-import type { AiProvider, CloudProvider } from '@/lib/ipc';
+import type { AiProvider, ChatAttachment, CloudProvider } from '@/lib/ipc';
 import { UI_LOCALE } from './locale';
 
 /** The AI-provider config fields the active-model label reads. */
@@ -14,13 +14,22 @@ export type ActiveModelFields = {
 /** Provider-readiness fields the chat composer gates on. */
 type ChatProviderFields = {
   ai_provider: AiProvider;
+  cloud_provider?: CloudProvider;
   cloud_api_key_set?: boolean;
+  cloud_api_url?: string;
   remote_ollama_url?: string;
+};
+
+/** Display names for cloud providers whose id is not already readable. */
+const CLOUD_PROVIDER_LABEL: Partial<Record<CloudProvider, string>> = {
+  openrouter: 'OpenRouter',
+  litellm: 'LiteLLM',
 };
 
 /**
  * Whether the cloud/local/remote provider is configured well enough to answer
- * chat: local always works, remote needs its Ollama URL, cloud needs its key.
+ * chat: local always works, remote needs its Ollama URL, cloud needs its key
+ * (a LiteLLM gateway needs its URL instead: its virtual key is optional).
  * The adapter is not covered here (it needs a session) and neither is the org
  * shared scope: see chatComposerReady and its callers.
  */
@@ -32,6 +41,7 @@ export function chatProviderReady(p: ChatProviderFields | undefined): boolean {
     case 'remote':
       return !!p.remote_ollama_url;
     case 'cloud':
+      if (p.cloud_provider === 'litellm') return !!p.cloud_api_url;
       return !!p.cloud_api_key_set;
     default:
       return false;
@@ -62,7 +72,7 @@ export function formatActiveModel(p: ActiveModelFields | undefined): string {
   switch (p.ai_provider) {
     case 'cloud':
       return (
-        [p.cloud_provider === 'openrouter' ? 'OpenRouter' : p.cloud_provider, p.cloud_model]
+        [CLOUD_PROVIDER_LABEL[p.cloud_provider] ?? p.cloud_provider, p.cloud_model]
           .filter(Boolean)
           .join(' · ') || 'Cloud'
       );
@@ -114,9 +124,10 @@ export function shortActiveModel(p: ActiveModelFields | undefined): string {
   if (!p) return 'Auto';
   switch (p.ai_provider) {
     case 'cloud':
-      // OpenRouter ids carry a vendor path (google/gemini-2.5-flash); show the
-      // short vendor-free id so the composer chip stays compact.
-      if (p.cloud_provider === 'openrouter' && p.cloud_model) {
+      // OpenRouter ids (and often LiteLLM ones) carry a vendor path
+      // (google/gemini-2.5-flash); show the short vendor-free id so the
+      // composer chip stays compact.
+      if ((p.cloud_provider === 'openrouter' || p.cloud_provider === 'litellm') && p.cloud_model) {
         return p.cloud_model.split('/').pop() || p.cloud_model;
       }
       return p.cloud_model || p.cloud_provider || 'Cloud';
@@ -205,6 +216,73 @@ export function relativeTime(ts: number): string {
   const months = Math.floor(days / 30);
   if (months < 12) return `${months}mo`;
   return `${Math.floor(months / 12)}y`;
+}
+
+/** Documents one question may carry (main's MAX_ATTACHMENTS_PER_REQUEST / the backend's MAX_ATTACHMENTS). */
+export const MAX_CHAT_ATTACHMENTS = 5;
+
+/**
+ * The documents a question goes out with: those attached to this message plus
+ * the ones attached earlier in the conversation, so a file stays in context
+ * for follow-ups. Newest first when choosing which to keep within the cap,
+ * returned oldest first so the prompt reads in order; the same id once.
+ */
+export function collectRequestAttachments(
+  messages: Array<{ role: 'user' | 'assistant'; attachments?: ChatAttachment[] }>,
+  pending: ChatAttachment[],
+  max: number = MAX_CHAT_ATTACHMENTS,
+): Array<{ id: string; name: string; truncated?: true }> {
+  const ordered: ChatAttachment[] = [];
+  for (const m of messages) if (m.role === 'user' && m.attachments) ordered.push(...m.attachments);
+  ordered.push(...pending);
+  const seen = new Set<string>();
+  const kept: ChatAttachment[] = [];
+  for (let i = ordered.length - 1; i >= 0 && kept.length < max; i -= 1) {
+    const a = ordered[i];
+    if (!a || seen.has(a.id)) continue;
+    seen.add(a.id);
+    kept.push(a);
+  }
+  // `truncated` travels too: the model must know a document is only a part.
+  return kept.reverse().map(({ id, name, truncated }) => ({ id, name, ...(truncated ? { truncated: true as const } : {}) }));
+}
+
+/**
+ * How many distinct documents a conversation holds (sent messages plus the
+ * composer's pending ones). Over MAX_CHAT_ATTACHMENTS, the oldest are no
+ * longer sent with questions and the composer says so.
+ */
+export function countConversationAttachments(
+  messages: Array<{ role: 'user' | 'assistant'; attachments?: ChatAttachment[] }>,
+  pending: ChatAttachment[],
+): number {
+  const ids = new Set<string>();
+  for (const m of messages) if (m.role === 'user' && m.attachments) for (const a of m.attachments) if (a) ids.add(a.id);
+  for (const a of pending) ids.add(a.id);
+  return ids.size;
+}
+
+const DOCUMENT_FILE = /\.(pdf|docx|txt|md|csv)$/i;
+
+/**
+ * The pasted files the composer can attach: documents by extension, with a
+ * path the preload could resolve. An image-only paste yields nothing, so the
+ * composer leaves the paste event alone.
+ */
+export function pastedDocumentFiles(files: File[], pathFor: (file: File) => string): File[] {
+  return files.filter((f) => {
+    if (!f || typeof f.name !== 'string' || !DOCUMENT_FILE.test(f.name)) return false;
+    try {
+      return Boolean(pathFor(f));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** "12,400" — the character count on an attachment card. */
+export function formatAttachmentChars(chars: number): string {
+  return new Intl.NumberFormat(UI_LOCALE).format(Math.max(0, Math.floor(chars)));
 }
 
 /** Keep follow-up history within the backend contract and the selected scope. */

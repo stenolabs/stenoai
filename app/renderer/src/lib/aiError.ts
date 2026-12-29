@@ -50,7 +50,8 @@ export interface AiErrorCopy {
 const AI_SETTINGS = '/settings?tab=ai';
 
 // Billing pages for providers whose accounts run on prepaid credit or a plan.
-// A custom endpoint has no known billing page, so it gets AI settings instead.
+// A custom endpoint or LiteLLM gateway has no known billing page (budgets are
+// set by whoever runs it), so it gets AI settings instead.
 const BILLING_URLS: Record<string, string> = {
   openai: 'https://platform.openai.com/settings/organization/billing/overview',
   anthropic: 'https://console.anthropic.com/settings/billing',
@@ -63,6 +64,7 @@ const CLOUD_NAMES: Record<string, () => string> = {
   anthropic: () => t('aiError.provider.anthropic'),
   bedrock: () => t('aiError.provider.bedrock'),
   openrouter: () => t('aiError.provider.openrouter'),
+  litellm: () => t('aiError.provider.litellm'),
 };
 
 /** A short, human name for whichever provider answers chat right now. */
@@ -85,6 +87,8 @@ export function aiProviderName(provider: AiErrorProviderFields | undefined): str
 
 export function aiErrorCopy(code: AiErrorCode, provider: AiErrorProviderFields | undefined): AiErrorCopy {
   const name = aiProviderName(provider);
+  // Where the name opens a sentence: "Your LiteLLM gateway …".
+  const opening = name.charAt(0).toUpperCase() + name.slice(1);
   const kind = provider?.ai_provider;
   const settings = (label = t('aiError.action.openAiSettings'), route = AI_SETTINGS): AiErrorAction =>
     ({ kind: 'settings', route, label });
@@ -99,17 +103,20 @@ export function aiErrorCopy(code: AiErrorCode, provider: AiErrorProviderFields |
     case 'auth':
       return kind === 'adapter'
         ? { title: t('aiError.orgAuth.title'), body: t('aiError.orgAuth.body'), action: settings(t('aiError.action.openOrganisation'), '/settings?tab=organisation') }
-        : { title: t('aiError.auth.title'), body: t('aiError.auth.body', { provider: name }), action: settings(t('aiError.action.updateKey')) };
+        : { title: t('aiError.auth.title'), body: t('aiError.auth.body', { provider: opening }), action: settings(t('aiError.action.updateKey')) };
     case 'quota': {
       const url = kind === 'cloud' ? BILLING_URLS[String(provider?.cloud_provider ?? '')] : undefined;
       return {
         title: t('aiError.quota.title'),
-        body: t('aiError.quota.body', { provider: name }),
+        // The budget of a virtual key is set by whoever runs the gateway.
+        body: kind === 'cloud' && provider?.cloud_provider === 'litellm'
+          ? t('litellm.error.noCredit')
+          : t('aiError.quota.body', { provider: name }),
         action: url ? { kind: 'billing', url } : settings(),
       };
     }
     case 'rate-limit':
-      return { title: t('aiError.rateLimit.title'), body: t('aiError.rateLimit.body', { provider: name }), action: { kind: 'retry' } };
+      return { title: t('aiError.rateLimit.title'), body: t('aiError.rateLimit.body', { provider: opening }), action: { kind: 'retry' } };
     case 'network':
       return { title: t('aiError.network.title', { provider: name }), body: t('aiError.network.body'), action: { kind: 'retry' } };
     case 'timeout':

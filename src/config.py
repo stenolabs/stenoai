@@ -3134,7 +3134,12 @@ class Config:
     # --- AI provider settings ---
 
     VALID_AI_PROVIDERS = ("local", "remote", "cloud", "adapter")
-    VALID_CLOUD_PROVIDERS = ("openai", "anthropic", "bedrock", "custom", "openrouter")
+    # 'litellm' and 'custom' share one OpenAI-compatible code path; 'litellm' is
+    # the named, guided choice for an organisation's LiteLLM gateway. Each keeps
+    # an address of its own (litellm_api_url, cloud_api_url), so choosing one
+    # never sends a meeting to the address entered for the other. An existing
+    # 'custom' config is never rewritten to 'litellm'.
+    VALID_CLOUD_PROVIDERS = ("openai", "anthropic", "bedrock", "custom", "openrouter", "litellm")
 
     # AWS Bedrock has ~30 regions; we surface the common ones in the UI but
     # accept any value as set_bedrock_region trusts the caller. Defaulting to
@@ -3182,12 +3187,17 @@ class Config:
         return self._save()
 
     def get_cloud_api_url(self) -> str:
-        """Get the cloud API URL."""
-        return self._config.get("cloud_api_url", "")
+        """The address entered for the selected provider ('custom' or 'litellm')."""
+        value = self._config.get(self._cloud_api_url_key(self.get_cloud_provider()), "")
+        return value if isinstance(value, str) else ""
 
-    def set_cloud_api_url(self, url: str) -> bool:
-        """Set the cloud API URL."""
-        self._config["cloud_api_url"] = url.strip()
+    @staticmethod
+    def _cloud_api_url_key(provider: str) -> str:
+        return "litellm_api_url" if provider == "litellm" else "cloud_api_url"
+
+    def set_cloud_api_url(self, url: str, provider: Optional[str] = None) -> bool:
+        """Set the address of ``provider`` (default: the selected one)."""
+        self._config[self._cloud_api_url_key(provider or self.get_cloud_provider())] = url.strip()
         return self._save()
 
     def get_cloud_api_key(self) -> str:
@@ -3202,17 +3212,25 @@ class Config:
         """
         import os
         key = os.environ.get("STENOAI_CLOUD_API_KEY", "")
-        bound_provider = os.environ.get("STENOAI_CLOUD_API_KEY_PROVIDER")
-        if not key or bound_provider is None:
+        if not key or not self.cloud_api_key_withheld():
             return key
+        logger.error("Cloud API key belongs to another service or address than the configured one; not using it")
+        return ""
+
+    def cloud_api_key_withheld(self) -> bool:
+        """True when Electron started this job for another service or address
+        than the one configured by now, whether that service had a key or not.
+        The request was meant for that other service, so it must not go ahead
+        without a key either (a LiteLLM gateway may take requests without one)."""
+        import os
+        bound_provider = os.environ.get("STENOAI_CLOUD_API_KEY_PROVIDER")
+        if bound_provider is None:
+            return False
         provider = self.get_cloud_provider()
         if bound_provider != provider:
-            logger.error("Cloud API key belongs to another service than the configured one; not using it")
-            return ""
-        if provider == "custom" and os.environ.get("STENOAI_CLOUD_API_KEY_URL", "") != self.get_cloud_api_url():
-            logger.error("Cloud API key belongs to another address than the configured one; not using it")
-            return ""
-        return key
+            return True
+        return (provider in ("custom", "litellm")
+                and os.environ.get("STENOAI_CLOUD_API_KEY_URL", "") != self.get_cloud_api_url())
 
     def get_adapter_url(self) -> str:
         """Get the org adapter base URL (set by Electron when a session is
@@ -3237,6 +3255,9 @@ class Config:
         # Kept in step with src.cloud_providers.OPENROUTER_DEFAULT_MODEL
         # (asserted by tests/test_openrouter_provider.py).
         "openrouter": "google/gemini-2.5-flash",
+        # Kept in step with src.cloud_providers.LITELLM_DEFAULT_MODEL. Gateway
+        # model names are the admin's; setup replaces this with a listed one.
+        "litellm": "gpt-4o-mini",
     }
 
     def get_cloud_provider(self) -> str:
@@ -3326,16 +3347,18 @@ class Config:
             return models[provider]
         return self.CLOUD_MODEL_DEFAULTS.get(provider, "gpt-4o-mini")
 
-    def set_cloud_model(self, model: str) -> bool:
-        """Set the cloud model for the currently selected provider."""
-        provider = self.get_cloud_provider()
+    def set_cloud_model(self, model: str, provider: Optional[str] = None) -> bool:
+        """Set the cloud model of ``provider`` (default: the selected one)."""
+        selected = self.get_cloud_provider()
+        provider = provider or selected
         models = self._get_cloud_models_map()
         models[provider] = model.strip()
         self._config["cloud_models"] = models
         # Mirror to legacy 'cloud_model' so any code still reading the flat
         # field sees the active provider's choice. Safe to remove once no
         # consumers reference it.
-        self._config["cloud_model"] = model.strip()
+        if provider == selected:
+            self._config["cloud_model"] = model.strip()
         return self._save()
 
     def get_user_name(self) -> str:

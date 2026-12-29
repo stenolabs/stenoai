@@ -58,12 +58,14 @@ const KNOWN: Record<string, KnownModel> = {
 };
 
 /** Recommended cloud models per provider, fastest first, shown in the
- *  Settings picker before any connection test. Custom endpoints have none. */
+ *  Settings picker before any connection test. Custom endpoints and LiteLLM gateways have none. */
 export const RECOMMENDED_CLOUD_MODELS: Record<CloudProvider, readonly string[]> = {
   openai: ['gpt-6-luna', 'gpt-6.1-terra'],
   anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6', 'claude-opus-5-6'],
   bedrock: [],
   custom: [],
+  // A LiteLLM gateway's model names are its admin's; they come from the gateway.
+  litellm: [],
   openrouter: [
     'google/gemini-2.5-flash',
     'openai/gpt-4o-mini',
@@ -82,6 +84,7 @@ export const DEFAULT_CLOUD_MODEL: Record<CloudProvider, string> = {
   bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
   custom: 'gpt-4o-mini',
   openrouter: 'google/gemini-2.5-flash',
+  litellm: 'gpt-4o-mini',
 };
 
 export interface ModelDescription {

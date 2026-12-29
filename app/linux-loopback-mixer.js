@@ -20,8 +20,8 @@ const MAX_LAG_S = 1;
 const CORRECTION = 1000;
 
 // Emits only whole frames, carrying a partial trailing frame into the next
-// call — the renderer floors away any remainder it receives, which swaps L/R
-// for the rest of the recording. Returns null when no complete frame is ready.
+// call — sources are added frame by frame, and a cut one would swap L/R from
+// there on. Returns null when no complete frame is ready.
 function createFrameAligner(frameBytes) {
   let pending = null;
   return (chunk) => {
