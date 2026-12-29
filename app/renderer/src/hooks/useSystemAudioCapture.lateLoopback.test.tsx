@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   rec: { status: 'idle', sessionName: 'Note', recordingId: null as string | null },
   systemAudioOn: true,
   supported: true,
+  windows: false,
   getSystemAudio: vi.fn(),
   openFile: vi.fn(),
   micOnly: vi.fn(async (_payload?: unknown) => ({ success: true })),
@@ -26,9 +27,9 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/utils', async (original) => ({
   ...(await original<typeof import('@/lib/utils')>()),
-  isMac: true,
+  get isMac() { return !h.windows; },
   isLinux: false,
-  isWindows: false,
+  get isWindows() { return h.windows; },
 }));
 vi.mock('./useRecording', () => ({ useRecordingShellState: () => h.rec }));
 vi.mock('./useModels', () => ({ useTranscriptionEngine: () => ({ data: 'whisper' }) }));
@@ -141,6 +142,7 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     vi.clearAllMocks();
     h.systemAudioOn = true;
     h.supported = true;
+    h.windows = false;
     FakeMediaRecorder.failStart = false;
     h.getSystemAudio.mockImplementation(async () => ({ success: true, system_audio_enabled: true }));
     h.openFile.mockImplementation(async () => ({ success: true }));
@@ -475,6 +477,27 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
       await advance(20_000);
       expect(isLive('b')).toBe(true);
       expect(h.stop).not.toHaveBeenCalled();
+    });
+
+    test('waits anew when it was back on another output meanwhile', async () => {
+      h.windows = true;
+      noMicrophone();
+      let output = 'Headset';
+      Object.assign(navigator.mediaDevices, {
+        enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'default', label: output, groupId: '' }],
+      });
+      await lose(); // for 3 s now
+      const back = fakeStream('back');
+      h.getDisplayMedia.mockResolvedValueOnce(back);
+      output = 'Speakers';
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+      await advance(5_000);
+      expect(sources).toHaveBeenCalledWith('back');
+      back.audio.onended!();
+      await advance(4_000);
+      expect(h.stop).not.toHaveBeenCalled();
+      await advance(20_000);
+      expect(h.stop).toHaveBeenCalledTimes(1);
     });
 
     test('is asked for again when it comes back dead, which is no missing permission', async () => {

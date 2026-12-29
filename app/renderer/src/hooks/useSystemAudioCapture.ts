@@ -964,7 +964,9 @@ export function useSystemAudioCapture() {
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now. One whose
         //    capture ends is asked for again (Linux reports that by itself).
+        let loopbacks = 0;
         const attachLoopback = (stream: MediaStream) => {
+          loopbacks += 1;
           const source = ctx.createMediaStreamSource(stream);
           source.connect(sysGain);
           source.connect(sysAnalyser);
@@ -982,6 +984,7 @@ export function useSystemAudioCapture() {
           void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
           // Without a microphone, it may just be changing to another one.
           const lostAtMs = performance.now();
+          const before = loopbacks;
           while (!micSource) {
             const waitMs = Math.max(lostAtMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
             if (waitMs <= 0) {
@@ -989,8 +992,8 @@ export function useSystemAudioCapture() {
               return;
             }
             await new Promise((resolve) => { setTimeout(resolve, waitMs); });
-            // System audio can be back too, on another output.
-            if (!isRunning() || sysSources.size > 0) return;
+            // System audio can have been back too. Its next loss is another call.
+            if (!isRunning() || loopbacks !== before) return;
           }
           warnMicOnly(error);
         };

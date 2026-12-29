@@ -332,6 +332,39 @@ describe('keepLoopbackAlive', () => {
       expect(recorded).toEqual([second]);
     });
 
+    test('a change and back while a new one is asked for may have caught the other', async () => {
+      const answers: ((r: LoopbackResult) => void)[] = [];
+      const { stream, recorded } = setUp(() => new Promise((resolve) => { answers.push(resolve); }), false);
+      await vi.advanceTimersByTimeAsync(0);
+      await change('Speakers');
+      await change('Headset');
+      await change('Speakers');
+      const [first, second] = [audio(), audio()];
+      answers[0](got(first));
+      await vi.advanceTimersByTimeAsync(0);
+      answers[1](got(second));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.all[0].stop).toHaveBeenCalled();
+      expect(recorded).toEqual([stream, second]);
+    });
+
+    test('a request that fails as another is due is no loss yet', async () => {
+      const answers: ((r: LoopbackResult) => void)[] = [];
+      const { stream, recorded, onLost } = setUp(
+        () => new Promise((resolve) => { answers.push(resolve); }), false,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await change('Speakers');
+      await end(stream);
+      answers[0]({ kind: 'failed', error: timeout() });
+      await vi.advanceTimersByTimeAsync(0);
+      const back = audio();
+      answers[1](got(back));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recorded).toEqual([back]);
+      expect(onLost).not.toHaveBeenCalled();
+    });
+
     test('one that cannot be captured is no loss while the earlier one goes on', async () => {
       const third = audio();
       const answers: LoopbackResult[] = [{ kind: 'failed', error: timeout() }, got(third)];

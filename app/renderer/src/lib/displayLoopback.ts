@@ -145,6 +145,7 @@ export function keepLoopbackAlive(opts: {
   const { acquire, isActive, followsOutput, attach, detach, onAcquire, onLost } = opts;
   const captures = new Map<MediaStream, string>(); // and the output of each
   let output = ''; // the default one, as last known
+  let moves = 0; // how often it became another
   let shortLived = 0;
   let lost = false;
   let checking = false;
@@ -156,6 +157,7 @@ export function keepLoopbackAlive(opts: {
     // The first answer is about the output that the capture began on.
     if (!output) captures.forEach((_, stream) => captures.set(stream, now));
     output = now;
+    moves += 1;
     shortLived = 0;
   };
 
@@ -197,18 +199,18 @@ export function keepLoopbackAlive(opts: {
         continue;
       }
       onAcquire(why);
-      const wanted = output;
+      const before = moves;
       const result = await acquire();
       await readOutput();
-      if (!isActive() || output !== wanted) {
-        // It may be of either output.
+      if (!isActive() || moves !== before) {
+        // It may be of either output, even if the default one is back.
         if (result.kind === 'stream') stopTracks(result.stream);
         due = 'output changed';
       } else if (result.kind === 'stream') {
         lost = false;
         attach(result.stream);
         add(result.stream);
-      } else if (result.kind === 'failed') {
+      } else if (result.kind === 'failed' && !due) {
         fail(result.error);
       }
     }
@@ -219,8 +221,12 @@ export function keepLoopbackAlive(opts: {
   if (followsOutput) return;
   void readOutput();
   const onDeviceChange = () => {
-    if (isActive()) void check('output changed');
-    else navigator.mediaDevices.removeEventListener('devicechange', onDeviceChange);
+    if (!isActive()) {
+      navigator.mediaDevices.removeEventListener('devicechange', onDeviceChange);
+      return;
+    }
+    void readOutput(); // now, since `check` may be waiting for a capture
+    void check('output changed');
   };
   navigator.mediaDevices.addEventListener('devicechange', onDeviceChange);
 }
