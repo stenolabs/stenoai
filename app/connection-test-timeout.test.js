@@ -41,7 +41,7 @@ for (const [name, args] of [['test-cloud-api', []], ['test-remote-ollama', ['htt
       return Promise.reject(Object.assign(new Error(`Python script did not answer within ${timeoutMs} ms`), { timedOut: true }));
     });
     const result = await handlers[name]({}, ...args);
-    assert.ok(limit > 0 && limit <= 60_000, `a limit is set (${limit})`);
+    assert.ok(limit >= 30_000 && limit <= 60_000, `a limit that leaves a slow provider time (${limit})`);
     assert.equal(result.success, false);
     assert.equal(result.error_code, 'network');
   });
