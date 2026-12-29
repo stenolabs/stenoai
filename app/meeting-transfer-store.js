@@ -37,18 +37,18 @@ function sweepTransferScratch(root) {
 // have put media aside (removeUnpublishedMedia). So only what is a day old and
 // holds nothing but the files of an import that never got to publish.
 const ABANDONED_AFTER_MS = 24 * 60 * 60 * 1000;
-function sweepAbandonedImports(outputDir, now = Date.now()) {
+async function sweepAbandonedImports(outputDir, now = Date.now()) {
   const root = path.join(outputDir, '.meeting-transfer');
   try {
-    if (!lstatSync(root).isDirectory()) return;
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!(await fs.lstat(root)).isDirectory()) return;
+    for (const entry of await fs.readdir(root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^import-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
       const directory = path.join(root, entry.name);
       try {
-        const files = readdirSync(directory);
+        const files = await fs.readdir(directory);
         if (!files.every(name => name === STAGED_DOCUMENT || /^track-\d+\.caf$/.test(name))) continue;
-        const newest = Math.max(...[directory, ...files.map(name => path.join(directory, name))].map(file => lstatSync(file).mtimeMs));
-        if (now - newest > ABANDONED_AFTER_MS) rmSync(directory, { recursive: true, force: true });
+        const stats = await Promise.all([directory, ...files.map(name => path.join(directory, name))].map(file => fs.lstat(file)));
+        if (stats.every(stat => now - stat.mtimeMs > ABANDONED_AFTER_MS)) await fs.rm(directory, { recursive: true, force: true });
       } catch (_) { /* next launch */ }
     }
   } catch (_) { /* nothing imported yet, or the drive is not there */ }

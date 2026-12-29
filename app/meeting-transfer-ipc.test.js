@@ -353,27 +353,24 @@ test('nothing is imported while the storage location is not reachable', async t 
   const ctx = await setup(t, { extra: { isStorageReachable: () => false } });
   assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).error_code, 'storage_unreachable');
   await assert.rejects(fs.readdir(path.join(ctx.root, 'output')), { code: 'ENOENT' });
-  assert.equal(ctx.service.holdQuit({ preventDefault() { assert.fail('nothing to wait for'); } }), false);
+  assert.equal(ctx.service.isWriting(), false);
 });
 
-test('a quit during an import waits for it once, and not forever', async t => {
+test('a quit can wait for a running import, but not forever', async t => {
   for (const quitWaitMs of [20000, 1]) {
-    const quits = [];
-    let prevented = 0;
-    const quit = () => ctx.service.holdQuit({ preventDefault() { prevented += 1; } }, () => {
-      quits.push(quit());
-    });
-    let held;
+    let waited;
     const ctx = await setup(t, { extra: { quitWaitMs }, isDeletePending: () => {
       // Asked while the library is being written.
-      held ??= [quit(), quit()];
+      waited ??= ctx.service.whenWritten();
+      assert.equal(ctx.service.isWriting(), true);
       return false;
     } });
+    assert.equal(ctx.service.whenWritten(), null);
     const importing = ctx.invoke('import-meeting-package', ctx.file);
-    await until(() => quits.length > 0);
-    assert.deepEqual(held, [true, true]);
-    assert.equal(prevented, 2);
-    assert.deepEqual(quits, [false], 'then the quit goes through');
+    await until(() => waited);
+    await waited;
+    assert.equal(ctx.service.whenWritten(), null, 'then the quit goes on');
     assert.equal((await importing).success, true);
+    assert.equal(ctx.service.isWriting(), false);
   }
 });

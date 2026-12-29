@@ -74,7 +74,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {}, cra
     ipcMain,
     isQuitting: false,
     windowBuilds: createWindowBuilds(),
-    meetingTransfer: { holdQuit: () => false },
+    meetingTransfer: null,
     quitHold: createQuitHold({ quit: () => app.quit() }),
     installingUpdate: false,
     updateHoldsQueue: false,
@@ -665,4 +665,34 @@ test('a quit on the way into an update waits for the constructor too', async () 
   await settle();
   assert.deepEqual(t.quits, [true]);
   assert.equal(t.quit(), false);
+});
+
+test('a quit waits for a package that is being imported, without a question', async () => {
+  const t = load();
+  let finish;
+  let importing = new Promise((resolve) => { finish = () => { importing = null; resolve(); }; });
+  t.sandbox.meetingTransfer = { isWriting: () => importing !== null, whenWritten: () => importing };
+  assert.equal(t.close(), true, 'the window stays');
+  assert.equal(t.quit(), true);
+  await settle();
+  assert.deepEqual(t.channels(), []);
+  assert.equal(t.sandbox.isQuitting, false);
+  finish();
+  await settle();
+  assert.equal(t.sandbox.isQuitting, true);
+});
+
+test('Cancel stands, although a package is being imported and quit was pressed twice', async () => {
+  const t = load({ jobs: 1 });
+  assert.equal(t.quit(), true);
+  await settle();
+  let finish;
+  let importing = new Promise((resolve) => { finish = () => { importing = null; resolve(); }; });
+  t.sandbox.meetingTransfer = { isWriting: () => importing !== null, whenWritten: () => importing };
+  assert.equal(t.quit(), true);
+  t.answer(false);
+  finish();
+  await settle();
+  assert.equal(t.sandbox.isQuitting, false);
+  assert.equal(t.quits.length, 0);
 });

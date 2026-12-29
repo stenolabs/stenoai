@@ -2830,6 +2830,7 @@ function workQuitWouldStop() {
 
 const quitDialog = registerQuitDialog({ ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow });
 let quitFlowRunning = false;
+let meetingTransfer = null; // see meeting-transfer-ipc.js
 
 // Every way out of the app a person can take goes through here first: quitting
 // (before-quit) and restarting into an update (install-update, `restart`). Asks
@@ -2867,7 +2868,14 @@ async function confirmQuit({ restart = false } = {}) {
       // The question may have been open for long. Work that began since then (a
       // detected meeting, the hotkey, a shortcut) was not part of it.
       const work = workQuitWouldStop();
-      if (!work || coversWork(agreed, work)) break;
+      if (!work || coversWork(agreed, work)) {
+        // A package being imported needs no question, only a moment. Then look
+        // again: more work may have begun meanwhile.
+        const importing = meetingTransfer?.whenWritten();
+        if (!importing) break;
+        await importing;
+        continue;
+      }
       // Not quitting after all: what a Stop handed over while the question
       // was open runs now (finally below).
       if (!(await quitDialog.ask({ ...work, restart }))) return false;
@@ -2922,7 +2930,7 @@ function quitAgain() {
 // into a quit with the window still open; the quit closes it once it may go.
 function askBeforeClosing(event) {
   if (isQuitting) return;
-  if (!quitFlowRunning && !workQuitWouldStop()) return;
+  if (!quitFlowRunning && !workQuitWouldStop() && !meetingTransfer?.isWriting()) return;
   event.preventDefault();
   app.quit();
 }
@@ -2930,7 +2938,7 @@ function askBeforeClosing(event) {
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  const meetingTransfer = registerMeetingTransferIpc({
+  meetingTransfer = registerMeetingTransferIpc({
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
     getOutputDir, getUserDataDir, enterStorage: storageGate.enter,
     isStorageReachable: () => !unreachableStorageLocation(),
@@ -2972,11 +2980,10 @@ if (!gotSingleInstanceLock) {
       windowBuilds.whenIdle(quitAgain);
       return;
     }
-    if (!installingUpdate && meetingTransfer.holdQuit(event, quitAgain)) return;
     // An update's own quit goes through, as in will-quit.
     if (!installingUpdate && quitHold.holdRepeatedQuit(event)) return;
     if (isQuitting) return;
-    if (!quitFlowRunning && !workQuitWouldStop()) {
+    if (!quitFlowRunning && !workQuitWouldStop() && !meetingTransfer?.isWriting()) {
       isQuitting = true;
       return;
     }
@@ -3221,8 +3228,9 @@ if (!gotSingleInstanceLock) {
     recoverLastRun();
     // Before the window exists, so no export can be running yet.
     sweepTransferScratch(path.join(getUserDataDir(), 'meeting-transfer'));
-    sweepAbandonedImports(getOutputDir());
     createWindow();
+    // Not waited for: the library may be on a network share that hangs.
+    void sweepAbandonedImports(getOutputDir());
     if (useLinuxNativeNotifications()) checkNotificationServer({ env: withoutBackendCredentials(process.env) });
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
@@ -8977,7 +8985,7 @@ function gatherIdleInstallState() {
     queueLength: processingQueue.length,
     liveActive: liveTranscribeProcess != null,
     streaming: activeQueryProcs.size > 0 || contextQueries.size > 0,
-    otherJobsActive: activeReprocessJobs.size > 0,
+    otherJobsActive: activeReprocessJobs.size > 0 || Boolean(meetingTransfer?.isWriting()),
     idleSeconds: powerMonitor.getSystemIdleTime(),
     idleThresholdSeconds: IDLE_AUTO_INSTALL_THRESHOLD_SECONDS,
   };

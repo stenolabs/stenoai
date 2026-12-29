@@ -86,7 +86,7 @@ async function quitWhileRecording(confirmed) {
     }),
   });
   const sandbox = {
-    app, quitConfirmation, coversWork, windowBuilds: createWindowBuilds(), meetingTransfer: { holdQuit: () => false }, quitAgain() {},
+    app, quitConfirmation, coversWork, windowBuilds: createWindowBuilds(), meetingTransfer: null,
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
     isQuitting: false, installingUpdate: false, quitHold: createQuitHold({ quit() {} }),
     systemAudioRecordingActive: true, pendingCaptureStop: null,
@@ -175,7 +175,7 @@ async function stopDuringQuestion({ secondQuestion }) {
   });
   const spawned = [];
   const sandbox = {
-    app, quitConfirmation, coversWork, windowBuilds: createWindowBuilds(), meetingTransfer: { holdQuit: () => false }, quitAgain() {},
+    app, quitConfirmation, coversWork, windowBuilds: createWindowBuilds(), meetingTransfer: null,
     quitDialog: registerQuitDialog({ ipcMain, getMainWindow: () => mainWindow, exposeMainWindow() {} }),
     isQuitting: false, installingUpdate: false, quitHold: createQuitHold({ quit() {} }),
     systemAudioRecordingActive: true, pendingCaptureStop: null,

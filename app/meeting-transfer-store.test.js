@@ -604,8 +604,8 @@ test('the library sweep removes only day-old copies of imports that never got to
   await fs.writeFile(path.join(root, 'import-Aside1', 'media', 'track-1.caf'), 'x');
   await fs.utimes(path.join(root, 'import-Aside1'), new Date(0), new Date(0));
   await put('transfer_11111111-2222-4333-8444-555555555555', ['track-1.caf'], 25);
-  sweepAbandonedImports(output, now);
+  await sweepAbandonedImports(output, now);
   assert.deepEqual((await fs.readdir(root)).sort(),
     ['import-Aside1', 'import-New001', 'transfer_11111111-2222-4333-8444-555555555555']);
-  sweepAbandonedImports(path.join(output, 'missing'));
+  await sweepAbandonedImports(path.join(output, 'missing'));
 });

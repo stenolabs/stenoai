@@ -49,7 +49,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
   const observedContents = new WeakSet();
   let serial = Promise.resolve();
   let writing = null; // settles once the running import has left the library
-  let quitWaitedFor = null;
+  let waitedInVain = null;
   const run = (operation) => {
     const next = serial.then(operation, operation);
     serial = next.catch(() => {});
@@ -118,21 +118,16 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
     }
   }
 
-  // Quitting in the middle of an import would leave copies of its audio in the
-  // library. Holds the quit until the import is done, but not forever.
-  const holdQuit = (event, quitAgain) => {
-    if (!writing || quitWaitedFor?.done === writing) return false;
-    event.preventDefault();
-    if (quitWaitedFor?.running === writing) return true;
+  // Quitting or updating in the middle of an import would leave copies of its
+  // audio in the library. What to wait for, but not forever: null when nothing is
+  // being written, or the import was waited for in vain before.
+  const whenWritten = () => {
+    if (!writing || writing === waitedInVain) return null;
     const running = writing;
-    quitWaitedFor = { running };
     let timer;
-    void Promise.race([running, new Promise(resolve => { timer = setTimeout(resolve, quitWaitMs); })]).then(() => {
-      clearTimeout(timer);
-      quitWaitedFor = { done: running };
-      quitAgain();
-    });
-    return true;
+    return Promise.race([running, new Promise(resolve => {
+      timer = setTimeout(() => { waitedInVain = running; resolve(); }, quitWaitMs);
+    })]).finally(() => clearTimeout(timer));
   };
 
   async function exportFile(summaryFile) {
@@ -253,7 +248,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
     drain();
     return { success: true };
   });
-  return { openFile, holdQuit };
+  return { openFile, whenWritten, isWriting: () => writing !== null };
 }
 
 // macOS delivers absolute paths through open-file. Windows and Linux pass the
