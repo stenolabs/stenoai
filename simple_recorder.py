@@ -231,27 +231,31 @@ def _normalize_markdown_for_parsing(md_text: str) -> str:
 # The sections the summary prompt asks for (and Participants, which older
 # prompts asked for). The parsers here and in app/meeting-markdown.js read them
 # at level two only.
-_SUMMARY_SECTIONS = ('Summary', 'Participants', 'Key Topics', 'Key Points', 'Action Items')
+_SUMMARY_SECTIONS = {n.lower(): n for n in ('Summary', 'Participants', 'Key Topics', 'Key Points', 'Action Items')}
+# ASCII only, so that every match is one of the names above.
 _SUMMARY_SECTION_HEADING = re.compile(
-    r'\s*(#{1,6})\s+(' + '|'.join(_SUMMARY_SECTIONS) + r')\s*:?\s*', re.IGNORECASE)
+    r'\s*(#{1,6})\s+(' + '|'.join(_SUMMARY_SECTIONS) + r')\s*:?\s*', re.IGNORECASE | re.ASCII)
 
 
-def _summary_section_level_fixed(line: str, seen: set) -> str:
+def _summary_section_level_fixed(line: str, state: dict) -> str:
     """A known section heading written at another level, as '## Name'.
 
-    Small models sometimes write '### Key Points' or '# Summary:'. Only the
-    first heading of each section is taken, so a topic under Key Topics that
-    shares a section's name, such as '### Summary' after '## Summary', stays a
-    topic.
+    Small models sometimes write '### Key Points' or '# Summary:'. Under Key
+    Topics a heading deeper than the Key Topics heading is a topic, whatever
+    its name ('### Action Items' as a topic of a '## Key Topics'), and so is a
+    second heading of a section already seen.
     """
     match = _SUMMARY_SECTION_HEADING.fullmatch(line)
     if not match:
         return line
-    name = next(n for n in _SUMMARY_SECTIONS if n.lower() == match.group(2).lower())
-    if name in seen:
+    level = len(match.group(1))
+    name = _SUMMARY_SECTIONS[match.group(2).lower()]
+    topics_level = state.get('topics_level')
+    if (topics_level is not None and level > topics_level) or name in state.setdefault('seen', set()):
         return line
-    seen.add(name)
-    return line if len(match.group(1)) == 2 else f'## {name}'
+    state['seen'].add(name)
+    state['topics_level'] = level if name == 'Key Topics' else None
+    return line if level == 2 else f'## {name}'
 
 
 # Steno writes these two sections itself, below the model's markdown.
@@ -272,10 +276,10 @@ def _summary_from_model(chunks) -> str:
     kept = []
     sections = skipping = has_text = False
     open_tags = 0
-    seen_sections: set = set()
+    sections_state: dict = {}
     for line in _normalize_markdown_for_parsing(text.strip()).split('\n'):
         if not open_tags:  # not inside the model's reasoning
-            line = _summary_section_level_fixed(line, seen_sections)
+            line = _summary_section_level_fixed(line, sections_state)
         tags = _REASONING_TAG_PATTERN.findall(line)
         if re.match(r'\s*##\s', line):
             sections = True

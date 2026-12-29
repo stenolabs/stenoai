@@ -126,7 +126,7 @@ test('@contract a reply with its sections at another heading level still fills e
     transcript: TRANSCRIPT,
   });
   const reply = FIXED_REPLY.replace('## Summary', '# Summary:')
-    .replace('## Key Points', '### Key Points')
+    .replace('## Key Points', '### Key Topics\n### Release\nShip on Friday.\n\n### Key Points')
     .replace('## Action Items', '#### Action Items');
   const ollama = await startMockOllama({ chatReply: reply });
   try {
@@ -142,6 +142,7 @@ test('@contract a reply with its sections at another heading level still fills e
     const updated = readSummary(summaryFile);
     expect(updated.key_points).toEqual(['Ship date is Friday', 'Budget is fifty thousand']);
     expect(updated.action_items).toEqual(['Alice to finalize the release', 'Bob to confirm the budget']);
+    expect(updated.discussion_areas).toEqual([{ title: 'Release', analysis: 'Ship on Friday.' }]);
   } finally {
     await ollama.close();
   }

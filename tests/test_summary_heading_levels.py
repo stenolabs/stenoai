@@ -57,6 +57,23 @@ class SummaryHeadingLevelTests(unittest.TestCase):
         self.assertIn("### Summary\nWhat was summed up.", md)
         self.assertEqual([a["title"] for a in _parse(md)["discussion_areas"]], ["Summary"])
 
+    def test_a_topic_named_like_a_later_section_stays_a_topic(self):
+        reply = ("## Summary\nS\n\n## Key Topics\n### Action Items\nLast week's follow-ups.\n\n"
+                 "### Participants\nTwelve testers.\n\n## Key Points\n- P\n\n## Action Items\n- A")
+        md = _summary_from_model([reply])
+        self.assertEqual(md, reply)
+        parsed = _parse(md)
+        self.assertEqual([a["title"] for a in parsed["discussion_areas"]], ["Action Items", "Participants"])
+        self.assertEqual(parsed["action_items"], ["A"])
+
+    def test_sections_one_level_down_with_topics_at_the_same_level(self):
+        md = _summary_from_model(["### Summary\nS\n### Key Topics\n### Plan\nx\n### Action Items\n- A"])
+        self.assertEqual(md, "## Summary\nS\n## Key Topics\n### Plan\nx\n## Action Items\n- A")
+
+    def test_only_ascii_names_match(self):
+        line = "### ACTION \u0130TEMS"
+        self.assertEqual(_summary_from_model([f"## Summary\nS\n{line}\n- x"]), f"## Summary\nS\n{line}\n- x")
+
     def test_headings_in_the_reasoning_are_left_alone(self):
         md = _summary_from_model(["<think>\n### Summary\nplan\n</think>\n### Summary\nS\n\n### Key Points\n- P"])
         self.assertEqual(md, "<think>\n### Summary\nplan\n</think>\n## Summary\nS\n\n## Key Points\n- P")
