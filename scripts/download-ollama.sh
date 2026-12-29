@@ -320,9 +320,26 @@ ollama_pin() {
     printf '%s' "$pin"
 }
 
+# The Vulkan SDK version Ollama's Dockerfile builds the Linux release with
+# (ARG VULKANVERSION=1.4.321.1). Only plain numbers are accepted, as it goes into a URL.
+ollama_vulkan_sdk() {
+    local raw version
+    raw="$(curl --fail --retry 3 --retry-delay 2 --retry-all-errors -sSL \
+        "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/Dockerfile")" || {
+        echo "Could not read the Dockerfile of Ollama ${OLLAMA_VERSION} for VULKANVERSION" >&2
+        exit 1
+    }
+    version="$(printf '%s\n' "$raw" | sed -n 's/^ARG VULKANVERSION=//p' | head -n 1 | tr -d '[:space:]')"
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "Unexpected VULKANVERSION in Ollama ${OLLAMA_VERSION}: $version" >&2
+        exit 1
+    fi
+    printf '%s' "$version"
+}
+
 # Texts of an earlier run go first, so a run that stops halfway leaves none the
 # guard would accept for this Ollama.
-rm -rf licenses/ollama licenses/llama.cpp licenses/mlx licenses/mlx-c
+rm -rf licenses/ollama licenses/llama.cpp licenses/mlx licenses/mlx-c licenses/vulkan-hpp
 
 fetch_license "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" \
     ollama/LICENSE "MIT License"
@@ -335,6 +352,18 @@ fetch_license "$LLAMA_CPP_RAW/LICENSE" llama.cpp/LICENSE "MIT License"
 fetch_license "$LLAMA_CPP_RAW/licenses/LICENSE-jsonhpp" llama.cpp/LICENSE-jsonhpp "MIT License"
 fetch_license "$LLAMA_CPP_RAW/vendor/cpp-httplib/LICENSE" llama.cpp/LICENSE-cpp-httplib "MIT License"
 echo "$LLAMA_CPP_VERSION" > licenses/llama.cpp/VERSION
+
+# Vulkan-Hpp (Apache-2.0 OR MIT), compiled into libggml-vulkan.so from the
+# Vulkan SDK headers. Only the Linux bundle keeps the Vulkan runner. The
+# headers are tagged with the SDK version without its last number.
+if [ "$(uname -s)" = "Linux" ]; then
+    VULKAN_SDK_VERSION="$(ollama_vulkan_sdk)"
+    VULKAN_HEADERS_TAG="vulkan-sdk-${VULKAN_SDK_VERSION%.*}.0"
+    VULKAN_HEADERS_RAW="https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/${VULKAN_HEADERS_TAG}"
+    fetch_license "$VULKAN_HEADERS_RAW/LICENSE.md" vulkan-hpp/LICENSE.md "The Khronos Group Inc."
+    fetch_license "$VULKAN_HEADERS_RAW/LICENSES/MIT.txt" vulkan-hpp/LICENSE-MIT "MIT License"
+    echo "$VULKAN_HEADERS_TAG" > licenses/vulkan-hpp/VERSION
+fi
 
 # MLX and its C API (mlx_metal_v*/libmlx*.dylib), only in the macOS archive.
 if [ "$(uname -s)" = "Darwin" ]; then
