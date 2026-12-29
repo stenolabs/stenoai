@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { acquireLoopback } from './displayLoopback';
+import { acquireLoopback, isPermissionDenied } from './displayLoopback';
 
-type FakeTrack = { kind: string; stop: ReturnType<typeof vi.fn> };
+const platform = vi.hoisted(() => ({ isMac: false }));
+vi.mock('./utils', () => ({
+  get isMac() {
+    return platform.isMac;
+  },
+}));
+
+type FakeTrack = { kind: string; readyState: 'live' | 'ended'; stop: ReturnType<typeof vi.fn> };
 
 const fakeStream = (kinds: string[]) => {
-  let tracks: FakeTrack[] = kinds.map((kind) => ({ kind, stop: vi.fn() }));
+  let tracks: FakeTrack[] = kinds.map((kind) => ({ kind, readyState: 'live', stop: vi.fn() }));
   const all = [...tracks];
   return {
     all,
@@ -106,6 +113,26 @@ describe('acquireLoopback', () => {
 
     expect(result).toMatchObject({ kind: 'failed', error: { message: 'No audio track in loopback stream' } });
     expect(silent.all[0].stop).toHaveBeenCalled();
+  });
+
+  // On macOS that is how a missing permission looks: say so at once, asking
+  // again cannot fix it.
+  test.each([
+    { isMac: true, requests: 1 },
+    { isMac: false, requests: 2 },
+  ])('an audio track that has already ended is a failure (macOS: $isMac)', async ({ isMac, requests }) => {
+    platform.isMac = isMac;
+    const dead = fakeStream(['audio', 'video']);
+    dead.all[0].readyState = 'ended';
+    getDisplayMedia.mockResolvedValue(dead);
+    const pending = acquireLoopback({ enableLoopback, isCancelled: () => false, retryDelaysMs: [1_000] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const result = await pending;
+
+    expect(result).toMatchObject({ kind: 'failed', error: { message: 'Loopback audio track had already ended' } });
+    expect(result.kind === 'failed' && isPermissionDenied(result.error)).toBe(isMac);
+    expect(getDisplayMedia).toHaveBeenCalledTimes(requests);
+    expect(dead.all.every((t) => t.stop.mock.calls.length > 0)).toBe(true);
   });
 
   test('requests nothing when cancelled while loopback is being enabled', async () => {

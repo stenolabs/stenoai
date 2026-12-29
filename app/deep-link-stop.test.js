@@ -24,12 +24,13 @@ function load({ closing = false } = {}) {
   const seen = { told: [], sent: [], validated: 0 };
   const t = { seen };
   const sandbox = {
-    recordingRequestVersion: 0, pendingRecordingStarts: 0, launchedByShortcut: false,
+    detected: null,
+    recordingRequestVersion: 0, detectedMeetingCount: 0, stoppedMeetingCount: 0, pendingRecordingStarts: 0, launchedByShortcut: false,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     currentRecordingSessionName: null, linuxMicTracker: null,
     ipcMain: { handle: (_name, f) => { handler = f; } },
     storageGate: { tryEnter: () => () => {} },
-    clearAutoStartedSession() {}, autoStarts: { startFailed() {}, startRefused() {} },
+    clearAutoStartedSession() {}, autoStarts: { startFailed() {}, startRefused() {}, pendingId() {} },
     parseShortcutUrl, sanitizeShortcutUrlForLogs: () => '', sendDebugLog() {},
     isBackendRecording: async () => false, ensureMainWindow: () => true,
     showShortcutNotification: async (text) => { seen.told.push(text); },
@@ -52,7 +53,7 @@ function load({ closing = false } = {}) {
       }),
     };
   }
-  vm.runInNewContext([fn('handleShortcutUrl'), fn('stopRecordingUi'), start].join('\n'), sandbox);
+  vm.runInNewContext(['var waitingMeeting = () => detected;', fn('handleShortcutUrl'), fn('stopRecordingUi'), start].join('\n'), sandbox);
   t.sandbox = sandbox;
   t.start = () => handler({}, 'Call', 'manual', NOTE);
   t.open = (url) => sandbox.handleShortcutUrl(url);
@@ -95,4 +96,11 @@ test('with nothing recording and no start under way it only says so', async () =
   const t = load();
   await t.open(STOP);
   assert.deepEqual(t.seen, { told: ['Recording already stopped'], sent: [], validated: 0 });
+});
+
+test('it reaches an automatic start that is still on its way', async () => {
+  const t = load();
+  t.sandbox.detected = { id: 1 };
+  await t.open(STOP);
+  assert.deepEqual(t.seen, { told: ['Stop recording requested'], sent: ['stop'], validated: 0 });
 });

@@ -181,9 +181,15 @@ function enumField(names, description, preferred) {
 
 // ── connectors ────────────────────────────────────────────────────────────
 
-async function notionActions({ tools }) {
+/** Notion's tool for new pages, or null when the server does not offer one that takes them. */
+function notionPageTool(tools) {
   const vendor = findTool(tools, ['notion-create-pages', 'create-pages']);
-  if (!vendor || !pickProp(vendor.inputSchema, ['pages'])) return [];
+  return vendor && pickProp(vendor.inputSchema, ['pages']) ? vendor : null;
+}
+
+async function notionActions({ tools }) {
+  const vendor = notionPageTool(tools);
+  if (!vendor) return [];
   return [{
     id: 'create_page',
     title: 'Create page',
@@ -357,6 +363,7 @@ function resolveToolName(ref, names) {
 }
 
 module.exports = {
+  notionPageTool,
   normName,
   findTool,
   pickProp,

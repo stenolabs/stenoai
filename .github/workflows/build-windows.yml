@@ -220,7 +220,7 @@ jobs:
           # references it by its versioned name for auto-update.
           VER_EXE=$(ls app/dist/*-x64.exe | grep -v 'stenoAI-windows-x64.exe' | head -1)
           cp "$VER_EXE" "app/dist/stenoAI-windows-x64.exe"
-          # Wait up to ~30 min for build-release.yml to create the PUBLISHED
+          # Wait up to ~2 hours for build-release.yml to create the PUBLISHED
           # release, then upload to it. We resolve the tag via the REST
           # /releases/tags/:tag endpoint, which only ever returns the published
           # (non-draft) release — never a draft. This is deliberate: if any

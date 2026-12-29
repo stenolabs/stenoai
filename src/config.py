@@ -957,8 +957,10 @@ class Config:
         self._save()
 
     # Models their provider has switched off, mapped to a current successor.
-    # Applies to the direct OpenAI and Anthropic APIs only: Bedrock, OpenRouter
-    # and custom endpoints use other ids and have their own retirement dates.
+    # Applies to the direct OpenAI and Anthropic APIs: Bedrock, OpenRouter and
+    # custom endpoints use other ids and have their own retirement dates. The
+    # one Bedrock entry is no retirement but a wrong id: the curated list once
+    # offered Sonnet 4.5 as "-v2:0", and Bedrock only serves "-v1:0".
     # Claude Opus moves to 5.5, not 5.6: 5.6 refuses organisations without
     # 30-day data retention. OpenAI shut GPT-5, GPT-5 mini and nano down on
     # 11 December 2026 and shuts GPT-4o, GPT-4o mini, GPT-4.1 and GPT-4.1 mini
@@ -969,6 +971,9 @@ class Config:
             "claude-sonnet-4-5": "claude-sonnet-5-6",
             "claude-opus-4-1-20250805": "claude-opus-5-5",
             "claude-opus-4-1": "claude-opus-5-5",
+        },
+        "bedrock": {
+            "anthropic.claude-sonnet-4-5-20250929-v2:0": "anthropic.claude-sonnet-4-5-20250929-v1:0",
         },
         "openai": {
             "gpt-5": "gpt-6.1-terra",
@@ -3129,7 +3134,12 @@ class Config:
     # --- AI provider settings ---
 
     VALID_AI_PROVIDERS = ("local", "remote", "cloud", "adapter")
-    VALID_CLOUD_PROVIDERS = ("openai", "anthropic", "bedrock", "custom", "openrouter")
+    # 'litellm' and 'custom' share one OpenAI-compatible code path; 'litellm' is
+    # the named, guided choice for an organisation's LiteLLM gateway. Each keeps
+    # an address of its own (litellm_api_url, cloud_api_url), so choosing one
+    # never sends a meeting to the address entered for the other. An existing
+    # 'custom' config is never rewritten to 'litellm'.
+    VALID_CLOUD_PROVIDERS = ("openai", "anthropic", "bedrock", "custom", "openrouter", "litellm")
 
     # AWS Bedrock has ~30 regions; we surface the common ones in the UI but
     # accept any value as set_bedrock_region trusts the caller. Defaulting to
@@ -3143,7 +3153,7 @@ class Config:
     # time when set. Keep this list small and current; users who want a model
     # not on the list can paste it into the "Custom…" entry.
     SUPPORTED_BEDROCK_MODELS = (
-        "anthropic.claude-sonnet-4-5-20250929-v2:0",
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "anthropic.claude-haiku-4-5-20251001-v1:0",
         "anthropic.claude-opus-4-1-20250805-v1:0",
         "anthropic.claude-3-5-sonnet-20241022-v2:0",
@@ -3177,12 +3187,17 @@ class Config:
         return self._save()
 
     def get_cloud_api_url(self) -> str:
-        """Get the cloud API URL."""
-        return self._config.get("cloud_api_url", "")
+        """The address entered for the selected provider ('custom' or 'litellm')."""
+        value = self._config.get(self._cloud_api_url_key(self.get_cloud_provider()), "")
+        return value if isinstance(value, str) else ""
 
-    def set_cloud_api_url(self, url: str) -> bool:
-        """Set the cloud API URL."""
-        self._config["cloud_api_url"] = url.strip()
+    @staticmethod
+    def _cloud_api_url_key(provider: str) -> str:
+        return "litellm_api_url" if provider == "litellm" else "cloud_api_url"
+
+    def set_cloud_api_url(self, url: str, provider: Optional[str] = None) -> bool:
+        """Set the address of ``provider`` (default: the selected one)."""
+        self._config[self._cloud_api_url_key(provider or self.get_cloud_provider())] = url.strip()
         return self._save()
 
     def get_cloud_api_key(self) -> str:
@@ -3197,17 +3212,25 @@ class Config:
         """
         import os
         key = os.environ.get("STENOAI_CLOUD_API_KEY", "")
-        bound_provider = os.environ.get("STENOAI_CLOUD_API_KEY_PROVIDER")
-        if not key or bound_provider is None:
+        if not key or not self.cloud_api_key_withheld():
             return key
+        logger.error("Cloud API key belongs to another service or address than the configured one; not using it")
+        return ""
+
+    def cloud_api_key_withheld(self) -> bool:
+        """True when Electron started this job for another service or address
+        than the one configured by now, whether that service had a key or not.
+        The request was meant for that other service, so it must not go ahead
+        without a key either (a LiteLLM gateway may take requests without one)."""
+        import os
+        bound_provider = os.environ.get("STENOAI_CLOUD_API_KEY_PROVIDER")
+        if bound_provider is None:
+            return False
         provider = self.get_cloud_provider()
         if bound_provider != provider:
-            logger.error("Cloud API key belongs to another service than the configured one; not using it")
-            return ""
-        if provider == "custom" and os.environ.get("STENOAI_CLOUD_API_KEY_URL", "") != self.get_cloud_api_url():
-            logger.error("Cloud API key belongs to another address than the configured one; not using it")
-            return ""
-        return key
+            return True
+        return (provider in ("custom", "litellm")
+                and os.environ.get("STENOAI_CLOUD_API_KEY_URL", "") != self.get_cloud_api_url())
 
     def get_adapter_url(self) -> str:
         """Get the org adapter base URL (set by Electron when a session is
@@ -3232,6 +3255,9 @@ class Config:
         # Kept in step with src.cloud_providers.OPENROUTER_DEFAULT_MODEL
         # (asserted by tests/test_openrouter_provider.py).
         "openrouter": "google/gemini-2.5-flash",
+        # Kept in step with src.cloud_providers.LITELLM_DEFAULT_MODEL. Gateway
+        # model names are the admin's; setup replaces this with a listed one.
+        "litellm": "gpt-4o-mini",
     }
 
     def get_cloud_provider(self) -> str:
@@ -3321,16 +3347,18 @@ class Config:
             return models[provider]
         return self.CLOUD_MODEL_DEFAULTS.get(provider, "gpt-4o-mini")
 
-    def set_cloud_model(self, model: str) -> bool:
-        """Set the cloud model for the currently selected provider."""
-        provider = self.get_cloud_provider()
+    def set_cloud_model(self, model: str, provider: Optional[str] = None) -> bool:
+        """Set the cloud model of ``provider`` (default: the selected one)."""
+        selected = self.get_cloud_provider()
+        provider = provider or selected
         models = self._get_cloud_models_map()
         models[provider] = model.strip()
         self._config["cloud_models"] = models
         # Mirror to legacy 'cloud_model' so any code still reading the flat
         # field sees the active provider's choice. Safe to remove once no
         # consumers reference it.
-        self._config["cloud_model"] = model.strip()
+        if provider == selected:
+            self._config["cloud_model"] = model.strip()
         return self._save()
 
     def get_user_name(self) -> str:
@@ -3382,6 +3410,32 @@ def get_config() -> Config:
     return _config_instance
 
 
+def storage_location_reachable(base: Path) -> bool:
+    """Whether a chosen storage folder is there to write into.
+
+    Choosing a folder creates recordings/, transcripts/ and output/ in it
+    (set_storage_path). A folder that is missing, or that has none of the
+    three, is a drive or share that is not there right now, or the empty
+    mount point it leaves behind. Creating the folders then would put the
+    notes on another disk, where they vanish from Steno once the drive is
+    back. Mirrored by storageLocationReachable() in app/main.js.
+    """
+    try:
+        if not base.is_dir():
+            return False
+        return any((base / sub).is_dir() for sub in ("recordings", "transcripts", "output"))
+    except OSError:
+        return False
+
+
+class StorageLocationUnavailable(OSError):
+    """The chosen storage folder is not there (a drive or share not mounted)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        super().__init__(f"Storage location not reachable: {path}")
+
+
 def get_data_dirs() -> Dict[str, Path]:
     """
     Centralised path resolution for recordings, transcripts, and output.
@@ -3411,6 +3465,9 @@ def get_data_dirs() -> Dict[str, Path]:
         "transcripts": base / "transcripts",
         "output": base / "output",
     }
+
+    if custom and not os.environ.get("STENOAI_USER_DATA_DIR") and not storage_location_reachable(base):
+        raise StorageLocationUnavailable(base)
 
     for d in dirs.values():
         d.mkdir(parents=True, exist_ok=True)

@@ -129,6 +129,8 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
   // appId -> { held, timer }, from an app's start until RELEASE_MS after its stop
   const calls = new Map();
   let awaitingSnapshot = false;
+  // hold() was used while nobody could tell which calls were on.
+  let holdListed = false;
   let outageTimer = null;
 
   function appForNode(props) {
@@ -147,7 +149,7 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
     for (const n of nodes.values()) {
       if (n.app && n.state === 'running' && !running.has(n.app.appId)) running.set(n.app.appId, n.app);
     }
-    for (const appId of running.keys()) if (!calls.has(appId)) calls.set(appId, { held: false, timer: null });
+    for (const appId of running.keys()) if (!calls.has(appId)) calls.set(appId, { held: holdListed, timer: null });
     for (const [appId, call] of calls) {
       if (running.has(appId)) {
         clearTimeout(call.timer);
@@ -178,7 +180,8 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
   }
 
   function apply(objects) {
-    if (awaitingSnapshot) {
+    const snapshot = awaitingSnapshot;
+    if (snapshot) {
       awaitingSnapshot = false;
       clearTimeout(outageTimer);
       outageTimer = null;
@@ -219,6 +222,7 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
       n.stale = false;
     }
     report();
+    if (snapshot) holdListed = false;
   }
 
   return {
@@ -232,6 +236,7 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
     // pw-dump went away. The apps in `undecided` had a start that was not acted
     // on yet: they are reported again if they are still active afterwards.
     interrupted(undecided = []) {
+      awaitingSnapshot = true;
       for (const appId of undecided) active.delete(appId);
       // Unseen, an app cannot be known to have left the microphone.
       for (const call of calls.values()) {
@@ -245,7 +250,10 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
     },
     // The person stopped a recording. The calls that go on must not start
     // another one, whatever happens to their streams. Returns their app ids.
+    // Before pw-dump has listed what exists, a call it lists then may be the one
+    // that was recorded, so it is held too.
     hold() {
+      holdListed ||= awaitingSnapshot;
       for (const call of calls.values()) call.held = true;
       return [...calls.keys()];
     },
@@ -256,6 +264,8 @@ function createLinuxMicTracker({ onEvent, isOwn = () => false, now = () => Date.
       active.clear();
     },
     apply,
+    // Whether activeApps() is what is on now, not what was before an outage.
+    isUpToDate: () => !awaitingSnapshot,
     activeApps: () => [...active.keys()],
   };
 }

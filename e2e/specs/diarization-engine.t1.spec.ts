@@ -8,7 +8,8 @@ import { test, expect } from '../fixtures/electron';
  * This pins what the picker adds: picking Nemotron 3 prepares its models and
  * then shows it as saved, a failed download says so and leaves Standard
  * selected, and an upgraded install whose models are missing can download
- * them again. macOS-only UI.
+ * them again. The picker is macOS-only; Linux has one engine, so there the row
+ * is the download alone.
  */
 
 async function openAiSettings(page: import('@playwright/test').Page) {
@@ -115,4 +116,22 @@ test('an upgraded install can download its missing Standard models again', async
   await expect(row.getByText('Installed')).toBeVisible();
   await expect(trigger).toBeEnabled();
   await expect(trigger).toContainText('Standard');
+});
+
+test('on Linux the row offers the download without a choice of engine', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_SPEAKER_MODELS_MISSING: '1', STENOAI_E2E_RENDERER_PLATFORM: 'linux' },
+  });
+  await page.evaluate(() => {
+    window.location.hash = '#/settings?tab=ai';
+  });
+  const row = page.locator('[data-settings-speaker-models]');
+  await expect(row).toContainText('Downloads about 150 MB.');
+  await expect(page.getByTestId('diarization-engine-select')).toHaveCount(0);
+  await expect(page.getByRole('switch', { name: 'Speaker identification' })).toBeVisible();
+  await row.getByRole('button', { name: 'Download' }).click();
+  await expect(row.getByRole('progressbar')).toBeVisible();
+  await app.evaluate(() => (global as { __speakerModels?: { finish: () => void } }).__speakerModels!.finish());
+  await expect(row.getByText('Installed')).toBeVisible();
 });

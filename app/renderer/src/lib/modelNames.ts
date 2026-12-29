@@ -37,7 +37,7 @@ const KNOWN: Record<string, KnownModel> = {
   // AWS Bedrock (SUPPORTED_BEDROCK_MODELS in src/config.py)
   'anthropic.claude-haiku-4-5-20251001-v1:0': { name: 'Claude Haiku 4.5', tier: 'fast' },
   'anthropic.claude-3-5-haiku-20241022-v1:0': { name: 'Claude Haiku 3.5', tier: 'fast' },
-  'anthropic.claude-sonnet-4-5-20250929-v2:0': { name: 'Claude Sonnet 4.5', tier: 'balanced' },
+  'anthropic.claude-sonnet-4-5-20250929-v1:0': { name: 'Claude Sonnet 4.5', tier: 'balanced' },
   'anthropic.claude-3-5-sonnet-20241022-v2:0': { name: 'Claude Sonnet 3.5', tier: 'balanced' },
   'anthropic.claude-opus-4-1-20250805-v1:0': { name: 'Claude Opus 4.1', tier: 'best' },
   // OpenRouter (OPENROUTER_RECOMMENDED_MODELS in src/cloud_providers.py)
@@ -58,12 +58,14 @@ const KNOWN: Record<string, KnownModel> = {
 };
 
 /** Recommended cloud models per provider, fastest first, shown in the
- *  Settings picker before any connection test. Custom endpoints have none. */
+ *  Settings picker before any connection test. Custom endpoints and LiteLLM gateways have none. */
 export const RECOMMENDED_CLOUD_MODELS: Record<CloudProvider, readonly string[]> = {
   openai: ['gpt-6-luna', 'gpt-6.1-terra'],
   anthropic: ['claude-haiku-4-5-20251001', 'claude-sonnet-5-6', 'claude-opus-5-6'],
   bedrock: [],
   custom: [],
+  // A LiteLLM gateway's model names are its admin's; they come from the gateway.
+  litellm: [],
   openrouter: [
     'google/gemini-2.5-flash',
     'openai/gpt-4o-mini',
@@ -82,6 +84,7 @@ export const DEFAULT_CLOUD_MODEL: Record<CloudProvider, string> = {
   bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
   custom: 'gpt-4o-mini',
   openrouter: 'google/gemini-2.5-flash',
+  litellm: 'gpt-4o-mini',
 };
 
 export interface ModelDescription {

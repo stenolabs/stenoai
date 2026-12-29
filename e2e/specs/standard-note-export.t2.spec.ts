@@ -66,9 +66,9 @@ test('Standard note exports use the saved summary language', async ({ launchApp,
 
   await shareMenu.getByRole('button', { name: 'Copy notes' }).click();
   const clipboard = page.locator('html');
-  await expect(clipboard).toHaveAttribute('data-copied-notes', /\nZUSAMMENFASSUNG\nDas Team/);
-  await expect(clipboard).toHaveAttribute('data-copied-notes', /\nKERNAUSSAGEN\n- Der Entwurf/);
-  await expect(clipboard).toHaveAttribute('data-copied-notes', /\nAUFGABEN\n- Den Entwurf/);
+  await expect(clipboard).toHaveAttribute('data-copied-notes', /\n## Zusammenfassung\n\nDas Team/);
+  await expect(clipboard).toHaveAttribute('data-copied-notes', /\n## Kernaussagen\n\n- Der Entwurf/);
+  await expect(clipboard).toHaveAttribute('data-copied-notes', /\n## Aufgaben\n\n- Den Entwurf/);
 
   await (await openShareMenu(page)).getByRole('button', { name: /Save notes as PDF/ }).click();
   await expect.poll(() => readExport().slice(0, 5)).toBe('%PDF-');

@@ -196,7 +196,7 @@ class RetiredAnthropicModelTests(unittest.TestCase):
     def test_other_models_and_providers_stay(self):
         models = {
             "anthropic": "claude-opus-4-8",
-            "bedrock": "anthropic.claude-sonnet-4-5-20250929-v2:0",
+            "bedrock": "anthropic.claude-sonnet-4-5-20250929-v1:0",
             "openrouter": "anthropic/claude-sonnet-4.5",
             "custom": "claude-sonnet-4-5-20250929",
         }
@@ -209,6 +209,25 @@ class RetiredAnthropicModelTests(unittest.TestCase):
             on_disk = json.loads(path.read_text())
             self.assertEqual(on_disk["cloud_models"], models)
             self.assertEqual(on_disk["cloud_model"], "claude-sonnet-4-5-20250929")
+
+    def test_bedrock_sonnet_45_moves_to_the_id_bedrock_knows(self):
+        # The curated list offered "-v2:0", which Bedrock has never served for
+        # Sonnet 4.5 (its model card lists "-v1:0"), so every request failed.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config, path = self._load(tmp_dir, {
+                "cloud_provider": "bedrock",
+                "cloud_model": "anthropic.claude-sonnet-4-5-20250929-v2:0",
+                "cloud_models": {"bedrock": "anthropic.claude-sonnet-4-5-20250929-v2:0"},
+            })
+            self.assertEqual(config.get_cloud_model(), "anthropic.claude-sonnet-4-5-20250929-v1:0")
+            on_disk = json.loads(path.read_text())
+            self.assertEqual(on_disk["cloud_models"],
+                             {"bedrock": "anthropic.claude-sonnet-4-5-20250929-v1:0"})
+            self.assertEqual(on_disk["cloud_model"], "anthropic.claude-sonnet-4-5-20250929-v1:0")
+
+    def test_bedrock_list_offers_sonnet_45_by_its_bedrock_id(self):
+        self.assertIn("anthropic.claude-sonnet-4-5-20250929-v1:0", Config.SUPPORTED_BEDROCK_MODELS)
+        self.assertNotIn("anthropic.claude-sonnet-4-5-20250929-v2:0", Config.SUPPORTED_BEDROCK_MODELS)
 
     def _current_config(self, tmp_dir):
         """An up-to-date config with a retired model: no other migration saves."""

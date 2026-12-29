@@ -15,11 +15,14 @@ const functionSource = (name) => {
 
 function trayOn(platform, { recording = false } = {}) {
   const icons = [];
+  const handlers = [];
+  const calls = [];
   const iconName = (icon) => path.basename(icon.path, '.png');
   class Tray {
     constructor(icon) { icons.push(iconName(icon)); }
     setImage(icon) { icons.push(iconName(icon)); }
     setToolTip() {}
+    on(event, handler) { handlers.push([event, handler]); }
   }
   const context = vm.createContext({
     Tray,
@@ -32,13 +35,23 @@ function trayOn(platform, { recording = false } = {}) {
     systemAudioRecordingActive: recording,
     updateTrayMenu() {},
     syncTrayRecordingIndicator() {},
+    IS_E2E_HEADLESS: false,
+    mayExposeMainWindow: () => true,
+    mainWindow: {
+      isDestroyed: () => false,
+      isMinimized: () => true,
+      isVisible: () => false,
+      restore: () => calls.push('restore'),
+      show: () => calls.push('show'),
+      focus: () => calls.push('focus'),
+    },
   });
   vm.runInContext([
     'let tray = null; let trayShowsRecordingIcon = false;',
-    ...['getTrayIconPath', 'wantsRecordingIcon', 'createTray', 'updateTrayIcon'].map(functionSource),
+    ...['getTrayIconPath', 'wantsRecordingIcon', 'createTray', 'updateTrayIcon', 'showAndFocusWindow', 'exposeMainWindow'].map(functionSource),
     'createTray();',
   ].join('\n'), context);
-  return { icons, update: context.updateTrayIcon };
+  return { icons, update: context.updateTrayIcon, handlers, calls };
 }
 
 test('starting a recording sets the icon once, although two places report it', () => {
@@ -60,4 +73,19 @@ test('macOS keeps the plain icon', () => {
   const { icons, update } = trayOn('darwin', { recording: true });
   update(true);
   assert.deepEqual(icons, ['trayIconTemplate']);
+});
+
+// KDE does nothing on a left click unless the app handles it.
+test('on Linux a click on the tray icon shows the window', () => {
+  const { handlers, calls } = trayOn('linux');
+  assert.deepEqual(handlers.map(([event]) => event), ['click']);
+  assert.deepEqual(calls, []);
+  handlers[0][1]();
+  assert.deepEqual(calls, ['restore', 'show', 'focus']);
+});
+
+test('macOS and Windows keep their own click behaviour', () => {
+  for (const platform of ['darwin', 'win32']) {
+    assert.deepEqual(trayOn(platform).handlers, []);
+  }
 });

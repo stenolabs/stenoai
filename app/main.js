@@ -1,3 +1,7 @@
+// Steno 0.9.1 starts the AppImage it has just installed on its way out, which is to
+// exit again at once: it waits for that.
+if (process.platform === 'linux' && process.env.APPIMAGE_EXIT_AFTER_INSTALL === 'true') process.exit(0);
+
 const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard, nativeTheme } = require('electron');
 
 // safeStorage is accessed lazily via getSafeStorage(), NOT destructured from the
@@ -76,6 +80,7 @@ const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { viewMenuItem, reloadBlockedMessage } = require('./view-menu');
 const { createWindowsMenuKey } = require('./windows-menu-key');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
 const pendingRecordings = require('./pending-recordings');
@@ -93,13 +98,16 @@ const { registerObsidianIpc } = require('./obsidian-ipc');
 const { registerStenoMcpIpc } = require('./steno-mcp-ipc');
 const { registerMcpActionsIpc } = require('./mcp-actions-ipc');
 const { registerRecipesIpc } = require('./recipes-ipc');
-const { createActionsService } = require('./mcp-actions');
+const chatAttachments = require('./chat-attachments');
+const { registerChatAttachmentsIpc } = require('./chat-attachments-ipc');
+const { createActionsService, removeNoteCards } = require('./mcp-actions');
 const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
-const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const { isOSUpdateEligible, updateNeedsPassword, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const linuxAutostart = require('./linux-autostart');
+const { isUpdatedByDnf, setUpLinuxUpdater } = require('./linux-updater');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { PW_DUMP_MONITOR_ARGS, createLinuxMicTracker } = require('./linux-mic-monitor');
@@ -119,12 +127,12 @@ const {
   createAutoStarts,
 } = require('./auto-record');
 const { buildTrayRecordingTitle, buildTrayTooltip } = require('./tray-indicator');
-const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
+const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, isMonitorListening, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
 const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = require('./linux-loopback');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
-const { finalLiveSegments, formatLiveTranscript, buildLiveSnapshot } = require('./live-transcript-format');
+const { finalLiveSegments, formatLiveTranscript, hasLiveSpeech, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { safeSessionStem, userNotesFilePath, setDraftAside, takeDraft } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
@@ -198,7 +206,7 @@ const {
 // `spawn` (windowsHide wrapper) and `killProcessTree` now live in ./backend-cli
 // (imported above), with unit coverage in backend-cli.test.js.
 const fs = require('fs');
-const { createMainHttp } = require('./main-http');
+const { createMainHttp, declineClientCertificate } = require('./main-http');
 const http = require('http');
 const os = require('os');
 const { URL, URLSearchParams } = require('url');
@@ -524,6 +532,7 @@ const windowBuilds = createWindowBuilds();
 // tray menu, Take Notes via the record shortcut or tray, Summarise in the note
 // (#412).
 const { EventEmitter } = require('events');
+const { checkNotificationServer, closeNativeNotifications, showNativeNotification } = require('./linux-notifications');
 
 class Notification extends EventEmitter {
   constructor(options = {}) {
@@ -551,8 +560,68 @@ class Notification extends EventEmitter {
   }
 
   show() {
+    // Linux: the desktop's own notifications; see linux-notifications.js.
+    if (useLinuxNativeNotifications() && this._showNative()) return;
     // One toast on screen at a time; later ones wait their turn (#412).
     toastScheduler.show(this);
+  }
+
+  // False when the desktop shows no notifications, so the toast is used.
+  _showNative() {
+    // As in toastScheduler's present(): nothing new on the way out.
+    if (isQuitting) {
+      this.emit('close');
+      return true;
+    }
+    const release = () => {
+      this._native = null;
+      if (this.tag && nativeNotificationsByTag.get(this.tag) === this) nativeNotificationsByTag.delete(this.tag);
+    };
+    const native = showNativeNotification(require('electron').Notification, this.payload, {
+      persistent: this.persistent,
+      onShow: () => this.emit('show'),
+      onAction: (key) => this._onNativeAction(key),
+      onClosed: () => {
+        release();
+        this.emit('close');
+      },
+      onFailed: () => {
+        release();
+        this._nativeFailed = true;
+        toastScheduler.show(this);
+      },
+    });
+    if (!native) return false;
+    if (this._nativeFailed) return true;
+    this._native = native;
+    // Notifications sharing a tag replace each other (#412).
+    if (this.tag) {
+      const previous = nativeNotificationsByTag.get(this.tag);
+      nativeNotificationsByTag.set(this.tag, this);
+      if (previous && previous !== this) previous.close();
+    }
+    return true;
+  }
+
+  _onNativeAction(key) {
+    if (isQuitting) return;
+    this._nativeInteracted = true;
+    const { premeeting, autoOpen, meeting_url: url, event_id: eventId, title } = this.payload;
+    if (premeeting) {
+      trackEvent('notification_clicked', { type: autoOpen === 'ask' ? 'meeting_open_ask' : 'premeeting' });
+    }
+    if (key === 'default') {
+      if (premeeting) exposeMainWindow();
+      else this.emit('click');
+    } else if (key === 'join') {
+      // The toast's "Join & take notes": open the meeting, then record.
+      if (url) void openExternalUrl(url, eventId);
+      void startRecordingFromUi({ sender: null }, title || null, 'notification_click');
+    } else if (key === 'open') {
+      void openExternalUrl(url, eventId);
+    } else {
+      this.emit('action', { actionIndex: Number(key.slice('action:'.length)) });
+    }
   }
 
   // Called by toastScheduler when it is this toast's turn.
@@ -676,6 +745,10 @@ class Notification extends EventEmitter {
   }
 
   close() {
+    if (this._native) {
+      this._native.close();
+      return;
+    }
     // A toast still waiting its turn is dropped without ever showing; the one
     // on screen has its window closed, which emits 'close' via 'closed'.
     if (toastScheduler.cancel(this) === 'removed') this.emit('close');
@@ -685,6 +758,14 @@ class Notification extends EventEmitter {
     return true;
   }
 }
+
+// Linux uses the desktop's notification server instead of the toast window,
+// which Wayland cannot place, keep on top or hide from the window switcher.
+// E2E keeps the toast, which the specs read.
+function useLinuxNativeNotifications() {
+  return process.platform === 'linux' && !IS_E2E;
+}
+const nativeNotificationsByTag = new Map();
 
 const toastScheduler = createToastScheduler({
   present: (notif) => {
@@ -716,6 +797,10 @@ let shortcutQueue = [];
 let pendingShortcutUrls = [];
 let rendererShortcutReady = false;
 let launchedByShortcut = false;
+// Whether the window being created stays hidden at first because a Shortcuts
+// deep link started Steno: set with launchedByShortcut, which the dispatched
+// action clears, possibly before the window is ready. A Dock click clears it.
+let shortcutHidesFirstShow = false;
 // true when this launch was triggered by the OS login item (auto-launch).
 // Set once at startup (before the app_opened event). On a login launch we
 // suppress the first window show so Steno starts hidden in the tray/menu bar,
@@ -989,6 +1074,7 @@ async function handleShortcutUrl(incomingUrl) {
 
     if (!ensureMainWindow()) {
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
       pendingShortcutUrls.push(incomingUrl);
       return;
     }
@@ -998,7 +1084,7 @@ async function handleShortcutUrl(incomingUrl) {
   }
 
   // A start that is not through yet is stopped too: stopRecordingUi cancels it.
-  if (!recording && pendingRecordingStarts === 0) {
+  if (!recording && pendingRecordingStarts === 0 && !waitingMeeting()) {
     await showShortcutNotification('Recording already stopped');
     launchedByShortcut = false;
     return;
@@ -1006,6 +1092,7 @@ async function handleShortcutUrl(incomingUrl) {
 
   if (!ensureMainWindow()) {
     launchedByShortcut = true;
+    shortcutHidesFirstShow = true;
     pendingShortcutUrls.push(incomingUrl);
     return;
   }
@@ -1064,9 +1151,8 @@ function mainHttp() {
  * Cross-platform: Electron's setLoginItemSettings covers macOS and Windows
  * (Windows writes HKCU\...\Run under the hood). Hidden launch differs per OS:
  * on Windows we register with `--hidden` and detect it via argv at startup; on
- * macOS the deprecated openAsHidden no longer works (macOS 13+), so the window
- * suppression is driven by getLoginItemSettings().wasOpenedAtLogin instead —
- * openAsHidden is passed only as a legacy best-effort, never relied on.
+ * macOS there is no such argument, so the window suppression is driven by
+ * getLoginItemSettings().wasOpenedAtLogin instead.
  *
  * No-op under E2E and in dev (unpackaged), so tests and `npm start` never
  * register a login item on the developer's machine. Silent-fail — a login-item
@@ -1081,7 +1167,6 @@ function applyLoginItemSetting(enabled) {
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
-      openAsHidden: enabled, // macOS legacy best-effort; not relied on for correctness
       args: process.platform === 'win32' && enabled ? ['--hidden'] : [],
     });
   } catch (e) {
@@ -1501,9 +1586,37 @@ const obsidianSync = registerObsidianSync({
 // by the async `get-recordings-dir` handler (custom storage > packaged data
 // dir > dev scratch). Use this anywhere we need the path inside an IPC
 // handler that can't `await runPythonScript`.
+// A chosen storage folder that is missing, or has none of the recordings/,
+// transcripts/ and output/ folders choosing it created, is a drive or share
+// that is not there right now, or the empty mount point it leaves behind.
+// Creating folders there would put notes and recordings on another disk,
+// where they vanish from Steno once the drive is back. Mirrors
+// storage_location_reachable() in src/config.py. Returns that folder, or null
+// when the default location is in use or the chosen one is there.
+function unreachableStorageLocation(base = _cachedCustomStoragePath) {
+  if (!base || process.env.STENOAI_USER_DATA_DIR) return null;
+  const isDir = (p) => {
+    try { return fs.statSync(p).isDirectory(); } catch { return false; }
+  };
+  if (isDir(base) && ['recordings', 'transcripts', 'output'].some((sub) => isDir(path.join(base, sub)))) {
+    return null;
+  }
+  return base;
+}
+
+class StorageUnreachableError extends Error {
+  constructor(dir) {
+    super(`Storage location not reachable: ${dir}`);
+    this.code = 'STORAGE_UNREACHABLE';
+    this.path = dir;
+  }
+}
+
 function resolveRecordingsDir() {
   let dir;
   if (_cachedCustomStoragePath && !process.env.STENOAI_USER_DATA_DIR) {
+    const gone = unreachableStorageLocation();
+    if (gone) throw new StorageUnreachableError(gone);
     dir = path.join(_cachedCustomStoragePath, 'recordings');
   } else {
     // getUserDataDir() resolves the per-OS data dir when packaged (Windows
@@ -1935,6 +2048,27 @@ function transferMediaStillOwned(entry) {
 }
 
 const noteRemover = createNoteRemover({ fs, trashItem: trashForDeletedNotes(), log: logDelete });
+// A deleted note's action cards hold text from it, so a delete that failed
+// (a lock, a scanner holding the file) is tried again a few times.
+function removeCardsOfDeletedNote(summaryPath, attempt = 1) {
+  // A note at that path owns the cards: a newer one the delete left in place,
+  // or one made meanwhile. A path that cannot be checked just now is asked
+  // again on the next try.
+  let done;
+  try {
+    if (fs.lstatSync(summaryPath, { throwIfNoEntry: false })) return;
+    done = removeNoteCards(getUserDataDir(), summaryPath);
+  } catch (_) {
+    done = false;
+  }
+  if (done) return;
+  if (attempt >= 4) {
+    logDelete('delete: action cards of the note stayed behind');
+    return;
+  }
+  setTimeout(() => removeCardsOfDeletedNote(summaryPath, attempt + 1), 10_000 * attempt).unref?.();
+}
+
 const deleteCommit = createDeleteCommit({
   fs,
   remover: noteRemover,
@@ -1946,6 +2080,8 @@ const deleteCommit = createDeleteCommit({
   // than clobbering it.
   onNoteGone: (entry) => {
     try { obsidianSync.removeNoteBySummaryPath(entry.originalSummaryPath); } catch (_) {}
+    // Its action cards too, which quote it (the audit log of sent actions stays).
+    removeCardsOfDeletedNote(entry.originalSummaryPath);
   },
   mayRemove: (entry, p) => {
     if (!entry.transferMediaDir || path.dirname(p) !== entry.transferMediaDir) return true;
@@ -1994,6 +2130,17 @@ quitHold.register('deleted notes', {
   hasWork: () => pendingDeletes.size > 0,
   finish: () => Promise.all([...pendingDeletes.keys()].map((id) => commitPendingDelete(id))),
 });
+
+// What a reload of the window would interrupt now (view-menu.js): the capture
+// of a running recording, or the processing view, which also covers a stopped
+// recording still handed over to processing and a reprocess run. Null when a
+// reload is fine.
+function reloadBusyReason() {
+  if (systemAudioRecordingActive) return 'recording';
+  if (pendingCaptureStop || sysAudioHandoff || isProcessing || processingQueue.length > 0
+    || activeReprocessJobs.size > 0) return 'processing';
+  return null;
+}
 
 // Whether this launch works on a recording (records, hands over, queues or
 // processes it), or the delete of its note waits for Undo.
@@ -2272,6 +2419,8 @@ function createWindow(options = {}) {
       contextIsolation: true,
       sandbox: true,
       preload: path.join(__dirname, 'preload.js'),
+      // Lets preload.js offer attaching by path; never in a packaged app.
+      ...(ALLOW_E2E_PATH_SEAMS ? { additionalArguments: ['--steno-e2e-paths'] } : {}),
       scrollBounce: true,
       // backgroundThrottling is left at its default (true) and toggled at
       // runtime instead — see applyRecordingBackgroundThrottling(). We only
@@ -2343,24 +2492,24 @@ function createWindow(options = {}) {
     .catch(() => { /* reporting the failure failed */ });
 
   windowReadyToShow = false;
+  shortcutHidesFirstShow = launchedByShortcut;
 
   const showWhenReady = () => {
     // Always mark readiness so activate/focus handlers (which gate on
-    // windowReadyToShow) can reveal the window later — even on a login launch
-    // where we skip the initial show. Only the show() itself is suppressed when
-    // launched hidden, so Steno starts in the tray/menu bar; a tray/Dock click
-    // then brings it up normally.
+    // windowReadyToShow) can reveal the window later — even on a login or
+    // Shortcuts launch where we skip the initial show. Only the show() itself
+    // is suppressed then, so Steno starts in the tray/menu bar; a tray/Dock
+    // click then brings it up normally.
     windowReadyToShow = true;
-    if (launchedHidden) {
+    if (launchedHidden || shortcutHidesFirstShow) {
       return;
     }
     exposeMainWindow({ focus: false });
   };
 
   mainWindow.once('ready-to-show', () => {
-    if (launchedByShortcut) {
-      return;
-    }
+    // A Shortcuts deep link records without showing the window
+    // (shortcutHidesFirstShow, read once the interface is ready).
     // Wait until React signals it has mounted. Fall back to showing after
     // 4s in case the signal never arrives.
     const onRendererReady = () => {
@@ -2443,6 +2592,9 @@ function createTray() {
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
+  // On Linux the desktop decides what a left click does. KDE only passes it on,
+  // so without this nothing would happen there.
+  if (process.platform === 'linux') tray.on('click', showAndFocusWindow);
 
   updateTrayMenu();
 }
@@ -2793,6 +2945,7 @@ if (!gotSingleInstanceLock) {
   for (const arg of process.argv.slice(1)) meetingTransfer.openFile(arg, process.cwd());
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
+  app.on('select-client-certificate', declineClientCertificate);
   app.on('second-instance', (event, argv, workingDirectory) => {
     for (const arg of argv.slice(1)) meetingTransfer.openFile(arg, workingDirectory);
     const shortcutUrl = extractShortcutUrlFromArgv(argv);
@@ -2803,6 +2956,7 @@ if (!gotSingleInstanceLock) {
         });
       } else {
         launchedByShortcut = true;
+        shortcutHidesFirstShow = true;
         pendingShortcutUrls.push(shortcutUrl);
       }
     }
@@ -2841,6 +2995,7 @@ if (!gotSingleInstanceLock) {
 
     if (!app.isReady()) {
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
       pendingShortcutUrls.push(incomingUrl);
       return;
     }
@@ -2862,8 +3017,8 @@ if (!gotSingleInstanceLock) {
 
     // Resolve whether this launch was an OS login-item auto-launch BEFORE the
     // app_opened event and the first window show below. macOS reports it via
-    // wasOpenedAtLogin (the deprecated openAsHidden no longer works on 13+);
-    // Windows carries the `--hidden` arg we registered the login item with.
+    // wasOpenedAtLogin; Windows carries the `--hidden` arg we registered the
+    // login item with.
     // Only treat it as hidden if the setting isn't explicitly off, so a stale
     // OS login item (setting since disabled) doesn't wrongly hide the window.
     try {
@@ -2961,6 +3116,15 @@ if (!gotSingleInstanceLock) {
         { label: 'Report a Bug', click: () => shell.openExternal('https://discord.gg/DZ6vcQnxxu') }
       ]
     };
+    // Reload waits while a recording or its processing runs (view-menu.js).
+    const viewItem = viewMenuItem({
+      label: process.platform === 'darwin' ? 'View' : '&View',
+      busy: reloadBusyReason,
+      blocked: (reason, win) => {
+        dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], ...reloadBlockedMessage(reason) })
+          .catch(() => {});
+      },
+    });
     const appMenu = Menu.buildFromTemplate(
       process.platform === 'darwin'
         ? [
@@ -2984,14 +3148,14 @@ if (!gotSingleInstanceLock) {
             },
             { role: 'fileMenu' },
             { role: 'editMenu' },
-            { role: 'viewMenu' },
+            viewItem,
             { role: 'windowMenu' },
             helpSubmenu
           ]
         : [
             { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit' }] },
             { role: 'editMenu' },
-            { role: 'viewMenu' },
+            viewItem,
             { role: 'windowMenu' },
             helpSubmenu
           ]
@@ -3056,6 +3220,7 @@ if (!gotSingleInstanceLock) {
     // Before the window exists, so no export can be running yet.
     sweepTransferScratch(path.join(getUserDataDir(), 'meeting-transfer'));
     createWindow();
+    if (useLinuxNativeNotifications()) checkNotificationServer({ env: withoutBackendCredentials(process.env) });
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
     setupAutoMeetingDetector();
@@ -3257,10 +3422,13 @@ if (!gotSingleInstanceLock) {
     if (argvShortcutUrl) {
       pendingShortcutUrls.push(argvShortcutUrl);
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
     }
   }
 
   app.on('will-quit', async (event) => {
+    // Before the hold below: "Join & take notes" could still be clicked during it.
+    closeNativeNotifications();
     // The note editor saves what was typed last as its window closes, and that
     // write may still be running; deleted notes whose undo window ends now (#234)
     // still have to go to the trash. Hold this exit for both, before any teardown:
@@ -3270,6 +3438,7 @@ if (!gotSingleInstanceLock) {
     if (!installingUpdate && quitHold.holdExit(event)) return;
     globalShortcut.unregisterAll();
     destroyTray();
+    try { stopMeetingDetection(); } catch (_) {}
     // Local MCP servers (Connect -> Custom MCP server -> Command on this
     // computer): kill each process tree so none outlives the app.
     try { if (mcpActionsService) mcpActionsService.shutdown(); } catch (_) {}
@@ -3328,6 +3497,8 @@ if (!gotSingleInstanceLock) {
       if (windowReadyToShow) {
         exposeMainWindow();
       }
+      // Still loading: the window then shows once it is ready.
+      shortcutHidesFirstShow = false;
       launchedByShortcut = false;
     } else {
       launchedByShortcut = false;
@@ -3550,10 +3721,9 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
       return { success: false, error: 'Unsupported file type' };
     }
 
-    // Copy the import into our recordings/ dir first: process-streaming
-    // unlinks the source after a successful transcribe (keep_recordings
-    // defaults off), so queueing the user's original path would delete it.
-    const queuedFile = await copyImportIntoRecordings(realAudioFile);
+    // Taken before the copy: a file put under the original's name while a
+    // long copy runs is newer than the retry and stays.
+    const retriedAt = Date.now();
     // "Try again" on a failed recording re-imports it from recordings/: the
     // copy carries the work from here on, the typed notes its marker kept
     // included (the failed run's notes snapshot is gone), so once the copy is
@@ -3562,6 +3732,28 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
     const recordingsDir = resolveRecordingsDir();
     const inRecordings = path.dirname(realAudioFile)
       === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir));
+    // Only a recording that still waits (its marker is there: it failed, or
+    // was never processed) is retried. A recording kept in recordings/ and
+    // imported again stays where it is whatever happens to its copy.
+    const retried = inRecordings && fs.existsSync(pendingRecordings.markerPath(realAudioFile));
+    // Each with the time it was retried: a file put under its name later is
+    // another recording and stays.
+    let retryOf = retried
+      ? pendingRecordings.retriedOriginals(realAudioFile)
+      : [];
+    // Its marker is there but cannot be read just now: which recordings
+    // it stands for is not known, so nothing is copied or queued yet.
+    if (retryOf === null) {
+      return { success: false, error: 'The recording cannot be read just now. Try again in a moment.' };
+    }
+    if (retried) {
+      retryOf = [{ path: realAudioFile, at: retriedAt }, ...retryOf
+        .filter((o) => path.dirname(o.path) === path.dirname(realAudioFile) && o.path !== realAudioFile)];
+    }
+    // Copy the import into our recordings/ dir first: process-streaming
+    // unlinks the source after a successful transcribe (keep_recordings
+    // defaults off), so queueing the user's original path would delete it.
+    const queuedFile = await copyImportIntoRecordings(realAudioFile);
     const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
     let notesFile = null;
     if (typeof notesText === 'string') {
@@ -3573,7 +3765,8 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
         sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
       }
     }
-    const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile);
+    const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile,
+      undefined, undefined, undefined, undefined, { retryOf });
     // The original keeps its marker unless the copy's marker holds its notes
     // (none, or the same text): a marker or snapshot that could not be read or
     // written keeps them with the original.
@@ -4421,7 +4614,7 @@ ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
 
 const activeQueryProcs = new Map();
 const contextQueries = new Map();
-const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, aiErrorCode } = require('./chat-query');
+const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode } = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   const sender = event.sender;
@@ -4467,6 +4660,9 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   };
   try {
     const payload = validateChatRequest(request);
+    // One environment for the whole answer, its plain-chat fallback included:
+    // it names the AI service the question was asked for.
+    const env = getChatEnv();
     if (payload.scope === 'live') {
       if (!systemAudioRecordingActive || request.recordingId !== String(recordingRuntimeState.startedAtMs)
           || !recordingRuntimeState.startedAtMs) throw new Error('This recording is no longer active.');
@@ -4482,11 +4678,18 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
       if (validated.error) throw new Error('This meeting is unavailable.');
       payload.file = validated.realPath;
     }
+    // Documents attached to the conversation: the renderer sends ids, main
+    // resolves them to the stored text files (chat-attachments.js), and the
+    // backend fits them into the prompt.
+    if (payload.attachments) {
+      payload.attachments = chatAttachments.resolveAttachments(chatAttachmentsDir(), payload.attachments);
+      if (!payload.attachments.length) delete payload.attachments;
+    }
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
     const runPlain = () => {
       const query = runChatQuery({
         spawn,
-        backend: getBackendPath(), env: getBackendEnv(getAiEnv()), cwd: getBackendCwd(),
+        backend: getBackendPath(), env, cwd: getBackendCwd(),
         payload, send, onFinish: cleanup,
       });
       entry.cancel = query.cancel;
@@ -4495,7 +4698,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     // as an agent (chat-agent.js); otherwise exactly as before.
     const agentTools = await prepareChatAgentTools(payload, send);
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
-    if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, entry, send, cleanup, runPlain });
+    if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, env, entry, send, cleanup, runPlain });
     else runPlain();
   } catch (error) {
     if (!cancelled) send('query-done', { success: false, error: error.message });
@@ -4531,9 +4734,8 @@ async function prepareChatAgentTools(payload, send = () => {}) {
   }
 }
 
-function runChatAgent({ queryId, payload, tools, entry, send, cleanup, runPlain }) {
+function runChatAgent({ queryId, payload, tools, env, entry, send, cleanup, runPlain }) {
   const spawn = require('child_process').spawn;
-  const env = getBackendEnv(getAiEnv());
   const service = getMcpActionsService();
   const chatKey = `chat-${crypto.createHash('sha256').update(String(queryId)).digest('hex').slice(0, 24)}`;
   const procs = new Set();
@@ -5089,7 +5291,36 @@ function getChatSessionsStore() {
   return chatSessionsStore;
 }
 
-ipcMain.handle('save-chat-sessions', async (event, data) => getChatSessionsStore().save(data));
+function chatAttachmentsDir() {
+  // Beside the chat history that refers to them. The shared data folder
+  // (getUserDataDir) also serves the dev app and other profiles, whose own
+  // history does not know these files and would sweep them as leftovers.
+  return path.join(app.getPath('userData'), chatAttachments.ATTACHMENTS_DIRNAME);
+}
+
+/**
+ * The attachment ids the saved chat sessions refer to, or null when the file
+ * is missing or unreadable. null means "unknown": the save-time prune and the
+ * launch sweep then delete nothing, so a history that cannot be read never
+ * takes the attachments down with it.
+ */
+function savedChatAttachmentIds() {
+  return chatAttachments.readSavedAttachmentIds(chatSessionsV2Path());
+}
+
+ipcMain.handle('save-chat-sessions', async (event, data) => {
+  // Attachments belong to messages: one referenced before this save and not
+  // after (a deleted chat) has its stored text deleted too, but only once the
+  // new history is on disk. A refused or failed save prunes nothing.
+  const before = savedChatAttachmentIds();
+  const result = getChatSessionsStore().save(data);
+  if (result.success) {
+    chatAttachments.pruneUnreferenced(chatAttachmentsDir(), before, chatAttachments.referencedAttachmentIds(data), {
+      protectedUntil: chatAttachments.damagedHistoryTime(chatSessionsV2Path()),
+    });
+  }
+  return result;
+});
 
 ipcMain.handle('load-chat-sessions', async () => getChatSessionsStore().load());
 
@@ -5101,6 +5332,10 @@ ipcMain.handle('save-meeting-notes', async (event, sessionName, notes) => {
     // INSIDE the app bundle: read-only in a packaged/signed app (so saving notes
     // failed for real users on macOS + Windows), and a dir the Python pipeline
     // never reads notes from, so reprocess's _load_user_notes couldn't find them.
+    // Not on a chosen storage folder that is gone (unreachableStorageLocation):
+    // the folder made here would put the draft on the empty mount point.
+    const gone = unreachableStorageLocation();
+    if (gone) return { success: false, error: new StorageUnreachableError(gone).message, unreachable: true };
     const outputDir = getOutputDir();
     if (!fs.existsSync(outputDir)) fs.mkdirSync(outputDir, { recursive: true });
     const notesFile = userNotesFilePath(outputDir, sessionName);
@@ -5380,6 +5615,17 @@ function shareSheetAvailable() {
 // is what actually keeps a stray call from crashing the process.
 ipcMain.handle('share-capability', () => shareSheetAvailable());
 
+// The OS locale with its region (en-GB, en-US), for the PDF's paper size:
+// Letter in the US and a few neighbours, A4 elsewhere. navigator.language in
+// the renderer is the UI language, which often has no region or the wrong one.
+ipcMain.handle('share-system-locale', () => {
+  try {
+    return app.getSystemLocale() || app.getLocale() || 'en-US';
+  } catch (_) {
+    return 'en-US';
+  }
+});
+
 // Hand a note to the native macOS share sheet (AirDrop, Mail, Messages, Notes).
 // Follows the same split as the three export handlers above: the renderer builds
 // the content, we own the bytes. Differences from them, all deliberate:
@@ -5390,7 +5636,13 @@ ipcMain.handle('share-capability', () => shareSheetAvailable());
 //   - Files are never deleted during the session (see share-temp.js).
 // Returns { success } only; success means the sheet opened, since popup() has no
 // completion callback and the app never learns the destination.
-ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor) => {
+// Upper bounds on what the renderer may hand the share handler. A designed
+// PDF's HTML is ~150 KB of fonts plus the note; a fallback text is the note
+// alone. Anything far past these is a bug or abuse, not a note.
+const SHARE_PAYLOAD_MAX_BYTES = 20 * 1024 * 1024;
+const SHARE_FALLBACK_TEXT_MAX_BYTES = 5 * 1024 * 1024;
+
+ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor, fallbackText) => {
   try {
     if (kind !== 'pdf' && kind !== 'text') {
       return { success: false, error: 'Unsupported share type.' };
@@ -5398,6 +5650,18 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     if (typeof payload !== 'string' || payload.length === 0) {
       return { success: false, error: 'No content to share.' };
     }
+    if (Buffer.byteLength(payload, 'utf8') > SHARE_PAYLOAD_MAX_BYTES) {
+      return { success: false, error: 'The note is too large to share.' };
+    }
+    // An oversized fallback is dropped rather than refused: it only matters
+    // if the PDF render fails, and the PDF itself may be fine.
+    const usableFallback =
+      kind === 'pdf' &&
+      typeof fallbackText === 'string' &&
+      fallbackText.trim() !== '' &&
+      Buffer.byteLength(fallbackText, 'utf8') <= SHARE_FALLBACK_TEXT_MAX_BYTES
+        ? fallbackText
+        : null;
 
     // Fail before rendering: a stray call off darwin must not pay for a 15
     // second PDF render just to be refused. In an unpackaged e2e run we
@@ -5419,11 +5683,33 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     }
 
     const dir = shareTempDir(app.getPath('temp'));
-    const targetPath = path.join(dir, base);
+    let targetPath = path.join(dir, base);
 
     // Rasterise BEFORE touching the destination, so a render failure leaves no
-    // file behind. Mirrors export-note-pdf.
-    const bytes = kind === 'pdf' ? await renderHtmlToPdf(payload) : payload;
+    // file behind. Mirrors export-note-pdf. When the render fails and the
+    // renderer sent the note as plain text too, share that instead: the user
+    // asked to send the note, and a text file still gets it there.
+    let bytes;
+    let textual = kind !== 'pdf';
+    if (kind === 'pdf') {
+      try {
+        // Test-only seam (unpackaged e2e): make the render fail so the
+        // fallback below is reachable without breaking Chromium.
+        if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_FORCE_PDF_RENDER_FAIL === '1') {
+          throw new Error('PDF render failed (forced by e2e seam)');
+        }
+        bytes = await renderHtmlToPdf(payload);
+      } catch (renderErr) {
+        if (usableFallback === null) throw renderErr;
+        console.warn('[share] PDF render failed, sharing the note as text instead:', renderErr?.message);
+        bytes = usableFallback;
+        textual = true;
+        targetPath = path.join(dir, `${path.basename(base, path.extname(base)) || 'notes'}.txt`);
+        base = path.basename(targetPath);
+      }
+    } else {
+      bytes = payload;
+    }
 
     // Atomic write: tmp file in the SAME directory, then rename into place.
     // Sharing the same note twice overwrites the first file, which is fine: the
@@ -5435,7 +5721,7 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     // here can already read the notes we put here.
     const tmpPath = path.join(dir, `.${base}.${require('crypto').randomBytes(6).toString('hex')}.tmp`);
     try {
-      await fs.promises.writeFile(tmpPath, bytes, kind === 'pdf' ? undefined : 'utf-8');
+      await fs.promises.writeFile(tmpPath, bytes, textual ? 'utf-8' : undefined);
       await fs.promises.rename(tmpPath, targetPath);
     } catch (writeErr) {
       try { await fs.promises.unlink(tmpPath); } catch (_) {}
@@ -5448,7 +5734,10 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     // file went. The path is returned ONLY here - outside the seam the renderer
     // has no business knowing, and a leaked absolute path is exactly what the
     // basename reduction exists to prevent.
-    if (ALLOW_E2E_PATH_SEAMS) return { success: true, path: targetPath };
+    // `fallback: 'text'` tells the renderer the PDF did not happen, so it can
+    // say so instead of leaving the user to find a .txt in the share sheet.
+    const sharedAs = textual && kind === 'pdf' ? { fallback: 'text' } : {};
+    if (ALLOW_E2E_PATH_SEAMS) return { success: true, path: targetPath, ...sharedAs };
 
     // Re-check rather than trust the entry gate above: this is the line that
     // stops `new undefined(...)` from taking the main process down.
@@ -5478,7 +5767,7 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
       }
     }
     menu.popup(popupOptions);
-    return { success: true };
+    return { success: true, ...sharedAs };
   } catch (err) {
     return { success: false, error: String(err && err.message ? err.message : err) };
   }
@@ -6645,6 +6934,8 @@ function handleLiveTranscribeLine(line) {
         // channel (mic vs system) produced this segment — a structural
         // fact, not a client-side RMS guess.
         speaker: seg.speaker,
+        // Speech the model could not make out; text is empty.
+        ...(seg.unclear ? { unclear: true } : {}),
       };
       // Invariant maintained on liveTranscriptState.segments: chronologically
       // sorted finals first, followed by at most one in-progress partial per
@@ -7436,6 +7727,7 @@ async function processNextInQueue() {
           console.log(`✅ Completed streaming processing: ${currentProcessingJob.sessionName}`);
           // Its note is written: the recording no longer waits.
           pendingRecordings.clearPending(currentProcessingJob.audioFile);
+          removeRetriedOriginal(currentProcessingJob);
           const sessionNameAtClose = currentProcessingJob.sessionName;
           const recordingIdAtClose = currentProcessingJob.recordingId;
           // Mirror the finished note into an Obsidian vault when sync is on
@@ -7597,7 +7889,7 @@ async function processNextInQueue() {
 // because that's where the batch length and failure markers are known.
 //
 // Returns the temp file path, or null when there's no usable live transcript
-// (different session, too short, or write failed — never blocks processing).
+// (different session, nobody heard, or write failed — never blocks processing).
 const LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS = 100;
 // Bound the fallback snapshot's wait for the sidecar to flush its FINAL
 // utterance. The drain primarily awaits the per-process `_drainPromise` (which
@@ -7661,17 +7953,21 @@ async function snapshotLiveTranscriptForFallback(sessionName) {
     // fallback path, save it with the same You/Others labels as the batch note.
     const finals = finalLiveSegments(liveTranscriptState.segments);
     const { plainText } = formatLiveTranscript(finals);
-    if (plainText.length < LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS) {
+    if (!hasLiveSpeech(liveTranscriptState.segments)) {
       return null;
     }
+    // Too little text cannot stand in for the transcript. That somebody spoke
+    // is still passed on: Python must not take the recording for silent and
+    // delete it.
+    const usable = plainText.length >= LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS;
     // Write to the OS temp dir (cross-platform) with a unique name so
     // overlapping recordings can't clobber each other's snapshot. The .txt
     // name is kept so the orphan sweep (live-snapshot-sweep.js) still matches.
     const fileName = `stenoai-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`;
     const filePath = path.join(os.tmpdir(), fileName);
     // A write cut off half way leaves no partial snapshot behind.
-    if (!writePrivateTemp(filePath, buildLiveSnapshot(finals))) return null;
-    sendDebugLog(`Captured live transcript fallback (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
+    if (!writePrivateTemp(filePath, buildLiveSnapshot(usable ? finals : [], true))) return null;
+    sendDebugLog(`Captured live transcript ${usable ? 'fallback' : 'too short for a fallback'} (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
     return filePath;
   } catch (e) {
     sendDebugLog(`Failed to snapshot live transcript fallback: ${e.message}`);
@@ -7824,7 +8120,39 @@ function sweepStuckProcessingFlags() {
   }
 }
 
-function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId) {
+// "Try again" runs on a copy of the failed recording, so process-streaming's
+// rule for the audio (gone after a successful transcribe unless
+// keep_recordings is on, kept with a live transcript or a gap) only reached the
+// copy, and the original stayed in recordings/ for good. Whatever the run did
+// with the copy now holds for the originals as well: the failed recording, and
+// the earlier ones when it was itself a Try again copy whose run failed. An
+// original whose marker is still there keeps notes the copy did not take, so
+// it stays too. Returns how many were removed.
+function removeRetriedOriginal(job) {
+  const originals = Array.isArray(job?.retryOf) ? job.retryOf : [];
+  if (!originals.length || fs.existsSync(job.audioFile)) return 0;
+  let removed = 0;
+  for (const { path: original, at } of originals) {
+    if (fs.existsSync(pendingRecordings.markerPath(original))) continue;
+    try {
+      // Written, moved or renamed there after it was retried (mtime or the
+      // inode's change time is later): another recording under its name. On a
+      // file system with coarse times (FAT: 2 s) a move right after the retry
+      // can still look older.
+      // The entry itself, not what a link there points to.
+      const stat = fs.lstatSync(original, { throwIfNoEntry: false });
+      if (stat && stat.isFile() && Math.max(stat.mtimeMs, stat.ctimeMs) <= at) {
+        fs.rmSync(original, { force: true });
+        removed += 1;
+      }
+    } catch (e) {
+      sendDebugLog(`[retry] could not remove the original of a retried recording: ${e.message}`);
+    }
+  }
+  return removed;
+}
+
+function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId, { retryOf = [] } = {}) {
   // Until a run writes its note, the recording waits (pending-recordings.js),
   // and its marker keeps the job's typed notes (else the ones it has).
   let notesText;
@@ -7833,8 +8161,9 @@ function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptF
   } catch (_) { /* keep what the marker has */ }
   const marked = pendingRecordings.markPending(audioFile, {
     sessionName, appendTo: appendTo || null, notesText, queued: true,
+    ...(retryOf.length ? { retryOf } : {}),
   });
-  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null });
+  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null, retryOf });
   updateOrgBackupDue(appendTo, summaryFile || summaryFileForAudio(audioFile));
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
@@ -7929,6 +8258,7 @@ function abandonCaptureForRenderer(webContents) {
   }
   captureClaimedRecordingId = null;
   captureOwnerWebContents = null;
+  if (autoStartedSession?.recording) clearAutoStartedSession();
   if (systemAudioRecordingActive && String(recordingRuntimeState.startedAtMs) === abandonedId) {
     systemAudioRecordingActive = false;
     currentRecordingSessionName = null;
@@ -7945,8 +8275,15 @@ function abandonCaptureForRenderer(webContents) {
 // renderer arg can't smuggle an arbitrary string into PostHog.
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
-ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
+// Kept for "Join & take notes" in a native notification, which has no window to call it from.
+let startRecordingFromUi;
+ipcMain.handle('start-recording-ui', startRecordingFromUi = async (event, sessionName, trigger, appendTo, meetingId) => {
   const requestVersion = recordingRequestVersion;
+  const isCancelled = () => requestVersion !== recordingRequestVersion
+    || Boolean(meetingId && meetingId <= stoppedMeetingCount);
+  if (isCancelled()) {
+    return { success: false, cancelled: true, error: 'Recording start cancelled' };
+  }
   let leaveStorage = null;
   // The detected meeting this start was requested for (requestAutoRecord),
   // unless another one has taken its place since.
@@ -7967,7 +8304,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
   try {
     if (pendingCaptureStop) {
       await pendingCaptureStop.promise;
-      if (requestVersion !== recordingRequestVersion) {
+      if (isCancelled()) {
         return refuse({ cancelled: true, error: 'Recording start cancelled' });
       }
       if (pendingCaptureStop) {
@@ -7979,6 +8316,11 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     }
     if (systemAudioRecordingActive) {
       return refuse({ error: 'Recording already in progress' });
+    }
+    // An auto-record request or a notification tap (Take Notes, Join) that
+    // arrives after the person agreed to quit.
+    if ((trigger === 'auto_record' || trigger === 'notification_click') && (isQuitting || backendJobs.quitting)) {
+      return refuse({ cancelled: true, error: 'The app is quitting' });
     }
     // Not while the storage location changes: the recording would be split
     // between the old one and the new one. Refused instead of kept waiting, so
@@ -8011,7 +8353,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
         sendDebugLog('[append] invalid or missing append target; recording as a new note');
       }
     }
-    if (requestVersion !== recordingRequestVersion) {
+    if (isCancelled()) {
       return refuse({ cancelled: true, error: 'Recording start cancelled' });
     }
     // A second start can pass the first guard while the append-path check is
@@ -8074,6 +8416,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     // hook to fire startCapture. reportSystemAudioState then re-affirms it on
     // success / clears it on failure.
     systemAudioRecordingActive = true;
+    if (meeting?.endedBy && meeting === autoStartedSession) handleMicStop(meeting.endedBy);
     applyRecordingBackgroundThrottling();
     // Reset the live transcript buffer before the sidecar starts emitting.
     // On a resume/continue into the SAME note, preserve the previous session's
@@ -8089,7 +8432,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
       liveTranscriptState.summaryFile === currentRecordingAppendTarget
         ? [
             ...(liveTranscriptState.priorSegments || []),
-            ...(liveTranscriptState.segments || []).filter((s) => s && s.isFinal && s.text),
+            ...(liveTranscriptState.segments || []).filter((s) => s && s.isFinal && (s.text || s.unclear)),
           ]
         : [];
     liveTranscriptState = {
@@ -8305,6 +8648,10 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Not once the meeting has ended: another call may have begun since.
   if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
+    // An automatic start that has not become a recording yet ends here. The
+    // renderer may drop it without a word, and it would hold back the next one.
+    autoStarts.startRefused(autoStarts.pendingId());
+    stoppedMeetingCount = detectedMeetingCount;
   }
   // Also cancels a start waiting for the previous capture or append validation.
   recordingRequestVersion++;
@@ -8479,7 +8826,7 @@ function isDiarizationEngine(value) {
 // `engine` (optional) targets that engine's models instead of the saved
 // setting -- Settings prepares a choice before persisting it.
 async function runSpeakerModelCommand(command, engine) {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') {
     return {
       success: false,
       ready: false,
@@ -8618,7 +8965,7 @@ const IDLE_AUTO_INSTALL_CHECK_MS = 60 * 1000;
 //     map means one of those is in flight and a relaunch would kill it.
 function gatherIdleInstallState() {
   return {
-    enabled: loadAutoInstallWhenIdleEnabled(),
+    enabled: loadAutoInstallWhenIdleEnabled() && !installAsksForPassword(),
     updateReady: updateDownloadedReady,
     // Between Stop and its hand-over to the queue, a recording is still in flight.
     isRecording: currentRecordingProcess !== null || Boolean(pendingCaptureStop || sysAudioHandoff)
@@ -8725,6 +9072,26 @@ function isFlatpakInstall() {
   });
 }
 
+// 'deb', 'rpm', or null for anything else: an AppImage has no such file. Read
+// once, as removing the package takes the file from the running app.
+let packageType;
+function linuxPackageType() {
+  if (packageType !== undefined) return packageType;
+  packageType = null;
+  if (process.platform === 'linux' && app.isPackaged) {
+    try {
+      packageType = fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+    } catch (_) { /* an AppImage */ }
+  }
+  return packageType;
+}
+
+// See update-os-gate.js. Such an update is downloaded, but only installed when
+// the user asks for it: nobody may be there to answer a password prompt.
+function installAsksForPassword() {
+  return updateNeedsPassword({ platform: process.platform, packageType: linuxPackageType() });
+}
+
 // Looks for an update and lets a download of it run to its end. The check settles
 // while that download is still running (`downloadPromise`), and a connection that
 // drops then rejects it. Nothing else handles that, and an unhandled rejection
@@ -8767,7 +9134,8 @@ function setupAutoUpdater() {
   }
 
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoInstallOnAppQuit = !installAsksForPassword();
+  if (process.platform === 'linux') setUpLinuxUpdater(autoUpdater, { packageType: linuxPackageType(), app });
 
   // Drop a stale non-sticky failure AND tell a mounted About tab, so the banner
   // never outlives the state it describes. Sticky ones are left alone: a full
@@ -8905,11 +9273,10 @@ function setupAutoUpdater() {
     // progress bar with no way to tell it failed.
     pendingDownloadPercent = null;
     // Until a release carrying this platform's update feed is published
-    // (latest.yml on Windows, latest-linux*.yml on Linux — which ships none
-    // at all today), the updater 404s on the feed file. That's an expected
-    // state, not a real failure — log it quietly so it doesn't read as a
-    // scary stack trace for alpha testers, and don't surface it to the
-    // renderer as an error. See isMissingUpdateFeedError for why the match
+    // (latest.yml on Windows, latest-linux.yml on Linux), the updater 404s on
+    // the feed file. That's an expected state, not a real failure — log it
+    // quietly so it doesn't read as a scary stack trace for alpha testers, and
+    // don't surface it to the renderer as an error. See isMissingUpdateFeedError for why the match
     // is not spelled out inline any more.
     if (isMissingUpdateFeedError(msg)) {
       sendDebugLog('Auto-updater: no update feed published for this release yet — skipping.');
@@ -8919,16 +9286,21 @@ function setupAutoUpdater() {
     // the About tab is one sentence naming the phase that failed and whether
     // the user has to do anything — see update-error-copy.js.
     sendDebugLog(`Auto-updater error: ${msg}`);
-    const { message: userMessage, sticky } = describeUpdateError(msg, { phase });
+    const installFailed = installingUpdate;
+    const canRetry = installFailed && installAsksForPassword()
+      && fs.existsSync(autoUpdater.downloadedUpdateHelper?.file ?? '');
+    const { message: userMessage, sticky } = describeUpdateError(msg, { phase, canRetry });
     // The install attempt (if any) is over — a later error is a fresh cycle.
     // The app stays open then, so quitting has to ask about running work again
     // and closing the window on macOS has to hide it again. The restart is no
-    // longer offered, until the next check has found the update once more.
-    const installFailed = installingUpdate;
+    // longer offered, until the next check has found the update once more. Except
+    // where the usual reason is a password prompt that was cancelled.
     if (installFailed) {
       isQuitting = false;
-      updateDownloadedReady = false;
-      pendingUpdateVersion = null;
+      if (!canRetry) {
+        updateDownloadedReady = false;
+        pendingUpdateVersion = null;
+      }
     }
     installingUpdate = false;
     if (updateHoldsQueue) {
@@ -8942,7 +9314,7 @@ function setupAutoUpdater() {
     pendingUpdateError = userMessage;
     pendingUpdateErrorSticky = sticky;
     if (mainWindow) {
-      mainWindow.webContents.send('update-error', { message: userMessage, installFailed });
+      mainWindow.webContents.send('update-error', { message: userMessage, installFailed, canRetry });
     }
   });
 
@@ -8973,7 +9345,8 @@ ipcMain.on('install-update', async () => {
   // "Restart" must not drop a recording or running work without a word.
   if (!(await confirmQuit({ restart: true }))) return;
   // The window was closed instead of answering: that leaves the app, so do not
-  // bring it back. The update is installed on the way out, as with any quit.
+  // bring it back. The update is installed on the way out, as with any quit; a
+  // .deb or .rpm, which would ask for a password, is offered again next time.
   if (!mainWindow || mainWindow.isDestroyed()) {
     isQuitting = true;
     app.quit();
@@ -9068,6 +9441,11 @@ let linuxMicTracker = null;
 // Linux: set until the renderer listens. A call that is already on when Steno
 // starts is reported at once, and its recording request would be lost before that.
 let micMonitorAwaitsRenderer = false;
+let detectionOffTimer = null; // set-auto-detect-meetings: waits for a recording on its way
+// Detection was turned off while a detected meeting is recorded or about to be:
+// nothing new is detected, but the monitor still has to tell when it ends.
+let micMonitorEndsWithMeeting = false;
+let offeredDetection = null; // the latest "Meeting detected" notification
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9088,6 +9466,9 @@ const browserRechecks = new Map();
 // brief mic drop (a device switch) for this long.
 const BROWSER_RESUME_OVERRUN_MS = 15 * 60 * 1000;
 let detectedMeetingCount = 0;
+// The meetings detected up to this one were stopped by hand: a start still on its
+// way for one of them no longer counts.
+let stoppedMeetingCount = 0;
 // When the user accepts a "Meeting detected" notification we remember the
 // originating app so we can pair its subsequent mic-stop with the recording and
 // auto-stop when the meeting ends.
@@ -9231,6 +9612,8 @@ function isOwnLinuxAudioStream(stream) {
 }
 
 function stopMicMonitor() {
+  clearTimeout(detectionOffTimer);
+  micMonitorEndsWithMeeting = false;
   micMonitorAwaitsRenderer = false;
   if (micMonitorRespawnTimer) {
     clearTimeout(micMonitorRespawnTimer);
@@ -9248,6 +9631,9 @@ function stopMicMonitor() {
   clearBrowserRechecks();
   lastNotifiedAt.clear();
   micActiveApps.clear();
+  // A detected recording that starts only now would not end by itself.
+  autoStarts.startRefused(autoStarts.pendingId());
+  stoppedMeetingCount = detectedMeetingCount;
   clearAutoStartedSession();
 }
 
@@ -9406,9 +9792,11 @@ async function handleMicEvent(line) {
   pendingMicStarts.start(evt);
 
   if (ownMeeting() && evt.app_id === autoStartedSession.app_id) {
+    autoStartedSession.endedBy = null;
     await resumeAutoStartedSession(evt);
     return;
   }
+  if (micMonitorEndsWithMeeting) return;
 
   if (evt.held) {
     sendDebugLog(`[auto-detect] ignoring start (${humanizeAppName(evt)}): its recording was stopped by hand`);
@@ -9449,7 +9837,7 @@ async function evaluateMicStart(evt) {
   pendingMicStarts.prune();
   const current = pendingMicStarts.isCurrent(startToken);
   pendingMicStarts.done(startToken);
-  if (!current) {
+  if (!current || micMonitorEndsWithMeeting) {
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
     return;
   }
@@ -9517,6 +9905,11 @@ function handleMicStop(evt) {
   // Its recording has not begun yet (it waits for the previous one to close):
   // only its own app can end it.
   if (!autoStartedSession.recording && !matches) return;
+  // It is over before its recording begins: the start handler ends that one then.
+  if (waitingMeeting()) {
+    autoStartedSession.endedBy = evt;
+    return;
+  }
   // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
   // stop-recording-ui, which already cleared the session (#652). This guard
   // covers a recording that ended any other way (say, its recorder exited):
@@ -9596,11 +9989,16 @@ function showMeetingDetectedNotification(appName, originatingEvt, calEvent) {
     tag: 'meeting-detected',
   });
   // Both the "Take Notes" button and the notification body start recording — one
-  // action, so a single tap anywhere works.
-  const trigger = () => requestAutoRecord(appName, originatingEvt, calEvent);
+  // action, so a single tap anywhere works. Not on one that was withdrawn: a
+  // toast's window takes a moment to close.
+  const trigger = () => {
+    if (notif === offeredDetection) requestAutoRecord(appName, originatingEvt, calEvent);
+  };
   notif.on('action', () => trigger()); // shown when banner style = Alerts
   notif.on('click', () => trigger());              // body tap (always available)
   trackNotificationLifecycle(notif, 'meeting_detected');
+  offeredDetection?.close(); // also when one is a toast and the other is not
+  offeredDetection = notif;
   notif.show();
 }
 
@@ -9626,6 +10024,13 @@ function requestAutoRecord(appName, originatingEvt, calEvent, { focus = true } =
   if (currentRecordingProcess || systemAudioRecordingActive || currentRecordingSessionName || waitingMeeting()) {
     sendDebugLog('[auto-detect] record request ignored: a recording is already running or starting');
     if (focus) exposeMainWindow();
+    return false;
+  }
+  // Detection runs until will-quit. Once the person has agreed to quit, a
+  // start (unattended, or a tap on a toast left on screen) would begin a
+  // recording the quit then cuts off.
+  if (isQuitting || backendJobs.quitting) {
+    sendDebugLog('[auto-detect] auto-record not started: the app is quitting');
     return false;
   }
   if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -9724,6 +10129,12 @@ function clearAutoStartedSession() {
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
   if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
   autoStartedSession = null;
+  // Not at once: this can run inside the tracker's own report of what ended.
+  if (micMonitorEndsWithMeeting) {
+    setImmediate(() => {
+      if (micMonitorEndsWithMeeting && !autoStartedSession) stopMicMonitor();
+    });
+  }
 }
 
 // Opt-in dev tool: global shortcuts to fire each completion notification on
@@ -9798,14 +10209,18 @@ function setupAutoMeetingDetector() {
   else micMonitorAwaitsRenderer = true;
 }
 
-app.on('before-quit', () => {
+// The mic monitor and the pre-meeting timers stop in will-quit, not in
+// before-quit: before-quit also runs for a quit the person then cancels in the
+// quit dialog, and nothing would start them again (stopMicMonitor also forgets
+// the auto-started session that auto-stop follows).
+function stopMeetingDetection() {
   stopMicMonitor();
   if (premeetingRescheduleTimer) {
     clearInterval(premeetingRescheduleTimer);
     premeetingRescheduleTimer = null;
   }
   clearPreMeetingTimers();
-});
+}
 
 // sendDebugLog now comes from ./debug-log via createDebugLog(...) wired near the
 // top of this file (the main-window sink is injected as an accessor).
@@ -10091,6 +10506,8 @@ ipcMain.handle('setup-ollama-and-model', async () => {
         timeout: 600000
       }, (res) => {
         let lastStatus = '';
+        // Ollama closes a finished pull with { status: 'success' }.
+        let sawSuccess = false;
         // Ollama streams newline-delimited JSON. A single socket chunk can end
         // mid-record, so buffer across chunks and only parse complete lines -
         // splitting each chunk in isolation would corrupt a split record.
@@ -10124,6 +10541,7 @@ ipcMain.handle('setup-ollama-and-model', async () => {
             return true;
           }
           const status = json.status || '';
+          if (status === 'success') sawSuccess = true;
           if (json.total) {
             // Key by digest so each blob is tracked independently; fall back to
             // the status label when a record carries no digest.
@@ -10204,8 +10622,9 @@ ipcMain.handle('setup-ollama-and-model', async () => {
               settle({ success: false, error: 'Failed to download AI model', details: json.error });
               return;
             }
+            if (json && json.status === 'success') sawSuccess = true;
           }
-          if (res.statusCode === 200) {
+          if (res.statusCode === 200 && sawSuccess) {
             sendDebugLog('AI model download completed successfully');
             try {
               await runPythonScript('simple_recorder.py', ['set-model', DEFAULT_AI_MODEL], true);
@@ -10215,10 +10634,22 @@ ipcMain.handle('setup-ollama-and-model', async () => {
             trackEvent('setup_completed', { step: 'ollama_and_model' });
             settle({ success: true, message: 'Ollama and AI model ready' });
           } else {
-            sendDebugLog(`AI model download failed with status: ${res.statusCode}`);
+            const details = res.statusCode === 200 ? 'The download ended before it was complete' : `HTTP ${res.statusCode}`;
+            sendDebugLog(`AI model download failed: ${details}`);
             trackEvent('setup_failed', { step: 'ollama_and_model' });
-            settle({ success: false, error: 'Failed to download AI model', details: `HTTP ${res.statusCode}` });
+            settle({ success: false, error: 'Failed to download AI model', details });
           }
+        });
+
+        // If Ollama dies mid-download, the response gets no 'end' and the
+        // request no 'error', only 'close'. `complete` tells that apart from the
+        // 'close' after a whole answer, whose 'end' handler may still be busy.
+        res.on('close', () => {
+          if (res.complete || settled) return;
+          const details = 'The connection closed before the download finished';
+          sendDebugLog(`Pull error: ${details}`);
+          trackEvent('setup_failed', { step: 'ollama_and_model' });
+          settle({ success: false, error: 'Failed to download AI model', details });
         });
       });
 
@@ -10416,6 +10847,28 @@ registerFoldersIpc({
 
 // Obsidian vault sync IPC (#413): config toggle + vault picker + conflicts read.
 registerRecipesIpc({ ipcMain, recipesPath: () => path.join(getUserDataDir(), 'recipes.json') });
+
+// Documents attached to a chat: picker / drop / paste → backend extraction →
+// stored text under <userData>/chat-attachments (chat-attachments.js).
+registerChatAttachmentsIpc({
+  ipcMain,
+  dialog,
+  getMainWindow: () => mainWindow,
+  // Its own subprocess with a 60 s kill timeout: a hostile or huge document
+  // is refused ("took too long to read") instead of holding a backend process.
+  runExtract: chatAttachments.makeRunExtract({
+    spawn: require('child_process').spawn,
+    backend: () => getBackendPath(),
+    cwd: () => getBackendCwd(),
+    env: () => getBackendEnv(),
+  }),
+  attachmentsDir: chatAttachmentsDir,
+});
+// Text files no saved chat refers to, older than a week (a crash between
+// attaching and sending), are swept once per launch. With no readable sessions
+// file the references are unknown and the sweep does nothing.
+// Only by the instance that keeps running: a second one quits right away.
+if (gotSingleInstanceLock) try { chatAttachments.sweepOrphans(chatAttachmentsDir(), savedChatAttachmentIds(), { protectedUntil: chatAttachments.damagedHistoryTime(chatSessionsV2Path()) }); } catch (_) {}
 
 registerObsidianIpc({
   ipcMain,
@@ -11197,7 +11650,7 @@ ipcMain.handle('pull-parakeet-model', async (event, modelId) => {
 // behavior are identical to the inline handlers this replaces. Settings-shaped
 // handlers coupled to another domain (telemetry, models, mic-monitor, calendar,
 // tray) deliberately stay in main.js until that domain's own extraction.
-registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog });
+registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended: () => !installAsksForPassword(), updatesComeFromSystem: () => isFlatpakInstall() || isUpdatedByDnf(linuxPackageType()) });
 registerPersonSampleIpc({ ipcMain, runPythonScript });
 registerSpeakerIpc({ ipcMain, runPythonScript, parsePythonFailureJson });
 
@@ -11736,6 +12189,7 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
     // doesn't accidentally start the watcher.
     if (parsed.success) {
       if (enabled) {
+        micMonitorEndsWithMeeting = false;
         if (IS_E2E) {
           sendDebugLog('[auto-detect] E2E mode; setting saved but watcher not started');
         } else if (!app.isPackaged && !process.env[AUTO_DETECT_ENV]) {
@@ -11746,7 +12200,20 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
           startMicMonitor();
         }
       } else {
-        stopMicMonitor();
+        // Its "Take Notes" would start a recording that nothing ends any more.
+        offeredDetection?.close();
+        offeredDetection = null;
+        if (ownMeeting()) {
+          micMonitorEndsWithMeeting = true;
+          clearBrowserRechecks();
+          // Unless its recording never comes.
+          clearTimeout(detectionOffTimer);
+          detectionOffTimer = setTimeout(() => {
+            if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
+          }, MEETING_START_WAIT_MS);
+        } else {
+          stopMicMonitor();
+        }
       }
     }
     return parsed;
@@ -12020,13 +12487,7 @@ function getCloudKeyStore() {
 // address from config.json itself and drops the key when they are no longer
 // the ones named here (src/config.py get_cloud_api_key).
 function cloudKeyEnv() {
-  const cloud = getCloudKeyStore().load();
-  if (!cloud) return {};
-  return {
-    STENOAI_CLOUD_API_KEY: cloud.key,
-    STENOAI_CLOUD_API_KEY_PROVIDER: cloud.provider,
-    STENOAI_CLOUD_API_KEY_URL: cloud.url,
-  };
+  return getCloudKeyStore().env();
 }
 
 function hasCloudApiKey() {
@@ -12192,6 +12653,19 @@ function getAiEnv() {
     env.STENOAI_ADAPTER_TOKEN = session.token;
   }
   return env;
+}
+
+// A chat answer can take several backend calls and wait for an approval in
+// between. The backend refuses the next call when another AI provider (or
+// remote Ollama server) is configured by then (src/chat_query.py
+// require_same_provider), so a question asked of a local model, with the notes
+// and files in it, does not go to a cloud service chosen meanwhile.
+function getChatEnv() {
+  // With a second try, like the backend's own read: taking a file that is busy
+  // for a moment for "local" would get the question refused.
+  const cfg = readConfigFileAtLaunch(configJsonPath()) || {};
+  const aiEnv = getAiEnv();
+  return getBackendEnv({ ...aiEnv, ...chatProviderEnv(cfg, aiEnv) });
 }
 
 function getBackendEnv(extra = {}) {
@@ -12575,11 +13049,18 @@ ipcMain.handle('set-remote-ollama-url', async (event, url) => {
   }
 });
 
-ipcMain.handle('set-cloud-api-url', async (event, url) => {
+// `provider` is the service the address was typed for ('custom' or 'litellm'):
+// each keeps its own, whatever is selected by the time this runs.
+ipcMain.handle('set-cloud-api-url', async (event, url, provider) => {
   try {
     // While config.json still names the service the earlier single key is for.
     getCloudKeyStore().decideEarlierKeyOwner();
-    const result = await runPythonScript('simple_recorder.py', ['set-cloud-api-url', url]);
+    const result = await runPythonScript('simple_recorder.py', [
+      'set-cloud-api-url',
+      ...(provider === 'custom' || provider === 'litellm' ? ['--provider', provider] : []),
+      '--',
+      url,
+    ]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: true };
@@ -12613,9 +13094,14 @@ ipcMain.handle('set-cloud-provider', async (event, provider) => {
   }
 });
 
-ipcMain.handle('set-cloud-model', async (event, model) => {
+ipcMain.handle('set-cloud-model', async (event, model, provider) => {
   try {
-    const result = await runPythonScript('simple_recorder.py', ['set-cloud-model', model]);
+    const result = await runPythonScript('simple_recorder.py', [
+      'set-cloud-model',
+      ...(provider === 'litellm' || provider === 'openrouter' ? ['--provider', provider] : []),
+      '--',
+      model,
+    ]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: true };
@@ -12678,6 +13164,53 @@ ipcMain.handle('test-cloud-api', async () => {
   }
 });
 
+// LiteLLM model picker: GET <gateway>/v1/models, sent to the configured
+// gateway only, with the virtual key (when one is stored) as the bearer.
+ipcMain.handle('list-cloud-models', async () => {
+  try {
+    const env = cloudKeyEnv();
+    const result = await runPythonScript('simple_recorder.py', ['list-cloud-models'], false, env);
+    const jsonMatch = result.match(/\{.*\}/s);
+    if (jsonMatch) return JSON.parse(jsonMatch[0]);
+    return { success: false, error: 'No response' };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+// Whether the chosen storage folder is there (StorageUnreachableNotice in the
+// renderer asks on launch and whenever the window comes back to the front).
+// Asked on every focus, so it does not block the main process on a share
+// that does not answer (fs.promises, not statSync).
+// A share that does not answer holds its stat calls in libuv's small thread
+// pool (four threads), so one probe runs at a time and asks the folder itself
+// first: a share that hangs holds one thread, not all four. One that takes
+// too long counts as not reachable; the next focus asks again once that call
+// is back.
+const STORAGE_PROBE_TIMEOUT_MS = 5000;
+let storageProbe = null;
+function probeStorageLocation(base) {
+  if (storageProbe?.base === base) return storageProbe.result;
+  const isDir = (p) => fs.promises.stat(p).then((st) => st.isDirectory(), () => false);
+  const probe = isDir(base).then((there) => there
+    && Promise.all(['recordings', 'transcripts', 'output'].map((sub) => isDir(path.join(base, sub))))
+      .then((subs) => subs.some(Boolean)));
+  const entry = { base, result: null };
+  let timer;
+  entry.result = Promise.race([probe, new Promise((resolve) => { timer = setTimeout(() => resolve(false), STORAGE_PROBE_TIMEOUT_MS); })])
+    .finally(() => clearTimeout(timer));
+  storageProbe = entry;
+  // Kept until the stat calls themselves are back, not just the timeout.
+  probe.finally(() => { if (storageProbe === entry) storageProbe = null; });
+  return entry.result;
+}
+
+ipcMain.handle('get-storage-status', async () => {
+  const base = _cachedCustomStoragePath;
+  if (!base || process.env.STENOAI_USER_DATA_DIR) return { success: true, reachable: true, path: base || null };
+  return { success: true, reachable: await probeStorageLocation(base), path: base };
+});
+
 ipcMain.handle('get-recordings-dir', async () => {
   try {
     // Get recordings directory from Python config
@@ -12698,7 +13231,12 @@ ipcMain.handle('get-recordings-dir', async () => {
       recordingsDir = path.join(getUserDataDir(), 'recordings');
     }
 
-    // Ensure directory exists
+    // Ensure directory exists, unless it is on a chosen storage folder that
+    // is not there (see unreachableStorageLocation).
+    if (jsonData.storage_path && !process.env.STENOAI_USER_DATA_DIR) {
+      const gone = unreachableStorageLocation(jsonData.storage_path);
+      if (gone) return { success: false, error: new StorageUnreachableError(gone).message, unreachable: true };
+    }
     if (!fs.existsSync(recordingsDir)) {
       fs.mkdirSync(recordingsDir, { recursive: true });
     }
@@ -12895,7 +13433,7 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       onLog: (text) => sendDebugLog(`[linux-loopback] ${text}`),
       isOwn: isOwnLinuxAudioStream,
     });
-    // Whole frames: the renderer would swap left and right after a partial one.
+    // Chunks of any size: the renderer cuts them into equal blocks.
     capture.stdout.on('data', (chunk) => mainWindow?.webContents.send('linux-loopback-chunk', chunk));
     capture.proc.on('exit', (code, signal) => {
       // stop() clears the ref before killing, so reaching here still-referenced
@@ -12977,6 +13515,7 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     // to the recording that is still running, so it is left alone.
     autoStarts.startFailed();
     if (!currentRecordingProcess) currentRecordingSessionName = null;
+    if (autoStartedSession?.recording) clearAutoStartedSession();
   }
   if (phase === 'request' && message === STORAGE_CHANGING_ERROR) {
     showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
@@ -13227,7 +13766,7 @@ ipcMain.handle('pull-model', async (event, modelName) => {
       });
       activeProcs.set(modelName, proc);
 
-      let lastStdoutLine = '';
+      let stdoutTail = '';
 
       // Ollama's own pull-progress stream can emit dozens of updates per
       // second on a large download (multi-GB models like the NVFP4/MLX
@@ -13250,9 +13789,10 @@ ipcMain.handle('pull-model', async (event, modelName) => {
       };
 
       proc.stdout.on('data', (data) => {
-        const output = data.toString().trim();
+        const text = data.toString();
+        stdoutTail = (stdoutTail + text).slice(-65536);
+        const output = text.trim();
         sendDebugLog(output);
-        if (output) lastStdoutLine = output;
         sendProgress(output);
       });
 
@@ -13290,13 +13830,10 @@ ipcMain.handle('pull-model', async (event, modelName) => {
           return;
         }
 
-        // The backend prints a JSON result as the last stdout line.
-        // Check it even on exit code 0, since the Python CLI may
-        // catch errors and still exit cleanly.
-        let pullResult = null;
-        try { pullResult = JSON.parse(lastStdoutLine); } catch (_) {}
-
-        const succeeded = code === 0 && (!pullResult || pullResult.success !== false);
+        // Success needs the CLI to say so: it exits 0 after a failed download
+        // too, and only its result line tells the two apart.
+        const pullResult = lastJsonResultLine(stdoutTail);
+        const succeeded = code === 0 && pullResult?.success === true;
 
         if (succeeded) {
           sendDebugLog(`Successfully pulled model: ${modelName}`);
@@ -13311,7 +13848,8 @@ ipcMain.handle('pull-model', async (event, modelName) => {
 
           resolve({ success: true, model: modelName });
         } else {
-          const errorMsg = (pullResult && pullResult.error) || `Process exited with code ${code}`;
+          const errorMsg = (pullResult && pullResult.error)
+            || (code === 0 ? 'The download ended without a result' : `Process exited with code ${code}`);
           sendDebugLog(`Failed to pull model: ${modelName} - ${errorMsg}`);
           completedPulls.set(modelName, { success: false, error: errorMsg });
 
@@ -13393,6 +13931,15 @@ function getOllamaEnv() {
     ollamaDir = path.join(__dirname, '..', 'bin');
   }
   const env = getBackendEnv();
+  // The server Steno probes and talks to is 127.0.0.1:11434: an OLLAMA_HOST
+  // left by another Ollama install must not move it (src/local_ollama.py does
+  // the same for the backend's own clients).
+  // Windows names are case-insensitive, so a differently spelled one
+  // (ollama_host) would stay beside ours in the plain object.
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'OLLAMA_HOST') delete env[key];
+  }
+  env.OLLAMA_HOST = '127.0.0.1:11434';
   if (process.platform === 'darwin') {
     const existing = env.DYLD_LIBRARY_PATH || '';
     env.DYLD_LIBRARY_PATH = existing ? `${ollamaDir}:${existing}` : ollamaDir;
@@ -13573,7 +14120,13 @@ ipcMain.handle('open-release-page', async (event, url) => {
 // Generic external-URL opener for renderer-triggered links (e.g. meeting
 // join URLs on Home). Http/https only — rejects custom schemes so a
 // compromised renderer cannot launch arbitrary protocol handlers.
-ipcMain.handle('open-external', async (event, url, eventId) => {
+ipcMain.handle('open-external', (event, url, eventId) => openExternalUrl(url, eventId));
+
+// Opens an http(s) URL in the browser. With an eventId it is a meeting being
+// joined: the auto-open/pre-meeting scheduler is told, so it does not open or
+// announce the same meeting again. Shared by the renderer's open-external and
+// the native pre-meeting notification's buttons on Linux.
+async function openExternalUrl(url, eventId) {
   try {
     if (typeof url !== 'string' || !url) {
       return { success: false, error: 'invalid url' };
@@ -13607,7 +14160,7 @@ ipcMain.handle('open-external', async (event, url, eventId) => {
   } catch (error) {
     return { success: false, error: error.message };
   }
-});
+}
 // Decodes the payload of a JWT (e.g. an OAuth id_token) without verifying
 // its signature — safe here because the token came straight from the
 // provider's own token endpoint over TLS, not from an untrusted party.
@@ -13943,7 +14496,8 @@ async function getValidAccessToken() {
   } catch (error) {
     if (googleTokenGeneration !== tokenGeneration) return null;
     console.error('Token refresh failed:', error.message);
-    if (error.message && (error.message.includes('invalid_grant') || error.message.includes('Token has been expired or revoked'))) {
+    if (error.oauthError === 'invalid_grant'
+      || (error.message && (error.message.includes('invalid_grant') || error.message.includes('Token has been expired or revoked')))) {
       deleteGoogleTokens();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('google-auth-changed');
@@ -14230,8 +14784,10 @@ async function getValidOutlookAccessToken() {
     if (outlookTokenGeneration !== tokenGeneration) return null;
     console.error('Outlook token refresh failed:', error.message);
     // Only delete tokens for irrecoverable errors (revoked/expired grant)
-    // Transient network errors should not force re-authentication
-    if (error.message && (error.message.includes('invalid_grant') || error.message.includes('interaction_required'))) {
+    // Transient network errors should not force re-authentication. Microsoft
+    // puts AADSTS text in the description, so the code is checked on its own.
+    if (['invalid_grant', 'interaction_required'].includes(error.oauthError)
+      || (error.message && (error.message.includes('invalid_grant') || error.message.includes('interaction_required')))) {
       deleteOutlookTokens();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('outlook-auth-changed');
@@ -14768,8 +15324,13 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // A token getter returns null both when nothing is connected and when a
+    // refresh failed for a moment; only in the second case are tokens still
+    // stored. That is a fetch blip, not a disconnect, so the reminders stay,
+    // unless the other calendar gives a token.
     const googleToken = await getValidAccessToken();
     if (generation !== calendarConnectionGeneration) return null;
+    const googleBlip = !googleToken && Boolean(loadGoogleTokens());
     if (googleToken) {
       const raw = await fetchCalendarEvents(googleToken, 50, controller.signal);
       if (generation !== calendarConnectionGeneration) return null;
@@ -14777,12 +15338,13 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
     }
     const outlookToken = await getValidOutlookAccessToken();
     if (generation !== calendarConnectionGeneration) return null;
+    if (!outlookToken && loadOutlookTokens()) return SCHEDULER_FETCH_FAILED;
     if (outlookToken) {
       const raw = await fetchOutlookCalendarEvents(outlookToken, 50, controller.signal);
       if (generation !== calendarConnectionGeneration) return null;
       return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
-    return null; // no calendar connected
+    return googleBlip ? SCHEDULER_FETCH_FAILED : null; // null: no calendar connected
   } catch (err) {
     if (generation !== calendarConnectionGeneration) return null;
     sendDebugLog(`[premeeting] calendar fetch failed: ${err.message}`);
@@ -14880,8 +15442,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
             platform: process.platform,
             supported: isAutoDetectSupported(),
             enabled: loadAutoDetectMeetingsEnabled(),
-            monitorRunning: Boolean(micMonitorProc && Number.isInteger(micMonitorProc.pid)
-              && micMonitorProc.exitCode === null && !micMonitorProc.killed),
+            monitorRunning: isMonitorListening(micMonitorProc, linuxMicTracker),
           })
       ),
       recordingOther: Boolean(currentRecordingSessionName),
@@ -14996,7 +15557,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
     trackEvent('notification_shown', { type: 'premeeting' });
   });
   notif.on('close', () => {
-    if (premeetingShown && (!notif._window || !notif._window._analyticsInteracted)) {
+    if (premeetingShown && !notif._nativeInteracted && (!notif._window || !notif._window._analyticsInteracted)) {
       trackEvent('notification_dismissed', { type: 'premeeting' });
     }
   });
@@ -16116,25 +16677,90 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   return { meeting, s3_key: presign.s3_key, transcript_s3_key: transcriptKey };
 }
 
-ipcMain.handle('org-share-meeting', async (_event, payload) => {
+// The uploads of one note, one after another. An upload of a note waits for
+// the one already running for it and is handed the last upload that landed
+// (null if none did), so Share pressed during the auto-backup of the same
+// note does not put a second copy into the org. An upload that skips or fails
+// passes the earlier one on. The entry goes once nothing waits.
+const orgNoteUploads = new Map();
+
+// One key per note, however its path is spelled (a storage folder behind a
+// link, as with isSameNoteFile).
+function orgNoteUploadKey(summaryFile) {
+  try {
+    return fs.realpathSync.native(summaryFile);
+  } catch (_) {
+    return path.resolve(summaryFile);
+  }
+}
+
+function runOrgNoteUpload(summaryFile, upload) {
+  if (!summaryFile) return upload(null);
+  const key = orgNoteUploadKey(summaryFile);
+  const before = orgNoteUploads.get(key) || Promise.resolve(null);
+  const run = before.then((previous) => upload(previous));
+  const settled = run.then((result) => result || before, () => before);
+  orgNoteUploads.set(key, settled);
+  settled.then(() => {
+    if (orgNoteUploads.get(key) === settled) orgNoteUploads.delete(key);
+  });
+  return run;
+}
+
+// What an upload put where, to tell whether a later one is the same: the
+// organisation it went to (signed in elsewhere since is another share) and
+// the note as it was sent.
+function orgUploadContent({ title, body, transcript, visibility = 'org' }) {
+  const session = loadOrgSession();
+  return JSON.stringify([
+    session?.adapterUrl || null, session?.orgId || null,
+    String(title), String(body), String(transcript || '').trim(), visibility,
+  ]);
+}
+
+async function shareMeetingToOrg(payload) {
   try {
     const { title, body, transcript, visibility = 'org', summaryFile } = payload || {};
     if (!title) return { success: false, error: 'title is required' };
     if (typeof body !== 'string') return { success: false, error: 'body is required' };
 
-    const { meeting, s3_key } = await uploadMeetingToOrg({ title, body, transcript, visibility });
-    // Mark this note as shared so a later auto-backup trigger doesn't push a
-    // second copy into the org.
-    if (summaryFile) recordOrgBackupAttempt(summaryFile, meeting?.id);
+    // The organisation the user shared into. Signed in to another one while
+    // this waited for a backup of the note, nothing is sent there unasked.
+    const clickedIn = orgUploadContent({ title, body, transcript, visibility });
+    const { meeting, s3_key } = await runOrgNoteUpload(summaryFile, async (previous) => {
+      const content = orgUploadContent({ title, body, transcript, visibility });
+      if (content !== clickedIn) {
+        throw Object.assign(
+          new Error('You switched organisation while this note was being shared. Share it again to send it there.'),
+          { notAFailure: true },
+        );
+      }
+      // The upload this one waited for already put this very note into the
+      // org: that copy is the share. Edited since, it is shared again.
+      // Marked under the path this Share came with as well: the notes list
+      // may reach the note through another spelling than the backup did.
+      if (previous?.meeting && previous.content === content) {
+        if (summaryFile) recordOrgBackupAttempt(summaryFile, previous.meeting.id);
+        return previous;
+      }
+      const uploaded = { ...await uploadMeetingToOrg({ title, body, transcript, visibility }), content };
+      // Mark this note as shared so a later auto-backup trigger doesn't push a
+      // second copy into the org.
+      if (summaryFile) recordOrgBackupAttempt(summaryFile, uploaded.meeting?.id);
+      return uploaded;
+    });
     return { success: true, meeting, s3_key };
   } catch (e) {
     // Record the failure so a manual Share that fails also leaves a
     // persistent, retryable indicator on the note (mirrors auto-backup).
+    // Stopped because the user switched organisation: nothing failed.
     const sf = payload?.summaryFile;
-    if (sf) recordOrgBackupFailure(sf, e.message);
+    if (sf && !e.notAFailure) recordOrgBackupFailure(sf, e.message);
     return { success: false, error: e.message };
   }
-});
+}
+
+ipcMain.handle('org-share-meeting', (_event, payload) => shareMeetingToOrg(payload));
 
 ipcMain.handle('org-get-auto-backup', async () => {
   try {
@@ -16290,7 +16916,7 @@ function isOrgAutoBackupOff() {
 // may predate the sign-in or have been unshared, and is left alone. A due note
 // stays due until it is uploaded, unshared, or no longer wanted: the user has
 // turned auto-backup off or signed out, or signed in to another organisation.
-ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
+async function tryOrgAutoBackup(payload) {
   try {
     const { summaryFile, title, body, transcript, visibility = 'org' } = payload || {};
     if (!summaryFile) return { attempted: false, reason: 'missing-summary-file' };
@@ -16322,28 +16948,46 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
       return { attempted: false, reason: 'disabled' };
     }
 
-    if (isOrgBackupAttempted(summaryFile)) {
-      return { attempted: false, reason: 'already-attempted' };
-    }
-    // Switched off, unshared, or signed in elsewhere, while the toggle was read.
-    // A config or session that cannot be read right now decides nothing.
-    const config = readConfigFile(configJsonPath());
-    if (!config || config.org_auto_backup_enabled === false) {
-      if (config) dropPendingOrgBackup(summaryFile);
-      return { attempted: false, reason: 'disabled' };
-    }
-    const sessionNow = loadOrgSession();
-    if (!isDueForOrg(getPendingOrgBackup(summaryFile), sessionNow)) {
-      if (sessionNow) dropPendingOrgBackup(summaryFile);
-      return { attempted: false, reason: sessionNow ? 'not-due' : 'not-signed-in' };
-    }
-
     // Reuse the proven manual-share path verbatim. On failure the note stays
     // due, so the next run that writes its notes tries again.
+    let skipped = null;
     try {
-      const { meeting, s3_key } = await uploadMeetingToOrg({ title, body, transcript, visibility });
-      recordOrgBackupAttempt(summaryFile, meeting?.id);
-      return { attempted: true, meeting, s3_key };
+      const uploaded = await runOrgNoteUpload(summaryFile, async (previous) => {
+        // Checked once the upload of this note that ran before is done.
+        // Shared by hand meanwhile:
+        if (isOrgBackupAttempted(summaryFile)) {
+          skipped = 'already-attempted';
+          return null;
+        }
+        // Switched off, unshared, or signed in elsewhere, while the toggle
+        // was read or that upload ran. A config or session that cannot be
+        // read right now decides nothing.
+        const config = readConfigFile(configJsonPath());
+        if (!config || config.org_auto_backup_enabled === false) {
+          if (config) dropPendingOrgBackup(summaryFile);
+          skipped = 'disabled';
+          return null;
+        }
+        const sessionNow = loadOrgSession();
+        if (!isDueForOrg(getPendingOrgBackup(summaryFile), sessionNow)) {
+          if (sessionNow) dropPendingOrgBackup(summaryFile);
+          skipped = sessionNow ? 'not-due' : 'not-signed-in';
+          return null;
+        }
+        const content = orgUploadContent({ title, body, transcript, visibility });
+        // Shared by hand just before, through another spelling of the path:
+        // that copy is the backup, marked under this path too.
+        if (previous?.meeting && previous.content === content) {
+          recordOrgBackupAttempt(summaryFile, previous.meeting.id);
+          skipped = 'already-attempted';
+          return previous;
+        }
+        const result = { ...await uploadMeetingToOrg({ title, body, transcript, visibility }), content };
+        recordOrgBackupAttempt(summaryFile, result.meeting?.id);
+        return result;
+      });
+      if (skipped) return { attempted: false, reason: skipped };
+      return { attempted: true, meeting: uploaded.meeting, s3_key: uploaded.s3_key };
     } catch (e) {
       // Persist the failure (without marking the note attempted) so the
       // renderer can surface a "Backup failed · Retry" affordance instead
@@ -16358,7 +17002,9 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
   } catch (e) {
     return { attempted: false, reason: 'error', error: e.message };
   }
-});
+}
+
+ipcMain.handle('org-try-auto-backup', (_event, payload) => tryOrgAutoBackup(payload));
 
 ipcMain.handle('org-ai-chat', async (_event, payload) => {
   try {

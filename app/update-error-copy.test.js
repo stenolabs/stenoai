@@ -217,6 +217,12 @@ test('a transport error during install is not called an interrupted download', (
   assert.strictEqual(out.sticky, true);
 });
 
+test('an install that is still on offer does not need a restart first', () => {
+  const out = describeUpdateError('Command pkexec exited with code 127', { phase: PHASE_INSTALL, canRetry: true });
+  assert.match(out.message, /Try again, or install the new version yourself/);
+  assert.strictEqual(out.sticky, true);
+});
+
 test('the same transport error still reads as a transfer problem while downloading', () => {
   const out = describeUpdateError('net::ERR_CONNECTION_RESET', { phase: PHASE_DOWNLOAD });
   assert.match(out.message, /download was interrupted/i);

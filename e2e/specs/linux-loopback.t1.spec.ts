@@ -38,8 +38,9 @@ test('a Linux recording starts the pw-record bridge, not getDisplayMedia', async
   // would surface a Wayland portal picker.
   expect(await ipcCalls(app)).not.toContain('enable-loopback-audio');
 
-  // Chunks are accepted without throwing into the renderer.
-  await emitLoopbackChunks(app, [pcmChunk(256), pcmChunk(256)]);
+  // Chunks are accepted without throwing into the renderer: more than the 1024
+  // frames it collects before anything reaches the track.
+  await emitLoopbackChunks(app, [pcmChunk(256), pcmChunk(2048)]);
   await page.waitForTimeout(300);
   expect(errors).toEqual([]);
 });
@@ -53,13 +54,13 @@ test('a frame-split chunk boundary does not break the bridge', async ({ launchAp
   page.on('pageerror', (e) => errors.push(e.message));
 
   // main.js's aligner only forwards whole frames, but the renderer must also
-  // tolerate a ragged arrival: a chunk carrying a partial frame is floored, not
-  // fatal. 6 bytes = one whole stereo s16 frame + half of the next.
+  // tolerate a ragged arrival: a partial frame waits for the next chunk.
+  // 6 bytes = one whole stereo s16 frame + half of the next.
   await emitLoopbackChunks(app, [
     [1, 2, 3, 4, 5, 6],
     pcmChunk(128),
     [7, 8],
-    pcmChunk(128),
+    pcmChunk(2048),
   ]);
   await page.waitForTimeout(300);
   expect(errors).toEqual([]);

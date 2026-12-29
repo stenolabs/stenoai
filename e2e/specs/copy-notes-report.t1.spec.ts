@@ -63,7 +63,7 @@ test('Copy notes copies the open report, and the Standard note when none is open
   let writes = await clipboardWrites(page);
   expect(writes).toHaveLength(1);
   expect(writes[0]).toContain('Epsilon Planning');
-  expect(writes[0]).toContain('PARTICIPANTS');
+  expect(writes[0]).toContain('## Participants');
   expect(writes[0]).toContain('Alice, Bob');
   expect(writes[0]).not.toContain('## Status Report');
 
@@ -77,7 +77,7 @@ test('Copy notes copies the open report, and the Standard note when none is open
   expect(writes[1]).toContain('Epsilon Planning');
   expect(writes[1]).toContain('- Pipeline healthy');
   expect(writes[1]).toContain('- Next: open the reqs');
-  expect(writes[1]).not.toContain('PARTICIPANTS');
+  expect(writes[1]).not.toContain('## Participants');
   // The seeded report starts with a <think> block; the copy must strip
   // reasoning like the rendered view does.
   expect(writes[1]).not.toContain('secret chain of thought');
@@ -88,6 +88,6 @@ test('Copy notes copies the open report, and the Standard note when none is open
   await (await openShareMenu(page)).getByRole('button', { name: 'Copy notes' }).click();
   writes = await clipboardWrites(page);
   expect(writes).toHaveLength(3);
-  expect(writes[2]).toContain('PARTICIPANTS');
+  expect(writes[2]).toContain('## Participants');
   expect(writes[2]).not.toContain('Pipeline healthy');
 });

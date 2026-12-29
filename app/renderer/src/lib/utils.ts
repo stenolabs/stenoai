@@ -21,6 +21,12 @@ export const isLinux = bridgePlatform
   ? bridgePlatform === 'linux'
   : typeof navigator !== 'undefined' && /linux/i.test(navigator.platform || navigator.userAgent);
 
+/** Whether this system can tell apart several voices on one side of a call. */
+export const canSeparateSpeakers = isMac || isLinux;
+
+/** What the models for it add up to (src/speaker_onnx.py on Linux). */
+export const SPEAKER_MODELS_SIZE = isMac ? '250 MB' : '150 MB';
+
 /**
  * Render a keyboard shortcut for the current platform. Pass mac glyphs and a
  * non-mac fallback; we pick the right one at call time. The Electron main

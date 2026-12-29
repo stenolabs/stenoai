@@ -337,7 +337,7 @@ const ANALYTICS_MODEL_ALLOWLIST = new Set([
   'google/gemini-2.5-pro',
   'anthropic/claude-opus-4.1',
   // Bedrock dropdown (SUPPORTED_BEDROCK_MODELS in src/config.py)
-  'anthropic.claude-sonnet-4-5-20250929-v2:0',
+  'anthropic.claude-sonnet-4-5-20250929-v1:0',
   'anthropic.claude-haiku-4-5-20251001-v1:0',
   'anthropic.claude-opus-4-1-20250805-v1:0',
   'anthropic.claude-3-5-sonnet-20241022-v2:0',

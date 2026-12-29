@@ -73,9 +73,19 @@ function formatLiveTranscript(finals) {
   return { plainText, diarisedText, isDiarised };
 }
 
-// The JSON payload written to the --live-transcript temp file.
-function buildLiveSnapshot(finals) {
-  return JSON.stringify({ format: LIVE_SNAPSHOT_FORMAT, segments: finals || [] });
+// Whether the live model heard somebody, whether or not it understood them.
+function hasLiveSpeech(segments) {
+  return (segments || []).some(
+    (s) => s && s.isFinal && (s.unclear || (typeof s.text === 'string' && s.text.trim())),
+  );
+}
+
+// The JSON payload written to the --live-transcript temp file. `heard` tells
+// Python that somebody spoke even where there is no usable text.
+function buildLiveSnapshot(finals, heard = false) {
+  return JSON.stringify({
+    format: LIVE_SNAPSHOT_FORMAT, segments: finals || [], ...(heard ? { heard: true } : {}),
+  });
 }
 
 module.exports = {
@@ -83,5 +93,6 @@ module.exports = {
   formatTimestamp,
   finalLiveSegments,
   formatLiveTranscript,
+  hasLiveSpeech,
   buildLiveSnapshot,
 };
