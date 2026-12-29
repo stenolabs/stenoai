@@ -2525,9 +2525,12 @@ function createWindow(options = {}) {
 
 
   // On macOS, hide to tray instead of destroying (like Slack, Spotify).
-  // Elsewhere that is a setting.
+  // Elsewhere that is a setting, and only for a window somebody can see: a close
+  // that reaches a hidden one comes from the system (an installer, for example)
+  // and means Steno itself.
   mainWindow.on('close', (event) => {
-    if (!isQuitting && (process.platform === 'darwin' || (!quitFlowRunning && keepsRunning()))) {
+    const shown = mainWindow.isVisible() || mainWindow.isMinimized();
+    if (!isQuitting && (process.platform === 'darwin' || (shown && !quitFlowRunning && keepsRunning()))) {
       event.preventDefault();
       mainWindow.hide();
       return;
@@ -2588,9 +2591,9 @@ function createTray() {
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
-  // On Linux the desktop decides what a left click does. KDE only passes it on,
-  // so without this nothing would happen there.
-  if (process.platform === 'linux') tray.on('click', showAndFocusWindow);
+  // Windows and KDE only pass a left click on, so without this nothing would
+  // happen there. Other Linux desktops decide for themselves.
+  if (process.platform !== 'darwin') tray.on('click', showAndFocusWindow);
 
   updateTrayMenu();
 }
@@ -3160,7 +3163,8 @@ if (!gotSingleInstanceLock) {
             helpSubmenu
           ]
         : [
-            { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit' }] },
+            // Electron gives this role a shortcut on Linux only.
+            { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit', accelerator: 'CommandOrControl+Q' }] },
             { role: 'editMenu' },
             viewItem,
             { role: 'windowMenu' },
@@ -12100,13 +12104,18 @@ ipcMain.handle('set-dock-icon', async (event, hidden) => {
 });
 
 // Two settings of Linux and Windows. main reads both from config.json itself.
-async function saveFlag(command, enabled) {
-  try {
-    return JSON.parse(await runPythonScript('simple_recorder.py', [command, String(Boolean(enabled))]));
-  } catch (error) {
-    sendDebugLog(`Error in ${command}: ${error.message}`);
-    return { success: false, error: error.message };
-  }
+// Saved one after the other: of two quick clicks the second has to win.
+let savingFlags = Promise.resolve();
+function saveFlag(command, enabled) {
+  savingFlags = savingFlags.then(async () => {
+    try {
+      return JSON.parse(await runPythonScript('simple_recorder.py', [command, String(Boolean(enabled))]));
+    } catch (error) {
+      sendDebugLog(`Error in ${command}: ${error.message}`);
+      return { success: false, error: error.message };
+    }
+  });
+  return savingFlags;
 }
 ipcMain.handle('get-keep-running', () => ({ success: true, keep_running_enabled: keepsRunning() }));
 ipcMain.handle('set-keep-running', (_event, enabled) => saveFlag('set-keep-running', enabled));

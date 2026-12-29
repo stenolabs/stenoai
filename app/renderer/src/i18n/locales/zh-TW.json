@@ -508,7 +508,7 @@
   "settings.general.startStenoAutomatically": "登入時自動啟動 Steno，並隱藏於選單列。關閉則需手動啟動。",
   "settings.general.startStenoAutomaticallyTray": "登入時自動啟動 Steno，桌面有系統匣時會隱藏於其中。關閉則需手動啟動。",
   "settings.general.keepRunning": "關閉視窗後繼續執行",
-  "settings.general.keepRunning.description": "Steno 會留在背景執行，讓會議通知持續送達。再次開啟 Steno 即可叫回視窗。若要結束，請使用系統匣，或在 Linux 的視窗中按 Ctrl+Q。",
+  "settings.general.keepRunning.description": "Steno 會留在背景執行，讓會議通知持續送達。再次開啟 Steno 即可叫回視窗。若要結束，請在視窗中按 Ctrl+Q，或使用系統匣。",
   "settings.general.keepRunning.search": "留在背景而不結束",
   "settings.general.spellcheck": "檢查拼字",
   "settings.general.spellcheck.description": "輸入時標示拼錯的字。Steno 會從 Google 下載系統語言的字典，你的文字只留在這台電腦上。",

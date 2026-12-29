@@ -31,14 +31,20 @@ test('closing the window quits, unless Steno is to keep running', async ({ launc
   const close = () =>
     app.evaluate(({ BrowserWindow }) => { setImmediate(() => BrowserWindow.getAllWindows()[0].close()); });
 
-  const saved = await page.evaluate(() => (window as StenoWindow).stenoai.settings.setKeepRunning(true));
-  expect(saved.success).toBe(true);
+  // Two quick clicks: the second one counts.
+  const saved = await page.evaluate(() => {
+    const { settings } = (window as StenoWindow).stenoai;
+    return Promise.all([settings.setKeepRunning(false), settings.setKeepRunning(true)]);
+  });
+  expect(saved.map((s) => s.success)).toEqual([true, true]);
   expect(readUserConfig(userDataDir).keep_running_enabled).toBe(true);
+  // Tests run with the window hidden. A close there would quit.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
   await close();
   await page.waitForTimeout(1_000);
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.isVisible()))).toEqual([false]);
 
-  await page.evaluate(() => (window as StenoWindow).stenoai.settings.setKeepRunning(false));
+  // Nobody can click a hidden window away: this close is meant for Steno.
   const exited = app.waitForEvent('close');
   await close();
   await exited;
