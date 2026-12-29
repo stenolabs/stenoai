@@ -17085,6 +17085,11 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
         }
       }
       if (done) break;
+      // The answer is complete: whatever the connection does next is not a failure.
+      if (sawDone) {
+        reader.cancel().catch(() => {});
+        break;
+      }
     }
     if (success && !sawDone) {
       safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });

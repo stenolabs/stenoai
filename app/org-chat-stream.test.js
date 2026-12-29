@@ -34,6 +34,7 @@ async function run(lines, { raw, breakOff } = {}) {
           status: 200,
           body: {
             getReader: () => ({
+              cancel: async () => {},
               read: async () => {
                 if (!given) { given = true; return { done: false, value: Buffer.from(body) }; }
                 if (breakOff) throw new Error('net::ERR_CONNECTION_RESET');
@@ -80,5 +81,10 @@ test('a connection that breaks off mid-answer is a network failure without its r
 test('a last "done" line without its newline still ends the answer', async () => {
   const sent = await run([], { raw: `${JSON.stringify({ type: 'chunk', text: 'Hallo' })}\n${JSON.stringify({ type: 'done' })}` });
   assert.deepEqual(sent.map((e) => e.chunk).filter(Boolean), ['Hallo']);
+  assert.equal(sent.at(-1).success, true);
+});
+
+test('a connection that breaks off after "done" keeps the answer', async () => {
+  const sent = await run([{ type: 'chunk', text: 'Hallo' }, { type: 'done' }], { breakOff: true });
   assert.equal(sent.at(-1).success, true);
 });
