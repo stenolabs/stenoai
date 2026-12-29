@@ -281,6 +281,36 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
     return fixed
 
 
+# A list item written with another marker: '* ', '+ ', '• ', '1. ' or '1) '.
+_OTHER_LIST_ITEM = re.compile(r'\s*(?:[*+\u2022]|\d{1,3}[.)])\s+(\S.*)')
+_THEMATIC_BREAK = re.compile(r'\s*([*_-])(?:\s*\1){2,}\s*')
+# The sections whose items the parsers read as '- ' lines.
+_LIST_SECTIONS = ('## Key Points', '## Action Items')
+
+
+def _summary_list_items_fixed(lines: list, outside: list) -> list:
+    """Items of Key Points and Action Items as '- ' items.
+
+    Small models often write '* item' or '1. item'. The parsers here and in
+    app/meeting-markdown.js read only '- ', so those sections came out empty.
+    Expects the section headings already fixed; other sections and the model's
+    reasoning (``outside`` false) are left alone.
+    """
+    fixed = list(lines)
+    in_list = False
+    for i, line in enumerate(lines):
+        if not outside[i]:
+            continue
+        if re.match(r'\s*##\s', line):
+            in_list = line.strip() in _LIST_SECTIONS
+        elif in_list:
+            item = _OTHER_LIST_ITEM.fullmatch(line)
+            # '* * *' is a rule, not an item.
+            if item and not _THEMATIC_BREAK.fullmatch(line):
+                fixed[i] = f'- {item.group(1)}'
+    return fixed
+
+
 # Steno writes these two sections itself, below the model's markdown.
 _RESERVED_SECTION_PATTERN = re.compile(r'##\s+(?:transcript|user notes)\s*:?', re.IGNORECASE)
 _REASONING_TAG_PATTERN = re.compile(r'<(/?)(?:think|thought|thinking|reasoning)>', re.IGNORECASE)
@@ -310,7 +340,7 @@ def _summary_from_model(chunks) -> str:
         for slash in _REASONING_TAG_PATTERN.findall(line):
             depth = max(0, depth - 1) if slash else depth + 1
     open_tags = 0
-    for line in _summary_heading_levels_fixed(lines, outside):
+    for line in _summary_list_items_fixed(_summary_heading_levels_fixed(lines, outside), outside):
         tags = _REASONING_TAG_PATTERN.findall(line)
         if re.match(r'\s*##\s', line):
             sections = True
