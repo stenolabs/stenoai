@@ -55,10 +55,18 @@ click>=8.1.0
 filelock>=3.13
 pydantic>=2.5.0
 python-dateutil>=2.8.0
-openai>=1.0.0
+openai>=1.30.0
 anthropic>=0.18.0
 # OpenCC (pure-Python reimplementation) converts Chinese Simplified ↔ Traditional
 # for the zh-Hans / zh-Hant language options. Cross-platform, no native deps.
 # PINNED to an exact version — this ships inside the signed/notarised binary, and
 # its dictionary JSON is bundled via collect_data_files('opencc') in stenoai.spec.
 opencc-python-reimplemented==0.1.7
+# pypdf extracts the text of PDFs attached to a chat (src/attachments.py).
+# Pure Python, BSD-3-Clause, no native deps; the same wheel ships on macOS and Windows.
+# Only text extraction is used: no scripts, forms or embedded files are run.
+# >=6: the 6.x line carries the decompression-bomb and infinite-loop fixes
+# (GHSA advisories against 5.x and earlier). Encrypted PDFs are refused rather
+# than pulling in `cryptography` for AES. PINNED: it ships inside the bundle and
+# parses files from strangers.
+pypdf==7.4.2

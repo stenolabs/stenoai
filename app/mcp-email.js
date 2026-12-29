@@ -169,6 +169,8 @@ function buildMailto(args, { maxLength = MAX_MAILTO_LENGTH } = {}) {
 async function runDraftEmail(args, { openMailto, writeClipboard }) {
   const { url, truncated, body } = buildMailto(args);
   if (!/^mailto:/i.test(url)) throw new EmailDraftError('Not a mail link');
+  // The draft first: when no mail app opens, the user's clipboard stays as it was.
+  await openMailto(url);
   let clipboard = false;
   if (truncated && typeof writeClipboard === 'function') {
     try {
@@ -178,7 +180,6 @@ async function runDraftEmail(args, { openMailto, writeClipboard }) {
       clipboard = false;
     }
   }
-  await openMailto(url);
   return {
     isError: false,
     link: null,
@@ -216,6 +217,8 @@ module.exports = {
   EMAIL_TOOL_NAME,
   EMAIL_PATTERN,
   MAX_MAILTO_LENGTH,
+  MAX_SUBJECT,
+  MAX_BODY,
   EmailDraftError,
   isValidEmail,
   isPlaceholderEmail,

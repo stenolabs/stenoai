@@ -15,13 +15,18 @@ import { ActionCardView } from './ActionCardView';
  * Suggested actions under a note: the cards proposed from its summary and
  * action items, plus "Suggest actions" to ask again. Renders nothing until
  * the user has a usable action connection or the note already has cards.
+ *
+ * `sharedOnly` shows just the cards the user filed with "Send to", for places
+ * without suggestions (an open report, a note still being rewritten).
  */
 export function SuggestedActions({
   summaryFile,
   hasNote,
+  sharedOnly = false,
 }: {
   summaryFile: string;
   hasNote: boolean;
+  sharedOnly?: boolean;
 }) {
   const cardsQuery = useActionCards(summaryFile);
   const suggest = useSuggestActions(summaryFile);
@@ -31,8 +36,10 @@ export function SuggestedActions({
   const [approvingId, setApprovingId] = React.useState<string | null>(null);
 
   const data = cardsQuery.data;
-  const visible = (data?.cards ?? []).filter((c) => c.status !== 'dismissed');
-  if (!data || (!data.available && visible.length === 0)) return null;
+  const visible = (data?.cards ?? []).filter(
+    (c) => c.status !== 'dismissed' && (!sharedOnly || c.share)
+  );
+  if (!data || ((sharedOnly || !data.available) && visible.length === 0)) return null;
 
   const run = () => {
     setSuggested(true);
@@ -54,7 +61,7 @@ export function SuggestedActions({
         >
           {t('actions.heading')}
         </h2>
-        {data.available && hasNote && (
+        {data.available && hasNote && !sharedOnly && (
           <Button
             variant="ghost"
             size="sm"

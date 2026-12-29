@@ -98,6 +98,8 @@ const { registerObsidianIpc } = require('./obsidian-ipc');
 const { registerStenoMcpIpc } = require('./steno-mcp-ipc');
 const { registerMcpActionsIpc } = require('./mcp-actions-ipc');
 const { registerRecipesIpc } = require('./recipes-ipc');
+const chatAttachments = require('./chat-attachments');
+const { registerChatAttachmentsIpc } = require('./chat-attachments-ipc');
 const { createActionsService, removeNoteCards } = require('./mcp-actions');
 const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
@@ -2073,7 +2075,7 @@ const deleteCommit = createDeleteCommit({
   // than clobbering it.
   onNoteGone: (entry) => {
     try { obsidianSync.removeNoteBySummaryPath(entry.originalSummaryPath); } catch (_) {}
-    // Its action cards too (the audit log of sent actions stays).
+    // Its action cards too, which quote it (the audit log of sent actions stays).
     removeCardsOfDeletedNote(entry.originalSummaryPath);
   },
   mayRemove: (entry, p) => {
@@ -2412,6 +2414,8 @@ function createWindow(options = {}) {
       contextIsolation: true,
       sandbox: true,
       preload: path.join(__dirname, 'preload.js'),
+      // Lets preload.js offer attaching by path; never in a packaged app.
+      ...(ALLOW_E2E_PATH_SEAMS ? { additionalArguments: ['--steno-e2e-paths'] } : {}),
       scrollBounce: true,
       // backgroundThrottling is left at its default (true) and toggled at
       // runtime instead — see applyRecordingBackgroundThrottling(). We only
@@ -2583,6 +2587,9 @@ function createTray() {
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
+  // On Linux the desktop decides what a left click does. KDE only passes it on,
+  // so without this nothing would happen there.
+  if (process.platform === 'linux') tray.on('click', showAndFocusWindow);
 
   updateTrayMenu();
 }
@@ -4586,7 +4593,7 @@ ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
 
 const activeQueryProcs = new Map();
 const contextQueries = new Map();
-const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, aiErrorCode } = require('./chat-query');
+const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode } = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   const sender = event.sender;
@@ -4632,6 +4639,9 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   };
   try {
     const payload = validateChatRequest(request);
+    // One environment for the whole answer, its plain-chat fallback included:
+    // it names the AI service the question was asked for.
+    const env = getChatEnv();
     if (payload.scope === 'live') {
       if (!systemAudioRecordingActive || request.recordingId !== String(recordingRuntimeState.startedAtMs)
           || !recordingRuntimeState.startedAtMs) throw new Error('This recording is no longer active.');
@@ -4647,11 +4657,18 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
       if (validated.error) throw new Error('This meeting is unavailable.');
       payload.file = validated.realPath;
     }
+    // Documents attached to the conversation: the renderer sends ids, main
+    // resolves them to the stored text files (chat-attachments.js), and the
+    // backend fits them into the prompt.
+    if (payload.attachments) {
+      payload.attachments = chatAttachments.resolveAttachments(chatAttachmentsDir(), payload.attachments);
+      if (!payload.attachments.length) delete payload.attachments;
+    }
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
     const runPlain = () => {
       const query = runChatQuery({
         spawn,
-        backend: getBackendPath(), env: getBackendEnv(getAiEnv()), cwd: getBackendCwd(),
+        backend: getBackendPath(), env, cwd: getBackendCwd(),
         payload, send, onFinish: cleanup,
       });
       entry.cancel = query.cancel;
@@ -4660,7 +4677,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     // as an agent (chat-agent.js); otherwise exactly as before.
     const agentTools = await prepareChatAgentTools(payload, send);
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
-    if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, entry, send, cleanup, runPlain });
+    if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, env, entry, send, cleanup, runPlain });
     else runPlain();
   } catch (error) {
     if (!cancelled) send('query-done', { success: false, error: error.message });
@@ -4696,9 +4713,8 @@ async function prepareChatAgentTools(payload, send = () => {}) {
   }
 }
 
-function runChatAgent({ queryId, payload, tools, entry, send, cleanup, runPlain }) {
+function runChatAgent({ queryId, payload, tools, env, entry, send, cleanup, runPlain }) {
   const spawn = require('child_process').spawn;
-  const env = getBackendEnv(getAiEnv());
   const service = getMcpActionsService();
   const chatKey = `chat-${crypto.createHash('sha256').update(String(queryId)).digest('hex').slice(0, 24)}`;
   const procs = new Set();
@@ -5254,7 +5270,36 @@ function getChatSessionsStore() {
   return chatSessionsStore;
 }
 
-ipcMain.handle('save-chat-sessions', async (event, data) => getChatSessionsStore().save(data));
+function chatAttachmentsDir() {
+  // Beside the chat history that refers to them. The shared data folder
+  // (getUserDataDir) also serves the dev app and other profiles, whose own
+  // history does not know these files and would sweep them as leftovers.
+  return path.join(app.getPath('userData'), chatAttachments.ATTACHMENTS_DIRNAME);
+}
+
+/**
+ * The attachment ids the saved chat sessions refer to, or null when the file
+ * is missing or unreadable. null means "unknown": the save-time prune and the
+ * launch sweep then delete nothing, so a history that cannot be read never
+ * takes the attachments down with it.
+ */
+function savedChatAttachmentIds() {
+  return chatAttachments.readSavedAttachmentIds(chatSessionsV2Path());
+}
+
+ipcMain.handle('save-chat-sessions', async (event, data) => {
+  // Attachments belong to messages: one referenced before this save and not
+  // after (a deleted chat) has its stored text deleted too, but only once the
+  // new history is on disk. A refused or failed save prunes nothing.
+  const before = savedChatAttachmentIds();
+  const result = getChatSessionsStore().save(data);
+  if (result.success) {
+    chatAttachments.pruneUnreferenced(chatAttachmentsDir(), before, chatAttachments.referencedAttachmentIds(data), {
+      protectedUntil: chatAttachments.damagedHistoryTime(chatSessionsV2Path()),
+    });
+  }
+  return result;
+});
 
 ipcMain.handle('load-chat-sessions', async () => getChatSessionsStore().load());
 
@@ -5549,6 +5594,17 @@ function shareSheetAvailable() {
 // is what actually keeps a stray call from crashing the process.
 ipcMain.handle('share-capability', () => shareSheetAvailable());
 
+// The OS locale with its region (en-GB, en-US), for the PDF's paper size:
+// Letter in the US and a few neighbours, A4 elsewhere. navigator.language in
+// the renderer is the UI language, which often has no region or the wrong one.
+ipcMain.handle('share-system-locale', () => {
+  try {
+    return app.getSystemLocale() || app.getLocale() || 'en-US';
+  } catch (_) {
+    return 'en-US';
+  }
+});
+
 // Hand a note to the native macOS share sheet (AirDrop, Mail, Messages, Notes).
 // Follows the same split as the three export handlers above: the renderer builds
 // the content, we own the bytes. Differences from them, all deliberate:
@@ -5559,7 +5615,13 @@ ipcMain.handle('share-capability', () => shareSheetAvailable());
 //   - Files are never deleted during the session (see share-temp.js).
 // Returns { success } only; success means the sheet opened, since popup() has no
 // completion callback and the app never learns the destination.
-ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor) => {
+// Upper bounds on what the renderer may hand the share handler. A designed
+// PDF's HTML is ~150 KB of fonts plus the note; a fallback text is the note
+// alone. Anything far past these is a bug or abuse, not a note.
+const SHARE_PAYLOAD_MAX_BYTES = 20 * 1024 * 1024;
+const SHARE_FALLBACK_TEXT_MAX_BYTES = 5 * 1024 * 1024;
+
+ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, anchor, fallbackText) => {
   try {
     if (kind !== 'pdf' && kind !== 'text') {
       return { success: false, error: 'Unsupported share type.' };
@@ -5567,6 +5629,18 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     if (typeof payload !== 'string' || payload.length === 0) {
       return { success: false, error: 'No content to share.' };
     }
+    if (Buffer.byteLength(payload, 'utf8') > SHARE_PAYLOAD_MAX_BYTES) {
+      return { success: false, error: 'The note is too large to share.' };
+    }
+    // An oversized fallback is dropped rather than refused: it only matters
+    // if the PDF render fails, and the PDF itself may be fine.
+    const usableFallback =
+      kind === 'pdf' &&
+      typeof fallbackText === 'string' &&
+      fallbackText.trim() !== '' &&
+      Buffer.byteLength(fallbackText, 'utf8') <= SHARE_FALLBACK_TEXT_MAX_BYTES
+        ? fallbackText
+        : null;
 
     // Fail before rendering: a stray call off darwin must not pay for a 15
     // second PDF render just to be refused. In an unpackaged e2e run we
@@ -5588,11 +5662,33 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     }
 
     const dir = shareTempDir(app.getPath('temp'));
-    const targetPath = path.join(dir, base);
+    let targetPath = path.join(dir, base);
 
     // Rasterise BEFORE touching the destination, so a render failure leaves no
-    // file behind. Mirrors export-note-pdf.
-    const bytes = kind === 'pdf' ? await renderHtmlToPdf(payload) : payload;
+    // file behind. Mirrors export-note-pdf. When the render fails and the
+    // renderer sent the note as plain text too, share that instead: the user
+    // asked to send the note, and a text file still gets it there.
+    let bytes;
+    let textual = kind !== 'pdf';
+    if (kind === 'pdf') {
+      try {
+        // Test-only seam (unpackaged e2e): make the render fail so the
+        // fallback below is reachable without breaking Chromium.
+        if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_FORCE_PDF_RENDER_FAIL === '1') {
+          throw new Error('PDF render failed (forced by e2e seam)');
+        }
+        bytes = await renderHtmlToPdf(payload);
+      } catch (renderErr) {
+        if (usableFallback === null) throw renderErr;
+        console.warn('[share] PDF render failed, sharing the note as text instead:', renderErr?.message);
+        bytes = usableFallback;
+        textual = true;
+        targetPath = path.join(dir, `${path.basename(base, path.extname(base)) || 'notes'}.txt`);
+        base = path.basename(targetPath);
+      }
+    } else {
+      bytes = payload;
+    }
 
     // Atomic write: tmp file in the SAME directory, then rename into place.
     // Sharing the same note twice overwrites the first file, which is fine: the
@@ -5604,7 +5700,7 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     // here can already read the notes we put here.
     const tmpPath = path.join(dir, `.${base}.${require('crypto').randomBytes(6).toString('hex')}.tmp`);
     try {
-      await fs.promises.writeFile(tmpPath, bytes, kind === 'pdf' ? undefined : 'utf-8');
+      await fs.promises.writeFile(tmpPath, bytes, textual ? 'utf-8' : undefined);
       await fs.promises.rename(tmpPath, targetPath);
     } catch (writeErr) {
       try { await fs.promises.unlink(tmpPath); } catch (_) {}
@@ -5617,7 +5713,10 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
     // file went. The path is returned ONLY here - outside the seam the renderer
     // has no business knowing, and a leaked absolute path is exactly what the
     // basename reduction exists to prevent.
-    if (ALLOW_E2E_PATH_SEAMS) return { success: true, path: targetPath };
+    // `fallback: 'text'` tells the renderer the PDF did not happen, so it can
+    // say so instead of leaving the user to find a .txt in the share sheet.
+    const sharedAs = textual && kind === 'pdf' ? { fallback: 'text' } : {};
+    if (ALLOW_E2E_PATH_SEAMS) return { success: true, path: targetPath, ...sharedAs };
 
     // Re-check rather than trust the entry gate above: this is the line that
     // stops `new undefined(...)` from taking the main process down.
@@ -5647,7 +5746,7 @@ ipcMain.handle('share-note-file', async (event, kind, defaultFilename, payload, 
       }
     }
     menu.popup(popupOptions);
-    return { success: true };
+    return { success: true, ...sharedAs };
   } catch (err) {
     return { success: false, error: String(err && err.message ? err.message : err) };
   }
@@ -10730,6 +10829,28 @@ registerFoldersIpc({
 // Obsidian vault sync IPC (#413): config toggle + vault picker + conflicts read.
 registerRecipesIpc({ ipcMain, recipesPath: () => path.join(getUserDataDir(), 'recipes.json') });
 
+// Documents attached to a chat: picker / drop / paste → backend extraction →
+// stored text under <userData>/chat-attachments (chat-attachments.js).
+registerChatAttachmentsIpc({
+  ipcMain,
+  dialog,
+  getMainWindow: () => mainWindow,
+  // Its own subprocess with a 60 s kill timeout: a hostile or huge document
+  // is refused ("took too long to read") instead of holding a backend process.
+  runExtract: chatAttachments.makeRunExtract({
+    spawn: require('child_process').spawn,
+    backend: () => getBackendPath(),
+    cwd: () => getBackendCwd(),
+    env: () => getBackendEnv(),
+  }),
+  attachmentsDir: chatAttachmentsDir,
+});
+// Text files no saved chat refers to, older than a week (a crash between
+// attaching and sending), are swept once per launch. With no readable sessions
+// file the references are unknown and the sweep does nothing.
+// Only by the instance that keeps running: a second one quits right away.
+if (gotSingleInstanceLock) try { chatAttachments.sweepOrphans(chatAttachmentsDir(), savedChatAttachmentIds(), { protectedUntil: chatAttachments.damagedHistoryTime(chatSessionsV2Path()) }); } catch (_) {}
+
 registerObsidianIpc({
   ipcMain,
   runPythonScript,
@@ -12380,13 +12501,7 @@ function getCloudKeyStore() {
 // address from config.json itself and drops the key when they are no longer
 // the ones named here (src/config.py get_cloud_api_key).
 function cloudKeyEnv() {
-  const cloud = getCloudKeyStore().load();
-  if (!cloud) return {};
-  return {
-    STENOAI_CLOUD_API_KEY: cloud.key,
-    STENOAI_CLOUD_API_KEY_PROVIDER: cloud.provider,
-    STENOAI_CLOUD_API_KEY_URL: cloud.url,
-  };
+  return getCloudKeyStore().env();
 }
 
 function hasCloudApiKey() {
@@ -12552,6 +12667,19 @@ function getAiEnv() {
     env.STENOAI_ADAPTER_TOKEN = session.token;
   }
   return env;
+}
+
+// A chat answer can take several backend calls and wait for an approval in
+// between. The backend refuses the next call when another AI provider (or
+// remote Ollama server) is configured by then (src/chat_query.py
+// require_same_provider), so a question asked of a local model, with the notes
+// and files in it, does not go to a cloud service chosen meanwhile.
+function getChatEnv() {
+  // With a second try, like the backend's own read: taking a file that is busy
+  // for a moment for "local" would get the question refused.
+  const cfg = readConfigFileAtLaunch(configJsonPath()) || {};
+  const aiEnv = getAiEnv();
+  return getBackendEnv({ ...aiEnv, ...chatProviderEnv(cfg, aiEnv) });
 }
 
 function getBackendEnv(extra = {}) {
@@ -12935,11 +13063,18 @@ ipcMain.handle('set-remote-ollama-url', async (event, url) => {
   }
 });
 
-ipcMain.handle('set-cloud-api-url', async (event, url) => {
+// `provider` is the service the address was typed for ('custom' or 'litellm'):
+// each keeps its own, whatever is selected by the time this runs.
+ipcMain.handle('set-cloud-api-url', async (event, url, provider) => {
   try {
     // While config.json still names the service the earlier single key is for.
     getCloudKeyStore().decideEarlierKeyOwner();
-    const result = await runPythonScript('simple_recorder.py', ['set-cloud-api-url', url]);
+    const result = await runPythonScript('simple_recorder.py', [
+      'set-cloud-api-url',
+      ...(provider === 'custom' || provider === 'litellm' ? ['--provider', provider] : []),
+      '--',
+      url,
+    ]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: true };
@@ -12973,9 +13108,14 @@ ipcMain.handle('set-cloud-provider', async (event, provider) => {
   }
 });
 
-ipcMain.handle('set-cloud-model', async (event, model) => {
+ipcMain.handle('set-cloud-model', async (event, model, provider) => {
   try {
-    const result = await runPythonScript('simple_recorder.py', ['set-cloud-model', model]);
+    const result = await runPythonScript('simple_recorder.py', [
+      'set-cloud-model',
+      ...(provider === 'litellm' || provider === 'openrouter' ? ['--provider', provider] : []),
+      '--',
+      model,
+    ]);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: true };
@@ -13034,6 +13174,20 @@ ipcMain.handle('test-cloud-api', async () => {
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Cloud API test failed: ${error.message}`);
+    return { success: false, error: error.message };
+  }
+});
+
+// LiteLLM model picker: GET <gateway>/v1/models, sent to the configured
+// gateway only, with the virtual key (when one is stored) as the bearer.
+ipcMain.handle('list-cloud-models', async () => {
+  try {
+    const env = cloudKeyEnv();
+    const result = await runPythonScript('simple_recorder.py', ['list-cloud-models'], false, env);
+    const jsonMatch = result.match(/\{.*\}/s);
+    if (jsonMatch) return JSON.parse(jsonMatch[0]);
+    return { success: false, error: 'No response' };
+  } catch (error) {
     return { success: false, error: error.message };
   }
 });
@@ -13293,7 +13447,7 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       onLog: (text) => sendDebugLog(`[linux-loopback] ${text}`),
       isOwn: isOwnLinuxAudioStream,
     });
-    // Whole frames: the renderer would swap left and right after a partial one.
+    // Chunks of any size: the renderer cuts them into equal blocks.
     capture.stdout.on('data', (chunk) => mainWindow?.webContents.send('linux-loopback-chunk', chunk));
     capture.proc.on('exit', (code, signal) => {
       // stop() clears the ref before killing, so reaching here still-referenced

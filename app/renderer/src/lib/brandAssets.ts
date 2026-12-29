@@ -1,7 +1,8 @@
 // AUTO-GENERATED brand assets for the branded PDF export (notesPdf.ts).
 // Base64 payloads are embedded so the exporter is fully self-contained at
 // runtime in the packaged app (no filesystem reads, no network). Sources:
-//   - website/public/fonts/ovo-regular.woff2  (Ovo, the display serif)
+//   - website/public/fonts/ovo-regular.woff2  (Ovo, the display serif;
+//     Copyright (c) 2011 Sorkin Type Co, SIL OFL 1.1, see pdfFonts.LICENSE.txt)
 //   - website/public/stenoai-logo.svg         (the paper+ink mark)
 // Regenerate with scripts if either source asset changes.
 /* eslint-disable */

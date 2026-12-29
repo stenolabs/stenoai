@@ -86,6 +86,10 @@ hiddenimports = [
     # CLI
     'click',
 
+    # Chat attachments: PDF text extraction (src/attachments.py). pypdf
+    # imports its codecs and filters lazily, so collect the whole package.
+    'pypdf',
+
     # Date handling
     'dateutil',
     'dateutil.parser',
@@ -135,6 +139,7 @@ else:
 # bundle silently breaks at runtime ("module not found" deep inside model
 # load). collect_submodules is the safe sledgehammer.
 hiddenimports += collect_submodules('pydantic')
+hiddenimports += collect_submodules('pypdf')
 hiddenimports += collect_submodules('numpy')
 hiddenimports += collect_submodules('huggingface_hub')
 
@@ -333,6 +338,8 @@ if os.path.exists(ollama_bin_dir):
 # scripts/build-ffmpeg-minimal.sh put beside the bundled binaries, plus the
 # summary that says which component each one covers.
 datas += [(os.path.join(SPECPATH, 'THIRD_PARTY_NOTICES.md'), 'licenses')]
+# The fonts are inside the renderer's bundle; their licence travels here.
+datas += [(os.path.join(SPECPATH, 'app', 'renderer', 'src', 'lib', 'pdfFonts.LICENSE.txt'), 'licenses/fonts')]
 _license_dir = os.path.join(ollama_bin_dir, 'licenses')
 require_licenses(Path(ollama_bin_dir))
 if os.path.isdir(_license_dir):

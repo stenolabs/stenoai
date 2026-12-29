@@ -114,6 +114,25 @@ test('a key stays with the service it was entered for', (t) => {
   assert.equal(store.load().key, 'sk-openai');
 });
 
+test('a LiteLLM gateway has an address and keys of its own', (t) => {
+  const both = { cloud_api_url: 'https://one.example/v1', litellm_api_url: 'https://gw.example/v1' };
+  const { store, save, setConfig } = setup(t, { cloud_provider: 'litellm', ...both });
+  assert.deepEqual(save('sk-virtual'), { success: true });
+  assert.deepEqual(store.load(), { key: 'sk-virtual', provider: 'litellm', url: 'https://gw.example/v1' });
+  // Typed for an address that is not the configured one any more.
+  assert.equal(store.save('sk-x', { provider: 'litellm', url: 'https://old.example/v1' }).error_code, 'service_changed');
+
+  setConfig({ cloud_provider: 'custom', ...both });
+  assert.equal(store.load(), null);
+  // The same address under the other service is still another key.
+  setConfig({ cloud_provider: 'custom', cloud_api_url: 'https://gw.example/v1' });
+  assert.equal(store.load(), null);
+  setConfig({ cloud_provider: 'litellm', litellm_api_url: 'https://two.example/v1' });
+  assert.equal(store.load(), null);
+  setConfig({ cloud_provider: 'litellm', cloud_api_url: 'https://gw.example/v1' });
+  assert.equal(store.save('sk-virtual', { provider: 'litellm', url: '' }).error_code, 'address_missing');
+});
+
 test('a custom endpoint keeps its key per address', (t) => {
   const { store, save, setConfig } = setup(t, { cloud_provider: 'custom', cloud_api_url: 'https://one.example/v1' });
   assert.deepEqual(save('key-one'), { success: true });
@@ -129,6 +148,15 @@ test('a custom endpoint keeps its key per address', (t) => {
   setConfig({ cloud_provider: 'custom', cloud_api_url: '' });
   assert.equal(store.load(), null);
   assert.equal(save('key-none').success, false);
+});
+
+test('a job is told its service even when there is no key', (t) => {
+  const { store, save, setConfig } = setup(t, { cloud_provider: 'litellm', litellm_api_url: 'http://gw:4000/v1' });
+  assert.deepEqual(store.env(), { STENOAI_CLOUD_API_KEY_PROVIDER: 'litellm', STENOAI_CLOUD_API_KEY_URL: 'http://gw:4000/v1' });
+  save('sk-1');
+  assert.equal(store.env().STENOAI_CLOUD_API_KEY, 'sk-1');
+  setConfig({ cloud_provider: 'openai', litellm_api_url: 'http://gw:4000/v1' });
+  assert.deepEqual(store.env(), { STENOAI_CLOUD_API_KEY_PROVIDER: 'openai', STENOAI_CLOUD_API_KEY_URL: '' });
 });
 
 test('an empty key removes only the selected service key', (t) => {

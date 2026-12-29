@@ -48,3 +48,12 @@ test('recipients a model proposes must be in the note and not example domains', 
     { args: { to: ['DANA@acme.co'], subject: 's' }, removed: 2 },
   );
 });
+
+test('a draft that does not open leaves the clipboard alone', async () => {
+  let clipboard = 'mine';
+  await assert.rejects(require('./mcp-email').runDraftEmail({ subject: 'S', body: 'x'.repeat(5000) }, {
+    openMailto: async () => { throw new Error('no mail app'); },
+    writeClipboard: async (text) => { clipboard = text; },
+  }), /no mail app/);
+  assert.equal(clipboard, 'mine');
+});
