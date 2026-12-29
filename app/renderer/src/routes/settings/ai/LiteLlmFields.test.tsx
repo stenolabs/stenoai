@@ -181,13 +181,19 @@ describe('LiteLlmFields', () => {
     expect(calls.log).not.toContain('list');
   });
 
-  test('a key typed just before leaving Settings is saved', async () => {
-    const { unmount } = renderFields(saved);
+  test('a key typed just before leaving Settings is saved, also behind another save', async () => {
+    let answer = (_: { models: string[] }) => {};
+    backend.list.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { unmount } = renderFields({ ...saved, ensureProvider: async () => {} });
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await waitFor(() => expect(calls.log).toContain('list'));
     const key = screen.getByLabelText('Virtual key (optional)');
     fireEvent.change(key, { target: { value: 'sk-last' } });
     fireEvent.blur(key);
     unmount();
+    answer({ models: ['late'] });
     await waitFor(() => expect(calls.log).toContain('key:sk-last for litellm https://gw.example.com/v1'));
+    expect(calls.log).not.toContain('model:late');
   });
 
   test('a model typed while the list loads stays', async () => {

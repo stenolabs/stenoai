@@ -55,7 +55,7 @@ click>=8.1.0
 filelock>=3.13
 pydantic>=2.5.0
 python-dateutil>=2.8.0
-openai>=1.0.0
+openai>=1.30.0
 anthropic>=0.18.0
 # OpenCC (pure-Python reimplementation) converts Chinese Simplified ↔ Traditional
 # for the zh-Hans / zh-Hant language options. Cross-platform, no native deps.

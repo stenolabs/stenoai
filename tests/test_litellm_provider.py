@@ -149,7 +149,7 @@ class LiteLlmClientTests(unittest.TestCase):
     def test_client_kwargs_use_the_normalised_base_and_key(self):
         self.assertEqual(
             openai_client_kwargs("litellm", "sk-virtual", "https://gw.example.com"),
-            {"api_key": "sk-virtual", "base_url": "https://gw.example.com/v1"},
+            {"api_key": "sk-virtual", "base_url": "https://gw.example.com/v1", "http_client": mock.ANY},
         )
 
     def test_no_key_gateway_gets_a_placeholder_bearer(self):
@@ -173,7 +173,10 @@ class LiteLlmClientTests(unittest.TestCase):
                 s = OllamaSummarizer(config=config)
             self.assertEqual(s.cloud_provider, "litellm")
             self.assertEqual(s.model_name, "team-claude")
-            fake_openai.assert_called_once_with(api_key=LITELLM_NO_KEY, base_url="https://gw.example.com/v1")
+            fake_openai.assert_called_once_with(
+                api_key=LITELLM_NO_KEY, base_url="https://gw.example.com/v1", http_client=mock.ANY,
+            )
+            self.assertFalse(fake_openai.call_args.kwargs["http_client"].follow_redirects)
 
     def test_summarizer_refuses_a_request_meant_for_another_service(self):
         # The service was changed while a request (a chat waiting for an
@@ -418,7 +421,8 @@ class CompletionCheckTests(unittest.TestCase):
         out = check_gateway_completion("https://gw.example.com", "sk-v", "team-gpt", client_factory=factory)
         self.assertEqual(out, {"success": True, "model": "team-gpt"})
         self.assertEqual(made["kwargs"], {
-            "api_key": "sk-v", "base_url": "https://gw.example.com/v1", "timeout": 60.0, "max_retries": 0,
+            "api_key": "sk-v", "base_url": "https://gw.example.com/v1", "http_client": mock.ANY,
+            "timeout": 60.0, "max_retries": 0,
         })
         self.assertEqual(made["body"]["model"], "team-gpt")
         # Reasoning models refuse max_tokens.

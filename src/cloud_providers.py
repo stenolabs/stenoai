@@ -129,8 +129,13 @@ def openai_client_kwargs(provider: str, api_key: str, custom_url: str = "") -> d
     elif provider == "litellm":
         kwargs["base_url"] = normalize_gateway_url(custom_url)
         kwargs["api_key"] = api_key or LITELLM_NO_KEY
+        # No redirects either way: meeting text goes to the address entered.
         if kwargs["base_url"].startswith("http://"):
             kwargs["http_client"] = _private_http_client()
+        else:
+            from openai import DefaultHttpxClient
+
+            kwargs["http_client"] = DefaultHttpxClient(follow_redirects=False)
     elif provider == "custom" and custom_url:
         kwargs["base_url"] = custom_url
     return kwargs

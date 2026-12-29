@@ -9,7 +9,7 @@
 
 import * as React from 'react';
 import { Check, Loader2, X } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -53,6 +53,10 @@ export function gatewayErrorMessage(err: unknown): string {
   if (kind === 'network') return t('litellm.error.network');
   return t('litellm.error.unknown', { message: shortDetail(err) });
 }
+
+// Shared by every opening of these fields, so that what one of them still has
+// to save (or remove) never lands on top of what a later one saved.
+const saveQueues = new WeakMap<QueryClient, Promise<unknown>>();
 
 type ListState =
   | { state: 'idle' }
@@ -141,10 +145,9 @@ export function LiteLlmFields({
       mounted.current = false;
     };
   }, []);
-  const queue = React.useRef<Promise<unknown>>(Promise.resolve());
   const enqueue = <T,>(work: () => Promise<T>): Promise<T> => {
-    const result = queue.current.then(work);
-    queue.current = result.catch(() => {});
+    const result = (saveQueues.get(queryClient) ?? Promise.resolve()).then(work);
+    saveQueues.set(queryClient, result.catch(() => {}));
     return result;
   };
   // Counts edits of the address and the key: an answer that was asked for with
@@ -166,10 +169,8 @@ export function LiteLlmFields({
     setUrlError('');
     setKeyError('');
     const started = edits.current;
-    if (ensureProvider) {
-      if (!mounted.current) return null;
-      await ensureProvider();
-    }
+    // Setup selects the service here, which it must not do once it is closed.
+    if (mounted.current || variant === 'settings') await ensureProvider?.();
     let saved = base;
     try {
       const result = await setCloudUrl.mutateAsync({ url: base, provider: 'litellm' });
@@ -215,7 +216,7 @@ export function LiteLlmFields({
     setList({ state: 'loading' });
     try {
       const result = await enqueue(async () => ((await saveGateway(entry)) && mounted.current ? listModels.mutateAsync() : null));
-      if (!result || edits.current !== started) {
+      if (!result || !mounted.current || edits.current !== started) {
         setList({ state: 'idle' });
         return;
       }

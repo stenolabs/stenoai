@@ -2523,7 +2523,7 @@ ANSWER:"""
             )
         except Exception as e:
             logger.error(f"Streaming query failed: {e}")
-            yield f"\n[Error: {e}]"
+            yield f"\n[Error: {error_text(e)}]"
 
     def query_transcript(self, transcript: str, question: str, language: str = "en") -> Optional[str]:
         """

@@ -63,6 +63,7 @@ try:
 except ImportError:
     OllamaSummarizer = None
 
+from src.cloud_providers import error_text
 from src.language_detect import detect_transcript_language
 from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
 from src.note_sections import my_notes_text, transcript_line, user_notes_line
@@ -75,7 +76,6 @@ class _WithoutCloudKey(logging.Formatter):
     """Some gateways repeat the key in their error text, tracebacks included."""
 
     def format(self, record):
-        from src.cloud_providers import error_text
         return error_text(super().format(record))
 
 
@@ -2275,7 +2275,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 # the same "try a smaller model" recommendation it shows for
                 # reprocess — instead of a generic processing failure.
                 logger.error(f"Summarization failed: {_stream_error}")
-                err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+                err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
                 print(f"STREAM_ERROR:{err_msg}", flush=True)
                 sys.exit(1)
 
@@ -4751,7 +4751,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # message containing newlines (tracebacks can) would be truncated
             # to its first line. Flatten newlines into spaces so the whole
             # message survives on one line.
-            err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+            err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
             print(f"STREAM_ERROR:{err_msg}", flush=True)
             sys.exit(1)
 
@@ -5381,7 +5381,7 @@ def generate_report(summary_file, template_id):
 
     if _stream_error is not None:
         logger.error(f"Report generation failed: {_stream_error}")
-        err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+        err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
         print(f"STREAM_ERROR:{err_msg}", flush=True)
         sys.exit(1)
 
@@ -5702,7 +5702,7 @@ def query_streaming(transcript_file, question):
             sys.stdout.flush()
         print("CHAT_STREAM_COMPLETE", flush=True)
     except Exception as e:
-        print(f"CHAT_STREAM_ERROR:{e}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(e)}", flush=True)
 
 
 def _chat_corpus_char_budget(ai_provider: str, model: str) -> int:
@@ -5869,7 +5869,7 @@ def chat_global_streaming(question, folder):
     if not corpus:
         error = ("No notes in this folder yet. Pick another or remove the filter."
                  if folder and folder != 'all' else "No notes found yet. Record a meeting first.")
-        print(f"CHAT_STREAM_ERROR:{error}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(error)}", flush=True)
         return
 
     language = config.get_language()
@@ -5884,7 +5884,7 @@ def chat_global_streaming(question, folder):
             sys.stdout.flush()
         print("CHAT_STREAM_COMPLETE", flush=True)
     except Exception as e:
-        print(f"CHAT_STREAM_ERROR:{e}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(e)}", flush=True)
 
 
 @cli.command(name='chat-context-streaming')
