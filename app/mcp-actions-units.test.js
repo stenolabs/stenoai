@@ -124,10 +124,12 @@ test('IPC: note paths are validated, ids type-checked, errors carry a code and n
   const { ActionError } = require('./mcp-actions');
   const handlers = {};
   const calls = [];
+  const shares = [];
   const service = {
     approve: async (...a) => { calls.push(a); return { id: 'c1', status: 'done' }; },
     list: async () => { throw new Error('boom with secret at-abc'); },
     remove: () => { throw new ActionError('not-found', 'Connection not found'); },
+    proposeShare: async (...a) => { shares.push(a); return { card: { id: 'c2' } }; },
   };
   registerMcpActionsIpc({
     ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } },
@@ -147,6 +149,16 @@ test('IPC: note paths are validated, ids type-checked, errors carry a code and n
     ['/real/ok.json', 'c1', { a: 1 }, { alwaysAllow: true }],
     ['/real/ok.json', 'c1', { a: 1 }, { alwaysAllow: false }],
   ]);
+  const share = async (file, input) => (await handlers['actions-propose-share']({}, file, input)).error_code;
+  const page = { target: 'notion', connectionId: 'n1', arguments: { title: 'T' } };
+  assert.equal(await share('evil.json', page), 'invalid-note');
+  assert.equal(await share('ok.json', 'notion'), 'invalid-input');
+  assert.equal(await share('ok.json', { ...page, target: 'linear' }), 'invalid-input');
+  assert.equal(await share('ok.json', { ...page, connectionId: '../x' }), 'invalid-id');
+  assert.equal(await share('ok.json', { ...page, arguments: { title: 'T', content: 'x'.repeat(256 * 1024) } }), 'note-too-long');
+  assert.deepEqual(shares, []);
+  assert.equal(await share('ok.json', { ...page, extra: 1 }), undefined);
+  assert.deepEqual(shares, [['/real/ok.json', page]]);
   assert.equal((await handlers['actions-set-auto-approve']({}, 'c1', 'yes')).error_code, 'invalid-input');
   assert.deepEqual(await handlers['actions-list']({}), { success: false, error_code: 'error', error: 'Something went wrong' });
   assert.deepEqual(await handlers['actions-remove']({}, 'x'), { success: false, error_code: 'not-found', error: 'Connection not found' });

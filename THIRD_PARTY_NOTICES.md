@@ -1,7 +1,7 @@
 # Third-party software bundled with Steno
 
-The desktop app ships a few native programs and speech samples next to its own code.
-The licence texts of the programs are bundled under `licenses/` in the app's backend
+The desktop app ships a few native programs, speech samples and fonts next to its own
+code. The licence texts of the programs and fonts are bundled under `licenses/` in the app's backend
 resources; this file says which component each one covers and where its source comes from.
 
 | Component | Platforms | Licence | Bundled licence text | Source |
@@ -15,6 +15,7 @@ resources; this file says which component each one covers and where its source c
 | FluidAudio (linked into the speaker detection helper `steno-diarize`) | macOS | Apache-2.0; the code it includes from other projects under the licences in its `ThirdPartyLicenses/` | `licenses/fluidaudio/LICENSE`, `licenses/fluidaudio/ThirdPartyLicenses/` | https://github.com/FluidInference/FluidAudio at the version pinned in `diarize-sidecar/Package.resolved` |
 | Silero VAD model weights (`src/data/silero_vad.onnx`, and `src/data/silero_vad_16k.npz` taken from it by `scripts/export_silero_weights.py`) | all | MIT | `licenses/silero-vad/silero_vad.LICENSE` | https://github.com/snakers4/silero-vad, `src/silero_vad/data/silero_vad.onnx` as of v6.2 (unchanged through v6.2.3) |
 | Speech samples `src/data/lead_in_*.wav` (one sentence per language) | all | CC-BY-4.0 | https://creativecommons.org/licenses/by/4.0/ | FLEURS, by Google (Conneau et al., 2022), https://huggingface.co/datasets/google/fleurs; from the `dev` split, trimmed to the speech and scaled in volume: de 10128878214126221959, en 10280794863324544626, es 10027710469591428283, fr 10572150933399515603, it 10055650398672901952, nl 6329212200601542666, pt 10777509745863636963, ru 10479628937192443242 |
+| Fonts: Ovo (interface and PDF export), Inter and JetBrains Mono (PDF export, Latin subsets) | all | OFL-1.1 | `licenses/fonts/pdfFonts.LICENSE.txt` | Ovo by Sorkin Type Co; `@fontsource-variable/inter` 5.1.0 (https://github.com/rsms/inter); `@fontsource/jetbrains-mono` 5.1.0 (https://github.com/JetBrains/JetBrainsMono) |
 
 The Linux and Windows FFmpeg also contain small parts of GCC's own runtime library
 (libgcc), GPL-3.0-or-later with the GCC Runtime Library Exception. That exception
