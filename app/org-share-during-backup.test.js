@@ -28,6 +28,7 @@ function app() {
   const handlers = {};
   const uploads = [];
   const attempts = {};
+  const failures = {};
   const config = { org_auto_backup_enabled: true };
   const failing = new Set();
   let release;
@@ -43,7 +44,7 @@ function app() {
       return { meeting: { id: `m${n}` }, s3_key: `k${n}` };
     },
     recordOrgBackupAttempt: (note, id) => { attempts[note] = id; },
-    recordOrgBackupFailure: () => {},
+    recordOrgBackupFailure: (note, message) => { failures[note] = message; },
     isOrgBackupAttempted: (note) => note in attempts,
     loadOrgSession: () => session,
     switchOrg: (orgId) => { session = { adapterUrl: 'https://org', orgId }; },
@@ -56,7 +57,7 @@ function app() {
   };
   vm.runInNewContext(pieces.join('\n'), sandbox);
   const call = (name, payload) => handlers[name]({}, payload);
-  return { call, uploads, attempts, release, config, failing, switchOrg: (id) => sandbox.switchOrg(id) };
+  return { call, uploads, attempts, failures, release, config, failing, switchOrg: (id) => sandbox.switchOrg(id) };
 }
 
 // Enough turns for a call to get through its awaits and join the queue.
@@ -156,7 +157,7 @@ test('Share after signing in to another organisation is not passed off as the fi
 });
 
 test('Share that waited while the user switched organisation sends nothing to the new one', async () => {
-  const { call, uploads, release, switchOrg } = app();
+  const { call, uploads, failures, release, switchOrg } = app();
   const backup = call('org-try-auto-backup', NOTE);
   await tick();
   const share = call('org-share-meeting', NOTE);
@@ -167,6 +168,7 @@ test('Share that waited while the user switched organisation sends nothing to th
   assert.equal(uploads.length, 1, 'only the backup into the first organisation');
   assert.equal(s.success, false);
   assert.match(s.error, /switched organisation/);
+  assert.deepEqual(failures, {}, 'not recorded as a failed backup');
 });
 
 test('the same note under another spelling of its path waits as well', async () => {
@@ -218,4 +220,18 @@ test('an auto-backup that waited while the user switched organisation is no long
   const [, b] = await Promise.all([share, backup]);
   assert.deepEqual({ ...b }, { attempted: false, reason: 'not-due' });
   assert.deepEqual(uploads, ['Weekly: # Weekly']);
+});
+
+test('an auto-backup through the real path after a Share through another spelling uploads once', async () => {
+  const { call, uploads, attempts, release } = app();
+  const share = call('org-share-meeting', { ...NOTE, summaryFile: '/out/./a_summary.json' });
+  await tick();
+  const backup = call('org-try-auto-backup', NOTE);
+  await tick();
+  release();
+  const [s, b] = await Promise.all([share, backup]);
+  assert.equal(s.success, true);
+  assert.deepEqual(uploads, ['Weekly: # Weekly']);
+  assert.deepEqual({ ...b }, { attempted: false, reason: 'already-attempted' });
+  assert.equal(attempts[NOTE.summaryFile], 'm1');
 });

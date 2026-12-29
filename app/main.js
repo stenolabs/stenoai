@@ -16194,7 +16194,10 @@ async function shareMeetingToOrg(payload) {
     const { meeting, s3_key } = await runOrgNoteUpload(summaryFile, async (previous) => {
       const content = orgUploadContent({ title, body, transcript, visibility });
       if (content !== clickedIn) {
-        throw new Error('You switched organisation while this note was being shared. Share it again to send it there.');
+        throw Object.assign(
+          new Error('You switched organisation while this note was being shared. Share it again to send it there.'),
+          { notAFailure: true },
+        );
       }
       // The upload this one waited for already put this very note into the
       // org: that copy is the share. Edited since, it is shared again.
@@ -16214,8 +16217,9 @@ async function shareMeetingToOrg(payload) {
   } catch (e) {
     // Record the failure so a manual Share that fails also leaves a
     // persistent, retryable indicator on the note (mirrors auto-backup).
+    // Stopped because the user switched organisation: nothing failed.
     const sf = payload?.summaryFile;
-    if (sf) recordOrgBackupFailure(sf, e.message);
+    if (sf && !e.notAFailure) recordOrgBackupFailure(sf, e.message);
     return { success: false, error: e.message };
   }
 }
@@ -16412,7 +16416,7 @@ async function tryOrgAutoBackup(payload) {
     // due, so the next run that writes its notes tries again.
     let skipped = null;
     try {
-      const uploaded = await runOrgNoteUpload(summaryFile, async () => {
+      const uploaded = await runOrgNoteUpload(summaryFile, async (previous) => {
         // Checked once the upload of this note that ran before is done.
         // Shared by hand meanwhile:
         if (isOrgBackupAttempted(summaryFile)) {
@@ -16435,6 +16439,13 @@ async function tryOrgAutoBackup(payload) {
           return null;
         }
         const content = orgUploadContent({ title, body, transcript, visibility });
+        // Shared by hand just before, through another spelling of the path:
+        // that copy is the backup, marked under this path too.
+        if (previous?.meeting && previous.content === content) {
+          recordOrgBackupAttempt(summaryFile, previous.meeting.id);
+          skipped = 'already-attempted';
+          return previous;
+        }
         const result = { ...await uploadMeetingToOrg({ title, body, transcript, visibility }), content };
         recordOrgBackupAttempt(summaryFile, result.meeting?.id);
         return result;
