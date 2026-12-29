@@ -170,14 +170,26 @@ describe('keepLoopbackAlive', () => {
     stream.all[0].onended?.();
     await vi.advanceTimersByTimeAsync(0);
   };
-  const setUp = (acquire: () => Promise<LoopbackResult>) => {
-    const seen = { active: true, attach: vi.fn(), onEnded: vi.fn(), onLost: vi.fn(), acquire: vi.fn(acquire) };
+  const setUp = (acquire: () => Promise<LoopbackResult>, followsOutput = true) => {
     const stream = audio();
+    // What is in the recording, by the calls that put it there and took it out.
+    const recorded: unknown[] = [stream];
+    const seen = {
+      active: true,
+      recorded,
+      attach: vi.fn((s: unknown) => { recorded.push(s); }),
+      detach: vi.fn((s: unknown) => { recorded.splice(recorded.indexOf(s), 1); }),
+      onAcquire: vi.fn(),
+      onLost: vi.fn(),
+      acquire: vi.fn(acquire),
+    };
     keepLoopbackAlive({
       stream: stream as unknown as MediaStream,
       isActive: () => seen.active,
       attach: seen.attach,
-      onEnded: seen.onEnded,
+      detach: seen.detach,
+      followsOutput,
+      onAcquire: seen.onAcquire,
       onLost: seen.onLost,
       acquire: seen.acquire,
     });
@@ -188,21 +200,22 @@ describe('keepLoopbackAlive', () => {
   test('a stream that ends is replaced, again and again, without a notice', async () => {
     const streams = [audio(), audio(), audio(), audio()];
     let next = 0;
-    const { stream, attach, onLost } = setUp(async () => got(streams[next++]));
+    const { stream, recorded, onLost } = setUp(async () => got(streams[next++]));
     for (const s of [stream, ...streams.slice(0, 3)]) {
       await vi.advanceTimersByTimeAsync(60_000);
       await end(s);
+      expect(recorded).toEqual([streams[next - 1]]);
     }
-    expect(attach.mock.calls.map(([s]) => s)).toEqual(streams.flatMap((s) => [null, s]));
+    expect(next).toBe(4);
     expect(onLost).not.toHaveBeenCalled();
   });
 
   test('says so once when it cannot be had again', async () => {
     const error = timeout();
-    const { stream, attach, acquire, onLost } = setUp(async () => ({ kind: 'failed', error }));
+    const { stream, recorded, acquire, onLost } = setUp(async () => ({ kind: 'failed', error }));
     await end(stream);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(attach.mock.calls).toEqual([[null]]);
+    expect(recorded).toEqual([]);
     expect(acquire).toHaveBeenCalledTimes(1);
     expect(onLost.mock.calls).toEqual([[error]]);
   });
@@ -236,12 +249,87 @@ describe('keepLoopbackAlive', () => {
     answer(got(late));
     await vi.advanceTimersByTimeAsync(0);
     expect(late.all[0].stop).toHaveBeenCalled();
-    expect(during.attach.mock.calls).toEqual([[null]]);
+    expect(during.attach).not.toHaveBeenCalled();
 
     const after = setUp(async () => got(audio()));
     after.seen.active = false;
     await end(after.stream);
     expect(after.acquire).not.toHaveBeenCalled();
     expect(after.onLost).not.toHaveBeenCalled();
+  });
+
+  describe('when the default output changes', () => {
+    let output = '';
+    const change = async (label: string) => {
+      output = label;
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    beforeEach(async () => {
+      output = 'Headset';
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: Object.assign(new EventTarget(), {
+          enumerateDevices: async () => [
+            { kind: 'audioinput', deviceId: 'default', label: `Mic of ${output}`, groupId: 'm' },
+            { kind: 'audiooutput', deviceId: 'default', label: output, groupId: 'g' },
+          ],
+        }),
+      });
+    });
+
+    test('the new one is captured too, and each only once', async () => {
+      const speakers = audio();
+      const { stream, recorded, acquire, onAcquire, onLost } = setUp(async () => got(speakers), false);
+      await vi.advanceTimersByTimeAsync(0);
+      for (const label of ['Speakers', 'Headset', 'Speakers', 'Headset']) await change(label);
+      // An app that is set to one of them is still heard.
+      expect(recorded).toEqual([stream, speakers]);
+      expect(acquire).toHaveBeenCalledTimes(1);
+      expect(onAcquire.mock.calls).toEqual([['output changed']]);
+      expect(onLost).not.toHaveBeenCalled();
+    });
+
+    test('the end of the earlier one, unplugged, needs no other', async () => {
+      const streams = [audio(), audio()];
+      let next = 0;
+      const { stream, recorded, acquire, onLost } = setUp(async () => got(streams[next++]), false);
+      await vi.advanceTimersByTimeAsync(0);
+      await change('Speakers');
+      await end(stream);
+      expect(recorded).toEqual([streams[0]]);
+      expect(acquire).toHaveBeenCalledTimes(1);
+      // Plugged in again.
+      await change('Headset');
+      expect(recorded).toEqual(streams);
+      expect(onLost).not.toHaveBeenCalled();
+    });
+
+    test('nothing happens when another device comes or goes, or the capture follows', async () => {
+      const stays = setUp(async () => got(audio()), false);
+      const follows = setUp(async () => got(audio()));
+      await vi.advanceTimersByTimeAsync(0);
+      await change('Headset');
+      expect(stays.acquire).not.toHaveBeenCalled();
+      stays.seen.active = false;
+      await change('Speakers');
+      expect(stays.acquire).not.toHaveBeenCalled();
+      expect(follows.acquire).not.toHaveBeenCalled();
+    });
+
+    test('a change while a new one is asked for is not missed', async () => {
+      const answers: ((r: LoopbackResult) => void)[] = [];
+      const { stream, recorded } = setUp(() => new Promise((resolve) => { answers.push(resolve); }), false);
+      await vi.advanceTimersByTimeAsync(0);
+      await end(stream);
+      await change('Speakers');
+      const [first, second] = [audio(), audio()];
+      answers[0](got(first));
+      await vi.advanceTimersByTimeAsync(0);
+      answers[1](got(second));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.all[0].stop).toHaveBeenCalled();
+      expect(recorded).toEqual([second]);
+    });
   });
 });

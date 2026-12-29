@@ -28,6 +28,7 @@ vi.mock('@/lib/utils', async (original) => ({
   ...(await original<typeof import('@/lib/utils')>()),
   isMac: true,
   isLinux: false,
+  isWindows: false,
 }));
 vi.mock('./useRecording', () => ({ useRecordingShellState: () => h.rec }));
 vi.mock('./useModels', () => ({ useTranscriptionEngine: () => ({ data: 'whisper' }) }));

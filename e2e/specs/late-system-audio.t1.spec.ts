@@ -12,7 +12,8 @@ import { test, expect } from '../fixtures/electron';
  *  - a failed request is repeated, and system audio that arrives late lands in
  *    the running recording;
  *  - when it stays unavailable, the user is told while still recording;
- *  - the same when it ends in the middle of a recording.
+ *  - the same when it ends in the middle of a recording;
+ *  - on Windows it follows the default output to another device.
  *
  * `STENOAI_E2E_RENDERER_PLATFORM` selects the getDisplayMedia branch on any
  * host; the request itself is stubbed, as in no-microphone.t1.
@@ -200,4 +201,32 @@ test('system audio that ends for good warns and keeps recording', async ({ launc
   await expect.poll(() => ipcCalls(app), SLOW).toContain(MIC_ONLY);
   const queue = await page.evaluate(() => window.stenoai.recording.getQueue());
   expect(queue.hasRecording).toBe(true);
+});
+
+test('on Windows, system audio follows the default output to another device', async ({ launchApp, userDataDir }) => {
+  const { app, page } = await launchApp({
+    mockIpc: true, fakeAudio: true, env: { ...ENV, STENOAI_E2E_RENDERER_PLATFORM: 'win32' },
+  });
+  await page.evaluate(() => {
+    const w = window as Window & { __output?: string };
+    w.__output = 'Headset';
+    Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', {
+      configurable: true,
+      value: async () => [{ kind: 'audiooutput', deviceId: 'default', label: w.__output, groupId: 'g' }],
+    });
+  });
+  await stubDisplayMedia(page, ['tone']);
+  await start(page);
+  await expect.poll(() => rightPeak(page), SLOW).toBeGreaterThan(0.1);
+  await expect.poll(() => sendsOn(app, 'system-audio-recording-state'), SLOW).toContain('true');
+
+  await page.evaluate(() => {
+    (window as Window & { __output?: string }).__output = 'Speakers';
+    navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+  });
+  await expect.poll(() => requests(page), SLOW).toBe(2);
+  await expect.poll(() => rightPeak(page), SLOW).toBeGreaterThan(0.1);
+  const log = () => fs.readFileSync(path.join(userDataDir, 'logs', 'processing.log'), 'utf8');
+  await expect.poll(log, SLOW).toContain('[sysaudio] the default output changed during the recording');
+  expect(await ipcCalls(app)).not.toContain(MIC_ONLY);
 });

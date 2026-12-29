@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ipc, type QueueStatus } from '@/lib/ipc';
 import { appendDebugLog } from '@/lib/debugLogs';
-import { isLinux, isMac } from '@/lib/utils';
+import { isLinux, isMac, isWindows } from '@/lib/utils';
 import {
   acquireLoopback,
   keepLoopbackAlive,
@@ -123,12 +123,12 @@ export function useSystemAudioCapture() {
   const recorderRef = React.useRef<MediaRecorder | null>(null);
   const micStreamRef = React.useRef<MediaStream | null>(null);
   const stopMicWatchRef = React.useRef<(() => void) | null>(null);
-  const sysStreamRef = React.useRef<MediaStream | null>(null);
+  const sysStreamsRef = React.useRef<MediaStream[]>([]);
   const audioCtxRef = React.useRef<AudioContext | null>(null);
   const mixedStreamRef = React.useRef<MediaStream | null>(null);
   // Only set on Linux (see lib/linuxLoopbackStream.ts) — holds the handle
   // that stops the main-side pw-record subprocess and IPC subscription.
-  // sysStreamRef holds the resulting MediaStream either way, same as mac/
+  // sysStreamsRef holds the resulting MediaStream either way, same as mac/
   // Windows; this ref exists only for the extra teardown step Linux needs.
   const linuxLoopbackRef = React.useRef<LinuxLoopbackStream | null>(null);
   const stopLinuxLoopback = () => {
@@ -204,14 +204,14 @@ export function useSystemAudioCapture() {
       stopMicWatchRef.current?.();
       stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
-      sysStreamRef.current?.getTracks().forEach((t) => t.stop());
+      sysStreamsRef.current.forEach((s) => s.getTracks().forEach((t) => t.stop()));
       mixedStreamRef.current?.getTracks().forEach((t) => t.stop());
       stopLinuxLoopback();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => { /* already closed */ });
       }
       micStreamRef.current = null;
-      sysStreamRef.current = null;
+      sysStreamsRef.current = [];
       mixedStreamRef.current = null;
       audioCtxRef.current = null;
       recorderRef.current = null;
@@ -450,7 +450,7 @@ export function useSystemAudioCapture() {
                 result.stream.getTracks().forEach((t) => t.stop());
                 return { kind: 'cancelled' } as const;
               }
-              sysStreamRef.current = result.stream;
+              sysStreamsRef.current = [result.stream];
               return result;
             });
             const early = noInputDeviceErr
@@ -471,7 +471,7 @@ export function useSystemAudioCapture() {
               throw early.kind === 'failed' ? early.error : LOOPBACK_OFF;
             }
           }
-          if (!lateLoopback) sysStreamRef.current = sysStream;
+          if (!lateLoopback) sysStreamsRef.current = sysStream ? [sysStream] : [];
         } catch (loopbackErr) {
           // Stopped meanwhile: the refs and main's pw-record may already belong
           // to the next recording, so only this attempt's own streams go.
@@ -484,7 +484,7 @@ export function useSystemAudioCapture() {
           }
           sysStream?.getTracks().forEach((t) => t.stop());
           sysStream = null;
-          sysStreamRef.current = null;
+          sysStreamsRef.current = [];
           // Branch on PLATFORM, not on whether the ref got assigned: main may
           // have a live pw-record even when the failure landed before the ref
           // was set, and disableLoopbackAudio() is a no-op on Linux.
@@ -539,8 +539,9 @@ export function useSystemAudioCapture() {
         sysGain.channelCountMode = 'explicit';
         sysGain.channelInterpretation = 'speakers';
         sysGain.gain.value = 0.7;
-        let sysSource = sysStream ? ctx.createMediaStreamSource(sysStream) : null;
-        sysSource?.connect(sysGain);
+        const sysSources = new Map<MediaStream, MediaStreamAudioSourceNode>();
+        if (sysStream) sysSources.set(sysStream, ctx.createMediaStreamSource(sysStream));
+        sysSources.forEach((source) => source.connect(sysGain));
 
         const merger = ctx.createChannelMerger(2);
         micGain.connect(merger, 0, 0);  // mic → L
@@ -735,7 +736,7 @@ export function useSystemAudioCapture() {
         const sysAnalyser = ctx.createAnalyser();
         sysAnalyser.fftSize = 512;
         sysAnalyser.smoothingTimeConstant = 0;
-        sysSource?.connect(sysAnalyser);
+        sysSources.forEach((source) => source.connect(sysAnalyser));
 
         const computeRms = (analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number => {
           analyser.getByteTimeDomainData(buf);
@@ -786,7 +787,7 @@ export function useSystemAudioCapture() {
         {
           const armedCfg = silenceConfigRef.current;
           logAutoStop(
-            `armed: enabled=${armedCfg.enabled} minutes=${armedCfg.minutes} systemAudio=${sysSource ? 'true' : lateLoopback ? 'pending' : 'false'}`,
+            `armed: enabled=${armedCfg.enabled} minutes=${armedCfg.minutes} systemAudio=${sysSources.size ? 'true' : lateLoopback ? 'pending' : 'false'}`,
           );
         }
 
@@ -954,7 +955,7 @@ export function useSystemAudioCapture() {
             void bridge.settings.showMicrophoneChangedNotification({
               label: switched ? change.label : null,
               systemAudio: Boolean(
-                sysStreamRef.current?.getAudioTracks().some((t) => t.readyState !== 'ended'),
+                sysStreamsRef.current.some((s) => s.getAudioTracks().some((t) => t.readyState !== 'ended')),
               ),
             });
           },
@@ -963,13 +964,18 @@ export function useSystemAudioCapture() {
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now. One whose
         //    capture ends is asked for again (Linux reports that by itself).
-        const attachLoopback = (stream: MediaStream | null) => {
-          sysSource?.disconnect();
-          sysSource = stream ? ctx.createMediaStreamSource(stream) : null;
-          sysSource?.connect(sysGain);
-          sysSource?.connect(sysAnalyser);
-          sysStreamRef.current = stream;
-          if (stream) bridge.recording.reportLoopbackStatus('system audio joined the running recording');
+        const attachLoopback = (stream: MediaStream) => {
+          const source = ctx.createMediaStreamSource(stream);
+          source.connect(sysGain);
+          source.connect(sysAnalyser);
+          sysSources.set(stream, source);
+          sysStreamsRef.current = [...sysSources.keys()];
+          bridge.recording.reportLoopbackStatus('system audio joined the running recording');
+        };
+        const detachLoopback = (stream: MediaStream) => {
+          sysSources.get(stream)?.disconnect();
+          sysSources.delete(stream);
+          sysStreamsRef.current = [...sysSources.keys()];
         };
         const isRunning = () => !cancelled() && !startFailed && activeRef.current;
         const onLoopbackLost = async (error: unknown) => {
@@ -992,7 +998,13 @@ export function useSystemAudioCapture() {
           acquire: () => requestLoopback({ permissionGranted: true }),
           isActive: isRunning,
           attach: attachLoopback,
-          onEnded: () => bridge.recording.reportLoopbackStatus('system audio ended during the recording'),
+          detach: detachLoopback,
+          followsOutput: !isWindows,
+          onAcquire: (reason) => bridge.recording.reportLoopbackStatus(
+            reason === 'ended'
+              ? 'system audio ended during the recording'
+              : 'the default output changed during the recording',
+          ),
           onLost: (error) => { void onLoopbackLost(error); },
         });
         if (sysStream && !isLinux) keepLoopback(sysStream);
@@ -1019,7 +1031,7 @@ export function useSystemAudioCapture() {
           sysGain.connect(heardAnalyser);
           const heardBuf = new Float32Array(new ArrayBuffer(heardAnalyser.fftSize * 4));
           heardIntervalRef.current = setInterval(() => {
-            if (!activeRef.current || !sysSource) return;
+            if (!activeRef.current || sysSources.size === 0) return;
             heardAnalyser.getFloatTimeDomainData(heardBuf);
             bridge.recording.reportSystemAudioHeard(
               captureId, HEARD_INTERVAL_MS, heardBuf.some((v) => Math.abs(v) > HEARD_LEVEL),
@@ -1272,14 +1284,14 @@ export function useSystemAudioCapture() {
       stopMicWatchRef.current?.();
       stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
-      sysStreamRef.current?.getTracks().forEach((t) => t.stop());
+      sysStreamsRef.current.forEach((s) => s.getTracks().forEach((t) => t.stop()));
       mixedStreamRef.current?.getTracks().forEach((t) => t.stop());
       stopLinuxLoopback();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => { /* already closed */ });
       }
       micStreamRef.current = null;
-      sysStreamRef.current = null;
+      sysStreamsRef.current = [];
       mixedStreamRef.current = null;
       audioCtxRef.current = null;
       recorderRef.current = null;

@@ -105,54 +105,119 @@ export async function acquireLoopback(opts: {
 const SHORT_LIVED_MS = 30_000;
 const MAX_SHORT_LIVED = 3;
 
+/** Names the device behind the system's default output, if it can be told. */
+async function defaultOutput(): Promise<string | undefined> {
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const found = devices.find((d) => d.kind === 'audiooutput' && d.deviceId === 'default');
+  return found && `${found.label}\n${found.groupId}`;
+}
+
+/** Calls `onMove` when the default output becomes another device, while `isActive`. */
+function watchDefaultOutput(isActive: () => boolean, onMove: (from: string, to: string) => void): void {
+  const { mediaDevices } = navigator;
+  let last = defaultOutput();
+  const onDeviceChange = async () => {
+    if (!isActive()) {
+      mediaDevices.removeEventListener('devicechange', onDeviceChange);
+      return;
+    }
+    const before = last;
+    const now = defaultOutput();
+    last = now;
+    const [from, to] = await Promise.all([before, now]);
+    if (from && to && from !== to) onMove(from, to);
+  };
+  mediaDevices.addEventListener('devicechange', onDeviceChange);
+}
+
 /**
  * Replace the system audio of a running recording whenever its track ends: the
  * capture broke, and the other side would be silent to the end of the recording.
  * The end of the track is the sign for it, because silence is not: the others may
  * just be listening.
  *
- * `attach` puts a new stream into the recording, or takes the dead one out (null).
- * `onLost` is called once, when system audio could not be had again.
+ * `followsOutput` is false where a capture stays with the output it began on
+ * (Windows). When the default output becomes another device, such a capture hears
+ * nothing more of the apps that move along, so that device is captured too. The
+ * earlier one goes on, for an app that is set to its device.
+ *
+ * `attach` adds a stream to the recording and `detach` takes it out. `onLost` is
+ * called once, when system audio could not be had again.
  */
 export function keepLoopbackAlive(opts: {
   stream: MediaStream;
   acquire: () => Promise<LoopbackResult>;
   /** False once the recording this stream belongs to is over. */
   isActive: () => boolean;
-  attach: (stream: MediaStream | null) => void;
-  onEnded: () => void;
+  followsOutput: boolean;
+  attach: (stream: MediaStream) => void;
+  detach: (stream: MediaStream) => void;
+  onAcquire: (reason: 'ended' | 'output changed') => void;
   onLost: (error: unknown) => void;
 }): void {
-  const { acquire, isActive, attach, onEnded, onLost } = opts;
+  const { acquire, isActive, attach, detach, onAcquire, onLost } = opts;
   let shortLived = 0;
+  let current: MediaStream | null = null; // null while a new one is asked for
+  let since = 0;
+  let movedTo: string | null = null; // the output changed while a new one was asked for
+  const earlier = new Map<string, MediaStream>(); // by output
 
   const watch = (stream: MediaStream) => {
     const [track] = stream.getAudioTracks();
     if (!track) return;
-    const since = Date.now();
-    const replace = async () => {
+    current = stream;
+    since = Date.now();
+    const onEnded = () => {
       if (!isActive()) return;
-      attach(null);
-      onEnded();
-      shortLived = Date.now() - since < SHORT_LIVED_MS ? shortLived + 1 : 0;
-      if (shortLived >= MAX_SHORT_LIVED) {
-        onLost(new Error('System audio keeps ending'));
-        return;
-      }
-      const result = await acquire();
-      if (!isActive()) {
-        if (result.kind === 'stream') stopTracks(result.stream);
-      } else if (result.kind === 'stream') {
-        attach(result.stream);
-        watch(result.stream);
-      } else if (result.kind === 'failed') {
-        onLost(result.error);
+      detach(stream);
+      if (current === stream) {
+        current = null;
+        shortLived = Date.now() - since < SHORT_LIVED_MS ? shortLived + 1 : 0;
+        void request('ended');
+      } else {
+        earlier.forEach((s, output) => { if (s === stream) earlier.delete(output); });
       }
     };
     // Not fired for our own track.stop(), only when the capture ends by itself.
-    track.onended = () => { void replace(); };
-    if (track.readyState === 'ended') void replace();
+    track.onended = onEnded;
+    if (track.readyState === 'ended') onEnded();
+  };
+
+  const request = async (reason: 'ended' | 'output changed') => {
+    onAcquire(reason);
+    if (shortLived >= MAX_SHORT_LIVED) {
+      onLost(new Error('System audio keeps ending'));
+      return;
+    }
+    movedTo = null;
+    const result = await acquire();
+    if (!isActive() || movedTo !== null) {
+      if (result.kind === 'stream') stopTracks(result.stream);
+      if (isActive()) capture(movedTo!);
+    } else if (result.kind === 'stream') {
+      attach(result.stream);
+      watch(result.stream);
+    } else if (result.kind === 'failed') {
+      onLost(result.error);
+    }
+  };
+
+  const capture = (output: string) => {
+    shortLived = 0;
+    current = earlier.get(output) ?? null;
+    if (current) earlier.delete(output);
+    else void request('output changed');
   };
 
   watch(opts.stream);
+  if (!opts.followsOutput) {
+    watchDefaultOutput(isActive, (from, to) => {
+      if (current) {
+        earlier.set(from, current);
+        capture(to);
+      } else {
+        movedTo = to;
+      }
+    });
+  }
 }
