@@ -2859,6 +2859,7 @@ function install({ ipcMain, noteWrites }) {
     'live-transcribe-stop',
     'recording-capture-error',
     'recording-loopback-status',
+    'system-audio-heard',
     'system-audio-recording-state',
   ]);
   global.__mockIpcSends = [];

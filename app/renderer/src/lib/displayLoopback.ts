@@ -95,3 +95,59 @@ export async function acquireLoopback(opts: {
     }
   }
 }
+
+/** A stream that ends sooner than this did not really come back. */
+const SHORT_LIVED_MS = 10_000;
+const MAX_SHORT_LIVED = 3;
+
+/**
+ * Replace the system audio of a running recording whenever its track ends: the
+ * capture broke, and the other side would be silent to the end of the recording.
+ * The end of the track is the sign for it, because silence is not: the others may
+ * just be listening.
+ *
+ * `attach` puts a new stream into the recording, or takes the dead one out (null).
+ * `onLost` is called once, when system audio could not be had again.
+ */
+export function keepLoopbackAlive(opts: {
+  stream: MediaStream;
+  acquire: () => Promise<LoopbackResult>;
+  /** False once the recording this stream belongs to is over. */
+  isActive: () => boolean;
+  attach: (stream: MediaStream | null) => void;
+  onEnded: () => void;
+  onLost: (error: unknown) => void;
+}): void {
+  const { acquire, isActive, attach, onEnded, onLost } = opts;
+  let shortLived = 0;
+
+  const watch = (stream: MediaStream) => {
+    const [track] = stream.getAudioTracks();
+    if (!track) return;
+    const since = Date.now();
+    const replace = async () => {
+      if (!isActive()) return;
+      attach(null);
+      onEnded();
+      shortLived = Date.now() - since < SHORT_LIVED_MS ? shortLived + 1 : 0;
+      if (shortLived >= MAX_SHORT_LIVED) {
+        onLost(new Error('System audio keeps ending'));
+        return;
+      }
+      const result = await acquire();
+      if (!isActive()) {
+        if (result.kind === 'stream') stopTracks(result.stream);
+      } else if (result.kind === 'stream') {
+        attach(result.stream);
+        watch(result.stream);
+      } else if (result.kind === 'failed') {
+        onLost(result.error);
+      }
+    };
+    // Not fired for our own track.stop(), only when the capture ends by itself.
+    track.onended = () => { void replace(); };
+    if (track.readyState === 'ended') void replace();
+  };
+
+  watch(opts.stream);
+}

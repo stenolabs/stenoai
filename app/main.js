@@ -107,6 +107,7 @@ const { isOSUpdateEligible, updateNeedsPassword, isFlatpakManagedInstall, MIN_MA
 const linuxAutostart = require('./linux-autostart');
 const { isUpdatedByDnf, setUpLinuxUpdater } = require('./linux-updater');
 const processingLog = require('./processing-log');
+const { createSilentCallWatch } = require('./silent-call');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { PW_DUMP_MONITOR_ARGS, createLinuxMicTracker } = require('./linux-mic-monitor');
 const { recordingStartFromStem } = require('./meeting-start');
@@ -8130,6 +8131,7 @@ function abandonCaptureForRenderer(webContents) {
   // pw-record here rather than leave it capturing system audio. Queue it even
   // with no capture referenced: a start still in the queue sets one later.
   if (process.platform === 'linux') void stopActiveLinuxLoopback();
+  closeSilentCallNotice();
   if (ownsStop) {
     const stop = pendingCaptureStop;
     if (sysAudioHandoff) sysAudioHandoff.finally(() => stop.settle());
@@ -8524,6 +8526,7 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Every stop ends the detected meeting it belonged to, so its pause and
   // auto-stop timers cannot act on a recording that no longer exists.
   clearAutoStartedSession();
+  closeSilentCallNotice();
   // Not once the meeting has ended: another call may have begun since.
   if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
@@ -11579,6 +11582,41 @@ ipcMain.handle('show-system-audio-mic-only-notification', async (_event, payload
   }
 });
 
+// A call is on, but nothing of it has been heard (see silent-call.js).
+let silentCallNotice = null;
+
+// It may still be waiting behind another one when its recording ends.
+function closeSilentCallNotice() {
+  if (silentCallNotice) {
+    try { silentCallNotice.close(); } catch (_) {}
+    silentCallNotice = null;
+  }
+}
+
+function showSilentCallNotice(isRecording) {
+  sendDebugLog('[sysaudio] nothing heard of the call yet');
+  processingLog.logLine('sysaudio', 'nothing heard of the call yet');
+  void (async () => {
+    try {
+      if (!(await notificationsEnabled()) || !isRecording()) return;
+      const notif = new Notification({
+        title: 'No sound from the call yet',
+        // macOS records what apps play, whichever speaker they use.
+        body: process.platform === 'darwin'
+          ? 'If you can hear the others, restart the recording.'
+          : "Check your call app's speaker.",
+        iconType: 'alert',
+      });
+      notif.on('click', () => exposeMainWindow());
+      trackNotificationLifecycle(notif, 'silent_call');
+      silentCallNotice = notif;
+      notif.show();
+    } catch (e) {
+      sendDebugLog(`Failed to show the silent-call notification: ${e.message}`);
+    }
+  })();
+}
+
 // The mirror image (#517): no audio input device at all, so the recording runs
 // on system audio alone. Fired by useSystemAudioCapture.ts only once the
 // recorder is actually running; with no system audio either, the start fails
@@ -13353,6 +13391,23 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
 ipcMain.on('recording-loopback-status', (_event, message) => {
   sendDebugLog(`[sysaudio] ${message}`);
   processingLog.logLine('sysaudio', message);
+});
+
+// Voice Memos holds the microphone like a call, but nobody speaks through it.
+const isCallApp = (appId) => isMeetingApp({ app_id: appId }) && !appId.startsWith('com.apple.VoiceMemos');
+
+let silentCallWatch = null; // { recordingId, hear }
+ipcMain.on('system-audio-heard', (_event, recordingId, ms, heard) => {
+  const isRecording = () => systemAudioRecordingActive && !recordingRuntimeState.isPaused
+    && String(recordingRuntimeState.startedAtMs) === recordingId;
+  if (!isRecording()) return;
+  if (silentCallWatch?.recordingId !== recordingId) {
+    silentCallWatch = {
+      recordingId,
+      ...createSilentCallWatch({ onSilent: () => showSilentCallNotice(isRecording) }),
+    };
+  }
+  silentCallWatch.hear({ ms, heard, inCall: [...micActiveApps].some(isCallApp) });
 });
 
 ipcMain.handle('process-system-audio-recording', (_event, audioFilePath, sessionName) => {

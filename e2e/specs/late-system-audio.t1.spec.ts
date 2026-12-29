@@ -11,7 +11,8 @@ import { test, expect } from '../fixtures/electron';
  *  - the recording starts with the microphone without waiting for the request;
  *  - a failed request is repeated, and system audio that arrives late lands in
  *    the running recording;
- *  - when it stays unavailable, the user is told while still recording.
+ *  - when it stays unavailable, the user is told while still recording;
+ *  - the same when it ends in the middle of a recording.
  *
  * `STENOAI_E2E_RENDERER_PLATFORM` selects the getDisplayMedia branch on any
  * host; the request itself is stubbed, as in no-microphone.t1.
@@ -39,7 +40,9 @@ const requests = (page: Page) =>
  *  of the recording and of the live transcript is metered (rightPeak). */
 async function stubDisplayMedia(page: Page, outcomes: ('timeout' | 'denied' | 'hang' | 'tone')[]) {
   await page.evaluate((list) => {
-    const w = window as Window & { __displayRequests?: number; __release?: () => void };
+    const w = window as Window & {
+      __displayRequests?: number; __release?: () => void; __lastTone?: MediaStream;
+    };
     w.__displayRequests = 0;
     const tone = () => {
       const ctx = new AudioContext();
@@ -48,7 +51,8 @@ async function stubDisplayMedia(page: Page, outcomes: ('timeout' | 'denied' | 'h
       osc.connect(dest);
       osc.start();
       const video = document.createElement('canvas').captureStream(1).getVideoTracks();
-      return new MediaStream([...dest.stream.getAudioTracks(), ...video]);
+      w.__lastTone = new MediaStream([...dest.stream.getAudioTracks(), ...video]);
+      return w.__lastTone;
     };
     Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
       configurable: true,
@@ -90,6 +94,14 @@ async function stubDisplayMedia(page: Page, outcomes: ('timeout' | 'denied' | 'h
 
 const rightPeak = (page: Page) =>
   page.evaluate(() => (window as Window & { __rightPeak?: () => number }).__rightPeak?.() ?? -1);
+
+/** What a capture that breaks looks like: its track ends without a stop() of ours. */
+const breakCapture = (page: Page) =>
+  page.evaluate(() => {
+    const [track] = (window as Window & { __lastTone?: MediaStream }).__lastTone!.getAudioTracks();
+    track.stop();
+    track.dispatchEvent(new Event('ended'));
+  });
 
 const start = (page: Page) => page.evaluate(() => window.stenoai.recording.start('Late audio'));
 
@@ -155,4 +167,37 @@ test('stopping while system audio is still pending ends cleanly', async ({ launc
   await page.waitForTimeout(500);
   expect(await ipcCalls(app)).not.toContain(MIC_ONLY);
   expect((await sendsOn(app, 'recording-loopback-status')).join('\n')).not.toContain('joined');
+});
+
+test('system audio that ends during the recording comes back', async ({ launchApp }) => {
+  const { app, page } = await launchApp({ mockIpc: true, fakeAudio: true, env: ENV });
+  await stubDisplayMedia(page, ['tone']);
+  await start(page);
+  await expect.poll(() => rightPeak(page), SLOW).toBeGreaterThan(0.1);
+  // What main counts for the notice about a call nothing is heard of.
+  const heard = async () => (await app.evaluate(() =>
+    (global as unknown as { __mockIpcSends: Send[] }).__mockIpcSends))
+    .filter((s) => s.channel === 'system-audio-heard').map((s) => s.args[2]);
+  await expect.poll(heard, SLOW).toContain(true);
+
+  await breakCapture(page);
+  await expect.poll(() => requests(page), SLOW).toBe(2);
+  await expect.poll(() => rightPeak(page), SLOW).toBeGreaterThan(0.1);
+  expect(await sendsOn(app, 'recording-loopback-status')).toEqual([
+    'system audio ended during the recording',
+    'system audio joined the running recording',
+  ]);
+  expect(await ipcCalls(app)).not.toContain(MIC_ONLY);
+});
+
+test('system audio that ends for good warns and keeps recording', async ({ launchApp }) => {
+  const { app, page } = await launchApp({ mockIpc: true, fakeAudio: true, env: ENV });
+  await stubDisplayMedia(page, ['tone', 'denied']);
+  await start(page);
+  await expect.poll(() => rightPeak(page), SLOW).toBeGreaterThan(0.1);
+
+  await breakCapture(page);
+  await expect.poll(() => ipcCalls(app), SLOW).toContain(MIC_ONLY);
+  const queue = await page.evaluate(() => window.stenoai.recording.getQueue());
+  expect(queue.hasRecording).toBe(true);
 });

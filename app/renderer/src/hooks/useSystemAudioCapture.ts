@@ -5,6 +5,7 @@ import { appendDebugLog } from '@/lib/debugLogs';
 import { isLinux, isMac } from '@/lib/utils';
 import {
   acquireLoopback,
+  keepLoopbackAlive,
   describeError,
   isPermissionDenied,
   LOOPBACK_RETRY_DELAYS_MS,
@@ -36,6 +37,10 @@ const LOOPBACK_OFF = new Error('loopback off');
  *  exposing this just creates a knob no one tunes correctly. */
 const SILENCE_RMS_THRESHOLD = 0.01;
 const SILENCE_SAMPLE_INTERVAL_MS = 1_000;
+
+/** What counts as a sound. What nothing plays on should be exact zeros. */
+const HEARD_LEVEL = 16 / 32_767;
+const HEARD_INTERVAL_MS = 500;
 
 /**
  * Mounts ONCE at App level. This is the ONLY recording path — whenever the
@@ -156,6 +161,7 @@ export function useSystemAudioCapture() {
   // setting and pause state are read via refs so the polling loop sees
   // current values without re-creating the interval.
   const silenceIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+  const heardIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
   const silenceConfigRef = React.useRef<{ enabled: boolean; minutes: number }>({
     enabled: true,
     minutes: 15,
@@ -190,6 +196,8 @@ export function useSystemAudioCapture() {
 
     const teardownStreams = () => {
       teardownSilenceDetector();
+      if (heardIntervalRef.current !== null) clearInterval(heardIntervalRef.current);
+      heardIntervalRef.current = null;
       stopMicWatchRef.current?.();
       stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -333,6 +341,20 @@ export function useSystemAudioCapture() {
           });
         };
 
+        const requestLoopback = (
+          { onWillRetry, retryDelaysMs }: { onWillRetry?: () => void; retryDelaysMs?: readonly number[] } = {},
+        ) => acquireLoopback({
+          enableLoopback: () => bridge.recording.enableLoopbackAudio(),
+          isCancelled: () => cancelled() || startFailed,
+          onAttemptFailed: (error, attempt, willRetry) => {
+            bridge.recording.reportLoopbackStatus(
+              `system audio attempt ${attempt} failed (${describeError(error)})${willRetry ? ', retrying' : ''}`,
+            );
+            if (willRetry) onWillRetry?.();
+          },
+          retryDelaysMs,
+        });
+
         // 2. System audio loopback — OPTIONAL + BEST-EFFORT. Skipped entirely
         //    when loopback is disabled (macOS toggle off) or the OS doesn't
         //    support it; otherwise attempted via getDisplayMedia (intercepted by
@@ -400,15 +422,8 @@ export function useSystemAudioCapture() {
             const firstFailure = new Promise<null>((resolve) => {
               firstAttemptFailed = () => resolve(null);
             });
-            const acquire = () => acquireLoopback({
-              enableLoopback: () => bridge.recording.enableLoopbackAudio(),
-              isCancelled: () => cancelled() || startFailed,
-              onAttemptFailed: (error, attempt, willRetry) => {
-                bridge.recording.reportLoopbackStatus(
-                  `system audio attempt ${attempt} failed (${describeError(error)})${willRetry ? ', retrying' : ''}`,
-                );
-                if (willRetry) firstAttemptFailed();
-              },
+            const acquire = () => requestLoopback({
+              onWillRetry: firstAttemptFailed,
               // Without a microphone there is nothing to record meanwhile and
               // the start has to wait, so it asks only once more.
               ...(noInputDeviceErr ? { retryDelaysMs: LOOPBACK_RETRY_DELAYS_MS.slice(0, 1) } : {}),
@@ -514,7 +529,7 @@ export function useSystemAudioCapture() {
         sysGain.channelCountMode = 'explicit';
         sysGain.channelInterpretation = 'speakers';
         sysGain.gain.value = 0.7;
-        const sysSource = sysStream ? ctx.createMediaStreamSource(sysStream) : null;
+        let sysSource = sysStream ? ctx.createMediaStreamSource(sysStream) : null;
         sysSource?.connect(sysGain);
 
         const merger = ctx.createChannelMerger(2);
@@ -934,22 +949,58 @@ export function useSystemAudioCapture() {
         });
 
         // 7. System audio that was not ready at the start joins the running
-        //    recording here: same clock, silence on R until now.
+        //    recording here: same clock, silence on R until now. One whose
+        //    capture ends is asked for again (Linux reports that by itself).
+        const attachLoopback = (stream: MediaStream | null) => {
+          sysSource?.disconnect();
+          sysSource = stream ? ctx.createMediaStreamSource(stream) : null;
+          sysSource?.connect(sysGain);
+          sysSource?.connect(sysAnalyser);
+          sysStreamRef.current = stream;
+          if (stream) bridge.recording.reportLoopbackStatus('system audio joined the running recording');
+        };
+        const onLoopbackLost = (error: unknown) => {
+          warnMicOnly(error);
+          void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
+        };
+        const keepLoopback = (stream: MediaStream) => keepLoopbackAlive({
+          stream,
+          acquire: requestLoopback,
+          isActive: () => !cancelled() && !startFailed && activeRef.current,
+          attach: attachLoopback,
+          onEnded: () => bridge.recording.reportLoopbackStatus('system audio ended during the recording'),
+          onLost: onLoopbackLost,
+        });
+        if (sysStream && !isLinux) keepLoopback(sysStream);
         if (lateLoopback) {
           bridge.recording.reportLoopbackStatus('recording started before system audio was ready');
-          void lateLoopback.then(async (result) => {
+          void lateLoopback.then((result) => {
             if (cancelled() || startFailed) return;
-            if (result.kind === 'cancelled' || result.kind === 'off') return;
             if (result.kind === 'failed') {
-              warnMicOnly(result.error);
-              try { await bridge.recording.disableLoopbackAudio(); } catch { /* */ }
-              return;
+              onLoopbackLost(result.error);
+            } else if (result.kind === 'stream') {
+              attachLoopback(result.stream);
+              keepLoopback(result.stream);
             }
-            const lateSource = ctx.createMediaStreamSource(result.stream);
-            lateSource.connect(sysGain);
-            lateSource.connect(sysAnalyser);
-            bridge.recording.reportLoopbackStatus('system audio joined the running recording');
           });
+        }
+
+        // 8. Tell main whether system audio carries any sound, so that it can
+        //    notice a call nothing is heard of (silent-call.js). macOS only:
+        //    main does not know of calls on Windows, and hears for itself on
+        //    Linux. The window is longer than the interval, so nothing is missed.
+        if (isMac) {
+          const heardAnalyser = ctx.createAnalyser();
+          heardAnalyser.fftSize = 32_768;
+          sysGain.connect(heardAnalyser);
+          const heardBuf = new Float32Array(new ArrayBuffer(heardAnalyser.fftSize * 4));
+          heardIntervalRef.current = setInterval(() => {
+            if (isPausedRef.current || !activeRef.current || !sysSource) return;
+            heardAnalyser.getFloatTimeDomainData(heardBuf);
+            bridge.recording.reportSystemAudioHeard(
+              captureId, HEARD_INTERVAL_MS, heardBuf.some((v) => Math.abs(v) > HEARD_LEVEL),
+            );
+          }, HEARD_INTERVAL_MS);
         }
       } catch (err) {
         // A stop or unmount can invalidate this attempt while a media promise
@@ -1162,6 +1213,8 @@ export function useSystemAudioCapture() {
         clearInterval(silenceIntervalRef.current);
         silenceIntervalRef.current = null;
       }
+      if (heardIntervalRef.current !== null) clearInterval(heardIntervalRef.current);
+      heardIntervalRef.current = null;
       // Close the incremental-write file so the partial recording is flushed
       // and the main-side stream isn't leaked across unmount. Reading
       // appendChainRef.current must be DEFERRED until after recorder.stop()'s

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { acquireLoopback, isPermissionDenied } from './displayLoopback';
+import { acquireLoopback, isPermissionDenied, keepLoopbackAlive, type LoopbackResult } from './displayLoopback';
 
 const platform = vi.hoisted(() => ({ isMac: false }));
 vi.mock('./utils', () => ({
@@ -144,5 +144,81 @@ describe('acquireLoopback', () => {
 
     expect(result).toEqual({ kind: 'cancelled' });
     expect(getDisplayMedia).not.toHaveBeenCalled();
+  });
+});
+
+describe('keepLoopbackAlive', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  type Track = FakeTrack & { onended?: () => void };
+  const audio = () => fakeStream(['audio']) as ReturnType<typeof fakeStream> & { all: Track[] };
+  const end = async (stream: { all: Track[] }) => {
+    stream.all[0].readyState = 'ended';
+    stream.all[0].onended?.();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  const setUp = (acquire: () => Promise<LoopbackResult>) => {
+    const seen = { active: true, attach: vi.fn(), onEnded: vi.fn(), onLost: vi.fn(), acquire: vi.fn(acquire) };
+    const stream = audio();
+    keepLoopbackAlive({
+      stream: stream as unknown as MediaStream,
+      isActive: () => seen.active,
+      attach: seen.attach,
+      onEnded: seen.onEnded,
+      onLost: seen.onLost,
+      acquire: seen.acquire,
+    });
+    return { ...seen, seen, stream };
+  };
+  const got = (stream: unknown) => ({ kind: 'stream', stream }) as LoopbackResult;
+
+  test('a stream that ends is replaced, again and again, without a notice', async () => {
+    const streams = [audio(), audio(), audio(), audio()];
+    let next = 0;
+    const { stream, attach, onLost } = setUp(async () => got(streams[next++]));
+    for (const s of [stream, ...streams.slice(0, 3)]) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await end(s);
+    }
+    expect(attach.mock.calls.map(([s]) => s)).toEqual(streams.flatMap((s) => [null, s]));
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  test('says so once when it cannot be had again', async () => {
+    const error = timeout();
+    const { stream, attach, acquire, onLost } = setUp(async () => ({ kind: 'failed', error }));
+    await end(stream);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(attach.mock.calls).toEqual([[null]]);
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(onLost.mock.calls).toEqual([[error]]);
+  });
+
+  test('gives up on a stream that keeps ending at once', async () => {
+    const dead = () => { const s = audio(); s.all[0].readyState = 'ended'; return s; };
+    const { stream, acquire, onLost } = setUp(async () => got(dead()));
+    await end(stream);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(onLost).toHaveBeenCalledTimes(1);
+  });
+
+  test('does nothing once the recording is over, and stops what still arrives', async () => {
+    const late = audio();
+    let answer: (r: LoopbackResult) => void = () => {};
+    const during = setUp(() => new Promise((resolve) => { answer = resolve; }));
+    await end(during.stream);
+    during.seen.active = false;
+    answer(got(late));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.all[0].stop).toHaveBeenCalled();
+    expect(during.attach.mock.calls).toEqual([[null]]);
+
+    const after = setUp(async () => got(audio()));
+    after.seen.active = false;
+    await end(after.stream);
+    expect(after.acquire).not.toHaveBeenCalled();
+    expect(after.onLost).not.toHaveBeenCalled();
   });
 });

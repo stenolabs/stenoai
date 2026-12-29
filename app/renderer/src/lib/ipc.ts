@@ -1536,6 +1536,9 @@ export interface StenoaiBridge {
     /** What happened to system audio around a recording's start (failed
      *  attempts, late join). main writes it to processing.log. */
     reportLoopbackStatus: SendFn<[message: string]>;
+    /** Whether the last `ms` of system audio had any sound (macOS), for the
+     *  notice about a call nothing is heard of. */
+    reportSystemAudioHeard: SendFn<[recordingId: string, ms: number, heard: boolean]>;
     processSystemAudio: RequestFn<[filePath: string, name: string], Result<{ message: string }>>;
     // Fire-and-forget: the handler copies the file into recordings/ and queues
     // it (addToProcessingQueue), then resolves immediately with no payload —
