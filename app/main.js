@@ -13151,16 +13151,27 @@ ipcMain.handle('set-bedrock-inference-profile', async (event, profile) => {
   }
 });
 
+// Setup runs its connection tests one after another, so one that never answers
+// (an endpoint that takes the connection and says nothing, an address whose
+// packets go nowhere) would hold up every later one. The provider clients wait
+// far longer on their own (minutes, with retries).
+const CONNECTION_TEST_TIMEOUT_MS = 45_000;
+
+function connectionTestFailure(error) {
+  if (error?.timedOut) return { success: false, error: 'The connection test timed out.', error_code: 'network' };
+  return { success: false, error: error.message };
+}
+
 ipcMain.handle('test-remote-ollama', async (event, url) => {
   try {
     sendDebugLog(`Testing remote Ollama at: ${url}`);
-    const result = await runPythonScript('simple_recorder.py', ['test-remote-ollama', url]);
+    const result = await runPythonScript('simple_recorder.py', ['test-remote-ollama', url], false, {}, null, CONNECTION_TEST_TIMEOUT_MS);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Remote Ollama test failed: ${error.message}`);
-    return { success: false, error: error.message };
+    return connectionTestFailure(error);
   }
 });
 
@@ -13168,13 +13179,13 @@ ipcMain.handle('test-cloud-api', async () => {
   try {
     sendDebugLog('Testing cloud API connection...');
     const env = cloudKeyEnv();
-    const result = await runPythonScript('simple_recorder.py', ['test-cloud-api'], false, env);
+    const result = await runPythonScript('simple_recorder.py', ['test-cloud-api'], false, env, null, CONNECTION_TEST_TIMEOUT_MS);
     const jsonMatch = result.match(/\{.*\}/s);
     if (jsonMatch) return JSON.parse(jsonMatch[0]);
     return { success: false, error: 'No response' };
   } catch (error) {
     sendDebugLog(`Cloud API test failed: ${error.message}`);
-    return { success: false, error: error.message };
+    return connectionTestFailure(error);
   }
 });
 
