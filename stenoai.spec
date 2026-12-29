@@ -221,8 +221,8 @@ for pkg in _DYLIB_PKGS:
     except Exception:
         pass
 
-# Bundle Ollama binary and libraries. Linux keeps the CUDA 13 and Vulkan
-# backends, Windows prunes all of them for installer limits, and macOS uses its separate Metal runner layout.
+# Bundle Ollama binary and libraries. Linux keeps the Vulkan backend,
+# Windows prunes all of them for installer limits, and macOS uses its separate Metal runner layout.
 # Walk bin/ recursively — Ollama for Windows ships its runner libs under
 # lib/ollama/ that must be preserved relative to ollama.exe.
 # Ollama's Windows bundle ships GPU runner libs under lib/ollama/. As of
@@ -233,9 +233,9 @@ for pkg in _DYLIB_PKGS:
 # runner (ggml-cpu-*.dll / ggml-base.dll, which we keep). Skipping them keeps
 # the Windows bundle small enough for the NSIS installer to build (makensis
 # can't mmap a multi-GB app .7z). GPU acceleration for NVIDIA users is a
-# tracked follow-up (separate build/pack). Linux keeps cuda_v13 and vulkan for
-# GPU inference and leaves out cuda_v12: with it the .deb is close to GitHub's
-# 2 GiB limit, and Ollama can run older NVIDIA cards through Vulkan. macOS remains a
+# tracked follow-up (separate build/pack). Linux keeps vulkan, which runs on
+# NVIDIA, AMD and Intel cards, and leaves out cuda_v*: 0.9 GB or more each, with
+# NVIDIA's proprietary libraries, for little speed over Vulkan. macOS remains a
 # no-op because Metal is built into its binary + mlx_metal_v3/ runner.
 
 # On darwin and Linux, Ollama's runner tree is routed into a COLLECT-stage TOC
@@ -258,16 +258,15 @@ for pkg in _DYLIB_PKGS:
 #   DATA entry whose source has the exec bit, so the ollama binary + dylibs stay
 #   executable. Windows keeps the old `binaries` path (no libmlx collision there
 #   - the GPU runner libs are pruned above and there's no pip-mlx build).
-#   On Linux the same dependency walk followed libggml-cuda.so and put second
-#   copies of the CUDA libraries (1.5 GB) into `_internal/`. The Linux archive
-#   also contains soname symlinks. COLLECT copies a DATA entry's target, so they
-#   are added as SYMLINK entries, or each link would become another full copy.
+#   On Linux the same dependency walk would put second copies of Ollama's
+#   libraries into `_internal/`. The Linux archive also contains soname
+#   symlinks. COLLECT copies a DATA entry's target, so they are added as SYMLINK
+#   entries, or each link would become another full copy.
 ollama_datas: list[tuple[str, str, str]] = []
 ollama_bin_dir = os.path.join(SPECPATH, 'bin')
-# CI-only: GitHub-hosted runners have no GPU, and the Linux package's
-# cuda_v13/vulkan runners are ~0.9 GB that every e2e job would download for
-# nothing. e2e.yml sets this for its Linux bundle and verifies the result
-# with `verify_ollama_gpu_bundle.py --expect-pruned`. Release workflows
+# CI-only: GitHub-hosted runners have no GPU, so the e2e bundle leaves out the
+# Linux package's vulkan runner too. e2e.yml sets this for its Linux bundle and
+# verifies the result with `verify_ollama_gpu_bundle.py --expect-pruned`. Release workflows
 # (build-linux.yml / build-release.yml) never set it, so shipped bundles keep
 # their GPU backends. Windows prunes unconditionally (above).
 _PRUNE_OLLAMA_GPU_FOR_CI = os.environ.get('STENOAI_PRUNE_OLLAMA_GPU') == '1'
@@ -291,7 +290,7 @@ if os.path.exists(ollama_bin_dir):
             if should_prune_ollama_gpu_path(
                 rel_fs, platform=sys.platform, prune_all=_PRUNE_OLLAMA_GPU_FOR_CI
             ):
-                continue  # Windows: all; Linux: cuda_v12, all under STENOAI_PRUNE_OLLAMA_GPU=1
+                continue  # Windows: all; Linux: CUDA, all under STENOAI_PRUNE_OLLAMA_GPU=1
             if _IS_DARWIN and rel_fs.startswith('mlx_metal_v4/'):
                 # Ollama ships two MLX runners: v3 (macOS 14+) and v4 (macOS
                 # 26.2+, Metal 4 shaders), preferring v4 when the OS allows.
@@ -322,7 +321,7 @@ if os.path.exists(ollama_bin_dir):
             elif not _IS_WINDOWS:
                 # COLLECT DATA TOC 3-tuple: (dest_path_including_filename,
                 # abs_src_path, 'DATA'). Everything lives under ollama/,
-                # preserving subdirs like mlx_metal_v*/ or lib/ollama/cuda_v13/.
+                # preserving subdirs like mlx_metal_v*/ or lib/ollama/vulkan/.
                 dest_name = os.path.join('ollama', rel) if rel_dir else os.path.join('ollama', filename)
                 if not _IS_DARWIN and os.path.islink(filepath):
                     ollama_datas.append((dest_name, os.readlink(filepath), 'SYMLINK'))
