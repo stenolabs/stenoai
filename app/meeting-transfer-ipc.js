@@ -48,7 +48,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
   let readyContents = null;
   const observedContents = new WeakSet();
   let serial = Promise.resolve();
-  let writing = null; // settles once the running import has left the library
+  let writing = null; // settles once the running import or export has written
   let waitedInVain = null;
   const run = (operation) => {
     const next = serial.then(operation, operation);
@@ -65,6 +65,12 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
     const win = getMainWindow();
     if (!win || win.isDestroyed()) throw { code: 'transfer_failed' };
     return win;
+  };
+  // With "Keep running", or on macOS, the window can be closed meanwhile. What is
+  // asked or reported then would stand alone, and an alert blocks the hidden page.
+  const showWindow = () => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed() && !win.isVisible() && !isQuitting()) exposeMainWindow();
   };
   const checkSender = (event) => event.sender === currentWindow().webContents;
 
@@ -86,6 +92,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         throw { code: 'invalid_package' };
       }
       pkg = await readPackage(filePath, { scratchRoot: await privateDirectory(getUserDataDir(), 'meeting-transfer') });
+      showWindow();
       const selection = await dialog.showMessageBox(win, {
         type: 'question', title: 'Import Steno package', message: pkg.meeting.title,
         detail: `Includes ${pkg.manifest.capabilities.join(', ')}. This creates a local meeting. Existing meetings will not be overwritten.`,
@@ -111,17 +118,19 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         refuseDeleted();
         result = await importIntoLibrary(pkg, output, { beforePublish: refuseDeleted });
       } finally { leaveStorage(); }
+      showWindow();
       currentWindow().webContents.send('meeting-transfer-imported', result);
       return { success: true, ...result };
-    } catch (error) { return safeFailure(error); }
+    } catch (error) { showWindow(); return safeFailure(error); }
     finally {
       try { if (pkg) await pkg.cleanup(); } finally { writing = null; written(); }
     }
   }
 
   // Quitting or updating in the middle of an import would leave copies of its
-  // audio in the library. What to wait for, but not forever: null when nothing is
-  // being written, or the import was waited for in vain before.
+  // audio in the library, in the middle of an export half a package. What to wait
+  // for, but not forever: null when nothing is being written, or it was waited
+  // for in vain before.
   const whenWritten = () => {
     if (!writing || writing === waitedInVain) return null;
     const running = writing;
@@ -133,6 +142,7 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
 
   async function exportFile(summaryFile) {
     let prepared;
+    let written = () => {};
     try {
       guard(summaryFile);
       const win = currentWindow();
@@ -164,6 +174,8 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
       });
       if (selected.canceled || !selected.filePath) return { success: true, cancelled: true };
       guard(summaryFile);
+      if (isQuitting()) throw { code: 'busy' };
+      writing = new Promise(resolve => { written = resolve; });
       // Reject a changed source rather than sending a different snapshot from
       // the one whose title and inclusion choices the user confirmed.
       const fresh = await readMeeting(summaryFile);
@@ -197,8 +209,10 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         makeShareMenu({ filePaths: [destination] }).popup({ window: win });
       }
       return { success: true, cancelled: false };
-    } catch (error) { return safeFailure(error, EXPORT_COPY); }
-    finally { if (prepared) await prepared.cleanup(); }
+    } catch (error) { showWindow(); return safeFailure(error, EXPORT_COPY); }
+    finally {
+      try { if (prepared) await prepared.cleanup(); } finally { writing = null; written(); }
+    }
   }
 
   const drain = () => {

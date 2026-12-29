@@ -2915,11 +2915,11 @@ async function confirmQuit({ restart = false } = {}) {
         // The yes was for this recording, not for one started from here on.
         agreed = { ...agreed, type: 'processing', jobCount: (agreed.jobCount || 0) + 1 };
       }
-      // A package being imported needs no question, only a moment; none starts
+      // A package being imported or exported needs no question, only a moment; none starts
       // from here on. Then look again: more work may have begun meanwhile.
-      const importing = meetingTransfer?.whenWritten();
-      if (!importing) break;
-      await importing;
+      const transfer = meetingTransfer?.whenWritten();
+      if (!transfer) break;
+      await transfer;
     }
     going = true;
     return true;
@@ -9001,7 +9001,7 @@ const IDLE_AUTO_INSTALL_CHECK_MS = 60 * 1000;
 //     regeneration all run OUTSIDE isProcessing/processingQueue; each handler
 //     registers its job in activeReprocessJobs for the duration, so a non-empty
 //     map means one of those is in flight and a relaunch would kill it. The
-//     same goes for a package import and the converter of an audio export.
+//     same goes for the import and the export of a package.
 function gatherIdleInstallState() {
   return {
     enabled: loadAutoInstallWhenIdleEnabled() && !installAsksForPassword(),
@@ -9013,7 +9013,7 @@ function gatherIdleInstallState() {
     queueLength: processingQueue.length,
     liveActive: liveTranscribeProcess != null,
     streaming: activeQueryProcs.size > 0 || contextQueries.size > 0,
-    otherJobsActive: activeReprocessJobs.size > 0 || Boolean(meetingTransfer?.isWriting()) || transferJobs.size > 0,
+    otherJobsActive: activeReprocessJobs.size > 0 || Boolean(meetingTransfer?.isWriting()),
     idleSeconds: powerMonitor.getSystemIdleTime(),
     idleThresholdSeconds: IDLE_AUTO_INSTALL_THRESHOLD_SECONDS,
   };
