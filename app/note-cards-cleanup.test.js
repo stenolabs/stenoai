@@ -56,9 +56,16 @@ test('a note of the same name made before the next try keeps its cards', () => {
   assert.equal(t.calls.length, 1);
 });
 
-test('a note path that cannot be checked just now keeps the cards', () => {
-  const t = load([false, true], { exists: () => Object.assign(new Error('EIO'), { code: 'EIO' }) });
+test('a note path that cannot be checked just now is asked again on the next try', () => {
+  let broken = true;
+  const t = load([false, true], {
+    exists: () => (broken ? Object.assign(new Error('EIO'), { code: 'EIO' }) : false),
+  });
   t.run('/out/a_summary.json');
   t.timers.shift().cb();
   assert.equal(t.calls.length, 1);
+  broken = false;
+  t.timers.shift().cb();
+  assert.equal(t.calls.length, 2);
+  assert.deepEqual(t.logs, []);
 });

@@ -1932,16 +1932,20 @@ const noteRemover = createNoteRemover({ fs, trashItem: trashForDeletedNotes(), l
 // A deleted note's action cards hold text from it, so a delete that failed
 // (a lock, a scanner holding the file) is tried again a few times.
 function removeCardsOfDeletedNote(summaryPath, attempt = 1) {
-  // A note of that name made meanwhile owns the cards now; one that cannot be
-  // checked just now may be there too.
+  let done;
   if (attempt > 1) {
+    // A note of that name made meanwhile owns the cards now. A path that
+    // cannot be checked just now is asked again on the next try.
     try {
       if (fs.lstatSync(summaryPath, { throwIfNoEntry: false })) return;
+      done = removeNoteCards(getUserDataDir(), summaryPath);
     } catch (_) {
-      return;
+      done = false;
     }
+  } else {
+    done = removeNoteCards(getUserDataDir(), summaryPath);
   }
-  if (removeNoteCards(getUserDataDir(), summaryPath)) return;
+  if (done) return;
   if (attempt >= 4) {
     logDelete('delete: action cards of the note stayed behind');
     return;
