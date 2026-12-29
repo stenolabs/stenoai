@@ -58,6 +58,22 @@ for (const switchAt of [1, 2, 3, 4]) {
   });
 }
 
+test('another organisation on the same adapter counts as a switch', async () => {
+  const sameAdapter = { adapterUrl: A.adapterUrl, orgId: 'other', token: 'tother' };
+  const { upload, requests } = app({ switchAt: 2, to: sameAdapter });
+  await assert.rejects(upload(NOTE), (e) => e.notAFailure === true);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((r) => r.auth !== 'Bearer tother'));
+});
+
+test('a late 401 keeps a new session that reuses the token for another organisation', async () => {
+  const sameToken = { adapterUrl: A.adapterUrl, orgId: 'other', token: A.token };
+  const { upload, cleared, session } = app({ switchAt: 1, to: sameToken, status: { 1: 401 } });
+  await assert.rejects(upload(NOTE));
+  assert.deepEqual(cleared, []);
+  assert.equal(session(), sameToken);
+});
+
 test('no switch: presign, PUT, transcript presign and PUT, register', async () => {
   const { upload, requests } = app({ switchAt: 0 });
   const result = await upload(NOTE);

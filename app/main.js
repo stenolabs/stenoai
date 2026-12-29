@@ -16138,9 +16138,10 @@ async function adapterFetch(pathname, opts = {}) {
     body = { detail: text };
   }
   if (!res.ok) {
-    // Only for the session this request went out with: a late 401 from an
-    // organisation the user has left must not sign them out of the new one.
-    if (res.status === 401 && loadOrgSession()?.token === session.token) {
+    // Only for the session this request went out with (same adapter,
+    // organisation and token): a late 401 from an organisation the user has
+    // left must not sign them out of the new one.
+    if (res.status === 401 && sameOrgSession(loadOrgSession(), session) && loadOrgSession()?.token === session.token) {
       // Server-side session revocation / token reuse / org removed our
       // user. Same response surface as a sign-out: clear the local
       // session AND restore the pre-adapter provider. Without the
@@ -17069,7 +17070,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     if (!res.ok) {
       let detail = '';
       try { detail = await res.text(); } catch (_) {}
-      if (res.status === 401 && loadOrgSession()?.token === session.token) {
+      if (res.status === 401 && sameOrgSession(loadOrgSession(), session) && loadOrgSession()?.token === session.token) {
         // Same reasoning as the orgFetch 401 path above — clear the
         // session AND restore pre-adapter provider so future processing
         // doesn't hit "adapter not configured".
