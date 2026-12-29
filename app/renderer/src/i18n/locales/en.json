@@ -1014,6 +1014,7 @@
   "actions.card.sent": "Sent.",
   "actions.card.failed": "This action failed. Check the details and try again.",
   "actions.card.details": "Details",
+  "actions.card.moreFields": "More fields ({{count}})",
   "actions.card.none": "None",
   "actions.card.requiredLabel": "{{label}} (required)",
   "actions.card.fieldError": "{{field}} {{message}}",
