@@ -146,7 +146,7 @@ class ChatQueryOversizedTests(_Base):
     def test_a_rejection_after_the_first_words_is_not_retried(self):
         model = mock.Mock()
 
-        def stream(_prompt):
+        def stream(_prompt, **_options):
             yield "Half an ans"
             raise ollama.ResponseError(TOO_LONG, 400)
 
@@ -171,6 +171,16 @@ class ChatQueryOversizedTests(_Base):
         self.assertEqual(len(server.requests), len(chat_query.FIT_SCALES))
         self.assertEqual(server.cut, 0)
         self.assertFalse(any(line.startswith("CHAT_CHUNK:") for line in lines))
+
+
+class LegacyQueryTests(_Base):
+    def test_the_older_query_commands_keep_their_request(self):
+        # query-streaming and chat-global-streaming have no smaller retry, so
+        # they do not ask Ollama to reject an oversized prompt.
+        s, server = self._summarizer()
+        self.assertEqual("".join(s.query_transcript_streaming("We ship Tuesday.", "When?")), "Antwort")
+        self.assertEqual(len(server.requests), 1)
+        self.assertNotIn("truncate", server.requests[0])
 
 
 class ChatAgentOversizedTests(_Base):
@@ -199,8 +209,8 @@ class ChatAgentOversizedTests(_Base):
         s, server = self._summarizer(num_ctx=100)
         lines = self._run(s)
         self.assertEqual(lines[-1], "CHAT_AGENT_ERROR:context-too-long")
-        # _chat_stream_no_think also tries each prompt once more without `think`.
-        self.assertEqual(len([r for r in server.requests if r.get("think") is False]), len(chat_query.FIT_SCALES))
+        # One request per size: a context rejection is not retried without `think`.
+        self.assertEqual(len(server.requests), len(chat_query.FIT_SCALES))
         self.assertEqual(server.cut, 0)
 
     def test_a_later_step_sends_no_context_step_on_a_retry(self):
@@ -209,7 +219,8 @@ class ChatAgentOversizedTests(_Base):
         lines = self._run(s, turns)
         self.assertFalse(any(line.startswith("CHAT_STEP:") for line in lines))
         self.assertTrue(any(line.startswith("CHAT_AGENT:") for line in lines))
-        self.assertGreater(len([r for r in server.requests if r.get("think") is False]), 1)
+        self.assertGreater(len(server.requests), 1)
+        self.assertTrue(all(r.get("think") is False for r in server.requests))
         self.assertEqual(server.cut, 0)
 
 

@@ -423,7 +423,7 @@ def run_chat_query(load_note, load_corpus, resolve_language=None):
             # A retry sends the same step again; the renderer replaces it by id.
             emit_step(parts['step'])
             prompt = build_prompt(data, None, load_note, load_corpus, resolve_language, parts=parts)
-            for chunk in summarizer.stream_chat_prompt(prompt):
+            for chunk in summarizer.stream_chat_prompt(prompt, reject_oversized=True):
                 if not isinstance(chunk, str):
                     raise ValueError('Invalid chunk')
                 answer_size += len(chunk.encode('utf-8'))

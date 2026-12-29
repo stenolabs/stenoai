@@ -626,6 +626,10 @@ class OllamaSummarizer:
         except StopIteration:
             return
         except Exception as original:
+            # A prompt too long for num_ctx is no `think` problem; the same
+            # request again would only be rejected again.
+            if reject_oversized and _is_context_overflow(original):
+                raise
             # Retry without `think`. Guard the retry's first token too — it is
             # also issued lazily, so a failure there must re-raise the ORIGINAL
             # error (not the retry's) to honour the fallback contract. Once the
@@ -2478,8 +2482,13 @@ ANSWER:"""
 
         yield from self.stream_chat_prompt(prompt)
 
-    def stream_chat_prompt(self, prompt: str):
-        """Stream an already-budgeted chat prompt; propagate provider failures."""
+    def stream_chat_prompt(self, prompt: str, reject_oversized: bool = False):
+        """Stream an already-budgeted chat prompt; propagate provider failures.
+
+        ``reject_oversized``: a local or remote Ollama model rejects a prompt too
+        long for num_ctx instead of cutting its front off, so the caller can
+        retry with less context (src.chat_query.fit_to_context).
+        """
         if self.ai_provider == "adapter":
             # Interactive query — user is waiting at the AskBar. Fail fast on
             # a stalled connection rather than using the summary-grade ceiling.
@@ -2516,10 +2525,8 @@ ANSWER:"""
         else:
             self._ensure_ollama_ready()
             self.client = ollama.Client()
-        # Rejected rather than cut from the front when too long for num_ctx, so
-        # the chat can retry with less context (src.chat_query.fit_to_context).
-        stream = _chat_untruncated(
-            self.client,
+        chat = partial(_chat_untruncated, self.client) if reject_oversized else self.client.chat
+        stream = chat(
             model=self.model_name,
             messages=[{"role": "user", "content": prompt}],
             stream=True,
