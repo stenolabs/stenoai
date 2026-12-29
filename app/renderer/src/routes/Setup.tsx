@@ -65,6 +65,7 @@ import {
   useSetCloudApiUrl,
 } from '@/hooks/useAi';
 import { ipc, type CloudProvider } from '@/lib/ipc';
+import { connectionTarget, isConnectionCurrent, latestOnlyRunner } from '@/lib/setupConnection';
 import { unwrap } from '@/lib/result';
 import {
   cloudErrorKind,
@@ -83,6 +84,10 @@ import {
 import { whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
 import { canSeparateSpeakers, cn, isMac, SPEAKER_MODELS_SIZE } from '@/lib/utils';
+
+// One queue for every mount of the setup page: left and opened again while a
+// test runs, the next test still waits for it.
+const runConnectionTest = latestOnlyRunner();
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
@@ -141,12 +146,14 @@ function cloudErrorMessage(kind: CloudErrorKind, provider: string, message: stri
 }
 
 /** Result of the live key test on the "How Steno thinks" screen. A success is
- *  only valid for the exact key + provider it was made with. */
+ *  only valid for the exact key, provider and target (see connectionTarget)
+ *  it was made with. */
+type Tested = { key: string; provider: CloudProvider; url: string; target: string };
 type Connection =
   | { state: 'idle' }
-  | { state: 'testing'; key: string; provider: CloudProvider; url: string }
-  | { state: 'ok'; key: string; provider: CloudProvider; url: string; model: string; warning?: 'no_credit' }
-  | { state: 'error'; key: string; provider: CloudProvider; url: string; message: string };
+  | ({ state: 'testing' } & Tested)
+  | ({ state: 'ok'; model: string; warning?: 'no_credit' } & Tested)
+  | ({ state: 'error'; message: string } & Tested);
 
 /** Real byte-progress bar for the local summarization-model download. Ollama
  *  streams per-blob progress, so `pct` can step back toward 0 as each new layer
@@ -646,9 +653,7 @@ export function Setup() {
   const trimmedKey = cloudApiKey.trim();
   const connectionCurrent =
     connection.state !== 'idle' &&
-    connection.key === trimmedKey &&
-    connection.provider === cloudProvider &&
-    (cloudProvider !== 'custom' || connection.url === apiUrl.trim());
+    isConnectionCurrent(connection, trimmedKey, cloudProvider, { apiUrl, bedrockRegion, bedrockProfile });
   const connected = connection.state === 'ok' && connectionCurrent;
   const cloudFieldsReady = (() => {
     if (!trimmedKey) return false;
@@ -812,6 +817,8 @@ export function Setup() {
     setApiUrl(value);
   };
 
+  // One test at a time: each saves the provider settings it tests, and only
+  // the newest may report.
   const connect = async (keyOverride?: string) => {
     const key = (keyOverride ?? cloudApiKey).trim();
     if (!key) return;
@@ -820,40 +827,46 @@ export function Setup() {
     if (provider === 'bedrock' && !bedrockRegion.trim()) return;
     if (provider === 'custom' && !apiUrl.trim()) return;
     const url = provider === 'custom' ? apiUrl.trim() : '';
-    setConnection({ state: 'testing', key, provider, url });
-    try {
-      await setCloudProviderMut.mutateAsync(provider);
-      if (provider === 'bedrock') {
-        await setBedrockRegion.mutateAsync(bedrockRegion.trim());
-        await setBedrockProfile.mutateAsync(bedrockProfile.trim());
-      } else if (provider === 'custom') {
-        await setCloudUrl.mutateAsync(url);
+    const target = connectionTarget(provider, { apiUrl, bedrockRegion, bedrockProfile });
+    setConnection({ state: 'testing', key, provider, url, target });
+    await runConnectionTest(async (isLatest) => {
+      try {
+        await setCloudProviderMut.mutateAsync(provider);
+        if (provider === 'bedrock') {
+          await setBedrockRegion.mutateAsync(bedrockRegion.trim());
+          await setBedrockProfile.mutateAsync(bedrockProfile.trim());
+        } else if (provider === 'custom') {
+          await setCloudUrl.mutateAsync(url);
+        }
+        await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
+        // unwrap throws on { success: false }, so reaching the next line means
+        // the provider accepted the key.
+        const result = await testCloudApi.mutateAsync();
+        const snapshot = unwrap(await ipc().ai.getProvider());
+        let model = snapshot.cloud_model;
+        const offered = result.models ?? [];
+        // OpenRouter's picks are filtered to what it still serves; move off a
+        // remembered model it no longer lists.
+        if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
+          model = offered[0];
+          await setCloudModelMut.mutateAsync(model);
+        }
+        void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
+        if (!isLatest()) return;
+        setConnection({ state: 'ok', key, provider, url, target, model, warning: result.warning });
+      } catch (err) {
+        if (!isLatest()) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setConnection({
+          state: 'error',
+          key,
+          provider,
+          url,
+          target,
+          message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
+        });
       }
-      await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
-      // unwrap throws on { success: false }, so reaching the next line means
-      // the provider accepted the key.
-      const result = await testCloudApi.mutateAsync();
-      const snapshot = unwrap(await ipc().ai.getProvider());
-      let model = snapshot.cloud_model;
-      const offered = result.models ?? [];
-      // OpenRouter's picks are filtered to what it still serves; move off a
-      // remembered model it no longer lists.
-      if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
-        model = offered[0];
-        await setCloudModelMut.mutateAsync(model);
-      }
-      void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
-      setConnection({ state: 'ok', key, provider, url, model, warning: result.warning });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setConnection({
-        state: 'error',
-        key,
-        provider,
-        url,
-        message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
-      });
-    }
+    });
   };
 
   // ---- the "Begin setup" run ---------------------------------------------
