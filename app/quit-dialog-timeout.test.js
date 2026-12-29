@@ -125,7 +125,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {}, cra
   // not land on the sandbox as an accidental global.
   const leaked = () => Object.keys(sandbox)
     .filter((key) => !globals.includes(key) && !(key in parts));
-  return { sandbox, window, quit, close, restart, shown, answer, expire, sent, channels, quits, stops, installs, leaked, boxes };
+  return { sandbox, window, quit, close, restart, shown, answer, expire, sent, channels, quits, stops, installs, leaked, boxes, id };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -717,4 +717,32 @@ test('Stop & quit stops the recording at once, then waits for an import', async 
   await settle();
   assert.equal(t.sandbox.isQuitting, true);
   assert.equal(t.stops.length, 1);
+});
+
+test('Stop & quit covers neither a rewrite nor a recording begun after it', async () => {
+  const begun = {
+    'a rewrite during the stop': { stop: async (s) => { s.activeReprocessJobs.set('note', {}); } },
+    'a recording after a late handover': {
+      stop: async (s) => { s.pendingCaptureStop = { promise: new Promise(() => {}) }; },
+      later: (s) => { s.pendingCaptureStop = null; s.systemAudioRecordingActive = true; },
+    },
+  };
+  for (const [name, { stop, later }] of Object.entries(begun)) {
+    const t = load({ recording: true, stopRecording: stop });
+    let finish;
+    let importing = new Promise((resolve) => { finish = () => { importing = null; resolve(); }; });
+    t.sandbox.meetingTransfer = { isWriting: () => importing !== null, whenWritten: () => importing };
+    t.quit();
+    await settle();
+    const first = t.id();
+    t.answer(true);
+    await settle();
+    t.expire();
+    await settle();
+    later?.(t.sandbox);
+    finish();
+    await settle();
+    assert.equal(t.sandbox.isQuitting, false, name);
+    assert.notEqual(t.id(), first, `${name}: asked again`);
+  }
 });

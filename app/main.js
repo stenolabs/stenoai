@@ -2902,7 +2902,7 @@ async function confirmQuit({ restart = false } = {}) {
         systemAudioRecordingActive = false;
         updateTrayIcon(false);
         // The yes was for this recording, not for one started from here on.
-        agreed = workQuitWouldStop();
+        agreed = { ...agreed, type: 'processing', jobCount: (agreed.jobCount || 0) + 1 };
       }
       // A package being imported needs no question, only a moment; none starts
       // from here on. Then look again: more work may have begun meanwhile.
