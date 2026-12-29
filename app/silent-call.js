@@ -12,27 +12,28 @@ const END_MS = 10_000;
 /**
  * For one recording. `hear` is called for every stretch of system audio, with
  * whether a call is on and whether there was any sound in it. The time is counted
- * by what is reported, so a pause does not count. `onSilent` is called once, after
- * SILENT_MS of a call without a sound. The first sound of a call settles it: the
- * others can be quiet as long as they like.
+ * by what is reported. A pause neither counts nor is listened to, but a call can
+ * end in it. `onSilent` is called once, after SILENT_MS of a call without a sound.
+ * The first sound of a call settles it: the others can be quiet as long as they like.
  */
 function createSilentCallWatch({ onSilent }) {
   let settled = false;
   let silentMs = 0;
-  let goneMs = 0; // since the call's microphone was last seen
+  let goneMs = END_MS; // since the call's microphone was last seen
   return {
-    hear({ ms, inCall, heard }) {
+    hear({ ms, inCall, heard, paused = false }) {
       if (settled) return;
-      if (!inCall) {
-        goneMs += ms;
-        if (goneMs >= END_MS) silentMs = 0;
+      goneMs = inCall ? 0 : goneMs + ms;
+      if (goneMs >= END_MS) {
+        silentMs = 0;
         return;
       }
-      goneMs = 0;
+      if (paused) return;
       if (heard) {
         settled = true;
         return;
       }
+      if (!inCall) return;
       silentMs += ms;
       if (silentMs < SILENT_MS) return;
       settled = true;

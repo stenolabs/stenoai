@@ -38,6 +38,7 @@ const stopTracks = (stream: MediaStream) => stream.getTracks().forEach((t) => t.
 async function requestLoopback(
   enableLoopback: () => Promise<unknown>,
   isCancelled: () => boolean,
+  permissionGranted: boolean,
 ): Promise<MediaStream | null> {
   await enableLoopback();
   if (isCancelled()) return null;
@@ -58,7 +59,7 @@ async function requestLoopback(
   if (stream.getAudioTracks().every((t) => t.readyState === 'ended')) {
     stopTracks(stream);
     const message = 'Loopback audio track had already ended';
-    throw isMac ? new DOMException(message, 'NotAllowedError') : new Error(message);
+    throw isMac && !permissionGranted ? new DOMException(message, 'NotAllowedError') : new Error(message);
   }
   return stream;
 }
@@ -74,13 +75,16 @@ export async function acquireLoopback(opts: {
   /** Called after each failed attempt. */
   onAttemptFailed?: (error: unknown, attempt: number, willRetry: boolean) => void;
   retryDelaysMs?: readonly number[];
+  /** System audio was already captured before, so an ended track is a failing
+   *  device and worth another attempt. */
+  permissionGranted?: boolean;
 }): Promise<LoopbackResult> {
   const { enableLoopback, isCancelled, onAttemptFailed } = opts;
   const delays = opts.retryDelaysMs ?? LOOPBACK_RETRY_DELAYS_MS;
   for (let attempt = 1; ; attempt++) {
     if (isCancelled()) return { kind: 'cancelled' };
     try {
-      const stream = await requestLoopback(enableLoopback, isCancelled);
+      const stream = await requestLoopback(enableLoopback, isCancelled, opts.permissionGranted ?? false);
       return stream ? { kind: 'stream', stream } : { kind: 'cancelled' };
     } catch (error) {
       if (isCancelled()) return { kind: 'cancelled' };
@@ -96,8 +100,9 @@ export async function acquireLoopback(opts: {
   }
 }
 
-/** A stream that ends sooner than this did not really come back. */
-const SHORT_LIVED_MS = 10_000;
+/** A stream that ends sooner than this did not really come back. Chromium ends
+ *  one that delivers nothing only after 12 to 17 s. */
+const SHORT_LIVED_MS = 30_000;
 const MAX_SHORT_LIVED = 3;
 
 /**

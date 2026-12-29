@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   openFile: vi.fn(),
   micOnly: vi.fn(async (_payload?: unknown) => ({ success: true })),
   captureError: vi.fn(),
+  stop: vi.fn(async () => ({ success: true })),
   reportState: vi.fn(),
   getUserMedia: vi.fn(),
   getDisplayMedia: vi.fn(),
@@ -46,10 +47,13 @@ vi.mock('@/lib/ipc', () => ({
       getSystemAudio: h.getSystemAudio,
       showSystemAudioMicOnlyNotification: h.micOnly,
       showSystemAudioOnlyNotification: async () => ({ success: true }),
+      showMicrophoneChangedNotification: async () => ({ success: true }),
     },
     recording: {
       reportSystemAudioState: h.reportState,
       reportLoopbackStatus: vi.fn(),
+      reportSystemAudioHeard: vi.fn(),
+      stop: h.stop,
       reportCaptureError: h.captureError,
       claimSystemAudioCapture: async () => ({ success: true }),
       enableLoopbackAudio: async () => ({ success: true }),
@@ -68,7 +72,9 @@ vi.mock('@/lib/ipc', () => ({
 import { useSystemAudioCapture } from './useSystemAudioCapture';
 
 const fakeStream = (label = 'mic') => {
-  const audio = { kind: 'audio', getSettings: () => ({}), stop: vi.fn() };
+  const audio = {
+    kind: 'audio', getSettings: () => ({}), stop: vi.fn(), onended: null as (() => void) | null,
+  };
   return {
     label,
     audio,
@@ -78,7 +84,10 @@ const fakeStream = (label = 'mic') => {
   };
 };
 const sources = vi.fn();
-const fakeNode = () => ({ connect: () => {}, gain: { value: 1 }, fftSize: 512, getByteTimeDomainData: () => {} });
+const fakeNode = () => ({
+  connect: () => {}, disconnect: () => {}, gain: { value: 1 }, fftSize: 512,
+  getByteTimeDomainData: () => {}, getFloatTimeDomainData: () => {},
+});
 class FakeAudioContext {
   state = 'running';
   createMediaStreamSource = (s: { label: string }) => { sources(s.label); return fakeNode(); };
@@ -137,7 +146,7 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
-      value: { getUserMedia: h.getUserMedia, getDisplayMedia: h.getDisplayMedia },
+      value: Object.assign(new EventTarget(), { getUserMedia: h.getUserMedia, getDisplayMedia: h.getDisplayMedia }),
     });
   });
   afterEach(() => {
@@ -377,5 +386,43 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     // is not an Error, so the hook cannot read it here).
     expect(h.captureError).toHaveBeenCalledTimes(1);
     expect(h.micOnly).not.toHaveBeenCalled();
+  });
+
+  describe('system audio that ends for good during the recording', () => {
+    const lose = async () => {
+      const system = fakeStream('system');
+      h.getDisplayMedia.mockResolvedValueOnce(system).mockImplementation(async () => { throw timeout(); });
+      record('a');
+      renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+      await advance(0);
+      expect(isLive('a')).toBe(true);
+      system.audio.onended!();
+      await advance(9_000);
+    };
+
+    test('leaves the microphone, and says so', async () => {
+      await lose();
+      expect(h.micOnly).toHaveBeenCalledTimes(1);
+      await advance(60_000);
+      expect(h.stop).not.toHaveBeenCalled();
+    });
+
+    test('stops a recording without a microphone, which would go on in silence', async () => {
+      h.getUserMedia.mockRejectedValue(new DOMException('Requested device not found', 'NotFoundError'));
+      await lose();
+      await advance(10_000);
+      expect(h.stop).toHaveBeenCalledTimes(1);
+      expect(h.micOnly).not.toHaveBeenCalled();
+    });
+
+    test('goes on with a microphone that comes back meanwhile', async () => {
+      h.getUserMedia.mockRejectedValue(new DOMException('Requested device not found', 'NotFoundError'));
+      await lose();
+      h.getUserMedia.mockImplementation(async () => fakeStream());
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+      await advance(10_000);
+      expect(h.stop).not.toHaveBeenCalled();
+      expect(h.micOnly).toHaveBeenCalledTimes(1);
+    });
   });
 });

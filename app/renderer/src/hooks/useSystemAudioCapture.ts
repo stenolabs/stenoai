@@ -42,6 +42,9 @@ const SILENCE_SAMPLE_INTERVAL_MS = 1_000;
 const HEARD_LEVEL = 16 / 32_767;
 const HEARD_INTERVAL_MS = 500;
 
+/** Longer than lib/microphone.ts takes to open a microphone again. */
+const MIC_REOPEN_GRACE_MS = 10_000;
+
 /**
  * Mounts ONCE at App level. This is the ONLY recording path — whenever the
  * user starts recording it captures the mic (getUserMedia) and, when loopback
@@ -342,7 +345,9 @@ export function useSystemAudioCapture() {
         };
 
         const requestLoopback = (
-          { onWillRetry, retryDelaysMs }: { onWillRetry?: () => void; retryDelaysMs?: readonly number[] } = {},
+          { onWillRetry, ...options }: {
+            onWillRetry?: () => void; retryDelaysMs?: readonly number[]; permissionGranted?: boolean;
+          },
         ) => acquireLoopback({
           enableLoopback: () => bridge.recording.enableLoopbackAudio(),
           isCancelled: () => cancelled() || startFailed,
@@ -352,7 +357,7 @@ export function useSystemAudioCapture() {
             );
             if (willRetry) onWillRetry?.();
           },
-          retryDelaysMs,
+          ...options,
         });
 
         // 2. System audio loopback — OPTIONAL + BEST-EFFORT. Skipped entirely
@@ -959,17 +964,32 @@ export function useSystemAudioCapture() {
           sysStreamRef.current = stream;
           if (stream) bridge.recording.reportLoopbackStatus('system audio joined the running recording');
         };
-        const onLoopbackLost = (error: unknown) => {
-          warnMicOnly(error);
+        const isRunning = () => !cancelled() && !startFailed && activeRef.current;
+        const onLoopbackLost = async (error: unknown) => {
           void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
+          if (!micSource) {
+            // It may just be changing to another microphone.
+            await new Promise((resolve) => { setTimeout(resolve, MIC_REOPEN_GRACE_MS); });
+            if (!isRunning()) return;
+          }
+          if (micSource) {
+            warnMicOnly(error);
+            return;
+          }
+          // As on Linux: from here on it would be pure silence. A normal stop
+          // keeps and processes what was captured so far.
+          bridge.recording.reportLoopbackStatus(
+            `only audio source lost, stopping the recording (${describeError(error)})`,
+          );
+          void bridge.recording.stop().catch(() => { /* logged by main */ });
         };
         const keepLoopback = (stream: MediaStream) => keepLoopbackAlive({
           stream,
-          acquire: requestLoopback,
-          isActive: () => !cancelled() && !startFailed && activeRef.current,
+          acquire: () => requestLoopback({ permissionGranted: true }),
+          isActive: isRunning,
           attach: attachLoopback,
           onEnded: () => bridge.recording.reportLoopbackStatus('system audio ended during the recording'),
-          onLost: onLoopbackLost,
+          onLost: (error) => { void onLoopbackLost(error); },
         });
         if (sysStream && !isLinux) keepLoopback(sysStream);
         if (lateLoopback) {
@@ -977,7 +997,7 @@ export function useSystemAudioCapture() {
           void lateLoopback.then((result) => {
             if (cancelled() || startFailed) return;
             if (result.kind === 'failed') {
-              onLoopbackLost(result.error);
+              void onLoopbackLost(result.error);
             } else if (result.kind === 'stream') {
               attachLoopback(result.stream);
               keepLoopback(result.stream);
@@ -995,7 +1015,7 @@ export function useSystemAudioCapture() {
           sysGain.connect(heardAnalyser);
           const heardBuf = new Float32Array(new ArrayBuffer(heardAnalyser.fftSize * 4));
           heardIntervalRef.current = setInterval(() => {
-            if (isPausedRef.current || !activeRef.current || !sysSource) return;
+            if (!activeRef.current || !sysSource) return;
             heardAnalyser.getFloatTimeDomainData(heardBuf);
             bridge.recording.reportSystemAudioHeard(
               captureId, HEARD_INTERVAL_MS, heardBuf.some((v) => Math.abs(v) > HEARD_LEVEL),

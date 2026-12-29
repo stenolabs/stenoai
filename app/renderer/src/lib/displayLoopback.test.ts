@@ -145,6 +145,18 @@ describe('acquireLoopback', () => {
     expect(result).toEqual({ kind: 'cancelled' });
     expect(getDisplayMedia).not.toHaveBeenCalled();
   });
+
+  test('an ended track is no missing permission once system audio was captured', async () => {
+    platform.isMac = true;
+    const dead = fakeStream(['audio', 'video']);
+    dead.all[0].readyState = 'ended';
+    const stream = fakeStream(['audio', 'video']);
+    getDisplayMedia.mockResolvedValueOnce(dead).mockResolvedValueOnce(stream);
+    const result = acquireLoopback({ enableLoopback, isCancelled: () => false, permissionGranted: true });
+    await vi.runAllTimersAsync();
+    platform.isMac = false;
+    expect(await result).toEqual({ kind: 'stream', stream });
+  });
 });
 
 describe('keepLoopbackAlive', () => {
@@ -201,6 +213,17 @@ describe('keepLoopbackAlive', () => {
     await end(stream);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(acquire).toHaveBeenCalledTimes(2);
+    expect(onLost).toHaveBeenCalledTimes(1);
+  });
+
+  test('gives up on a stream that never delivers, which Chromium ends after up to 17 s', async () => {
+    const streams = [audio(), audio()];
+    let next = 0;
+    const { stream, onLost } = setUp(async () => got(streams[next++]));
+    for (const s of [stream, ...streams]) {
+      await vi.advanceTimersByTimeAsync(17_000);
+      await end(s);
+    }
     expect(onLost).toHaveBeenCalledTimes(1);
   });
 

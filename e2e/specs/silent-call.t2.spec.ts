@@ -29,15 +29,17 @@ const notices = async (app: ElectronApplication) => {
   return texts.filter((t) => t.includes('No sound from the call yet')).length;
 };
 
+const configure = (userDataDir: string) => writeUserConfig(userDataDir, {
+  ai_provider: 'local',
+  ...CLOSED_PORT_ASR,
+  system_audio_enabled: false,
+  auto_summarize_enabled: false,
+  privacy_notice_seen: true,
+});
+
 test('a call nothing is heard of is reported, and only a call', async ({ launchApp, userDataDir }) => {
   test.setTimeout(60_000);
-  writeUserConfig(userDataDir, {
-    ai_provider: 'local',
-    ...CLOSED_PORT_ASR,
-    system_audio_enabled: false,
-    auto_summarize_enabled: false,
-    privacy_notice_seen: true,
-  });
+  configure(userDataDir);
   const { app, page } = await launchApp({ fakeAudio: true, env: { STENOAI_E2E_MIC_EVENTS: '1' } });
   const logged = () => {
     const file = path.join(userDataDir, 'logs', 'processing.log');
@@ -58,6 +60,8 @@ test('a call nothing is heard of is reported, and only a call', async ({ launchA
   await mic(app, 'start', 'com.apple.VoiceMemos');
   await hear(page, false);
   await mic(app, 'stop', 'com.apple.VoiceMemos');
+  await page.waitForTimeout(500);
+  expect(logged()).toBe(0);
 
   await mic(app, 'start', 'us.zoom.xos');
   await hear(page, false);
@@ -73,5 +77,41 @@ test('a call nothing is heard of is reported, and only a call', async ({ launchA
   await hear(page, false);
   await page.waitForTimeout(500);
   expect(logged()).toBe(1);
+  await stop();
+});
+
+test('a browser is a call only during a calendar event', async ({ launchApp, userDataDir }) => {
+  test.setTimeout(60_000);
+  configure(userDataDir);
+  const calendar = path.join(userDataDir, 'e2e-calendar.json');
+  fs.writeFileSync(calendar, 'null');
+  const { app, page } = await launchApp({
+    fakeAudio: true,
+    env: { STENOAI_E2E_MIC_EVENTS: '1', STENOAI_E2E_CALENDAR_EVENTS: calendar },
+  });
+  const logged = () => fs.readFileSync(path.join(userDataDir, 'logs', 'processing.log'), 'utf8')
+    .includes('nothing heard of the call yet');
+  const record = async () => {
+    await page.evaluate(() => window.stenoai.recording.start('Browser'));
+    await expect.poll(() => recordingId(page)).toBeTruthy();
+    await hear(page, false);
+  };
+  const stop = async () => {
+    await page.evaluate(() => window.stenoai.recording.stop());
+    await expect.poll(() => recordingId(page)).toBeFalsy();
+  };
+
+  await mic(app, 'start', 'com.google.Chrome.helper');
+  await record();
+  await page.waitForTimeout(500);
+  expect(logged()).toBe(false);
+  await stop();
+
+  const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+  fs.writeFileSync(calendar, JSON.stringify([
+    { id: 'e2e-event', title: 'Weekly', start: at(-60_000), end: at(30 * 60_000) },
+  ]));
+  await record();
+  await expect.poll(logged).toBe(true);
   await stop();
 });

@@ -11601,10 +11601,8 @@ function showSilentCallNotice(isRecording) {
       if (!(await notificationsEnabled()) || !isRecording()) return;
       const notif = new Notification({
         title: 'No sound from the call yet',
-        // macOS records what apps play, whichever speaker they use.
-        body: process.platform === 'darwin'
-          ? 'If you can hear the others, restart the recording.'
-          : "Check your call app's speaker.",
+        // On macOS too, only what plays on the default output is recorded.
+        body: "Check your call app's speaker.",
         iconType: 'alert',
       });
       notif.on('click', () => exposeMainWindow());
@@ -13398,16 +13396,24 @@ const isCallApp = (appId) => isMeetingApp({ app_id: appId }) && !appId.startsWit
 
 let silentCallWatch = null; // { recordingId, hear }
 ipcMain.on('system-audio-heard', (_event, recordingId, ms, heard) => {
-  const isRecording = () => systemAudioRecordingActive && !recordingRuntimeState.isPaused
+  const isRecording = () => systemAudioRecordingActive
     && String(recordingRuntimeState.startedAtMs) === recordingId;
   if (!isRecording()) return;
+  const callApps = () => pendingMicStarts.openAppIds().filter(isCallApp);
+  const onSilent = async () => {
+    // A browser holds the microphone for dictation too, so by itself it is a call
+    // only while a calendar event is running (#262).
+    if (callApps().every((appId) => isBrowserApp({ app_id: appId }))
+      && !isCalendarEventInProgress(await getCalendarEventForNow())) return;
+    showSilentCallNotice(isRecording);
+  };
   if (silentCallWatch?.recordingId !== recordingId) {
     silentCallWatch = {
       recordingId,
-      ...createSilentCallWatch({ onSilent: () => showSilentCallNotice(isRecording) }),
+      ...createSilentCallWatch({ onSilent: () => { void onSilent(); } }),
     };
   }
-  silentCallWatch.hear({ ms, heard, inCall: [...micActiveApps].some(isCallApp) });
+  silentCallWatch.hear({ ms, heard, inCall: callApps().length > 0, paused: recordingRuntimeState.isPaused });
 });
 
 ipcMain.handle('process-system-audio-recording', (_event, audioFilePath, sessionName) => {
