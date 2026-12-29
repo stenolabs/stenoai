@@ -50,6 +50,12 @@ class LicenseBundleGuardTests(unittest.TestCase):
             self.assertIn("llama.cpp/LICENSE", ollama)
         self.assertIn("mlx/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
         self.assertIn("mlx-c/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
+        # Vulkan-Hpp is compiled into libggml-vulkan.so, which only Linux ships.
+        self.assertIn("vulkan-hpp/LICENSE.md", REQUIRED_LICENSES["linux"]["ollama"])
+        self.assertIn("vulkan-hpp/LICENSE-MIT", REQUIRED_LICENSES["linux"]["ollama"])
+        for platform, binary in (("win32", "ollama.exe"), ("darwin", "ollama")):
+            for text in ("vulkan-hpp/LICENSE.md", "vulkan-hpp/LICENSE-MIT"):
+                self.assertNotIn(text, REQUIRED_LICENSES[platform][binary])
         self.assertEqual(
             REQUIRED_LICENSES["darwin"]["steno-diarize"],
             ("fluidaudio/LICENSE", "fluidaudio/ThirdPartyLicenses/"),

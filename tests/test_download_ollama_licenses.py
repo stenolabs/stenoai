@@ -13,6 +13,9 @@ START = "# Ollama's release archives include no licence texts"
 END = "# Ollama's darwin tarball is universal"
 
 MIT = "MIT License\n\nCopyright (c) test\n"
+VULKAN_LICENSE_MD = "Copyright 2015-2023 The Khronos Group Inc.\n\n- `Apache-2.0`\n- `MIT`\n"
+VULKAN_MIT = "MIT License\n\nCopyright (c) 2015-2023 The Khronos Group Inc.\n"
+DOCKERFILE = "ARG GOVERSION=1.24\nARG VULKANVERSION=1.4.300.1\nFROM base\n"
 
 
 def _licence_part():
@@ -36,10 +39,11 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             table.append(f'  *"{suffix}") src="{files / str(i)}" ;;')
         (fake / "curl").write_text(textwrap.dedent("""\
             #!/bin/bash
-            out=""; url=""
+            out=""; url=""; fmt=""
             while [ $# -gt 0 ]; do
               case "$1" in
                 -o) out="$2"; shift 2 ;;
+                -w) fmt="$2"; shift 2 ;;
                 --retry|--retry-delay) shift 2 ;;
                 -*) shift ;;
                 *) url="$1"; shift ;;
@@ -48,8 +52,9 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             echo "$url" >> "$CURL_LOG"
             case "$url" in
             """) + "\n".join(table) + textwrap.dedent("""
-              *) exit 22 ;;
+              *) if [ -n "$fmt" ]; then printf 404; exit 0; fi; exit 22 ;;
             esac
+            if [ -n "$fmt" ]; then printf 200; exit 0; fi
             if [ -n "$out" ]; then cp "$src" "$out"; else cat "$src"; fi
             """))
         (fake / "uname").write_text(f"#!/bin/sh\necho {system}\n")
@@ -78,6 +83,9 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             "llama.cpp/b1234/vendor/cpp-httplib/LICENSE": MIT,
             "mlx/abc123/LICENSE": MIT,
             "mlx-c/def456/LICENSE": MIT,
+            "ollama/v9.9.9/Dockerfile": DOCKERFILE,
+            "Vulkan-Headers/vulkan-sdk-1.4.300.0/LICENSE.md": VULKAN_LICENSE_MD,
+            "Vulkan-Headers/vulkan-sdk-1.4.300.0/LICENSES/MIT.txt": VULKAN_MIT,
         }
         base.update(extra)
         return base
@@ -92,6 +100,44 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         self.assertIn("ggml-org/llama.cpp/b1234/LICENSE", log)
         self.assertFalse((lic / "mlx").exists())
         self.assertNotIn("MLX_VERSION", log)
+
+    def test_linux_takes_vulkan_hpp_texts_at_ollamas_vulkan_sdk(self):
+        # libggml-vulkan.so builds in Vulkan-Hpp from the SDK headers Ollama's
+        # Dockerfile installs. SDK 1.4.300.1 has no tag of its own here, so its
+        # headers are those of 1.4.300.0.
+        result, lic, log = self.run_part("Linux", self.served())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "vulkan-hpp/LICENSE.md").read_text(), VULKAN_LICENSE_MD)
+        self.assertEqual((lic / "vulkan-hpp/LICENSE-MIT").read_text(), VULKAN_MIT)
+        self.assertEqual((lic / "vulkan-hpp/VERSION").read_text().strip(), "vulkan-sdk-1.4.300.0")
+        self.assertIn("ollama/ollama/v9.9.9/Dockerfile", log)
+        self.assertIn("Vulkan-Headers/vulkan-sdk-1.4.300.0/LICENSES/MIT.txt", log)
+
+    def test_an_sdk_update_with_its_own_headers_tag_uses_it(self):
+        own = "Copyright 2015-2025 The Khronos Group Inc.\n\n- `Apache-2.0`\n- `MIT`\n"
+        result, lic, log = self.run_part("Linux", self.served(**{
+            "Vulkan-Headers/vulkan-sdk-1.4.300.1/LICENSE.md": own,
+            "Vulkan-Headers/vulkan-sdk-1.4.300.1/LICENSES/MIT.txt": VULKAN_MIT,
+        }))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "vulkan-hpp/LICENSE.md").read_text(), own)
+        self.assertEqual((lic / "vulkan-hpp/VERSION").read_text().strip(), "vulkan-sdk-1.4.300.1")
+        self.assertNotIn("vulkan-sdk-1.4.300.0", log)
+
+    def test_macos_has_no_vulkan(self):
+        result, lic, log = self.run_part("Darwin", self.served())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((lic / "vulkan-hpp").exists())
+        self.assertNotIn("Vulkan-Headers", log)
+
+    def test_a_vulkan_sdk_version_that_is_not_plain_stops(self):
+        for line in ("ARG VULKANVERSION=1.4.321.1/../x", "ARG VULKANVERSION=", "ARG OTHER=1"):
+            with self.subTest(line=line):
+                result, lic, log = self.run_part("Linux", self.served(**{"ollama/v9.9.9/Dockerfile": line + "\n"}))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("VULKANVERSION", result.stderr)
+                self.assertFalse((lic / "vulkan-hpp/LICENSE.md").exists())
+                self.assertNotIn("Vulkan-Headers", log)
 
     def test_macos_adds_mlx_and_mlx_c(self):
         result, lic, _ = self.run_part("Darwin", self.served())
@@ -136,7 +182,8 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
     def test_texts_of_an_earlier_run_do_not_survive_a_failed_one(self):
         served = self.served()
         del served["ollama/v9.9.9/LLAMA_CPP_VERSION"]
-        old = {"llama.cpp/LICENSE": MIT, "llama.cpp/LICENSE-jsonhpp": MIT, "mlx/LICENSE": MIT}
+        old = {"llama.cpp/LICENSE": MIT, "llama.cpp/LICENSE-jsonhpp": MIT, "mlx/LICENSE": MIT,
+               "vulkan-hpp/LICENSE.md": VULKAN_LICENSE_MD}
         result, lic, _ = self.run_part("Darwin", served, before=old)
         self.assertNotEqual(result.returncode, 0)
         for text in old:
