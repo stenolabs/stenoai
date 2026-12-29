@@ -71,6 +71,7 @@ type SummaryDoc = {
   summary?: unknown;
   key_points?: unknown;
   action_items?: unknown;
+  discussion_areas?: unknown;
 };
 
 const readSummary = (file: string): SummaryDoc =>
@@ -194,6 +195,20 @@ test('@summarize-real a real summary model produces a non-empty, parsed summary 
     withoutReasoning = withoutReasoning.replace(innermost, ' ');
   }
   expect(withoutReasoning).not.toMatch(/(^|\s)#{1,6}\s+(Summary|Key Points|Action Items|Key Topics)\b/i);
+
+  // (4) The model wrote about this meeting, not the prompt back: no placeholder
+  // of the prompt's template anywhere in the note, and the summary or one of
+  // its lists names something from the transcript. Not more: a 1B model often
+  // writes no Action Items at all.
+  const strings = (v: unknown): string[] =>
+    typeof v === 'string' ? [v] : Array.isArray(v) ? v.flatMap(strings) : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : [];
+  const noteText = [updated.summary, updated.key_points, updated.action_items, updated.discussion_areas]
+    .flatMap(strings)
+    .join('\n');
+  expect(noteText).not.toMatch(
+    /\[(Topic title|Key point \d|Action item \d)\]|A 1-3 sentence overview|Brief analysis of what was discussed|Repeat for each major topic/i,
+  );
+  expect(noteText).toMatch(/\b(launch|Friday|QA|marketing|landing page|press|payment)\b/i);
 
   // Keystone: the real user-data dir is byte-for-byte untouched.
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
