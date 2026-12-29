@@ -33,6 +33,7 @@ from src.chat_query import (
     MAX_PAYLOAD,
     build_prompt_parts,
     emit_step,
+    fit_scales,
     fit_to_context,
     require_same_provider,
     user_turn_text,
@@ -399,7 +400,7 @@ def run_chat_agent_step(load_note, load_corpus, resolve_language=None, make_summ
         result = fit_to_context(
             lambda scale: build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language,
                                              budget_scale=scale),
-            step, started=lambda: bool(started))
+            step, started=lambda: bool(started), scales=fit_scales(get_config()))
         encoded = base64.b64encode(json.dumps(result).encode('utf-8')).decode('ascii')
         print(f'CHAT_AGENT:{encoded}', flush=True)
     except ToolsUnsupported:

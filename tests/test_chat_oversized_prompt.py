@@ -124,13 +124,45 @@ class ChatQueryOversizedTests(_Base):
                          for line in lines if line.startswith("CHAT_CHUNK:"))
         self.assertEqual(answer, "Antwort")
         self.assertEqual(server.cut, 0)
-        self.assertGreater(len(server.requests), 1)
+        # Too long in full and at half the context room; a quarter fits.
+        self.assertEqual(len(server.requests), len(chat_query.FIT_SCALES))
         self.assertTrue(all(r.get("truncate") is False for r in server.requests))
         self.assertEqual(len(server.read), 1)
         self.assertIn(INSTRUCTIONS, server.read[0])
         self.assertIn("決定事項は?", server.read[0])
         # The most recent speech is what stays.
         self.assertIn("第2999項", server.read[0])
+        steps = [line for line in lines if line.startswith("CHAT_STEP:")]
+        self.assertEqual(len(steps), len(chat_query.FIT_SCALES))
+
+    def test_a_prompt_that_fits_is_sent_once_and_unchanged(self):
+        s, server = self._summarizer()
+        transcript = "We agreed to ship on Tuesday. " * 100
+        lines = self._run(s, {"scope": "live", "question": "When?", "transcript": transcript})
+        self.assertEqual(lines[-1], "CHAT_STREAM_COMPLETE")
+        self.assertEqual(len(server.requests), 1)
+        self.assertIn(transcript.strip(), server.read[0])
+
+    def test_a_rejection_after_the_first_words_is_not_retried(self):
+        model = mock.Mock()
+
+        def stream(_prompt):
+            yield "Half an ans"
+            raise ollama.ResponseError(TOO_LONG, 400)
+
+        model.stream_chat_prompt.side_effect = stream
+        lines = self._run(model, {"scope": "live", "question": "Q", "transcript": _dense_transcript()})
+        self.assertEqual(model.stream_chat_prompt.call_count, 1)
+        self.assertTrue(lines[-1].startswith("CHAT_STREAM_ERROR:"))
+        self.assertTrue(any(line.startswith("CHAT_CHUNK:") for line in lines))
+
+    def test_a_cloud_provider_keeps_its_single_request(self):
+        self.config.get_ai_provider.return_value = "cloud"
+        model = mock.Mock()
+        model.stream_chat_prompt.side_effect = ollama.ResponseError(TOO_LONG, 400)
+        lines = self._run(model, {"scope": "live", "question": "Q", "transcript": _dense_transcript()})
+        self.assertEqual(model.stream_chat_prompt.call_count, 1)
+        self.assertTrue(lines[-1].startswith("CHAT_STREAM_ERROR:"))
 
     def test_a_prompt_too_long_at_every_size_reports_context_too_long(self):
         s, server = self._summarizer(num_ctx=100)
@@ -142,20 +174,43 @@ class ChatQueryOversizedTests(_Base):
 
 
 class ChatAgentOversizedTests(_Base):
-    def test_a_dense_note_is_shortened_instead_of_losing_the_instructions(self):
-        s, server = self._summarizer()
+    def _run(self, s, turns=()):
         raw = io.BytesIO(json.dumps({"scope": "live", "question": "決定事項は?",
-                                     "transcript": _dense_transcript(), "tools": [], "turns": []}).encode())
+                                     "transcript": _dense_transcript(), "tools": [], "turns": list(turns)}).encode())
         output = io.StringIO()
         with mock.patch("sys.stdin", mock.Mock(buffer=raw)), mock.patch("sys.stdout", output), \
                 mock.patch("src.config.get_config", return_value=self.config):
-            chat_agent.run_chat_agent_step(mock.Mock(), mock.Mock(), make_summarizer=lambda: s)
-        result = [line for line in output.getvalue().splitlines() if line.startswith("CHAT_AGENT:")]
+            try:
+                chat_agent.run_chat_agent_step(mock.Mock(), mock.Mock(), make_summarizer=lambda: s)
+            except SystemExit:
+                pass
+        return output.getvalue().splitlines()
+
+    def test_a_dense_note_is_shortened_instead_of_losing_the_instructions(self):
+        s, server = self._summarizer()
+        result = [line for line in self._run(s) if line.startswith("CHAT_AGENT:")]
         self.assertEqual(json.loads(base64.b64decode(result[0].split(":", 1)[1]))["text"], "Antwort")
         self.assertEqual(server.cut, 0)
         self.assertGreater(len(server.requests), 1)
         self.assertEqual(len(server.read), 1)
         self.assertIn(INSTRUCTIONS, server.read[0])
+
+    def test_a_prompt_too_long_at_every_size_reports_context_too_long(self):
+        s, server = self._summarizer(num_ctx=100)
+        lines = self._run(s)
+        self.assertEqual(lines[-1], "CHAT_AGENT_ERROR:context-too-long")
+        # _chat_stream_no_think also tries each prompt once more without `think`.
+        self.assertEqual(len([r for r in server.requests if r.get("think") is False]), len(chat_query.FIT_SCALES))
+        self.assertEqual(server.cut, 0)
+
+    def test_a_later_step_sends_no_context_step_on_a_retry(self):
+        s, server = self._summarizer()
+        turns = [{"type": "assistant", "text": "", "tool_calls": []}]
+        lines = self._run(s, turns)
+        self.assertFalse(any(line.startswith("CHAT_STEP:") for line in lines))
+        self.assertTrue(any(line.startswith("CHAT_AGENT:") for line in lines))
+        self.assertGreater(len([r for r in server.requests if r.get("think") is False]), 1)
+        self.assertEqual(server.cut, 0)
 
 
 class FitToContextTests(unittest.TestCase):
@@ -173,19 +228,64 @@ class FitToContextTests(unittest.TestCase):
 
                 build = scales.append
                 if retried:
-                    self.assertEqual(chat_query.fit_to_context(lambda s: build(s) or s, call), "ok")
+                    self.assertEqual(chat_query.fit_to_context(lambda s: build(s) or {"context": "x" * int(100 * s)}, call), "ok")
                     self.assertEqual(scales, list(chat_query.FIT_SCALES[:2]))
                 else:
                     with self.assertRaises(type(error)):
-                        chat_query.fit_to_context(lambda s: build(s) or s, call, started=lambda: started)
+                        chat_query.fit_to_context(lambda s: build(s) or {"context": "x" * int(100 * s)}, call, started=lambda: started)
                     self.assertEqual(scales, [1.0])
 
-    def test_the_last_rejection_is_context_too_long(self):
-        def call(_scale):
+    def test_no_retry_when_a_smaller_scale_does_not_shorten_the_prompt(self):
+        calls = []
+
+        def call(parts):
+            calls.append(parts)
             raise ollama.ResponseError(TOO_LONG, 400)
 
         with self.assertRaises(ContextTooLargeError):
-            chat_query.fit_to_context(lambda s: s, call)
+            chat_query.fit_to_context(lambda _s: {"context": "same", "history": ""}, call)
+        self.assertEqual(len(calls), 1)
+
+    def test_scales_shrink_the_context_room_not_the_fixed_overhead(self):
+        config = mock.Mock()
+        config.get_ai_provider.return_value = "local"
+        config.get_model.return_value = "m"
+        config.get_language.return_value = "auto"
+        data = {"scope": "live", "question": "Q" * 3000, "transcript": "x" * 100_000}
+        with mock.patch.object(summarizer_mod, "resolve_num_ctx", return_value=8192):
+            sizes = [len(chat_query.build_prompt_parts(data, config, mock.Mock(), mock.Mock(),
+                                                       budget_scale=scale)["context"])
+                     for scale in chat_query.FIT_SCALES]
+        self.assertGreater(sizes[-1], 0)
+        self.assertAlmostEqual(sizes[1] / sizes[0], 0.5, delta=0.01)
+        self.assertAlmostEqual(sizes[2] / sizes[0], 0.25, delta=0.01)
+
+    def test_a_scale_that_changes_nothing_is_skipped_not_the_end(self):
+        sizes = {1.0: 100, 0.5: 100, 0.25: 50}
+        calls = []
+
+        def call(parts):
+            calls.append(len(parts["context"]))
+            if len(parts["context"]) > 50:
+                raise ollama.ResponseError(TOO_LONG, 400)
+            return "ok"
+
+        self.assertEqual(chat_query.fit_to_context(lambda s: {"context": "x" * sizes[s]}, call), "ok")
+        self.assertEqual(calls, [100, 50])
+
+    def test_a_single_scale_keeps_the_original_error(self):
+        def call(_parts):
+            raise ollama.ResponseError(TOO_LONG, 400)
+
+        with self.assertRaises(ollama.ResponseError):
+            chat_query.fit_to_context(lambda s: {"context": "x"}, call, scales=(1.0,))
+
+    def test_the_last_rejection_is_context_too_long(self):
+        def call(_parts):
+            raise ollama.ResponseError(TOO_LONG, 400)
+
+        with self.assertRaises(ContextTooLargeError):
+            chat_query.fit_to_context(lambda s: {"context": "x" * int(100 * s)}, call)
 
 
 if __name__ == "__main__":

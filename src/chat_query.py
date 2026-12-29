@@ -243,29 +243,48 @@ def require_same_provider(config):
         raise ValueError('The AI provider was changed while this request was waiting. Try again.')
 
 
-# Shares of the context budget tried in turn while the model rejects the prompt
-# as longer than its context window. The budget assumes 3.5 characters per
-# token; a token-dense note (Chinese, Japanese, a diarised transcript full of
-# timestamps) packs far more tokens into the same text. The instructions and the
-# question are never shortened, only the meeting context, history and documents.
+# Shares of the room for meeting context, history and documents tried in turn
+# while a local or remote Ollama model rejects the prompt as longer than its
+# context window. The budget assumes 3.5 characters per token; a token-dense
+# note (Chinese, Japanese, a diarised transcript full of timestamps) packs far
+# more tokens into the same text. The instructions and the question are never
+# shortened. Cloud providers keep their single request and their own errors.
 FIT_SCALES = (1.0, 0.5, 0.25)
 
 
-def fit_to_context(build, call, started=lambda: False):
-    """``call(build(scale))`` with the first scale of FIT_SCALES the model accepts.
+def _shortenable_size(parts):
+    return sum(len(parts.get(key) or '') for key in ('context', 'history', 'attachments'))
 
-    Only a context-length rejection that came before any answer text is retried;
-    after the last scale it becomes ContextTooLargeError (context-too-long).
+
+def fit_to_context(build, call, started=lambda: False, scales=FIT_SCALES):
+    """``call(build(scale))`` with the first of ``scales`` the model accepts.
+
+    Only a context-length rejection that came before any answer text is retried,
+    and only while a smaller scale still shortens the prompt; otherwise it
+    becomes ContextTooLargeError (context-too-long).
     """
     from src.summarizer import _is_context_overflow
-    for index, scale in enumerate(FIT_SCALES):
+    previous = None
+    overflow = None
+    for scale in scales:
+        parts = build(scale)
+        if previous is not None and _shortenable_size(parts) >= previous:
+            continue  # the same prompt again; a smaller scale may still shorten it
+        previous = _shortenable_size(parts)
         try:
-            return call(build(scale))
+            return call(parts)
         except Exception as exc:
             if not _is_context_overflow(exc) or started():
                 raise
-            if index == len(FIT_SCALES) - 1:
-                raise ContextTooLargeError('Prompt longer than the model context') from exc
+            if len(scales) == 1:
+                raise
+            overflow = exc
+    raise ContextTooLargeError('Prompt longer than the model context') from overflow
+
+
+def fit_scales(config):
+    """FIT_SCALES for a local or remote Ollama model, one try for anything else."""
+    return FIT_SCALES if config.get_ai_provider() in ('local', 'remote') else (1.0,)
 
 
 def build_prompt_parts(data, config, load_note, load_corpus, resolve_language=None, budget_scale=1.0):
@@ -277,10 +296,10 @@ def build_prompt_parts(data, config, load_note, load_corpus, resolve_language=No
     from src.chat_charts import CHART_INSTRUCTIONS
     from src.summarizer import resolve_num_ctx
     # Reserve room for instruction overhead, the question and model output.
-    total = int((resolve_num_ctx(config.get_model()) * 3.5 * .55
-                 if config.get_ai_provider() in ('local', 'remote') else 100_000) * budget_scale)
+    total = (int(resolve_num_ctx(config.get_model()) * 3.5 * .55)
+             if config.get_ai_provider() in ('local', 'remote') else 100_000)
     question = data['question'].strip()
-    remaining = max(0, total - len(question) - 1200 - len(CHART_INSTRUCTIONS))
+    remaining = int(max(0, total - len(question) - 1200 - len(CHART_INSTRUCTIONS)) * budget_scale)
     history: list[str] = []
     history_budget = min(12_000, remaining // 3)
     for turn in reversed(data.get('history', [])):
@@ -419,7 +438,7 @@ def run_chat_query(load_note, load_corpus, resolve_language=None):
         fit_to_context(
             lambda scale: build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language,
                                              budget_scale=scale),
-            answer, started=lambda: answer_size > 0)
+            answer, started=lambda: answer_size > 0, scales=fit_scales(get_config()))
         if not answer_size:
             raise ValueError('Empty answer')
         print('CHAT_STREAM_COMPLETE', flush=True)
