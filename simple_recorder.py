@@ -283,6 +283,7 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
 
 # A list item written with another marker: '* ', '+ ', '• ', '1. ' or '1) '.
 _OTHER_LIST_ITEM = re.compile(r'\s*(?:[*+\u2022]|\d{1,3}[.)])\s+(\S.*)')
+_THEMATIC_BREAK = re.compile(r'\s*([*+_-])(?:\s*\1){2,}\s*')
 # The sections whose items the parsers read as '- ' lines.
 _LIST_SECTIONS = ('## Key Points', '## Action Items')
 
@@ -298,11 +299,14 @@ def _summary_list_items_fixed(lines: list, outside: list) -> list:
     fixed = list(lines)
     in_list = False
     for i, line in enumerate(lines):
+        if not outside[i]:
+            continue
         if re.match(r'\s*##\s', line):
             in_list = line.strip() in _LIST_SECTIONS
-        elif in_list and outside[i]:
+        elif in_list:
             item = _OTHER_LIST_ITEM.fullmatch(line)
-            if item:
+            # '* * *' is a rule, not an item.
+            if item and not _THEMATIC_BREAK.fullmatch(line):
                 fixed[i] = f'- {item.group(1)}'
     return fixed
 

@@ -47,6 +47,18 @@ class SummaryListItemTests(unittest.TestCase):
         reply = "## Summary\nS\n## Key Points\n**Budget** stays.\n2026 was busy.\n- P"
         self.assertEqual(_summary_from_model([reply]), reply)
 
+    def test_headings_in_the_reasoning_do_not_change_the_section(self):
+        md = _summary_from_model(["## Summary\nS\n## Key Points\n<think>\n## Summary\n</think>\n* Launch\n"
+                                  "## Action Items\n<think>\n## Key Topics\n</think>\n1. Ana books"])
+        self.assertIn("- Launch", md)
+        self.assertIn("- Ana books", md)
+        md = _summary_from_model(["## Summary\n<think>\n## Key Points\n</think>\n* detail\n## Key Points\n- P"])
+        self.assertIn("* detail", md)
+
+    def test_a_rule_is_not_an_item(self):
+        reply = "## Summary\nS\n## Key Points\n* P\n* * *\n## Action Items\n- A"
+        self.assertEqual(_summary_from_model([reply]), reply.replace("* P", "- P"))
+
     def test_items_in_the_reasoning_are_left_alone(self):
         reply = "## Summary\nS\n## Key Points\n<think>\n* draft\n</think>\n- P"
         self.assertEqual(_summary_from_model([reply]), reply)
