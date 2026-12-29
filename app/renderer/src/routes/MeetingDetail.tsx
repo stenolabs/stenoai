@@ -1245,7 +1245,8 @@ function DetailContent({
       closeShareAfterCopy(epoch);
       if (outcome === 'review') {
         // The card waits under the note: bring it into view once it renders.
-        // Not from My notes that could not be saved: they are only on screen.
+        // Not from My notes that are not saved yet: should that fail, they are
+        // only on screen.
         if (!myNotesUnsaved.current) setTab('summary');
         setTimeout(() => {
           document
@@ -2759,16 +2760,13 @@ function MyNotesEditor({
 }: {
   summaryFile: string;
   initialNotes: string;
-  /** True while a save failed, so what is typed exists only here. */
+  /** True while something typed is not saved, so it exists only here. */
   onUnsaved: (unsaved: boolean) => void;
 }) {
   const [value, setValue] = React.useState(initialNotes);
   const [saveFailed, setSaveFailed] = React.useState(false);
   // mutateAsync is stable; the mutation wrapper changes on every render.
-  React.useEffect(() => {
-    onUnsaved(saveFailed);
-    return () => onUnsaved(false);
-  }, [saveFailed, onUnsaved]);
+  React.useEffect(() => () => onUnsaved(false), [onUnsaved]);
   const { mutateAsync: save } = useUpdateUserNotes();
   const timerRef = React.useRef<number | null>(null);
   const savedRef = React.useRef(initialNotes);
@@ -2812,6 +2810,7 @@ function MyNotesEditor({
       try {
         storedRef.current = await save({ summaryFile, userNotes: next, baseNotes: savedRef.current });
         savedRef.current = next;
+        if (mountedRef.current && valueRef.current === next) onUnsaved(false);
         if (mountedRef.current && valueRef.current === next) setSaveFailed(false);
       } catch {
         storedRef.current = loadedRef.current; // notes added meanwhile
@@ -2825,7 +2824,7 @@ function MyNotesEditor({
         if (mountedRef.current) showStored();
       }
     })();
-  }, [save, showStored, summaryFile]);
+  }, [onUnsaved, save, showStored, summaryFile]);
 
   // Flush any pending edit on unmount (tab switch / navigation).
   React.useEffect(() => {
@@ -2838,6 +2837,7 @@ function MyNotesEditor({
 
   const onChange = (next: string) => {
     valueRef.current = next;
+    onUnsaved(next !== savedRef.current || pendingRef.current);
     setValue(next);
     setSaveFailed(false);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);

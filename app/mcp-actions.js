@@ -717,9 +717,17 @@ function createActionsService({
     return path.join(cardsDir, `${id}.json`);
   }
 
-  function readCards(summaryPath) {
+  /** `strict`: a file that is there but cannot be read now is an error, not an empty list to write back. */
+  function readCards(summaryPath, { strict = false } = {}) {
+    let raw;
     try {
-      const data = JSON.parse(fs.readFileSync(cardsFile(summaryPath), 'utf8'));
+      raw = fs.readFileSync(cardsFile(summaryPath), 'utf8');
+    } catch (e) {
+      if (strict && e.code !== 'ENOENT') throw new ActionError('read-failed', 'The saved actions could not be read');
+      return [];
+    }
+    try {
+      const data = JSON.parse(raw);
       return Array.isArray(data.cards) ? data.cards : [];
     } catch (_) {
       return [];
@@ -1000,7 +1008,7 @@ function createActionsService({
     // Keep the history (approved, failed, dismissed); replace open proposals.
     // Read again: the user may have approved or dismissed a card meanwhile.
     // One whose approval is still being checked is on disk as proposed.
-    const history = readCards(summaryPath).filter((c) => c.share || c.status !== 'proposed' || running.has(c.id));
+    const history = readCards(summaryPath, { strict: true }).filter((c) => c.share || c.status !== 'proposed' || running.has(c.id));
     writeCards(summaryPath, [...history, ...fresh]);
     const droppedTotal = Object.values(dropped).reduce((a, b) => a + b, 0);
     log(`[actions] suggested ${fresh.length} action(s) from ${proposals.length} proposal(s)`
@@ -1211,6 +1219,7 @@ function createActionsService({
    * content gets a card of its own, since the user may have edited the first.
    */
   async function proposeChatAction(chatKey, { connectionId, tool: toolName, arguments: args, reason, simple: simpleId }, { share = false } = {}) {
+    const forgetsBefore = forgets.get(cardsFile(chatKey)) || 0;
     const p = await policy();
     if (!p.actionsEnabled) throw new ActionError('disabled-by-org', 'Your organisation has turned off actions');
     let connection;
@@ -1244,9 +1253,9 @@ function createActionsService({
     }
     const missing = placeholderArguments(schema, safeArgs);
     if (missing.length) return { rejected: 'placeholder', missing };
-    const waiting = !share ? null : readCards(chatKey).find((c) => c.share && c.status === 'proposed'
-      && c.connectionId === connection.id && !running.has(c.id) && isDeepStrictEqual(c.arguments, safeArgs));
-    const card = waiting || {
+    // The note was deleted for good meanwhile.
+    if ((forgets.get(cardsFile(chatKey)) || 0) !== forgetsBefore) throw new ActionError('not-found', 'The note is gone');
+    let card = {
       id: crypto.randomUUID(),
       connectionId: connection.id,
       connectionName: connection.name,
@@ -1260,8 +1269,18 @@ function createActionsService({
       createdAt: now(),
       updatedAt: now(),
     };
-    if (!waiting) writeCards(chatKey, [...readCards(chatKey), card]);
-    if (autoRunnable(connection, card, p)) {
+    const cards = readCards(chatKey, { strict: true });
+    const auto = autoRunnable(connection, card, p);
+    // Not on an "Always allow" app: it runs at once with the note as it is,
+    // and a waiting card may hold edits.
+    const same = (c) => isDeepStrictEqual(
+      [c.connectionId, c.tool, c.simple, c.arguments],
+      JSON.parse(JSON.stringify([card.connectionId, card.tool, card.simple, card.arguments])).map((v) => v ?? undefined),
+    );
+    const waiting = share && !auto ? cards.find((c) => c.share && c.status === 'proposed' && !running.has(c.id) && same(c)) : null;
+    if (waiting) card = waiting;
+    else writeCards(chatKey, [...cards, card]);
+    if (auto) {
       await autoRun(chatKey, [card], p);
       const ran = readCards(chatKey).find((c) => c.id === card.id);
       if (ran && ran.status !== 'proposed') return { card: enrichCard(ran, p), auto: true };

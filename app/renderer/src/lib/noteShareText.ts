@@ -58,7 +58,7 @@ function propertyText(value: unknown): string {
 function splitUrls(text: string): { text: string; url: boolean }[] {
   const out: { text: string; url: boolean }[] = [];
   let last = 0;
-  for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
     let url = m[0];
     for (;;) {
       const end = url[url.length - 1];
@@ -67,7 +67,7 @@ function splitUrls(text: string): { text: string; url: boolean }[] {
       if (!unopened && !/[.,;:!?*_~]/.test(end)) break;
       url = url.slice(0, -1);
     }
-    if (/^https?:\/*$/.test(url)) continue;
+    if (/^https?:\/*$/i.test(url)) continue;
     out.push({ text: text.slice(last, m.index), url: false }, { text: url, url: true });
     last = m.index + url.length;
   }
@@ -119,6 +119,13 @@ const PLAIN_STYLE: TextStyle = {
   tableRow: (row) => row.replace(/^\|\s*|\s*\|$/g, ''),
 };
 
+/** A table row with each cell as plain text; a `|` within a cell stays escaped, so the columns hold. */
+function plainTableRow(row: string): string {
+  const cells = row.replace(/^\||\|$/g, '').split(/(?<!\\)\|/);
+  const text = (cell: string) => convertInline(cell.trim().replace(/\\\|/g, '|'), PLAIN_STYLE).replace(/\|/g, '\\|');
+  return `| ${cells.map(text).join(' | ')} |`;
+}
+
 /**
  * GitHub-flavoured Markdown to the target's own text, for the constructs a
  * report actually uses. Fenced code passes through untouched; for Slack, which
@@ -136,7 +143,7 @@ function convertMarkdown(markdown: string, style: TextStyle): string {
   const flushTable = () => {
     if (!table.length) return;
     pushFence();
-    out.push(...table.filter((l) => !/^[\s|:-]*-[\s|:-]*$/.test(l)).map((l) => style.tableRow(convertInline(l, PLAIN_STYLE))));
+    out.push(...table.filter((l) => !/^[\s|:-]*-[\s|:-]*$/.test(l)).map((l) => style.tableRow(plainTableRow(l))));
     pushFence();
     table = [];
   };

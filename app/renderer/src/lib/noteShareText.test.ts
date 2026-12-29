@@ -171,6 +171,12 @@ describe('details of a report as plain text', () => {
   test('struck-out words stay marked', () => {
     expect(markdownToPlainText('~~Monday~~ Wednesday')).toBe('~Monday~ Wednesday');
   });
+  test('each table cell stands alone', () => {
+    expect(markdownToPlainText('| *.csv | *.pdf |')).toBe('*.csv | *.pdf');
+    expect(markdownToPlainText('| a \\| b | c |')).toBe('a \\| b | c');
+    expect(markdownToPlainText('| https://x.test/p | **b** |')).toBe('https://x.test/p | b');
+    expect(markdownToPlainText('# See HTTPS://X.test/AbC')).toBe('SEE HTTPS://X.test/AbC');
+  });
   test('table cells carry no markup', () => {
     const table = '| **Approval** | [Plan](https://x.test/p) |\n| - | - |\n| `a` | b |';
     expect(markdownToPlainText(table)).toBe('Approval | Plan (https://x.test/p)\na | b');

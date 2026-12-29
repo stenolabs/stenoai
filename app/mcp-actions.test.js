@@ -641,6 +641,29 @@ test('a share card dismissed, or its note deleted, while suggestions are made do
   }
 });
 
+test('cards that cannot be read just now are not written over', async () => {
+  const { svc, state } = await trustedService();
+  const { card } = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S', body: 'Whole note' } });
+  state.proposals = [];
+  const file = svc._stores.cardsFile(summary);
+  const read = fs.readFileSync;
+  let release;
+  state.gate = new Promise((resolve) => { release = resolve; });
+  const run = svc.suggest(summary);
+  while (!state.runs) await new Promise((resolve) => setImmediate(resolve));
+  fs.readFileSync = (p, ...rest) => {
+    if (p === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return read(p, ...rest);
+  };
+  try {
+    release();
+    await assert.rejects(run, { code: 'read-failed' });
+  } finally {
+    fs.readFileSync = read;
+  }
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.id), [card.id]);
+});
+
 test('share on an "Always allow" app: a double click sends once', async () => {
   const { NOTION_LIKE_TOOLS } = require('../e2e/fixtures/mock-mcp-server');
   mock = await startMockMcpServer({ auth: 'none', tools: NOTION_LIKE_TOOLS });
