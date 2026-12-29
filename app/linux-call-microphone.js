@@ -33,6 +33,30 @@ const labelOf = (node) => {
 };
 
 /**
+ * The streams calls record a microphone with: those of meeting apps, and those of
+ * browsers and unknown apps while the app also plays something.
+ *
+ * @returns {{ meetings: { node: object, app: object }[], others: { node: object, app: object }[] }}
+ */
+function findCallStreams(graph, isOwn = () => false) {
+  const running = graph.all('node').filter((n) => n.info.state === 'running');
+  const playing = new Set(running
+    .filter((n) => propsOf(n)['media.class'] === 'Stream/Output/Audio')
+    .map((n) => appIdOf(graph, propsOf(n), isOwn)));
+  const meetings = [];
+  const others = [];
+  for (const n of running) {
+    if (!isMicrophoneStream(propsOf(n))) continue;
+    const appId = appIdOf(graph, propsOf(n), isOwn);
+    if (!appId) continue;
+    const app = { source: 'pipewire', app_id: appId };
+    if (isMeetingApp(app) && !isBrowserApp(app)) meetings.push({ node: n, app });
+    else if (playing.has(appId)) others.push({ node: n, app });
+  }
+  return { meetings, others };
+}
+
+/**
  * @param {ReturnType<typeof createGraph>} graph
  * @param {(app: object) => boolean} [isOwn] true for Steno's own streams
  * @returns {string | null} the label of the microphone. Null without a
@@ -40,33 +64,19 @@ const labelOf = (node) => {
  *   microphones, or two devices of the same name.
  */
 function findCallMicrophone(graph, isOwn = () => false) {
-  const nodes = graph.all('node');
   const microphonesOf = new Map(); // stream id -> node ids of its microphones
   for (const { info } of graph.all('link')) {
     const from = info['output-node-id'];
     const to = info['input-node-id'];
     if (isMicrophone(graph.get(from))) microphonesOf.set(to, [...(microphonesOf.get(to) || []), from]);
   }
-  const running = nodes.filter((n) => n.info.state === 'running');
-  const playing = new Set(running
-    .filter((n) => propsOf(n)['media.class'] === 'Stream/Output/Audio')
-    .map((n) => appIdOf(graph, propsOf(n), isOwn)));
-
-  const meetings = new Set();
-  const others = new Set(); // browsers and unknown apps, only while they also play something
-  for (const n of running) {
-    if (!isMicrophoneStream(propsOf(n))) continue;
-    const appId = appIdOf(graph, propsOf(n), isOwn);
-    if (!appId) continue;
-    const app = { source: 'pipewire', app_id: appId };
-    const isMeeting = isMeetingApp(app) && !isBrowserApp(app);
-    if (!isMeeting && !playing.has(appId)) continue;
-    for (const id of microphonesOf.get(n.id) || []) (isMeeting ? meetings : others).add(id);
-  }
-  const candidates = [...(meetings.size > 0 ? meetings : others)];
+  const usedBy = (streams) => [...new Set(streams.flatMap(({ node }) => microphonesOf.get(node.id) || []))];
+  const { meetings, others } = findCallStreams(graph, isOwn);
+  // Meeting apps go first.
+  const candidates = [usedBy(meetings), usedBy(others)].find((ids) => ids.length > 0) || [];
   if (candidates.length !== 1) return null;
   const label = labelOf(graph.get(candidates[0]));
-  const sameLabel = nodes.filter((n) => isMicrophone(n) && labelOf(n) === label);
+  const sameLabel = graph.all('node').filter((n) => isMicrophone(n) && labelOf(n) === label);
   return label && sameLabel.length === 1 ? label : null;
 }
 
@@ -115,4 +125,4 @@ function watchCallMicrophone({ isOwn, onChange }) {
   };
 }
 
-module.exports = { SETTLE_MS, END_MS, findCallMicrophone, getCallMicrophone, watchCallMicrophone };
+module.exports = { SETTLE_MS, END_MS, findCallStreams, findCallMicrophone, getCallMicrophone, watchCallMicrophone };

@@ -14,6 +14,10 @@ const h = vi.hoisted(() => ({
   startLinux: vi.fn(),
   stopLinuxLoopback: vi.fn(async () => ({ success: true })),
   micOnly: vi.fn(async () => ({ success: true })),
+  openFile: vi.fn(),
+  stop: vi.fn(async () => ({ success: true })),
+  captureError: vi.fn(),
+  getUserMedia: vi.fn(),
 }));
 
 vi.mock('@/lib/utils', async (original) => ({
@@ -37,16 +41,19 @@ vi.mock('@/lib/ipc', () => ({
     settings: {
       getMicrophone: async () => ({ success: true, device_id: null, label: null }),
       showSystemAudioMicOnlyNotification: h.micOnly,
+      showSystemAudioOnlyNotification: async () => ({ success: true }),
+      showMicrophoneChangedNotification: async () => ({ success: true }),
     },
     recording: {
       reportSystemAudioState: vi.fn(),
       reportLoopbackStatus: vi.fn(),
-      reportCaptureError: vi.fn(),
+      reportCaptureError: h.captureError,
+      stop: h.stop,
+      getCallMicrophone: async () => ({ success: true, label: null }),
       claimSystemAudioCapture: async () => ({ success: true }),
       disableLoopbackAudio: async () => ({ success: true }),
       stopLinuxLoopback: h.stopLinuxLoopback,
-      // Never resolves: the second recording stays in its start.
-      openSystemAudioFile: () => new Promise(() => {}),
+      openSystemAudioFile: h.openFile,
       closeSystemAudioFile: async () => ({ success: true }),
     },
     on: { recordingStopRequested: () => () => {}, callMicrophone: () => () => {} },
@@ -57,17 +64,29 @@ vi.mock('@/lib/ipc', () => ({
 import { useSystemAudioCapture } from './useSystemAudioCapture';
 
 const fakeStream = () => {
-  const audio = { kind: 'audio', stop: vi.fn() };
+  const audio = {
+    kind: 'audio', stop: vi.fn(), getSettings: () => ({}), onended: null as (() => void) | null,
+  };
   return { audio, getTracks: () => [audio], getAudioTracks: () => [audio] };
 };
-const fakeNode = () => ({ connect: () => {}, gain: { value: 1 } });
+const fakeNode = () => ({
+  connect: () => {}, disconnect: () => {}, gain: { value: 1 }, getByteTimeDomainData: () => {},
+});
 class FakeAudioContext {
   state = 'running';
   createMediaStreamSource = fakeNode;
   createGain = fakeNode;
   createChannelMerger = fakeNode;
+  createAnalyser = fakeNode;
   createMediaStreamDestination = () => ({ ...fakeNode(), stream: fakeStream() });
   close = async () => { this.state = 'closed'; };
+}
+class FakeMediaRecorder {
+  static isTypeSupported = () => true;
+  state = 'inactive';
+  onstop: (() => void) | null = null;
+  start() { this.state = 'recording'; }
+  stop() { this.state = 'inactive'; queueMicrotask(() => this.onstop?.()); }
 }
 
 function Wrapper({ children }: { children: React.ReactNode }) {
@@ -79,13 +98,18 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 describe('useSystemAudioCapture on Linux', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Never resolves: the recording stays in its start.
+    h.openFile.mockImplementation(() => new Promise(() => {}));
+    h.getUserMedia.mockImplementation(async () => fakeStream());
     vi.stubGlobal('AudioContext', FakeAudioContext);
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
-      value: Object.assign(new EventTarget(), { getUserMedia: async () => fakeStream() }),
+      value: Object.assign(new EventTarget(), { getUserMedia: h.getUserMedia }),
     });
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     Reflect.deleteProperty(navigator, 'mediaDevices');
   });
@@ -114,5 +138,68 @@ describe('useSystemAudioCapture on Linux', () => {
     expect(second.stream.audio.stop).not.toHaveBeenCalled();
     expect(h.stopLinuxLoopback).not.toHaveBeenCalled();
     expect(h.micOnly).not.toHaveBeenCalled();
+  });
+
+  describe('pw-record that ends during the recording', () => {
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const noMicrophone = () => {
+      h.getUserMedia.mockRejectedValue(new DOMException('Requested device not found', 'NotFoundError'));
+    };
+    const start = async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+      h.openFile.mockResolvedValue({ success: true });
+      h.startLinux.mockResolvedValueOnce({ stream: fakeStream(), stop: vi.fn(async () => {}) });
+      h.rec = { status: 'recording', sessionName: 'Note', recordingId: 'a' };
+      const view = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+      await advance(0);
+      const { onEnded } = h.startLinux.mock.calls[0][0];
+      return { view, end: () => onEnded({ code: 1, signal: null }) };
+    };
+
+    test('leaves the microphone, and says so', async () => {
+      const { end } = await start();
+      end();
+      await advance(60_000);
+      expect(h.micOnly).toHaveBeenCalledTimes(1);
+      expect(h.stop).not.toHaveBeenCalled();
+    });
+
+    test('stops a recording that has lost its microphone before', async () => {
+      const microphone = fakeStream();
+      h.getUserMedia.mockResolvedValueOnce(microphone);
+      const { end } = await start();
+      noMicrophone();
+      microphone.audio.onended!();
+      await advance(30_000);
+      end();
+      await advance(9_000);
+      expect(h.stop).not.toHaveBeenCalled();
+      await advance(1_000);
+      expect(h.stop).toHaveBeenCalledTimes(1);
+      expect(h.captureError.mock.calls).toEqual([[expect.any(String), undefined, 'sources-lost']]);
+      expect(h.micOnly).not.toHaveBeenCalled();
+    });
+
+    test('goes on with a microphone that comes back in time', async () => {
+      noMicrophone();
+      const { end } = await start();
+      end();
+      h.getUserMedia.mockImplementation(async () => fakeStream());
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+      await advance(20_000);
+      expect(h.stop).not.toHaveBeenCalled();
+      expect(h.micOnly).toHaveBeenCalledTimes(1);
+    });
+
+    test('leaves the next recording alone when this one is stopped meanwhile', async () => {
+      noMicrophone();
+      const { view, end } = await start();
+      end();
+      h.rec = { status: 'processing', sessionName: 'Note', recordingId: null };
+      view.rerender();
+      await advance(20_000);
+      expect(h.stop).not.toHaveBeenCalled();
+      expect(h.captureError).not.toHaveBeenCalled();
+    });
   });
 });

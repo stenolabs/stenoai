@@ -320,10 +320,9 @@ export function useSystemAudioCapture() {
         // denied permission is something the user can fix, and silently
         // recording without their voice would hide it.
         let noInputDeviceErr: DOMException | null = null;
-        // Linux only: lets the pw-record onEnded handler tell "the only source
-        // died mid-recording" (stop it) from "died while still starting" (fail
-        // the start).
-        let recorderStarted = false;
+        // Linux: what to do when pw-record ends. Set once the recorder runs (step
+        // 7); until then the start can still fail.
+        let onLinuxLoopbackEnded: ((error: Error) => void) | null = null;
         let onlySourceEndedEarly = false;
         // Linux: with Auto detect, the microphone of the call that is on. It is no
         // choice of the user's: the recording starts with the default one if it
@@ -417,35 +416,20 @@ export function useSystemAudioCapture() {
             if (!loopbackSupportedRef.current) throw LOOPBACK_OFF;
             // Bypasses getDisplayMedia — see lib/linuxLoopbackStream.ts.
             const linuxLoopback = await startLinuxLoopbackStream({
-              // pw-record died mid-recording: the track is already closed, so
-              // the mix continues mic-only. NOT reportCaptureError — that
-              // prefixes "Recording couldn't start", which is false here.
-              // The notification follows the same mic-only path (and the same
-              // notifications_enabled gate) the macOS acquisition-failure case
-              // below uses; the debug line above is the ungated record.
+              // pw-record died: the track is already closed.
               onEnded: ({ code, signal }) => {
                 appendDebugLog(`[linux-loopback] capture ended (code=${code}, signal=${signal})`);
                 if (cancelled()) return;
-                // A microphone may have been connected since the start.
-                if (!noInputDeviceErr || micStreamRef.current) {
-                  // Still starting: the start can fail yet, so report it once
-                  // the recorder runs.
-                  if (!recorderStarted) {
-                    micOnlyReason = new Error('pw-record ended while the recording was starting');
-                    return;
-                  }
-                  void bridge.settings.showSystemAudioMicOnlyNotification();
-                  return;
-                }
-                // System-audio-only. Before the recorder is running there is
-                // nothing to keep, and a global stop would race this start;
-                // flag it and let the start fail below.
-                if (!activeRef.current) return;
-                if (!recorderStarted) {
+                const error = new Error('pw-record ended');
+                if (onLinuxLoopbackEnded) {
+                  onLinuxLoopbackEnded(error);
+                } else if (noInputDeviceErr) {
+                  // Nothing to keep yet: let the start fail below.
                   onlySourceEndedEarly = true;
-                  return;
+                } else {
+                  // Reported once the recorder runs.
+                  micOnlyReason = error;
                 }
-                void stopWithoutSource('pw-record ended');
               },
             });
             if (cancelled()) { void linuxLoopback.stop(); stopAcquired(); return; }
@@ -740,7 +724,6 @@ export function useSystemAudioCapture() {
         // 1s timeslice so a crash mid-recording loses at most ~1s of audio.
         recorder.start(1_000);
         recorderRef.current = recorder;
-        recorderStarted = true;
         if (desiredCaptureRef.current.recordingId === captureId && desiredCaptureRef.current.status === 'paused') {
           recorder.pause();
         }
@@ -1064,6 +1047,7 @@ export function useSystemAudioCapture() {
           onLost: (error) => { void onLoopbackLost(error); },
         });
         if (sysStream && !isLinux) keepLoopback(sysStream);
+        onLinuxLoopbackEnded = (error) => { if (isRunning()) void onLoopbackLost(error); };
         if (lateLoopback) {
           bridge.recording.reportLoopbackStatus('recording started before system audio was ready');
           void lateLoopback.then((result) => {

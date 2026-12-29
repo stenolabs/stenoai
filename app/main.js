@@ -13441,12 +13441,17 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       activeLinuxLoopback = null;
       sendDebugLog('[linux-loopback] abandoning unstopped prior capture');
       prior.stdout.removeAllListeners('data');
+      closeSilentCallNotice();
       await prior.stop();
     }
+    const recordingId = recordingRuntimeState.startedAtMs;
+    const isRecording = () => systemAudioRecordingActive && recordingRuntimeState.startedAtMs === recordingId;
     const capture = await startLoopbackCapture({
       onError: (err) => sendDebugLog(`[linux-loopback] capture error: ${err.message}`),
       onLog: (text) => sendDebugLog(`[linux-loopback] ${text}`),
       onCallMicrophone: (label) => mainWindow?.webContents.send('call-microphone', label),
+      onSilentCall: () => showSilentCallNotice(isRecording),
+      isPaused: () => !isRecording() || recordingRuntimeState.isPaused,
       isOwn: isOwnLinuxAudioStream,
     });
     // Chunks of any size: the renderer cuts them into equal blocks.
@@ -13458,6 +13463,7 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       if (activeLinuxLoopback?.proc === capture.proc) {
         sendDebugLog(`[linux-loopback] pw-record exited unexpectedly (code=${code}, signal=${signal})`);
         activeLinuxLoopback = null;
+        closeSilentCallNotice();
         mainWindow?.webContents.send('linux-loopback-ended', { code, signal });
       }
     });
@@ -13481,6 +13487,7 @@ function stopActiveLinuxLoopback(id) {
     activeLinuxLoopback = null;
     if (!capture) return { success: true };
     capture.stdout.removeAllListeners('data');
+    closeSilentCallNotice();
     await capture.stop();
     sendDebugLog('[linux-loopback] stopped');
     return { success: true };

@@ -87,8 +87,9 @@ function createSource({ sampleRate, channels }) {
  * in whole frames, with the added sources mixed in.
  *
  * @param {{ sampleRate: number, channels: number }} format
+ * @param {(mixed: Buffer) => void} [onMixed] gets the same data
  */
-function createMixer(format) {
+function createMixer(format, onMixed = () => {}) {
   const align = createFrameAligner(2 * format.channels);
   const sources = new Set();
   const mixer = new Transform({
@@ -100,6 +101,7 @@ function createMixer(format) {
           whole = Buffer.from(whole);
           for (const source of sources) source.addTo(whole);
         }
+        if (whole) onMixed(whole);
         done(null, whole || undefined);
       });
     },
