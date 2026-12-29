@@ -116,8 +116,10 @@ export function LiteLlmFields({
   const [seen, setSeen] = React.useState({ url: initialUrl, model: initialModel });
   if (seen.url !== initialUrl || seen.model !== initialModel) {
     setSeen({ url: initialUrl, model: initialModel });
-    // Text typed meanwhile stays.
-    if (url.trim() === '' || url === seen.url) setUrl(initialUrl);
+    // Text typed meanwhile stays, and so does an address that waits to be
+    // saved or that a typed key is meant for.
+    const keep = pendingUrls.has(queryClient) || key.trim() !== '';
+    if (url.trim() === '' || (url === seen.url && !keep)) setUrl(initialUrl);
     if (model.trim() === '' || model === seen.model) setModel(initialModel);
   }
 
@@ -184,6 +186,7 @@ export function LiteLlmFields({
     setKeyError('');
     const started = edits.current;
     await ensureProvider?.();
+    if (!mounted.current && variant === 'setup') return null;
     let saved = base;
     try {
       const result = await setCloudUrl.mutateAsync({ url: base, provider: 'litellm' });

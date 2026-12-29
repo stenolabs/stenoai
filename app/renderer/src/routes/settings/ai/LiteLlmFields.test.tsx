@@ -294,4 +294,17 @@ describe('LiteLlmFields', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(calls.log).toEqual(['provider:litellm', 'url:https://one.example.com/v1 (litellm)', 'list']);
   });
+
+  test('a saved address that arrives late does not replace the one a typed key is for', () => {
+    const client = new QueryClient();
+    const fields = (initialUrl: string) => (
+      <QueryClientProvider client={client}>
+        <LiteLlmFields variant="settings" initialUrl={initialUrl} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(fields('https://one.example.com/v1'));
+    fireEvent.change(screen.getByLabelText('Virtual key (optional)'), { target: { value: 'sk-one' } });
+    rerender(fields('https://two.example.com/v1'));
+    expect(screen.getByLabelText<HTMLInputElement>('Gateway URL').value).toBe('https://one.example.com/v1');
+  });
 });
