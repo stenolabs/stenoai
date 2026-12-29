@@ -2586,6 +2586,9 @@ function createTray() {
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
+  // On Linux the desktop decides what a left click does. KDE only passes it on,
+  // so without this nothing would happen there.
+  if (process.platform === 'linux') tray.on('click', showAndFocusWindow);
 
   updateTrayMenu();
 }
@@ -13408,7 +13411,7 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       onLog: (text) => sendDebugLog(`[linux-loopback] ${text}`),
       isOwn: isOwnLinuxAudioStream,
     });
-    // Whole frames: the renderer would swap left and right after a partial one.
+    // Chunks of any size: the renderer cuts them into equal blocks.
     capture.stdout.on('data', (chunk) => mainWindow?.webContents.send('linux-loopback-chunk', chunk));
     capture.proc.on('exit', (code, signal) => {
       // stop() clears the ref before killing, so reaching here still-referenced
