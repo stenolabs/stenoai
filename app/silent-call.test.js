@@ -134,3 +134,30 @@ test('a lookup that fails keeps the events of the one before', async () => {
   await settle();
   assert.equal(browser.isOn(500), true);
 });
+
+test('an answer for an earlier browser is not used for the next one', async () => {
+  const answers = [];
+  const browser = createBrowserCall({
+    getEvents: () => new Promise((resolve) => { answers.push(resolve); }),
+    isInEvent: (events) => events.length > 0,
+  });
+  browser.isOn(500);
+  browser.reset();
+  browser.isOn(500);
+  answers[0]([]);
+  await settle();
+  assert.equal(browser.isOn(500), true); // still not known
+  answers[1]([]);
+  await settle();
+  assert.equal(browser.isOn(500), false);
+});
+
+test('the sound of a dictation does not settle the call after it', () => {
+  let notices = 0;
+  const watch = createSilentCallWatch({ onSilent: () => { notices++; } });
+  watch.hear({ ms: 500, inCall: true, heard: false }); // the calendar has not answered
+  watch.hear({ ms: 500, inCall: false, over: true, heard: true });
+  assert.equal(watch.settled, false);
+  watch.hear({ ms: SILENT_MS, inCall: true, heard: false });
+  assert.equal(notices, 1);
+});

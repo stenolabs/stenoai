@@ -13423,7 +13423,7 @@ ipcMain.on('system-audio-heard', (_event, recordingId, ms, heard) => {
   const onlyBrowsers = apps.length > 0 && apps.every((appId) => isBrowserApp({ app_id: appId }));
   const inCall = onlyBrowsers ? browserCall.isOn(ms) : apps.length > 0;
   if (!onlyBrowsers) browserCall.reset();
-  call.hear({ ms, heard, inCall, paused: recordingRuntimeState.isPaused });
+  call.hear({ ms, heard, inCall, paused: recordingRuntimeState.isPaused, over: onlyBrowsers && !inCall });
 });
 
 ipcMain.handle('process-system-audio-recording', (_event, audioFilePath, sessionName) => {

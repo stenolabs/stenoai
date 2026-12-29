@@ -13,7 +13,8 @@ const END_MS = 10_000;
  * For one recording. `hear` is called for every stretch of system audio, with
  * whether a call is on and whether there was any sound in it. The time is counted
  * by what is reported. A pause neither counts nor is listened to, but a call can
- * end in it. `onSilent` is called once, after SILENT_MS of a call without a sound.
+ * end in it. `over`: there is no call, so not even one that is just without its
+ * microphone. `onSilent` is called once, after SILENT_MS of a call without a sound.
  * The first sound of a call settles it: the others can be quiet as long as they like.
  */
 function createSilentCallWatch({ onSilent }) {
@@ -23,9 +24,9 @@ function createSilentCallWatch({ onSilent }) {
   return {
     /** Nothing more to find out in this recording. */
     get settled() { return settled; },
-    hear({ ms, inCall, heard, paused = false }) {
+    hear({ ms, inCall, heard, paused = false, over = false }) {
       if (settled) return;
-      goneMs = inCall ? 0 : goneMs + ms;
+      goneMs = inCall ? 0 : goneMs + (over ? END_MS : ms);
       if (goneMs >= END_MS) {
         silentMs = 0;
         return;
@@ -57,21 +58,22 @@ const LOOKUP_MS = 30_000;
 function createBrowserCall({ getEvents, isInEvent }) {
   let events; // undefined until the first answer
   let lookUpInMs = 0;
+  let browser = 0; // an answer for an earlier one is not used
   return {
     /** For every stretch of system audio while only a browser holds the microphone. */
     isOn(ms) {
       lookUpInMs -= ms;
       if (lookUpInMs <= 0) {
         lookUpInMs = LOOKUP_MS;
-        getEvents().then(
-          (list) => { events = list || []; },
-          () => { events = events || []; },
-        );
+        const asked = browser;
+        const answer = (list) => { if (asked === browser) events = list; };
+        getEvents().then((list) => answer(list || []), () => answer(events || []));
       }
       return !events || isInEvent(events);
     },
     /** The next browser is looked up anew. */
     reset() {
+      browser += 1;
       events = undefined;
       lookUpInMs = 0;
     },
