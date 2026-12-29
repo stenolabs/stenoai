@@ -384,9 +384,11 @@ def _summary_from_model(chunks) -> str:
     fixed = _summary_list_items_fixed(_summary_heading_levels_fixed(lines, outside), outside)
     for i, line in enumerate(_summary_topic_list_fixed(fixed, outside)):
         tags = _REASONING_TAG_PATTERN.findall(line)
-        if starts[i] is not None or re.match(r'\s*##\s', line):
+        # A heading the fix above made a '### ' topic starts no section.
+        start = starts[i] if re.match(r'\s*#{1,2}\s', line) else None
+        if start is not None or re.match(r'\s*##\s', line):
             sections = True
-            skipping = starts[i] if starts[i] is not None else (
+            skipping = start if start is not None else (
                 _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None)
         else:
             if skipping and open_tags and '/' in tags:

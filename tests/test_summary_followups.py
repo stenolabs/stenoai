@@ -39,6 +39,11 @@ class RepeatedNotesTests(unittest.TestCase):
         for parsed in _both(md):
             self.assertEqual(parsed["key_points"], ["P"])
 
+    def test_topics_at_level_two_under_key_topics_at_level_one_are_text(self):
+        reply = "# Key Topics\n## Launch Date\n## Payment Review"
+        md = _summary_from_model([reply])
+        self.assertEqual(md, "## Key Topics\n### Launch Date\n### Payment Review")
+
 
 class TopicListTests(unittest.TestCase):
     def test_topics_written_as_a_list_are_read(self):
