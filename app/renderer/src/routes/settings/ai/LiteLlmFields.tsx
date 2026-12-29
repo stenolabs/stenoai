@@ -57,6 +57,9 @@ export function gatewayErrorMessage(err: unknown): string {
 // Shared by every opening of these fields, so that what one of them still has
 // to save (or remove) never lands on top of what a later one saved.
 const saveQueues = new WeakMap<QueryClient, Promise<unknown>>();
+// The address asked for last while its save is still waiting or running. Until
+// then it, not the stored one, is what the fields show and compare with.
+const pendingUrls = new WeakMap<QueryClient, { url: string }>();
 
 type ListState =
   | { state: 'idle' }
@@ -99,7 +102,7 @@ export function LiteLlmFields({
   const listModels = useListCloudModels();
   const testCloudApi = useTestCloudApi();
 
-  const [url, setUrl] = React.useState(initialUrl);
+  const [url, setUrl] = React.useState(() => pendingUrls.get(queryClient)?.url ?? initialUrl);
   const [urlError, setUrlError] = React.useState('');
   const [key, setKey] = React.useState('');
   const [keyError, setKeyError] = React.useState('');
@@ -150,6 +153,15 @@ export function LiteLlmFields({
     saveQueues.set(queryClient, result.catch(() => {}));
     return result;
   };
+  /** Queue work that saves the address in the field, and remember it until then. */
+  const enqueueGateway = <T,>(work: () => Promise<T>): Promise<T> => {
+    if (!normalized) return enqueue(work);
+    const pending = { url: normalized };
+    pendingUrls.set(queryClient, pending);
+    return enqueue(work).finally(() => {
+      if (pendingUrls.get(queryClient) === pending) pendingUrls.delete(queryClient);
+    });
+  };
   // Counts edits of the address and the key: an answer that was asked for with
   // earlier ones is dropped.
   const edits = React.useRef(0);
@@ -161,6 +173,8 @@ export function LiteLlmFields({
 
   /** Save provider, address and a typed key; the saved address, or null when it was refused. */
   const saveGateway = async (entry: { origin: string | null }): Promise<string | null> => {
+    // Setup saves only while it is open; there is no saving on leaving a field.
+    if (!mounted.current && variant === 'setup') return null;
     const base = normalizeGatewayUrl(url);
     if (!base) {
       setUrlError(t('litellm.urlInvalid'));
@@ -169,8 +183,7 @@ export function LiteLlmFields({
     setUrlError('');
     setKeyError('');
     const started = edits.current;
-    // Setup selects the service here, which it must not do once it is closed.
-    if (mounted.current || variant === 'settings') await ensureProvider?.();
+    await ensureProvider?.();
     let saved = base;
     try {
       const result = await setCloudUrl.mutateAsync({ url: base, provider: 'litellm' });
@@ -199,9 +212,9 @@ export function LiteLlmFields({
   // Settings saves on leaving a field, like the other services' fields.
   const saveOnBlur = () => {
     if (variant !== 'settings' || !url.trim()) return;
-    if (normalized === initialUrl && !trimmedKey) return;
+    if (normalized === (pendingUrls.get(queryClient)?.url ?? initialUrl) && !trimmedKey) return;
     const entry = typedKey.current;
-    void enqueue(() => saveGateway(entry)).catch((err) => setKeyError(gatewayErrorMessage(err)));
+    void enqueueGateway(() => saveGateway(entry)).catch((err) => setKeyError(gatewayErrorMessage(err)));
   };
 
   const saveModel = (next: string) => {
@@ -215,7 +228,7 @@ export function LiteLlmFields({
     const entry = typedKey.current;
     setList({ state: 'loading' });
     try {
-      const result = await enqueue(async () => ((await saveGateway(entry)) && mounted.current ? listModels.mutateAsync() : null));
+      const result = await enqueueGateway(async () => ((await saveGateway(entry)) && mounted.current ? listModels.mutateAsync() : null));
       if (!result || !mounted.current || edits.current !== started) {
         setList({ state: 'idle' });
         return;
@@ -254,7 +267,7 @@ export function LiteLlmFields({
     const entry = typedKey.current;
     setTest({ state: 'testing' });
     try {
-      const base = await enqueue(async () => {
+      const base = await enqueueGateway(async () => {
         const saved = await saveGateway(entry);
         if (!saved) return null;
         await setCloudModel.mutateAsync({ model: trimmedModel, provider: 'litellm' });

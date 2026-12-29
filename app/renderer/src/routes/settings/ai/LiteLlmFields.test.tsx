@@ -42,13 +42,13 @@ vi.mock('@/hooks/useAi', () => {
 
 import { LiteLlmFields } from './LiteLlmFields';
 
-function renderFields(props: Partial<React.ComponentProps<typeof LiteLlmFields>> = {}) {
+function renderFields(props: Partial<React.ComponentProps<typeof LiteLlmFields>> = {}, client = new QueryClient()) {
   const onConnectedChange = vi.fn();
   const ensureProvider = vi.fn(async () => {
     calls.log.push('provider:litellm');
   });
   const { unmount } = render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <LiteLlmFields variant="setup" ensureProvider={ensureProvider} onConnectedChange={onConnectedChange} {...props} />
     </QueryClientProvider>,
   );
@@ -242,5 +242,56 @@ describe('LiteLlmFields', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Load models' })).toBeTruthy());
     expect(screen.queryByText(/models from your gateway/)).toBeNull();
     expect(calls.log).not.toContain('model:from-one');
+  });
+
+  test('going back to the first address while a list loads saves the first one last', async () => {
+    let answer = (_: { models: string[] }) => {};
+    backend.list.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { unmount } = renderFields(saved);
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await waitFor(() => expect(calls.log).toContain('list'));
+    const url = screen.getByLabelText('Gateway URL');
+    for (const value of ['https://two.example.com/v1', 'https://gw.example.com/v1']) {
+      fireEvent.change(url, { target: { value } });
+      fireEvent.blur(url);
+    }
+    unmount();
+    answer({ models: [] });
+    await waitFor(() => expect(calls.log.filter((c) => c.startsWith('url:'))).toHaveLength(3));
+    expect(calls.log.filter((c) => c.startsWith('url:')).pop()).toBe('url:https://gw.example.com/v1 (litellm)');
+  });
+
+  test('opened again while an address waits to be saved, the fields show that address', async () => {
+    let answer = (_: { models: string[] }) => {};
+    backend.list.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const client = new QueryClient();
+    const { unmount } = renderFields(saved, client);
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await waitFor(() => expect(calls.log).toContain('list'));
+    const url = screen.getByLabelText('Gateway URL');
+    fireEvent.change(url, { target: { value: 'https://two.example.com/v1' } });
+    fireEvent.blur(url);
+    unmount();
+    renderFields(saved, client);
+    expect(screen.getByLabelText<HTMLInputElement>('Gateway URL').value).toBe('https://two.example.com/v1');
+    answer({ models: [] });
+    await waitFor(() => expect(calls.log).toContain('url:https://two.example.com/v1 (litellm)'));
+  });
+
+  test('setup closed while "Load models" waits saves nothing', async () => {
+    let answer = (_: { models: string[] }) => {};
+    backend.list.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const client = new QueryClient();
+    const first = renderFields({ initialUrl: 'https://one.example.com/v1' }, client);
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await waitFor(() => expect(calls.log).toContain('list'));
+    first.unmount();
+    const second = renderFields({}, client);
+    fireEvent.change(screen.getByLabelText('Gateway URL'), { target: { value: 'https://two.example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    second.unmount();
+    answer({ models: [] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls.log).toEqual(['provider:litellm', 'url:https://one.example.com/v1 (litellm)', 'list']);
   });
 });
