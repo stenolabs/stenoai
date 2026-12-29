@@ -10,6 +10,8 @@
  * not hold the microphone back for it, and it is worth asking again.
  */
 
+import { isMac } from './utils';
+
 /** How long a recording waits for system audio before it starts without it.
  *  A healthy request settles in well under a second. */
 export const LOOPBACK_START_GRACE_MS = 1_500;
@@ -50,6 +52,13 @@ async function requestLoopback(
   });
   if (stream.getAudioTracks().length === 0) {
     throw new Error('No audio track in loopback stream');
+  }
+  // Since Electron 45 macOS answers with a track that has already ended when the
+  // system-audio permission is missing. It would only ever record silence.
+  if (stream.getAudioTracks().every((t) => t.readyState === 'ended')) {
+    stopTracks(stream);
+    const message = 'Loopback audio track had already ended';
+    throw isMac ? new DOMException(message, 'NotAllowedError') : new Error(message);
   }
   return stream;
 }

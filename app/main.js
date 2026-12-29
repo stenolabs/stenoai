@@ -1,3 +1,7 @@
+// Steno 0.9.1 starts the AppImage it has just installed on its way out, which is to
+// exit again at once: it waits for that.
+if (process.platform === 'linux' && process.env.APPIMAGE_EXIT_AFTER_INSTALL === 'true') process.exit(0);
+
 const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard, nativeTheme } = require('electron');
 
 // safeStorage is accessed lazily via getSafeStorage(), NOT destructured from the
@@ -98,8 +102,9 @@ const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
 const { describeUpdateError, updateErrorPhase, isMissingUpdateFeedError } = require('./update-error-copy');
-const { isOSUpdateEligible, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
+const { isOSUpdateEligible, updateNeedsPassword, isFlatpakManagedInstall, MIN_MACOS_FOR_AUTOUPDATE } = require('./update-os-gate');
 const linuxAutostart = require('./linux-autostart');
+const { isUpdatedByDnf, setUpLinuxUpdater } = require('./linux-updater');
 const processingLog = require('./processing-log');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { PW_DUMP_MONITOR_ARGS, createLinuxMicTracker } = require('./linux-mic-monitor');
@@ -124,7 +129,7 @@ const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = re
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
-const { finalLiveSegments, formatLiveTranscript, hasUnclearSpeech, buildLiveSnapshot } = require('./live-transcript-format');
+const { finalLiveSegments, formatLiveTranscript, hasLiveSpeech, buildLiveSnapshot } = require('./live-transcript-format');
 const { shareTempDir, sweepShareTemp, SHARE_TEMP_MAX_AGE_MS } = require('./share-temp');
 const { safeSessionStem, userNotesFilePath, setDraftAside, takeDraft } = require('./notes-file');
 const { splitFrontmatter, joinFrontmatter } = require('./frontmatter');
@@ -198,7 +203,7 @@ const {
 // `spawn` (windowsHide wrapper) and `killProcessTree` now live in ./backend-cli
 // (imported above), with unit coverage in backend-cli.test.js.
 const fs = require('fs');
-const { createMainHttp } = require('./main-http');
+const { createMainHttp, declineClientCertificate } = require('./main-http');
 const http = require('http');
 const os = require('os');
 const { URL, URLSearchParams } = require('url');
@@ -524,6 +529,7 @@ const windowBuilds = createWindowBuilds();
 // tray menu, Take Notes via the record shortcut or tray, Summarise in the note
 // (#412).
 const { EventEmitter } = require('events');
+const { checkNotificationServer, closeNativeNotifications, showNativeNotification } = require('./linux-notifications');
 
 class Notification extends EventEmitter {
   constructor(options = {}) {
@@ -551,8 +557,68 @@ class Notification extends EventEmitter {
   }
 
   show() {
+    // Linux: the desktop's own notifications; see linux-notifications.js.
+    if (useLinuxNativeNotifications() && this._showNative()) return;
     // One toast on screen at a time; later ones wait their turn (#412).
     toastScheduler.show(this);
+  }
+
+  // False when the desktop shows no notifications, so the toast is used.
+  _showNative() {
+    // As in toastScheduler's present(): nothing new on the way out.
+    if (isQuitting) {
+      this.emit('close');
+      return true;
+    }
+    const release = () => {
+      this._native = null;
+      if (this.tag && nativeNotificationsByTag.get(this.tag) === this) nativeNotificationsByTag.delete(this.tag);
+    };
+    const native = showNativeNotification(require('electron').Notification, this.payload, {
+      persistent: this.persistent,
+      onShow: () => this.emit('show'),
+      onAction: (key) => this._onNativeAction(key),
+      onClosed: () => {
+        release();
+        this.emit('close');
+      },
+      onFailed: () => {
+        release();
+        this._nativeFailed = true;
+        toastScheduler.show(this);
+      },
+    });
+    if (!native) return false;
+    if (this._nativeFailed) return true;
+    this._native = native;
+    // Notifications sharing a tag replace each other (#412).
+    if (this.tag) {
+      const previous = nativeNotificationsByTag.get(this.tag);
+      nativeNotificationsByTag.set(this.tag, this);
+      if (previous && previous !== this) previous.close();
+    }
+    return true;
+  }
+
+  _onNativeAction(key) {
+    if (isQuitting) return;
+    this._nativeInteracted = true;
+    const { premeeting, autoOpen, meeting_url: url, event_id: eventId, title } = this.payload;
+    if (premeeting) {
+      trackEvent('notification_clicked', { type: autoOpen === 'ask' ? 'meeting_open_ask' : 'premeeting' });
+    }
+    if (key === 'default') {
+      if (premeeting) exposeMainWindow();
+      else this.emit('click');
+    } else if (key === 'join') {
+      // The toast's "Join & take notes": open the meeting, then record.
+      if (url) void openExternalUrl(url, eventId);
+      void startRecordingFromUi({ sender: null }, title || null, 'notification_click');
+    } else if (key === 'open') {
+      void openExternalUrl(url, eventId);
+    } else {
+      this.emit('action', { actionIndex: Number(key.slice('action:'.length)) });
+    }
   }
 
   // Called by toastScheduler when it is this toast's turn.
@@ -676,6 +742,10 @@ class Notification extends EventEmitter {
   }
 
   close() {
+    if (this._native) {
+      this._native.close();
+      return;
+    }
     // A toast still waiting its turn is dropped without ever showing; the one
     // on screen has its window closed, which emits 'close' via 'closed'.
     if (toastScheduler.cancel(this) === 'removed') this.emit('close');
@@ -685,6 +755,14 @@ class Notification extends EventEmitter {
     return true;
   }
 }
+
+// Linux uses the desktop's notification server instead of the toast window,
+// which Wayland cannot place, keep on top or hide from the window switcher.
+// E2E keeps the toast, which the specs read.
+function useLinuxNativeNotifications() {
+  return process.platform === 'linux' && !IS_E2E;
+}
+const nativeNotificationsByTag = new Map();
 
 const toastScheduler = createToastScheduler({
   present: (notif) => {
@@ -992,7 +1070,7 @@ async function handleShortcutUrl(incomingUrl) {
   }
 
   // A start that is not through yet is stopped too: stopRecordingUi cancels it.
-  if (!recording && pendingRecordingStarts === 0) {
+  if (!recording && pendingRecordingStarts === 0 && !waitingMeeting()) {
     await showShortcutNotification('Recording already stopped');
     launchedByShortcut = false;
     return;
@@ -1058,9 +1136,8 @@ function mainHttp() {
  * Cross-platform: Electron's setLoginItemSettings covers macOS and Windows
  * (Windows writes HKCU\...\Run under the hood). Hidden launch differs per OS:
  * on Windows we register with `--hidden` and detect it via argv at startup; on
- * macOS the deprecated openAsHidden no longer works (macOS 13+), so the window
- * suppression is driven by getLoginItemSettings().wasOpenedAtLogin instead —
- * openAsHidden is passed only as a legacy best-effort, never relied on.
+ * macOS there is no such argument, so the window suppression is driven by
+ * getLoginItemSettings().wasOpenedAtLogin instead.
  *
  * No-op under E2E and in dev (unpackaged), so tests and `npm start` never
  * register a login item on the developer's machine. Silent-fail — a login-item
@@ -1075,7 +1152,6 @@ function applyLoginItemSetting(enabled) {
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
-      openAsHidden: enabled, // macOS legacy best-effort; not relied on for correctness
       args: process.platform === 'win32' && enabled ? ['--hidden'] : [],
     });
   } catch (e) {
@@ -2786,6 +2862,7 @@ if (!gotSingleInstanceLock) {
   }
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
+  app.on('select-client-certificate', declineClientCertificate);
   app.on('second-instance', (event, argv) => {
     if (process.platform === 'darwin') {
       for (const arg of argv.slice(1)) meetingTransfer.openFile(arg);
@@ -2857,8 +2934,8 @@ if (!gotSingleInstanceLock) {
 
     // Resolve whether this launch was an OS login-item auto-launch BEFORE the
     // app_opened event and the first window show below. macOS reports it via
-    // wasOpenedAtLogin (the deprecated openAsHidden no longer works on 13+);
-    // Windows carries the `--hidden` arg we registered the login item with.
+    // wasOpenedAtLogin; Windows carries the `--hidden` arg we registered the
+    // login item with.
     // Only treat it as hidden if the setting isn't explicitly off, so a stale
     // OS login item (setting since disabled) doesn't wrongly hide the window.
     try {
@@ -3049,6 +3126,7 @@ if (!gotSingleInstanceLock) {
 
     recoverLastRun();
     createWindow();
+    if (useLinuxNativeNotifications()) checkNotificationServer({ env: withoutBackendCredentials(process.env) });
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
     setupAutoMeetingDetector();
@@ -3254,6 +3332,8 @@ if (!gotSingleInstanceLock) {
   }
 
   app.on('will-quit', async (event) => {
+    // Before the hold below: "Join & take notes" could still be clicked during it.
+    closeNativeNotifications();
     // The note editor saves what was typed last as its window closes, and that
     // write may still be running; deleted notes whose undo window ends now (#234)
     // still have to go to the trash. Hold this exit for both, before any teardown:
@@ -7578,7 +7658,7 @@ async function processNextInQueue() {
 // because that's where the batch length and failure markers are known.
 //
 // Returns the temp file path, or null when there's no usable live transcript
-// (different session, too short, or write failed — never blocks processing).
+// (different session, nobody heard, or write failed — never blocks processing).
 const LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS = 100;
 // Bound the fallback snapshot's wait for the sidecar to flush its FINAL
 // utterance. The drain primarily awaits the per-process `_drainPromise` (which
@@ -7642,21 +7722,21 @@ async function snapshotLiveTranscriptForFallback(sessionName) {
     // fallback path, save it with the same You/Others labels as the batch note.
     const finals = finalLiveSegments(liveTranscriptState.segments);
     const { plainText } = formatLiveTranscript(finals);
-    const unclear = hasUnclearSpeech(liveTranscriptState.segments);
-    const usable = plainText.length >= LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS;
-    // Too little text to stand in for the transcript. Unclear speech is still
-    // passed on: Python must not take the recording for silent and delete it.
-    if (!usable && !unclear) {
+    if (!hasLiveSpeech(liveTranscriptState.segments)) {
       return null;
     }
+    // Too little text cannot stand in for the transcript. That somebody spoke
+    // is still passed on: Python must not take the recording for silent and
+    // delete it.
+    const usable = plainText.length >= LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS;
     // Write to the OS temp dir (cross-platform) with a unique name so
     // overlapping recordings can't clobber each other's snapshot. The .txt
     // name is kept so the orphan sweep (live-snapshot-sweep.js) still matches.
     const fileName = `stenoai-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`;
     const filePath = path.join(os.tmpdir(), fileName);
     // A write cut off half way leaves no partial snapshot behind.
-    if (!writePrivateTemp(filePath, buildLiveSnapshot(usable ? finals : [], unclear))) return null;
-    sendDebugLog(`Captured live transcript fallback (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
+    if (!writePrivateTemp(filePath, buildLiveSnapshot(usable ? finals : [], true))) return null;
+    sendDebugLog(`Captured live transcript ${usable ? 'fallback' : 'too short for a fallback'} (${plainText.length} chars, ${finals.length} segments): ${filePath}`);
     return filePath;
   } catch (e) {
     sendDebugLog(`Failed to snapshot live transcript fallback: ${e.message}`);
@@ -7914,6 +7994,7 @@ function abandonCaptureForRenderer(webContents) {
   }
   captureClaimedRecordingId = null;
   captureOwnerWebContents = null;
+  if (autoStartedSession?.recording) clearAutoStartedSession();
   if (systemAudioRecordingActive && String(recordingRuntimeState.startedAtMs) === abandonedId) {
     systemAudioRecordingActive = false;
     currentRecordingSessionName = null;
@@ -7930,11 +8011,15 @@ function abandonCaptureForRenderer(webContents) {
 // renderer arg can't smuggle an arbitrary string into PostHog.
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
-ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
-  if (meetingId && meetingId <= stoppedMeetingCount) {
+// Kept for "Join & take notes" in a native notification, which has no window to call it from.
+let startRecordingFromUi;
+ipcMain.handle('start-recording-ui', startRecordingFromUi = async (event, sessionName, trigger, appendTo, meetingId) => {
+  const requestVersion = recordingRequestVersion;
+  const isCancelled = () => requestVersion !== recordingRequestVersion
+    || Boolean(meetingId && meetingId <= stoppedMeetingCount);
+  if (isCancelled()) {
     return { success: false, cancelled: true, error: 'Recording start cancelled' };
   }
-  const requestVersion = recordingRequestVersion;
   let leaveStorage = null;
   // The detected meeting this start was requested for (requestAutoRecord),
   // unless another one has taken its place since.
@@ -7955,7 +8040,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
   try {
     if (pendingCaptureStop) {
       await pendingCaptureStop.promise;
-      if (requestVersion !== recordingRequestVersion) {
+      if (isCancelled()) {
         return refuse({ cancelled: true, error: 'Recording start cancelled' });
       }
       if (pendingCaptureStop) {
@@ -8004,7 +8089,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
         sendDebugLog('[append] invalid or missing append target; recording as a new note');
       }
     }
-    if (requestVersion !== recordingRequestVersion) {
+    if (isCancelled()) {
       return refuse({ cancelled: true, error: 'Recording start cancelled' });
     }
     // A second start can pass the first guard while the append-path check is
@@ -8067,6 +8152,7 @@ ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendT
     // hook to fire startCapture. reportSystemAudioState then re-affirms it on
     // success / clears it on failure.
     systemAudioRecordingActive = true;
+    if (meeting?.endedBy && meeting === autoStartedSession) handleMicStop(meeting.endedBy);
     applyRecordingBackgroundThrottling();
     // Reset the live transcript buffer before the sidecar starts emitting.
     // On a resume/continue into the SAME note, preserve the previous session's
@@ -8476,7 +8562,7 @@ function isDiarizationEngine(value) {
 // `engine` (optional) targets that engine's models instead of the saved
 // setting -- Settings prepares a choice before persisting it.
 async function runSpeakerModelCommand(command, engine) {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') {
     return {
       success: false,
       ready: false,
@@ -8615,7 +8701,7 @@ const IDLE_AUTO_INSTALL_CHECK_MS = 60 * 1000;
 //     map means one of those is in flight and a relaunch would kill it.
 function gatherIdleInstallState() {
   return {
-    enabled: loadAutoInstallWhenIdleEnabled(),
+    enabled: loadAutoInstallWhenIdleEnabled() && !installAsksForPassword(),
     updateReady: updateDownloadedReady,
     // Between Stop and its hand-over to the queue, a recording is still in flight.
     isRecording: currentRecordingProcess !== null || Boolean(pendingCaptureStop || sysAudioHandoff)
@@ -8722,6 +8808,26 @@ function isFlatpakInstall() {
   });
 }
 
+// 'deb', 'rpm', or null for anything else: an AppImage has no such file. Read
+// once, as removing the package takes the file from the running app.
+let packageType;
+function linuxPackageType() {
+  if (packageType !== undefined) return packageType;
+  packageType = null;
+  if (process.platform === 'linux' && app.isPackaged) {
+    try {
+      packageType = fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+    } catch (_) { /* an AppImage */ }
+  }
+  return packageType;
+}
+
+// See update-os-gate.js. Such an update is downloaded, but only installed when
+// the user asks for it: nobody may be there to answer a password prompt.
+function installAsksForPassword() {
+  return updateNeedsPassword({ platform: process.platform, packageType: linuxPackageType() });
+}
+
 // Looks for an update and lets a download of it run to its end. The check settles
 // while that download is still running (`downloadPromise`), and a connection that
 // drops then rejects it. Nothing else handles that, and an unhandled rejection
@@ -8764,7 +8870,8 @@ function setupAutoUpdater() {
   }
 
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoInstallOnAppQuit = !installAsksForPassword();
+  if (process.platform === 'linux') setUpLinuxUpdater(autoUpdater, { packageType: linuxPackageType(), app });
 
   // Drop a stale non-sticky failure AND tell a mounted About tab, so the banner
   // never outlives the state it describes. Sticky ones are left alone: a full
@@ -8902,11 +9009,10 @@ function setupAutoUpdater() {
     // progress bar with no way to tell it failed.
     pendingDownloadPercent = null;
     // Until a release carrying this platform's update feed is published
-    // (latest.yml on Windows, latest-linux*.yml on Linux — which ships none
-    // at all today), the updater 404s on the feed file. That's an expected
-    // state, not a real failure — log it quietly so it doesn't read as a
-    // scary stack trace for alpha testers, and don't surface it to the
-    // renderer as an error. See isMissingUpdateFeedError for why the match
+    // (latest.yml on Windows, latest-linux.yml on Linux), the updater 404s on
+    // the feed file. That's an expected state, not a real failure — log it
+    // quietly so it doesn't read as a scary stack trace for alpha testers, and
+    // don't surface it to the renderer as an error. See isMissingUpdateFeedError for why the match
     // is not spelled out inline any more.
     if (isMissingUpdateFeedError(msg)) {
       sendDebugLog('Auto-updater: no update feed published for this release yet — skipping.');
@@ -8916,16 +9022,21 @@ function setupAutoUpdater() {
     // the About tab is one sentence naming the phase that failed and whether
     // the user has to do anything — see update-error-copy.js.
     sendDebugLog(`Auto-updater error: ${msg}`);
-    const { message: userMessage, sticky } = describeUpdateError(msg, { phase });
+    const installFailed = installingUpdate;
+    const canRetry = installFailed && installAsksForPassword()
+      && fs.existsSync(autoUpdater.downloadedUpdateHelper?.file ?? '');
+    const { message: userMessage, sticky } = describeUpdateError(msg, { phase, canRetry });
     // The install attempt (if any) is over — a later error is a fresh cycle.
     // The app stays open then, so quitting has to ask about running work again
     // and closing the window on macOS has to hide it again. The restart is no
-    // longer offered, until the next check has found the update once more.
-    const installFailed = installingUpdate;
+    // longer offered, until the next check has found the update once more. Except
+    // where the usual reason is a password prompt that was cancelled.
     if (installFailed) {
       isQuitting = false;
-      updateDownloadedReady = false;
-      pendingUpdateVersion = null;
+      if (!canRetry) {
+        updateDownloadedReady = false;
+        pendingUpdateVersion = null;
+      }
     }
     installingUpdate = false;
     if (updateHoldsQueue) {
@@ -8939,7 +9050,7 @@ function setupAutoUpdater() {
     pendingUpdateError = userMessage;
     pendingUpdateErrorSticky = sticky;
     if (mainWindow) {
-      mainWindow.webContents.send('update-error', { message: userMessage, installFailed });
+      mainWindow.webContents.send('update-error', { message: userMessage, installFailed, canRetry });
     }
   });
 
@@ -8970,7 +9081,8 @@ ipcMain.on('install-update', async () => {
   // "Restart" must not drop a recording or running work without a word.
   if (!(await confirmQuit({ restart: true }))) return;
   // The window was closed instead of answering: that leaves the app, so do not
-  // bring it back. The update is installed on the way out, as with any quit.
+  // bring it back. The update is installed on the way out, as with any quit; a
+  // .deb or .rpm, which would ask for a password, is offered again next time.
   if (!mainWindow || mainWindow.isDestroyed()) {
     isQuitting = true;
     app.quit();
@@ -9065,6 +9177,11 @@ let linuxMicTracker = null;
 // Linux: set until the renderer listens. A call that is already on when Steno
 // starts is reported at once, and its recording request would be lost before that.
 let micMonitorAwaitsRenderer = false;
+let detectionOffTimer = null; // set-auto-detect-meetings: waits for a recording on its way
+// Detection was turned off while a detected meeting is recorded or about to be:
+// nothing new is detected, but the monitor still has to tell when it ends.
+let micMonitorEndsWithMeeting = false;
+let offeredDetection = null; // the latest "Meeting detected" notification
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9231,6 +9348,8 @@ function isOwnLinuxAudioStream(stream) {
 }
 
 function stopMicMonitor() {
+  clearTimeout(detectionOffTimer);
+  micMonitorEndsWithMeeting = false;
   micMonitorAwaitsRenderer = false;
   if (micMonitorRespawnTimer) {
     clearTimeout(micMonitorRespawnTimer);
@@ -9248,6 +9367,9 @@ function stopMicMonitor() {
   clearBrowserRechecks();
   lastNotifiedAt.clear();
   micActiveApps.clear();
+  // A detected recording that starts only now would not end by itself.
+  autoStarts.startRefused(autoStarts.pendingId());
+  stoppedMeetingCount = detectedMeetingCount;
   clearAutoStartedSession();
 }
 
@@ -9406,9 +9528,11 @@ async function handleMicEvent(line) {
   pendingMicStarts.start(evt);
 
   if (ownMeeting() && evt.app_id === autoStartedSession.app_id) {
+    autoStartedSession.endedBy = null;
     await resumeAutoStartedSession(evt);
     return;
   }
+  if (micMonitorEndsWithMeeting) return;
 
   if (evt.held) {
     sendDebugLog(`[auto-detect] ignoring start (${humanizeAppName(evt)}): its recording was stopped by hand`);
@@ -9449,7 +9573,7 @@ async function evaluateMicStart(evt) {
   pendingMicStarts.prune();
   const current = pendingMicStarts.isCurrent(startToken);
   pendingMicStarts.done(startToken);
-  if (!current) {
+  if (!current || micMonitorEndsWithMeeting) {
     sendDebugLog(`[auto-detect] mic start superseded during the calendar lookup: ${appName}`);
     return;
   }
@@ -9517,6 +9641,11 @@ function handleMicStop(evt) {
   // Its recording has not begun yet (it waits for the previous one to close):
   // only its own app can end it.
   if (!autoStartedSession.recording && !matches) return;
+  // It is over before its recording begins: the start handler ends that one then.
+  if (waitingMeeting()) {
+    autoStartedSession.endedBy = evt;
+    return;
+  }
   // A stop by hand (Stop button, tray, hotkey, Shortcuts) goes through
   // stop-recording-ui, which already cleared the session (#652). This guard
   // covers a recording that ended any other way (say, its recorder exited):
@@ -9596,11 +9725,16 @@ function showMeetingDetectedNotification(appName, originatingEvt, calEvent) {
     tag: 'meeting-detected',
   });
   // Both the "Take Notes" button and the notification body start recording — one
-  // action, so a single tap anywhere works.
-  const trigger = () => requestAutoRecord(appName, originatingEvt, calEvent);
+  // action, so a single tap anywhere works. Not on one that was withdrawn: a
+  // toast's window takes a moment to close.
+  const trigger = () => {
+    if (notif === offeredDetection) requestAutoRecord(appName, originatingEvt, calEvent);
+  };
   notif.on('action', () => trigger()); // shown when banner style = Alerts
   notif.on('click', () => trigger());              // body tap (always available)
   trackNotificationLifecycle(notif, 'meeting_detected');
+  offeredDetection?.close(); // also when one is a toast and the other is not
+  offeredDetection = notif;
   notif.show();
 }
 
@@ -9731,6 +9865,12 @@ function clearAutoStartedSession() {
   if (autoStartedSession.pauseTimer) clearTimeout(autoStartedSession.pauseTimer);
   if (autoStartedSession.autoStopTimer) clearTimeout(autoStartedSession.autoStopTimer);
   autoStartedSession = null;
+  // Not at once: this can run inside the tracker's own report of what ended.
+  if (micMonitorEndsWithMeeting) {
+    setImmediate(() => {
+      if (micMonitorEndsWithMeeting && !autoStartedSession) stopMicMonitor();
+    });
+  }
 }
 
 // Opt-in dev tool: global shortcuts to fire each completion notification on
@@ -11224,7 +11364,7 @@ ipcMain.handle('pull-parakeet-model', async (event, modelId) => {
 // behavior are identical to the inline handlers this replaces. Settings-shaped
 // handlers coupled to another domain (telemetry, models, mic-monitor, calendar,
 // tray) deliberately stay in main.js until that domain's own extraction.
-registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog });
+registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended: () => !installAsksForPassword(), updatesComeFromSystem: () => isFlatpakInstall() || isUpdatedByDnf(linuxPackageType()) });
 registerPersonSampleIpc({ ipcMain, runPythonScript });
 registerSpeakerIpc({ ipcMain, runPythonScript, parsePythonFailureJson });
 
@@ -11763,6 +11903,7 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
     // doesn't accidentally start the watcher.
     if (parsed.success) {
       if (enabled) {
+        micMonitorEndsWithMeeting = false;
         if (IS_E2E) {
           sendDebugLog('[auto-detect] E2E mode; setting saved but watcher not started');
         } else if (!app.isPackaged && !process.env[AUTO_DETECT_ENV]) {
@@ -11773,7 +11914,20 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
           startMicMonitor();
         }
       } else {
-        stopMicMonitor();
+        // Its "Take Notes" would start a recording that nothing ends any more.
+        offeredDetection?.close();
+        offeredDetection = null;
+        if (ownMeeting()) {
+          micMonitorEndsWithMeeting = true;
+          clearBrowserRechecks();
+          // Unless its recording never comes.
+          clearTimeout(detectionOffTimer);
+          detectionOffTimer = setTimeout(() => {
+            if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
+          }, MEETING_START_WAIT_MS);
+        } else {
+          stopMicMonitor();
+        }
       }
     }
     return parsed;
@@ -13004,6 +13158,7 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     // to the recording that is still running, so it is left alone.
     autoStarts.startFailed();
     if (!currentRecordingProcess) currentRecordingSessionName = null;
+    if (autoStartedSession?.recording) clearAutoStartedSession();
   }
   if (phase === 'request' && message === STORAGE_CHANGING_ERROR) {
     showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
@@ -13599,7 +13754,13 @@ ipcMain.handle('open-release-page', async (event, url) => {
 // Generic external-URL opener for renderer-triggered links (e.g. meeting
 // join URLs on Home). Http/https only — rejects custom schemes so a
 // compromised renderer cannot launch arbitrary protocol handlers.
-ipcMain.handle('open-external', async (event, url, eventId) => {
+ipcMain.handle('open-external', (event, url, eventId) => openExternalUrl(url, eventId));
+
+// Opens an http(s) URL in the browser. With an eventId it is a meeting being
+// joined: the auto-open/pre-meeting scheduler is told, so it does not open or
+// announce the same meeting again. Shared by the renderer's open-external and
+// the native pre-meeting notification's buttons on Linux.
+async function openExternalUrl(url, eventId) {
   try {
     if (typeof url !== 'string' || !url) {
       return { success: false, error: 'invalid url' };
@@ -13633,7 +13794,7 @@ ipcMain.handle('open-external', async (event, url, eventId) => {
   } catch (error) {
     return { success: false, error: error.message };
   }
-});
+}
 // Decodes the payload of a JWT (e.g. an OAuth id_token) without verifying
 // its signature — safe here because the token came straight from the
 // provider's own token endpoint over TLS, not from an untrusted party.
@@ -15021,7 +15182,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
     trackEvent('notification_shown', { type: 'premeeting' });
   });
   notif.on('close', () => {
-    if (premeetingShown && (!notif._window || !notif._window._analyticsInteracted)) {
+    if (premeetingShown && !notif._nativeInteracted && (!notif._window || !notif._window._analyticsInteracted)) {
       trackEvent('notification_dismissed', { type: 'premeeting' });
     }
   });

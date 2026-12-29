@@ -212,6 +212,7 @@ test('will-quit keeps tearing down when stopping meeting detection throws', asyn
     installingUpdate: false,
     quitHold: { holdExit: () => false },
     globalShortcut: { unregisterAll: note('shortcuts') },
+    closeNativeNotifications: () => {},
     destroyTray: note('tray'),
     stopMeetingDetection: () => {
       calls.push('detection');

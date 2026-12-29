@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const liveFormat = require('./live-transcript-format');
 const ts = require('typescript');
 const pendingRecordings = require('./pending-recordings');
 const { takeDraft } = require('./notes-file');
@@ -91,7 +92,7 @@ function snapshotSandbox(tmp, writeFileSync) {
     waitForLiveTranscribeDrain: async () => {},
     finalLiveSegments: (segments) => segments,
     formatLiveTranscript: () => ({ plainText: 'what was said' }),
-    hasUnclearSpeech: () => false,
+    hasLiveSpeech: () => true,
     buildLiveSnapshot: () => 'what was said',
     LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS: 1,
     loadTranscriptionEngine: () => 'parakeet',
@@ -118,17 +119,23 @@ test('the live transcript snapshot is private and never overwrites a file', asyn
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('too little live text is only passed on with unclear speech, and then without the text', async () => {
+test('too little live text is passed on without the text, silence not at all', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-snapshot-'));
-  const sandbox = snapshotSandbox(tmp, fs.writeFileSync);
-  sandbox.LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS = 100;
-  sandbox.liveTranscriptState.segments = [{ text: 'what was said' }];
-  sandbox.buildLiveSnapshot = (finals, unclear) => JSON.stringify({ finals, unclear });
-  try {
-    assert.equal(await snapshot(sandbox), null);
-    sandbox.hasUnclearSpeech = () => true;
+  // The real helpers, so that the call between them and main.js is covered.
+  const sandbox = { ...snapshotSandbox(tmp, fs.writeFileSync), ...liveFormat, LIVE_TRANSCRIPT_FALLBACK_MIN_CHARS: 100 };
+  const handedOver = async (...segments) => {
+    sandbox.liveTranscriptState.segments = segments;
     const file = await snapshot(sandbox);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { finals: [], unclear: true });
+    return file && JSON.parse(fs.readFileSync(file, 'utf8'));
+  };
+  const heardOnly = { format: liveFormat.LIVE_SNAPSHOT_FORMAT, segments: [], heard: true };
+  try {
+    assert.equal(await handedOver(), null);
+    assert.equal(await handedOver({ isFinal: false, text: 'preview' }), null);
+    assert.deepEqual(await handedOver({ isFinal: true, text: 'what was said' }), heardOnly);
+    assert.deepEqual(await handedOver({ isFinal: true, text: '', unclear: true }), heardOnly);
+    const long = await handedOver({ isFinal: true, text: 'word '.repeat(30) });
+    assert.equal(long.segments.length, 1);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
