@@ -185,7 +185,9 @@ test('@summarize-real a real summary model produces a non-empty, parsed summary 
   // reply, those `## Summary` / `### Key Points` / ... markers would leak in.
   // The parser joins the summary's lines with spaces, so a leaked heading sits
   // mid-text, and a small model may write it at any level.
-  expect(summaryText).not.toMatch(/(^|\s)#{1,6}\s+(Summary|Key Points|Action Items|Key Topics)\b/i);
+  // Headings inside the model's own reasoning are not a leak.
+  const withoutReasoning = summaryText.replace(/<(think|thought|thinking|reasoning)>[\s\S]*?<\/\1>/gi, ' ');
+  expect(withoutReasoning).not.toMatch(/(^|\s)#{1,6}\s+(Summary|Key Points|Action Items|Key Topics)\b/i);
 
   // Keystone: the real user-data dir is byte-for-byte untouched.
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);

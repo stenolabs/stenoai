@@ -249,8 +249,9 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
     is taken once: the first heading of Summary and Key Topics, the last of Key
     Points and Action Items. When Key Topics itself is at another level, the
     headings one level below it are its topics and become '### ', up to the
-    next heading at its level or above. Headings in the model's reasoning
-    (``outside`` false) are left alone. A reply that leaves out Key Points or
+    next heading at its level or above. Headings in the model's reasoning or
+    in a Transcript or User Notes section it repeated (``outside`` false) are
+    left alone. A reply that leaves out Key Points or
     Action Items and names a topic exactly like it gets that topic as the
     section: telling them apart would mean guessing from the text.
     """
@@ -267,7 +268,9 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
     for i, line in enumerate(lines):
         if i in at:
             level = len(_SUMMARY_SECTION_HEADING.fullmatch(line).group(1))
-            fixed[i] = line if level == 2 else f'## {at[i]}'
+            # Always the plain name: the streamed parser reads '## Key Points:'
+            # and the saved-note parser does not.
+            fixed[i] = f'## {at[i]}'
             topics_level = level if at[i] == 'Key Topics' and level != 2 else None
         elif topics_level is not None and outside[i]:
             heading = _HEADING.fullmatch(line)
@@ -296,10 +299,14 @@ def _summary_from_model(chunks) -> str:
     kept = []
     sections = skipping = has_text = False
     lines = _normalize_markdown_for_parsing(text.strip()).split('\n')
-    # Which lines are outside the model's reasoning, counted as below.
-    outside, depth = [], 0
+    # Which lines are outside the model's reasoning (counted as below) and
+    # outside a Transcript or User Notes section the model repeated, which is
+    # left out below up to the next '## ' heading.
+    outside, depth, reserved = [], 0, False
     for line in lines:
-        outside.append(depth == 0)
+        if depth == 0 and re.match(r'\s*##\s', line):
+            reserved = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+        outside.append(depth == 0 and not reserved)
         for slash in _REASONING_TAG_PATTERN.findall(line):
             depth = max(0, depth - 1) if slash else depth + 1
     open_tags = 0

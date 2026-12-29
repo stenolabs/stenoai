@@ -48,6 +48,7 @@ class SummaryHeadingLevelTests(unittest.TestCase):
             path = Path(tmp) / "m_summary.md"
             path.write_text(f"---\ntitle: \"M\"\n---\n\n{md}\n\n## Transcript\n\nhello\n", encoding="utf-8")
             meeting = simple_recorder._parse_meeting_markdown(path)
+        self.assertEqual(meeting["summary"], "The team agreed on the launch date.")
         self.assertEqual(meeting["key_points"], ["Launch in March"])
         self.assertEqual(meeting["action_items"], ["Ana books the venue"])
         self.assertEqual([a["title"] for a in meeting["discussion_areas"]], ["Launch date", "Budget"])
@@ -90,6 +91,22 @@ class SummaryHeadingLevelTests(unittest.TestCase):
     def test_an_unknown_section_ends_a_key_topics_at_another_level(self):
         md = _summary_from_model(["### Summary\nS\n### Key Topics\n#### Release\nx\n## Decisions\n#### Rationale\ny"])
         self.assertEqual(md, "## Summary\nS\n## Key Topics\n### Release\nx\n## Decisions\n#### Rationale\ny")
+
+    def test_a_level_two_heading_gets_the_plain_name(self):
+        md = _summary_from_model(["## summary:\nS\n## KEY POINTS:\n- P\n## Action Items:\n- A"])
+        self.assertEqual(md, "## Summary\nS\n## Key Points\n- P\n## Action Items\n- A")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "m_summary.md"
+            path.write_text(f"---\ntitle: \"M\"\n---\n\n{md}\n", encoding="utf-8")
+            meeting = simple_recorder._parse_meeting_markdown(path)
+        self.assertEqual((meeting["key_points"], meeting["action_items"]), (["P"], ["A"]))
+
+    def test_headings_in_a_repeated_transcript_are_left_alone(self):
+        reply = ("## Summary\nS\n## Key Points\n- P\n## Action Items\n- A\n"
+                 "## Transcript\nAna: hello\n### Action Items\nBen: the rest of the call")
+        md = _summary_from_model([reply])
+        self.assertNotIn("the rest of the call", md)
+        self.assertEqual(_parse(md)["action_items"], ["A"])
 
     def test_only_ascii_names_match(self):
         line = "### ACTION \u0130TEMS"
