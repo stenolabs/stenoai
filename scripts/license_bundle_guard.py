@@ -3,17 +3,42 @@
 import sys
 from pathlib import Path
 
-# What scripts/build-ffmpeg-minimal.sh and scripts/download-ollama.sh write to
+# What scripts/build-ffmpeg-minimal.sh, scripts/download-ollama.sh and
+# scripts/build-diarize-sidecar.sh write to
 # bin/licenses/ for each binary on each platform.
-_OLLAMA = ("ollama/LICENSE",)
+_OLLAMA = (
+    "ollama/LICENSE",
+    # llama.cpp and ggml inside the Ollama archive (#695)
+    "llama.cpp/LICENSE",
+    "llama.cpp/LICENSE-jsonhpp",
+    "llama.cpp/LICENSE-cpp-httplib",
+)
+_OLLAMA_MAC = (*_OLLAMA, "mlx/LICENSE", "mlx-c/LICENSE")
 _FFMPEG_SOURCE_BUILD = ("ffmpeg/COPYING.LGPLv2.1", "ffmpeg/LICENSE.md")
 REQUIRED_LICENSES = {
-    "darwin": {"ffmpeg": _FFMPEG_SOURCE_BUILD, "ollama": _OLLAMA},
+    "darwin": {
+        "ffmpeg": _FFMPEG_SOURCE_BUILD,
+        "ollama": _OLLAMA_MAC,
+        # written by scripts/build-diarize-sidecar.sh; a trailing "/" names a
+        # directory that must hold at least one non-empty text
+        "steno-diarize": ("fluidaudio/LICENSE", "fluidaudio/ThirdPartyLicenses/"),
+    },
     "linux": {"ffmpeg": (*_FFMPEG_SOURCE_BUILD, "musl/COPYRIGHT"), "ollama": _OLLAMA},
     # COPYING.winpthreads only exists with some toolchains;
     # build-ffmpeg-minimal.sh checks when it is needed.
     "win32": {"ffmpeg.exe": (*_FFMPEG_SOURCE_BUILD, "mingw-w64/COPYING"), "ollama.exe": _OLLAMA},
 }
+
+_SCRIPT = {"steno-diarize": "scripts/build-diarize-sidecar.sh"}
+
+
+def _present(path: Path, *, directory: bool) -> bool:
+    if directory:
+        # Hidden files such as .DS_Store are no licence texts.
+        return path.is_dir() and any(
+            p.is_file() and not p.name.startswith(".") and p.stat().st_size > 0 for p in path.rglob("*")
+        )
+    return path.is_file() and path.stat().st_size > 0
 
 
 def require_licenses(bin_dir: Path, *, platform: str = sys.platform) -> None:
@@ -26,8 +51,8 @@ def require_licenses(bin_dir: Path, *, platform: str = sys.platform) -> None:
             continue
         for text in texts:
             path = bin_dir / "licenses" / text
-            if not path.is_file() or path.stat().st_size == 0:
+            if not _present(path, directory=text.endswith("/")):
                 raise SystemExit(
                     f"bin/{binary} cannot be bundled: bin/licenses/{text} is missing or empty. "
-                    "Run scripts/download-ollama.sh again."
+                    f"Run {_SCRIPT.get(binary, 'scripts/download-ollama.sh')} again."
                 )

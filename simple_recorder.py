@@ -23,8 +23,10 @@ import hashlib
 import logging
 import json
 import os
+import queue
 import re
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +51,10 @@ if sys.platform == "win32":
 # machine, so the adapter request in summarizer.py could otherwise fail with
 # CERTIFICATE_VERIFY_FAILED.
 from src import tls_bootstrap  # noqa: F401
+# The local Ollama is always Steno's own server on 127.0.0.1, whatever
+# OLLAMA_HOST or a proxy say (src/local_ollama.py). Before anything imports
+# ollama, which reads OLLAMA_HOST when it is imported.
+from src import local_ollama  # noqa: F401
 
 # Import modules with graceful fallback for missing dependencies
 try:
@@ -61,12 +67,24 @@ try:
 except ImportError:
     OllamaSummarizer = None
 
+from src.cloud_providers import error_text
 from src.language_detect import detect_transcript_language
 from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
 from src.note_sections import my_notes_text, transcript_line, user_notes_line
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+
+
+class _WithoutCloudKey(logging.Formatter):
+    """Some gateways repeat the key in their error text, tracebacks included."""
+
+    def format(self, record):
+        return error_text(super().format(record))
+
+
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(_WithoutCloudKey('%(asctime)s - %(levelname)s - %(message)s'))
 logger = logging.getLogger(__name__)
 
 def resolve_output_language(
@@ -1897,11 +1915,16 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         from src.live_snapshot import parse_live_snapshot
         live_snapshot = None
         live_transcript_text = None
+        live_speech_heard = False
         if live_transcript:
             try:
                 live_snapshot = parse_live_snapshot(
                     Path(live_transcript).read_text(encoding='utf-8')
                 )
+                if live_snapshot:
+                    live_speech_heard = live_snapshot.heard
+                    if not live_snapshot.transcript_text:
+                        live_snapshot = None
                 if live_snapshot:
                     live_transcript_text = live_snapshot.transcript_text
                     logger.info(f"Loaded live transcript fallback ({len(live_transcript_text)} chars)")
@@ -1986,6 +2009,11 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         if batch_has_gaps:
             logger.warning(
                 "Batch transcript is missing part of the audio; keeping the recording"
+            )
+        elif live_speech_heard and batch_text.strip() == _SILENCE_SENTINEL:
+            batch_has_gaps = True
+            logger.warning(
+                "Batch transcript is silent but the live model heard speech; keeping the recording"
             )
         is_live_transcript = False
         if reason and live_transcript_text and live_transcript_text.strip():
@@ -2251,7 +2279,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 # the same "try a smaller model" recommendation it shows for
                 # reprocess — instead of a generic processing failure.
                 logger.error(f"Summarization failed: {_stream_error}")
-                err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+                err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
                 print(f"STREAM_ERROR:{err_msg}", flush=True)
                 sys.exit(1)
 
@@ -3053,9 +3081,12 @@ class _PendingFinalsCoordinator:
         # counterpart already left self._pending can still be caught — see
         # _resolve_against_recent.
         self._recent_emitted = []
+        # The same for unclear entries, which come without text to match but
+        # can end long after the speech they are an echo of.
+        self._recent_for_unclear = []
 
-    def add(self, channel, text, start, end, samples):
-        if not text:
+    def add(self, channel, text, start, end, samples, unclear=False):
+        if not text and not unclear:
             return
         self._pending.append({
             "channel": channel,
@@ -3063,6 +3094,7 @@ class _PendingFinalsCoordinator:
             "start": start,
             "end": end,
             "samples": samples,
+            "unclear": unclear,
             "added_at": time.monotonic(),
         })
 
@@ -3101,6 +3133,8 @@ class _PendingFinalsCoordinator:
             for other in entries:
                 if other is e or other["channel"] == e["channel"]:
                     continue
+                if e["unclear"] or other["unclear"]:
+                    continue
                 if id(e) in drop_ids or id(other) in drop_ids:
                     continue
                 if not self._is_bleed_pair(e, other):
@@ -3113,6 +3147,22 @@ class _PendingFinalsCoordinator:
                 else:
                     drop_ids.add(id(mic_entry))
         return drop_ids
+
+    def _is_echo_of(self, e, other):
+        """True if the unclear entry `e` is probably `other` (opposite
+        channel) heard once more. There is no text to compare, so this goes
+        by time and loudness: `other` covers most of `e` and is no quieter.
+        Between two unclear ones a tie favors mic, as in _resolve_bleed.
+        Text is never dropped for an unclear entry."""
+        if other["channel"] == e["channel"]:
+            return False
+        shared = min(e["end"], other["end"]) - max(e["start"], other["start"])
+        if shared < (e["end"] - e["start"]) / 2:
+            return False
+        own_rms, other_rms = _samples_rms(e["samples"]), _samples_rms(other["samples"])
+        if other["unclear"] and e["channel"] == "You":
+            return other_rms > own_rms
+        return other_rms >= own_rms
 
     def _resolve_against_recent(self, ready_entries):
         """Return the set of `ready_entries` ids to drop because they
@@ -3132,10 +3182,33 @@ class _PendingFinalsCoordinator:
             for other, _emitted_at in self._recent_emitted:
                 if other["channel"] == e["channel"]:
                     continue
+                if e["unclear"] or other["unclear"]:
+                    continue
                 if self._is_bleed_pair(e, other):
                     drop_ids.add(id(e))
                     break
         return drop_ids
+
+    def _resolve_unclear(self, drop_ids):
+        """Return the ids of the pending unclear entries that are an echo of
+        something shown or still to be shown. `drop_ids` are the text entries
+        that will not be."""
+        drop_ids = drop_ids | self._resolve_against_recent(self._pending)
+        shown = [entry for entry, _ in self._recent_for_unclear]
+        candidates = [e for e in [*self._pending, *shown] if id(e) not in drop_ids]
+        unclear = [e for e in self._pending if e["unclear"]]
+        echo_ids = {
+            id(e) for e in unclear
+            if any(not other["unclear"] and self._is_echo_of(e, other) for other in candidates)
+        }
+        # Loudest first, so that an echo cannot take another one with it.
+        for e in sorted(unclear, key=lambda e: -_samples_rms(e["samples"])):
+            if any(
+                other["unclear"] and id(other) not in echo_ids and self._is_echo_of(e, other)
+                for other in candidates
+            ):
+                echo_ids.add(id(e))
+        return echo_ids
 
     def _remember_emitted(self, results, now):
         """Prune self._recent_emitted to the bleed window and record newly
@@ -3147,10 +3220,16 @@ class _PendingFinalsCoordinator:
             if now - t <= PER_SEGMENT_BLEED_WINDOW_S
         ]
         self._recent_emitted.extend((e, now) for e in results)
+        self._recent_for_unclear = [
+            (e, t) for (e, t) in self._recent_for_unclear
+            if now - t <= 2 * _LiveVadPipeline.MAX_UTTERANCE_S
+        ] + [(e, now) for e in results]
 
-    def flush_ready(self, other_idle):
+    def flush_ready(self, other_idle, speech_starts=None):
         """``other_idle``: ``{"You": bool, "Others": bool}`` — True when
-        that channel's VAD is not currently mid-utterance. Returns entries
+        that channel's VAD is not currently mid-utterance.
+        ``speech_starts``: when its current utterance began, in seconds of the
+        recording. Returns entries
         ready to emit (bleed losers already excluded), removing them from
         the pending set."""
         from src.transcriber import PER_SEGMENT_BLEED_WINDOW_S
@@ -3160,10 +3239,16 @@ class _PendingFinalsCoordinator:
         for e in self._pending:
             age = now - e["added_at"]
             other_channel = "Others" if e["channel"] == "You" else "You"
-            released = age >= PER_SEGMENT_BLEED_WINDOW_S or (
-                other_idle.get(other_channel, True) and age >= self.MIN_HOLD_S
-            )
+            released = other_idle.get(other_channel, True) and age >= self.MIN_HOLD_S
+            if not e["unclear"]:
+                released = released or age >= PER_SEGMENT_BLEED_WINDOW_S
+            elif not released and age >= self.MIN_HOLD_S:
+                # A placeholder waits for the end of what the other side is
+                # saying, unless that began too late for it to be an echo.
+                other_start = (speech_starts or {}).get(other_channel, 0)
+                released = other_start > (e["start"] + e["end"]) / 2
             (ready if released else not_ready).append(e)
+        drop_ids |= self._resolve_unclear(drop_ids)
         self._pending = not_ready
         drop_ids |= self._resolve_against_recent(
             [e for e in ready if id(e) not in drop_ids],
@@ -3179,6 +3264,7 @@ class _PendingFinalsCoordinator:
         still reaches the user instead of being silently dropped."""
         now = time.monotonic()
         drop_ids = self._resolve_bleed(self._pending)
+        drop_ids |= self._resolve_unclear(drop_ids)
         drop_ids |= self._resolve_against_recent(
             [e for e in self._pending if id(e) not in drop_ids],
         )
@@ -3202,8 +3288,11 @@ def _samples_rms(samples) -> float:
     return float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
 
 
-def _emit_live_seg(speaker, text, start, end, is_final):
-    if not text:
+def _emit_live_seg(speaker, text, start, end, is_final, unclear=False):
+    """Print one LIVE_SEG line. An ``unclear`` segment has no text: the panel
+    shows a placeholder for it, and everything that reads the live text (chat,
+    early notes, fallback transcript) skips it like any empty segment."""
+    if not text and not unclear:
         return
     print("LIVE_SEG:" + json.dumps({
         "text": text,
@@ -3211,6 +3300,7 @@ def _emit_live_seg(speaker, text, start, end, is_final):
         "end": end,
         "is_final": is_final,
         "speaker": speaker,
+        **({"unclear": True} if unclear else {}),
     }), flush=True)
 
 
@@ -3471,11 +3561,9 @@ class _LiveVadPipeline:
         # lifetime, carried on every emitted LIVE_SEG.
         self.speaker = speaker
         self.pending_finals = pending_finals
-        # Passed through to every transcribe_samples() call. Parakeet is
-        # multilingual + language-agnostic at inference, so "auto" and a
-        # concrete code both produce the same decoding. The hint is
-        # surfaced back to the summariser via detected_language when
-        # concrete.
+        # The language the user picked. Parakeet guesses the language of each
+        # utterance on its own, so transcribe_in_language() checks the text
+        # against this one. "auto" takes whatever the model returns.
         self.language = "auto" if language in (None, "", "auto") else language
         self.partial_interval_samples = int(sr * self.PARTIAL_INTERVAL_S)
         self.partial_window_samples = int(sr * self.PARTIAL_WINDOW_S)
@@ -3494,6 +3582,11 @@ class _LiveVadPipeline:
         # decode can't back-pressure stdin. 0.0 until the first partial has
         # been timed (until then the fast path uses the base interval).
         self._partial_decode_ewma_s = 0.0
+        # Set by the consumer: whether there is time for a second decode
+        # (may_retry in src/live_language.py).
+        self.has_time_for = lambda seconds, pace: True
+        # Set by the consumer: whether decoding has to catch up with the audio.
+        self.is_behind = lambda: False
         self._keep_pace_max_interval_samples = int(sr * self.KEEP_PACE_MAX_INTERVAL_S)
 
     def parse_float32_bytes(self, raw_bytes):
@@ -3569,6 +3662,12 @@ class _LiveVadPipeline:
             is_final=is_final,
         )
 
+    def _transcribe(self, samples, may_retry):
+        from src.live_language import transcribe_in_language
+        return transcribe_in_language(
+            samples, self.language, self.transcribe_samples, self.sr, may_retry=may_retry,
+        )
+
     def _finalise(self):
         if len(self.speech_samples) < self.min_utterance_samples:
             self.speech_samples = self.np.empty((0,), dtype=self.np.float32)
@@ -3576,8 +3675,7 @@ class _LiveVadPipeline:
             self.last_partial_text = ""
             return
         try:
-            result = self.transcribe_samples(self.speech_samples, language=self.language)
-            text = (result.get("text") or "").strip() if result else ""
+            text = self._transcribe(self.speech_samples, may_retry=self.has_time_for)
         except Exception as e:
             print("LIVE_ERROR:" + json.dumps({
                 "stage": "transcribe_final", "error": str(e),
@@ -3593,10 +3691,11 @@ class _LiveVadPipeline:
         # either reaches the user (see _live_stdin_consumer).
         self.pending_finals.add(
             channel=self.speaker,
-            text=text,
+            text=text or "",
             start=self.speech_start_offset / self.sr,
             end=end_sample / self.sr,
             samples=self.speech_samples,
+            unclear=text is None,
         )
         # Advance the offset so a continued utterance (e.g. when
         # MAX_UTTERANCE_S forces a mid-monologue final) doesn't reuse the
@@ -3641,12 +3740,18 @@ class _LiveVadPipeline:
             return
         if len(self.speech_samples) < self.min_utterance_samples:
             return
+        # A preview of old audio helps nobody, and the time it takes is missing
+        # for the finals.
+        if self.is_behind():
+            return
         # Only the trailing window — re-transcribing the full utterance
         # every partial would scale O(n²) with utterance length.
         tail = self.speech_samples[-self.partial_window_samples:]
         decode_started = time.monotonic()
         try:
-            result = self.transcribe_samples(tail, language=self.language)
+            # A preview in the wrong language is not worth a second decode: the
+            # last one stays until the next, or the final.
+            text = self._transcribe(tail, may_retry=lambda seconds, pace: False)
         except Exception as e:
             # Partials are best-effort. Don't tear down the consumer over
             # a transient decode hiccup; the next partial/final retries.
@@ -3662,7 +3767,6 @@ class _LiveVadPipeline:
         # can early-return, so a slow machine widens the next interval even
         # when the text is empty or unchanged.
         self._record_partial_decode_time(time.monotonic() - decode_started)
-        text = (result.get("text") or "").strip() if result else ""
         self.last_partial_count = len(self.speech_samples)
         if text and text != self.last_partial_text:
             self.last_partial_text = text
@@ -3674,6 +3778,98 @@ class _LiveVadPipeline:
                 end_samples=self.speech_start_offset + len(self.speech_samples),
                 is_final=False,
             )
+
+
+class _LiveLanguageSetting:
+    """The picked language, followed while a recording runs: the live panel
+    has a language picker. Reads the file itself, since constructing a Config
+    can write migrations back."""
+
+    def __init__(self, path, language):
+        self._path = path
+        self._language = language
+        self._mtime = None
+
+    def current(self):
+        try:
+            mtime = os.stat(self._path).st_mtime_ns
+            if mtime != self._mtime:
+                with open(self._path, encoding="utf-8") as f:
+                    language = json.load(f).get("language")
+                self._language = language if isinstance(language, str) and language else "auto"
+                self._mtime = mtime
+        except (OSError, ValueError, AttributeError):
+            pass  # missing or half written: keep the last one, look again
+        return self._language
+
+
+class _LiveAudioInput:
+    """Reads the audio on its own thread, so that the consumer knows how much is
+    waiting while it decodes and whether the recording has ended."""
+
+    # main.js gives the live process a few seconds after the recording stops.
+    # What is not transcribed by then is missing from the live text, so extra
+    # work has to fit into this time together with everything that waits.
+    SPARE_S = 2.5
+    # With this much audio waiting, previews are skipped.
+    BEHIND_S = 1.0
+
+    def __init__(self, stream, block_bytes, block_s):
+        # Unbuffered: a thread that blocks in a buffered read would hold its
+        # lock and crash the interpreter on exit.
+        self._stream = getattr(stream, "raw", stream)
+        self._block_bytes = block_bytes
+        self._block_s = block_s
+        # Bounded, so that main.js still notices a machine that is too slow.
+        self._blocks = queue.Queue(maxsize=int(2 * self.SPARE_S / block_s))
+        self._ended_at = None
+        self._error = None
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        block = b""
+        try:
+            while True:
+                data = self._stream.read(self._block_bytes - len(block))
+                if not data:
+                    break
+                block += data
+                if len(block) == self._block_bytes:
+                    self._blocks.put(block)
+                    block = b""
+        except Exception as e:
+            self._error = e  # next_block raises it
+        self._ended_at = time.monotonic()
+        if block:
+            self._blocks.put(block)
+        self._blocks.put(None)
+
+    def next_block(self, stopped):
+        """The next block, or ``None`` at the end or once ``stopped()``."""
+        while not stopped():
+            try:
+                block = self._blocks.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if block is None and self._error:
+                raise self._error
+            return block
+        return None
+
+    def is_behind(self):
+        """Whether the recording has ended or a lot of audio waits."""
+        return (self._ended_at is not None
+                or self._blocks.qsize() * self._block_s > self.BEHIND_S)
+
+    def has_time_for(self, seconds, pace):
+        """Whether ``seconds`` of extra work would not cost any live text, on a
+        machine that needs ``pace`` seconds to decode a second of audio."""
+        if self._blocks.full():
+            return False  # and nobody knows how much more waits in main.js
+        # Twice, because the previews have to be decoded as well.
+        waiting = self._blocks.qsize() * self._block_s * min(1, 2 * pace)
+        since_end = 0.0 if self._ended_at is None else time.monotonic() - self._ended_at
+        return waiting + since_end + seconds <= self.SPARE_S
 
 
 def _live_stdin_consumer():
@@ -3702,6 +3898,8 @@ def _live_stdin_consumer():
     if mic_pipeline is None or sys_pipeline is None:
         return
     coordinator = mic_pipeline.pending_finals  # shared with sys_pipeline
+    from src.config import get_config
+    language_setting = _LiveLanguageSetting(get_config().config_path, mic_pipeline.language)
 
     # Signal handler: SIGTERM from main.js (on stop) should flush + exit
     # cleanly. SIGINT covers terminal Ctrl-C in dev runs.
@@ -3719,10 +3917,15 @@ def _live_stdin_consumer():
             "You": not mic_pipeline.vad.in_speech,
             "Others": not sys_pipeline.vad.in_speech,
         }
-        for e in coordinator.flush_ready(other_idle):
+        speech_starts = {
+            pipe.speaker: pipe.speech_start_offset / pipe.sr
+            for pipe in (mic_pipeline, sys_pipeline)
+        }
+        for e in coordinator.flush_ready(other_idle, speech_starts):
             _emit_live_seg(
                 speaker=e["channel"], text=e["text"],
                 start=e["start"], end=e["end"], is_final=True,
+                unclear=e["unclear"],
             )
 
     # Read stdin in 4 KB blocks (~512 stereo frames per read at 16 kHz).
@@ -3733,11 +3936,14 @@ def _live_stdin_consumer():
     BLOCK_BYTES = 4096
     pending = bytearray()
     try:
-        stdin_buf = sys.stdin.buffer
-        while not stop_flag[0]:
-            block = stdin_buf.read(BLOCK_BYTES)
+        audio = _LiveAudioInput(sys.stdin.buffer, BLOCK_BYTES, BLOCK_BYTES / 8 / mic_pipeline.sr)
+        for pipe in (mic_pipeline, sys_pipeline):
+            pipe.has_time_for = audio.has_time_for
+            pipe.is_behind = audio.is_behind
+        while True:
+            block = audio.next_block(lambda: stop_flag[0])
             if not block:
-                break  # EOF
+                break  # EOF or SIGTERM
             pending.extend(block)
             n_frames = (len(pending) // 4) // 2  # stereo frames (L+R pairs)
             if n_frames == 0:
@@ -3747,6 +3953,7 @@ def _live_stdin_consumer():
             usable_bytes = n_frames * 2 * 4
             usable = bytes(pending[:usable_bytes])
             del pending[:usable_bytes]
+            mic_pipeline.language = sys_pipeline.language = language_setting.current()
             stereo = mic_pipeline.parse_float32_bytes(usable).reshape(-1, 2)
             mic_pipeline.process(mic_pipeline.np.ascontiguousarray(stereo[:, 0]))
             sys_pipeline.process(sys_pipeline.np.ascontiguousarray(stereo[:, 1]))
@@ -3757,6 +3964,7 @@ def _live_stdin_consumer():
             _emit_live_seg(
                 speaker=e["channel"], text=e["text"],
                 start=e["start"], end=e["end"], is_final=True,
+                unclear=e["unclear"],
             )
     except Exception as e:
         print("LIVE_ERROR:" + json.dumps({
@@ -4547,7 +4755,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # message containing newlines (tracebacks can) would be truncated
             # to its first line. Flatten newlines into spaces so the whole
             # message survives on one line.
-            err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+            err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
             print(f"STREAM_ERROR:{err_msg}", flush=True)
             sys.exit(1)
 
@@ -5177,7 +5385,7 @@ def generate_report(summary_file, template_id):
 
     if _stream_error is not None:
         logger.error(f"Report generation failed: {_stream_error}")
-        err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+        err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
         print(f"STREAM_ERROR:{err_msg}", flush=True)
         sys.exit(1)
 
@@ -5498,7 +5706,7 @@ def query_streaming(transcript_file, question):
             sys.stdout.flush()
         print("CHAT_STREAM_COMPLETE", flush=True)
     except Exception as e:
-        print(f"CHAT_STREAM_ERROR:{e}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(e)}", flush=True)
 
 
 def _chat_corpus_char_budget(ai_provider: str, model: str) -> int:
@@ -5665,7 +5873,7 @@ def chat_global_streaming(question, folder):
     if not corpus:
         error = ("No notes in this folder yet. Pick another or remove the filter."
                  if folder and folder != 'all' else "No notes found yet. Record a meeting first.")
-        print(f"CHAT_STREAM_ERROR:{error}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(error)}", flush=True)
         return
 
     language = config.get_language()
@@ -5680,7 +5888,7 @@ def chat_global_streaming(question, folder):
             sys.stdout.flush()
         print("CHAT_STREAM_COMPLETE", flush=True)
     except Exception as e:
-        print(f"CHAT_STREAM_ERROR:{e}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(e)}", flush=True)
 
 
 @cli.command(name='chat-context-streaming')
@@ -5688,6 +5896,18 @@ def chat_context_streaming():
     """Chat over explicit context. Content travels over bounded stdin, never argv."""
     from src.chat_query import run_chat_query
     run_chat_query(_parse_meeting_markdown, _build_chat_corpus, resolve_persisted_output_language)
+
+
+@cli.command(name='extract-attachment')
+@click.argument('file_path', type=click.Path())
+def extract_attachment(file_path):
+    """Extract the text of a document attached to a chat (PDF, .docx, .txt, .md, .csv).
+
+    Prints one JSON object: {success, name, kind, chars, text, truncated}, or
+    {success: false, code, error} with exit 1 for a file that cannot be attached.
+    Reads the file as data only; nothing in it is executed."""
+    from src.attachments import run_extract_attachment
+    run_extract_attachment(file_path)
 
 
 # A concrete, Notion-ready sample note for manually testing Suggested actions
@@ -5895,9 +6115,9 @@ def _run_sidecar_with_progress(args: list, timeout: int, on_progress, env=None):
 def _run_speaker_model_command(
     command: str, timeout: int, engine: Optional[str] = None, on_progress=None
 ) -> dict:
-    """Run a non-audio command on the macOS diarization sidecar.
+    """Run a non-audio command on the diarization sidecar.
 
-    The sidecar is the single authority for its FluidAudio cache layout. Keep
+    The sidecar is the single authority for its model cache layout. Keep
     this wrapper deliberately narrow and return only validated JSON so stderr
     from model loaders never crosses the renderer IPC boundary. With
     ``on_progress``, validated download progress is relayed as it arrives.
@@ -5907,20 +6127,28 @@ def _run_speaker_model_command(
     same engine meeting processing will run.
     """
     import subprocess
-    from src.transcriber import _resolve_steno_diarize, _steno_diarize_env
+    from src.transcriber import _steno_diarize_command, _steno_diarize_env
 
-    binary = _resolve_steno_diarize()
-    if not binary:
+    sidecar = _steno_diarize_command()
+    if not sidecar:
         return {
             "success": False,
             "ready": False,
             "error": "Speaker diarization is unavailable on this system",
         }
+    if command == "prepare-models" and sys.platform == "linux":
+        # Here and not in the sidecar: it inherits an environment without the
+        # variable, so it cannot tell. The macOS one uses the system's certificates.
+        from src import tls_bootstrap
+
+        ca_error = tls_bootstrap.missing_ca_error("Speaker")
+        if ca_error:
+            return {"success": False, "ready": False, "error": ca_error}
     try:
         env = _steno_diarize_env(engine=engine)
         if on_progress is None:
             result = subprocess.run(
-                [binary, command],
+                [*sidecar, command],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -5928,7 +6156,7 @@ def _run_speaker_model_command(
                 env=env,
             )
         else:
-            result = _run_sidecar_with_progress([binary, command], timeout, on_progress, env=env)
+            result = _run_sidecar_with_progress([*sidecar, command], timeout, on_progress, env=env)
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Speaker diarization model command could not complete")
         return {
@@ -5993,7 +6221,7 @@ def speaker_model_status(engine: Optional[str]):
 @cli.command(name="prepare-speaker-models")
 @_DIARIZATION_ENGINE_OPTION
 def prepare_speaker_models(engine: Optional[str]):
-    """Download and compile the macOS speaker-diarization models.
+    """Download the speaker-diarization models (and compile them on macOS).
 
     Prints ``SPEAKER_MODELS_PROGRESS:{"percent": n, "phase": ...}`` lines while
     it runs (main.js relays them to the UI), then the JSON status last.
@@ -6007,6 +6235,20 @@ def prepare_speaker_models(engine: Optional[str]):
     print(json.dumps(payload))
     if not payload.get("success") or not payload.get("ready"):
         sys.exit(1)
+
+
+@cli.command(name="speaker-sidecar", hidden=True)
+@click.argument("command", type=click.Choice(["model-status", "prepare-models", "diarize"]))
+@click.argument("audio_file", required=False)
+def speaker_sidecar(command: str, audio_file: Optional[str]):
+    """Linux: speaker separation in a process of its own (src/speaker_onnx.py).
+
+    Started by src.transcriber._steno_diarize_command in place of the macOS
+    steno-diarize binary.
+    """
+    from src import speaker_onnx
+
+    sys.exit(speaker_onnx.main(command, audio_file))
 
 
 @cli.command()
@@ -6107,10 +6349,10 @@ def setup_check(as_json):
     except Exception as e:
         checks.append(("❌ ffmpeg", f"Error: {e}"))
 
-    # Acoustic speaker diarization ships only on macOS. Its model-status
+    # Acoustic speaker diarization is not enabled on Windows. Its model-status
     # command is read-only: a missing cache routes the user through onboarding
     # instead of silently downloading models during their first meeting.
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "linux"):
         speaker_models = _run_speaker_model_command("model-status", timeout=15)
         if speaker_models.get("success") and speaker_models.get("ready"):
             checks.append(("✅ speaker-diarization-model", "ready"))
@@ -10889,11 +11131,28 @@ def set_remote_ollama_url(url):
 
 @cli.command()
 @click.argument('url')
-def set_cloud_api_url(url):
-    """Set the cloud API URL"""
+@click.option('--provider', type=click.Choice(['custom', 'litellm']), default=None,
+              help='The service the URL was entered for (default: the selected one)')
+def set_cloud_api_url(url, provider):
+    """Set the cloud API URL (http/https only; empty clears it). For a LiteLLM
+    gateway the URL is stored as its OpenAI-compatible /v1 base."""
     from src.config import get_config
+    from src.cloud_providers import InsecureGatewayUrl, is_http_url, normalize_gateway_url
     config = get_config()
-    success = config.set_cloud_api_url(url)
+    provider = provider or config.get_cloud_provider()
+    url = (url or "").strip()
+    if url:
+        if not is_http_url(url):
+            print(json.dumps({"success": False, "error": "The URL must start with http:// or https://."}))
+            return
+        if provider == "litellm":
+            try:
+                url = normalize_gateway_url(url)
+            except ValueError as e:
+                code = "insecure_url" if isinstance(e, InsecureGatewayUrl) else "invalid_url"
+                print(json.dumps({"success": False, "error": str(e), "error_code": code}))
+                return
+    success = config.set_cloud_api_url(url, provider)
     if success:
         print(json.dumps({"success": True, "cloud_api_url": url}))
     else:
@@ -10903,7 +11162,7 @@ def set_cloud_api_url(url):
 @cli.command()
 @click.argument('provider')
 def set_cloud_provider(provider):
-    """Set the cloud provider type (openai, anthropic, bedrock, custom or openrouter)"""
+    """Set the cloud provider type (openai, anthropic, bedrock, custom, openrouter or litellm)"""
     from src.config import get_config
     config = get_config()
 
@@ -10923,11 +11182,13 @@ def set_cloud_provider(provider):
 
 @cli.command()
 @click.argument('model')
-def set_cloud_model(model):
+@click.option('--provider', type=click.Choice(['litellm', 'openrouter']), default=None,
+              help='The service the model was chosen for (default: the selected one)')
+def set_cloud_model(model, provider):
     """Set the cloud model name"""
     from src.config import get_config
     config = get_config()
-    success = config.set_cloud_model(model)
+    success = config.set_cloud_model(model, provider)
     if success:
         print(json.dumps({"success": True, "cloud_model": model}))
     else:
@@ -11030,6 +11291,16 @@ def test_cloud_api():
     cloud_provider = config.get_cloud_provider()
     cloud_api_url = config.get_cloud_api_url()
 
+    if cloud_provider == "litellm":
+        # The virtual key is optional, so this branch runs before the key
+        # check. A real (tiny) completion proves URL + key + model together.
+        from src.cloud_providers import check_gateway_completion
+        if config.cloud_api_key_withheld():
+            print(json.dumps({"success": False, "error": "The service was changed meanwhile. Try again.", "error_code": "unknown"}))
+            return
+        print(json.dumps(check_gateway_completion(cloud_api_url, cloud_api_key, config.get_cloud_model())))
+        return
+
     if not cloud_api_key:
         print(json.dumps({"success": False, "error": "No API key configured"}))
         return
@@ -11115,6 +11386,29 @@ def test_cloud_api():
             "error": str(e),
             "error_code": classify_cloud_error(str(e)),
         }))
+
+
+@cli.command()
+def list_cloud_models():
+    """List the models the configured LiteLLM gateway offers.
+
+    Calls GET <gateway URL>/models on the configured gateway only. A failure
+    comes back with an error_code so the UI can fall back to typing a name."""
+    from src.config import get_config
+    from src.cloud_providers import list_gateway_models
+    config = get_config()
+    provider = config.get_cloud_provider()
+    if provider != "litellm":
+        print(json.dumps({
+            "success": False,
+            "error": f"Model listing is only for a LiteLLM gateway, not {provider}.",
+            "error_code": "unknown",
+        }))
+        return
+    if config.cloud_api_key_withheld():
+        print(json.dumps({"success": False, "error": "The service was changed meanwhile. Try again.", "error_code": "unknown"}))
+        return
+    print(json.dumps(list_gateway_models(config.get_cloud_api_url(), config.get_cloud_api_key())))
 
 
 def _test_openrouter_key(api_key, urlopen=None):

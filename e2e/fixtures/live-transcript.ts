@@ -16,6 +16,7 @@ export type LiveSegmentInput = {
   end: number;
   isFinal: boolean;
   speaker: 'You' | 'Others';
+  unclear?: boolean;
 };
 
 export async function emitLiveSegments(

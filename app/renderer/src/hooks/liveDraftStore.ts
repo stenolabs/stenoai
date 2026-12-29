@@ -18,6 +18,10 @@ export interface DraftEntry {
    *  default name 'Note', so a processing-complete uses this, not the name, to
    *  tell whether the draft is its own. */
   recordingId?: string | null;
+  /** The last save of these notes failed and no later one has landed yet
+   *  (useLiveMeeting). Kept here, not in the page, so leaving the recording
+   *  page and coming back still shows it. */
+  notesSaveFailed?: boolean;
 }
 
 interface LiveDraftStore {
@@ -28,6 +32,9 @@ interface LiveDraftStore {
   ) => void;
   setTitle: (sessionName: string, title: string) => void;
   setNotes: (sessionName: string, notes: string) => void;
+  /** With a `recordingId`, only for the draft of that recording: back-to-back
+   *  recordings share the default name 'Note'. */
+  setNotesSaveFailed: (sessionName: string, failed: boolean, recordingId?: string | null) => void;
   /** Drop the draft for a finished session so the next "New note" with the
    *  same sessionName (e.g. the default 'Note') starts clean. */
   clear: (sessionName: string) => void;
@@ -162,6 +169,16 @@ export const useLiveDraftStore = create<LiveDraftStore>((set) => ({
       if (!existing) return state;
       return {
         drafts: { ...state.drafts, [sessionName]: { ...existing, notes } },
+      };
+    }),
+  setNotesSaveFailed: (sessionName, failed, recordingId) =>
+    set((state) => {
+      const existing = state.drafts[sessionName];
+      if (!existing || Boolean(existing.notesSaveFailed) === failed) return state;
+      // A save sent before the recording had its id still counts for it.
+      if (recordingId && existing.recordingId !== recordingId) return state;
+      return {
+        drafts: { ...state.drafts, [sessionName]: { ...existing, notesSaveFailed: failed } },
       };
     }),
   clear: (sessionName) =>

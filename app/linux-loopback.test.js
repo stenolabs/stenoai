@@ -2,9 +2,9 @@
 
 /**
  * Frame alignment for the Linux loopback PCM stream. pw-record's stdout splits
- * on pipe boundaries, not frame ones; the renderer floors away any partial
- * frame it receives, which shifts every later sample by a channel and swaps
- * L/R for the rest of the recording. Pure — no PipeWire, no Electron.
+ * on pipe boundaries, not frame ones; other recordings are mixed in frame by
+ * frame, and a cut frame would shift every later sample by a channel and swap
+ * L/R from there on. Pure — no PipeWire, no Electron.
  */
 
 const { test } = require('node:test');

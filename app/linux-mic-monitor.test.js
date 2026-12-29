@@ -194,6 +194,27 @@ test('a stop by hand during a gap in the stream holds the call too', () => {
   assert.deepEqual(events.map((e) => [e.event, Boolean(e.held)]), [['start', false], ['stop', false], ['start', true]]);
 });
 
+test('a stop by hand before pw-dump has listed anything holds the calls it then lists', () => {
+  const { t, events } = tracker();
+  const starts = () => events.filter((e) => e.event === 'start').map((e) => [e.app_id, Boolean(e.held)]);
+  const first = t.beginSnapshot();
+  assert.equal(t.isUpToDate(), false);
+  assert.deepEqual(t.hold(), []);
+  first(JSON.stringify([node(96, zoomStream)]));
+  assert.equal(t.isUpToDate(), true);
+  // A call that begins later is a new one.
+  t.apply([node(97, { ...zoomStream, 'application.process.binary': 'teams' })]);
+  assert.deepEqual(starts(), [['zoom', true], ['teams', false]]);
+  // The same while pw-dump is away, also when it first fails to come back.
+  t.interrupted();
+  assert.equal(t.isUpToDate(), false);
+  t.hold();
+  t.beginSnapshot();
+  t.interrupted();
+  t.beginSnapshot()(JSON.stringify([node(98, { ...zoomStream, 'application.process.binary': 'webex' })]));
+  assert.deepEqual(starts().at(-1), ['webex', true]);
+});
+
 test('an app whose start was undecided when pw-dump went away is reported again', () => {
   const { t, events } = tracker();
   t.apply([node(91, zoomStream)]);

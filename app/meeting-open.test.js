@@ -6,6 +6,7 @@ const {
   planPremeetingTimers,
   isOverlapping,
   isMicGuardAvailable,
+  isMonitorListening,
   openReservationEndMs,
 } = require('./meeting-open');
 
@@ -145,6 +146,7 @@ test('isOverlapping uses calendar time, not fire time', () => {
 test('auto-open requires a running supported mic guard', () => {
   const ready = { platform: 'darwin', supported: true, enabled: true, monitorRunning: true };
   assert.equal(isMicGuardAvailable(ready), true);
+  assert.equal(isMicGuardAvailable({ ...ready, platform: 'linux' }), true);
   for (const missing of [
     { ...ready, platform: 'win32' },
     { ...ready, supported: false },
@@ -153,6 +155,17 @@ test('auto-open requires a running supported mic guard', () => {
   ]) {
     assert.equal(isMicGuardAvailable(missing), false);
     assert.equal(decide(ev(), settings(), ctx({ micActive: !isMicGuardAvailable(missing) })), 'ask');
+  }
+});
+
+test('the mic monitor counts as listening only while it runs and is up to date', () => {
+  const proc = { pid: 7, exitCode: null, signalCode: null, killed: false };
+  assert.equal(isMonitorListening(proc, null), true);
+  assert.equal(isMonitorListening(proc, { isUpToDate: () => true }), true);
+  assert.equal(isMonitorListening(proc, { isUpToDate: () => false }), false);
+  assert.equal(isMonitorListening(null, null), false);
+  for (const gone of [{ pid: undefined }, { exitCode: 0 }, { signalCode: 'SIGKILL' }, { killed: true }]) {
+    assert.equal(isMonitorListening({ ...proc, ...gone }, null), false);
   }
 });
 

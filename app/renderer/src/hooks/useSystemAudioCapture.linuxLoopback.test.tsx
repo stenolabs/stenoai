@@ -20,6 +20,7 @@ vi.mock('@/lib/utils', async (original) => ({
   ...(await original<typeof import('@/lib/utils')>()),
   isMac: false,
   isLinux: true,
+  isWindows: false,
 }));
 vi.mock('@/lib/linuxLoopbackStream', () => ({ startLinuxLoopbackStream: h.startLinux }));
 vi.mock('./useRecording', () => ({ useRecordingShellState: () => h.rec }));

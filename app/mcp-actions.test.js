@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createActionsService, allowedByList } = require('./mcp-actions');
+const { createActionsService, removeNoteCards, allowedByList } = require('./mcp-actions');
 const { startMockMcpServer, followAuthorizeRedirect } = require('../e2e/fixtures/mock-mcp-server');
 
 const fakeSafeStorage = {
@@ -236,6 +236,108 @@ test('OAuth: discovery, DCR, PKCE + resource, loopback, tools; refresh rotates; 
     const text = fs.readFileSync(f, 'utf8');
     assert.ok(!/\b(at|rt)-[A-Za-z0-9_-]{10,}/.test(text), `plaintext OAuth token in ${f}`);
   }
+});
+
+for (const issuerTrailingSlash of [false, true]) test(`OAuth: a server that forgot the registered client gets a new registration at the next sign-in${issuerTrailingSlash ? ' (issuer spelt with a slash)' : ''}`, async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600, issuerTrailingSlash });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  assert.equal(c.status, 'ok');
+  assert.equal(mock.registrations().length, 1);
+
+  // The server drops the client: the refresh answers invalid_client.
+  mock.forgetAllClients();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  assert.equal((await svc.list()).connections.find((x) => x.id === c.id).status, 'needs-auth');
+
+  // Signing in again registers anew instead of reusing the rejected client id.
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+  assert.equal(mock.authorizeRequests().at(-1).client_id, mock.registrations()[1].client_id);
+});
+
+test('OAuth: a sign-in the forgetful server never sends back registers anew the next time', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  let svc;
+  // Like a browser: an authorize page that does not redirect leaves the user
+  // looking at an error, and they cancel.
+  svc = service({
+    now: () => clock,
+    openAuthorizeUrl: async (url) => {
+      const res = await fetch(url, { redirect: 'manual' });
+      const location = res.headers.get('location');
+      if (location) await fetch(location);
+      else setTimeout(() => svc.cancelAuthorize(), 10);
+    },
+  });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  assert.equal(c.status, 'ok');
+  // Signed out by an expired refresh token, which keeps the registration ...
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  // ... and then the server forgets the client: its authorize page refuses it.
+  mock.forgetAllClients();
+  await assert.rejects(svc.authorize(c.id), { code: 'cancelled' });
+  assert.equal(mock.registrations().length, 1);
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+});
+
+test('OAuth: a refusal the server sends back to Steno drops the registration', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600, redirectClientErrors: true });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  mock.forgetAllClients();
+  // The authorize page answers error=invalid_client on the redirect: a
+  // refusal, not a sign-in the user cancelled or that timed out.
+  await assert.rejects(svc.authorize(c.id), (e) => {
+    assert.equal(typeof e.code, 'string', String(e));
+    assert.ok(!['cancelled', 'timeout'].includes(e.code), e.code);
+    return true;
+  });
+  assert.equal(mock.authorizeRequests().length, 2);
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+});
+
+test('OAuth: a rejected registration that cannot be deleted is not used again', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'forgetful', url: mock.url, auth: 'oauth' });
+  const { secrets } = svc._stores;
+  const remove = secrets.remove;
+  secrets.remove = (key) => (key.startsWith('dcr:') ? false : remove(key));
+  mock.forgetAllClients();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  const again = await svc.authorize(c.id);
+  assert.equal(again.status, 'ok');
+  assert.equal(mock.registrations().length, 2, 'registered again');
+  assert.equal(mock.authorizeRequests().at(-1).client_id, mock.registrations()[1].client_id);
+});
+
+test('OAuth: invalid_grant keeps the stored registration', async () => {
+  mock = await startMockMcpServer({ auth: 'oauth', accessTtlSeconds: 3600 });
+  let clock = Date.now();
+  const svc = service({ now: () => clock });
+  const c = await svc.addCustom({ name: 'revoked', url: mock.url, auth: 'oauth' });
+  mock.revokeAllRefreshTokens();
+  clock += 3600 * 1000;
+  await assert.rejects(svc.refreshTools(c.id), { code: 'needs-auth' });
+  await svc.authorize(c.id);
+  assert.equal(mock.registrations().length, 1, 'the client is still good');
 });
 
 test('OAuth: CIMD is used when the server advertises it and offers no DCR', async () => {
@@ -558,6 +660,144 @@ test('always allow: approve with alwaysAllow trusts the app; later suggestions a
   assert.equal((await service().list()).connections.find((c) => c.id === added.id).autoApprove, false);
 });
 
+test('share to Notion / email: a card under the note, run at once only on an "Always allow" app; other kinds refused', async () => {
+  const { NOTION_LIKE_TOOLS } = require('../e2e/fixtures/mock-mcp-server');
+  mock = await startMockMcpServer({ auth: 'none', tools: NOTION_LIKE_TOOLS });
+  const svc = service();
+  const notion = svc._stores.connections.add({ name: 'Notion', url: mock.url, kind: 'notion', auth: 'none' });
+  await svc.refreshTools(notion.id);
+  const other = svc._stores.connections.add({ name: 'Other', url: mock.url, kind: 'custom', auth: 'none' });
+
+  // Not trusted: a proposed card under the note, nothing sent.
+  const first = await svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship Friday.' } });
+  assert.equal(first.auto, undefined);
+  assert.equal(first.card.status, 'proposed');
+  assert.equal(first.card.tool, 'notion-create-pages');
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.id), [first.card.id], 'filed under the note');
+  assert.deepEqual(mock.calls(), []);
+
+  // Trusted: runs straight away through approve().
+  await svc.setAutoApprove(notion.id, true);
+  const second = await svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship Friday.' } });
+  assert.equal(second.auto, true);
+  assert.equal(second.card.status, 'done');
+  assert.deepEqual(mock.calls(), [{ name: 'notion-create-pages', args: { pages: [{ properties: { title: 'Release sync' }, content: 'Ship Friday.' }] } }]);
+
+  // The Notion shape is pinned to a Notion connection; placeholders and unknown targets are refused.
+  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: other.id, arguments: { title: 'x' } }), /Connect Notion/);
+  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'TBD' } }), /Fill in: title/);
+  await assert.rejects(svc.proposeShare(summary, { target: 'linear', arguments: {} }), /Unknown destination/);
+
+  // Email: the built-in draft, proposed (Email is not trusted by default).
+  const mail = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'Release sync', body: 'Ship Friday.' } });
+  assert.equal(mail.card.status, 'proposed');
+  assert.equal(mail.card.tool, 'draft_email');
+});
+
+test('share cards: one per content, kept apart from suggestions, gone when dismissed or the note is deleted', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  const send = (body) => svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S'.repeat(250), body } });
+  const first = await send('First');
+  assert.equal((await send('First')).card.id, first.card.id, 'the same again brings up the waiting card');
+  const { card } = await send('Second');
+  assert.equal(card.arguments.subject.length, 200);
+  assert.deepEqual(card.validationErrors, []);
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.arguments.body), ['First', 'Second'], 'the first may hold edits');
+  await svc.dismiss(summary, first.card.id);
+
+  // The run after a note still happens, and neither run drops the card.
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  assert.equal((await svc.suggest(summary, { auto: true })).skipped, false);
+  await svc.suggest(summary);
+  assert.deepEqual((await svc.getCards(summary)).map((c) => Boolean(c.share)), [true, false]);
+
+  await svc.dismiss(summary, card.id);
+  const file = svc._stores.cardsFile(summary);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Second/);
+  await send('Third');
+  removeNoteCards(dir, summary);
+  assert.equal(fs.existsSync(file), false);
+
+  await assert.rejects(send('x'.repeat(20001)), { code: 'note-too-long' });
+});
+
+test('a share card dismissed, or its note deleted, while suggestions are made does not come back', async () => {
+  const { svc, state } = await trustedService();
+  const file = svc._stores.cardsFile(summary);
+  state.proposals = [];
+  for (const gone of ['dismiss', 'forget']) {
+    const { card } = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S', body: 'Whole note' } });
+    let release;
+    state.gate = new Promise((resolve) => { release = resolve; });
+    const runs = state.runs;
+    const run = svc.suggest(summary);
+    while (state.runs === runs) await new Promise((resolve) => setImmediate(resolve));
+    if (gone === 'dismiss') await svc.dismiss(summary, card.id);
+    else { fs.rmSync(summary); removeNoteCards(dir, summary); }
+    release();
+    await run;
+    if (gone === 'dismiss') assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Whole note/);
+    else assert.equal(fs.existsSync(file), false);
+  }
+});
+
+test('cards that cannot be read just now are not written over', async () => {
+  const { svc, state } = await trustedService();
+  const { card } = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S', body: 'Whole note' } });
+  state.proposals = [];
+  const file = svc._stores.cardsFile(summary);
+  const read = fs.readFileSync;
+  let release;
+  state.gate = new Promise((resolve) => { release = resolve; });
+  const run = svc.suggest(summary);
+  while (!state.runs) await new Promise((resolve) => setImmediate(resolve));
+  fs.readFileSync = (p, ...rest) => {
+    if (p === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return read(p, ...rest);
+  };
+  try {
+    release();
+    await assert.rejects(run, { code: 'read-failed' });
+    await assert.rejects(svc.dismiss(summary, card.id), { code: 'read-failed' });
+  } finally {
+    fs.readFileSync = read;
+  }
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.id), [card.id]);
+});
+
+test('share on an "Always allow" app: a double click sends once', async () => {
+  const { NOTION_LIKE_TOOLS } = require('../e2e/fixtures/mock-mcp-server');
+  mock = await startMockMcpServer({ auth: 'none', tools: NOTION_LIKE_TOOLS });
+  const svc = service();
+  const notion = svc._stores.connections.add({ name: 'Notion', url: mock.url, kind: 'notion', auth: 'none' });
+  await svc.refreshTools(notion.id);
+  assert.equal((await svc.list()).connections.find((c) => c.id === notion.id).takesNotes, true);
+  await svc.setAutoApprove(notion.id, true);
+  const send = () => svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship.' } });
+  const results = await Promise.allSettled([send(), send()]);
+  assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected']);
+  assert.equal(mock.calls().length, 1);
+});
+
+test('share respects the org policy: actions off, or email drafts off', async () => {
+  let policy = { actionsEnabled: false, endpointAllowlist: null, managed: true };
+  const svc = service({ getPolicy: async () => policy });
+  const args = { subject: 'Release sync', body: 'Ship Friday.' };
+
+  await assert.rejects(svc.proposeShare(summary, { target: 'email', arguments: args }), (e) => e.code === 'disabled-by-org');
+  assert.deepEqual(await svc.getCards(summary), [], 'nothing filed');
+
+  policy = { actionsEnabled: true, endpointAllowlist: null, managed: true, emailDraftsAllowed: false };
+  await assert.rejects(svc.proposeShare(summary, { target: 'email', arguments: args }), (e) => e.code === 'email-not-allowed');
+  assert.deepEqual(await svc.getCards(summary), [], 'nothing filed');
+
+  policy = { actionsEnabled: true, endpointAllowlist: null, managed: false, emailDraftsAllowed: true };
+  const ok = await svc.proposeShare(summary, { target: 'email', arguments: args });
+  assert.equal(ok.card.status, 'proposed');
+});
+
 /** A service with one connection on "Always allow", whose proposals the test sets. */
 async function trustedService() {
   mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
@@ -667,4 +907,43 @@ test('two approvals of one card at the same moment run it once', async () => {
   assert.equal(first.status, 'fulfilled');
   assert.equal(second.reason?.code, 'invalid-state');
   assert.deepEqual(titles(), ['Prep release notes']);
+});
+
+test('a deleted note takes its action cards along; other notes and the audit log stay', async () => {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      return { success: true, note: NOTE, proposals: [{ connection_id: id, tool: 'create_issue', arguments: { title: 'Prep release notes' }, action_item: 1 }] };
+    },
+  });
+  await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  const other = path.join(dir, 'output', 'other_summary.json');
+  fs.writeFileSync(other, '{}');
+  await svc.suggest(summary);
+  await svc.suggest(other);
+  const { cardsFile } = svc._stores;
+  assert.ok(fs.existsSync(cardsFile(summary)));
+  assert.equal(removeNoteCards(dir, summary), true);
+  assert.equal(fs.existsSync(cardsFile(summary)), false);
+  assert.ok(fs.existsSync(cardsFile(other)), 'another note keeps its cards');
+  assert.equal(removeNoteCards(dir, summary), true, 'nothing left is fine');
+  assert.equal((await svc.getCards(summary)).length, 0);
+});
+
+test('a suggestion still running when its note is deleted writes no cards', async () => {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      // The user deletes the note while the model works.
+      fs.rmSync(summary);
+      removeNoteCards(dir, summary);
+      return { success: true, note: NOTE, proposals: [{ connection_id: id, tool: 'create_issue', arguments: { title: 'Prep release notes' }, action_item: 1 }] };
+    },
+  });
+  await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  const result = await svc.suggest(summary);
+  assert.equal(result.skipped, true);
+  assert.equal(fs.existsSync(svc._stores.cardsFile(summary)), false);
 });

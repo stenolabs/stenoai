@@ -1,7 +1,8 @@
 // Single source of truth for which languages the Parakeet engine offers.
 //
 // Parakeet TDT v3 is language-agnostic at inference (the decoder ignores the
-// pin), but the language setting still drives the OUTPUT language of the
+// pin; only the live transcript is checked against it, src/live_language.py),
+// but the language setting still drives the OUTPUT language of the
 // summary, title, chat and reports — so a French/German/… user must be able
 // to pin their language or those default to English. We expose the European
 // languages Parakeet transcribes well; the non-European codes (ja/zh/ko/hi/ar)
