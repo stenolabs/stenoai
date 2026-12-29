@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   openFile: vi.fn(),
   micOnly: vi.fn(async (_payload?: unknown) => ({ success: true })),
   captureError: vi.fn(),
+  heard: vi.fn(),
   stop: vi.fn(async () => ({ success: true })),
   reportState: vi.fn(),
   getUserMedia: vi.fn(),
@@ -52,7 +53,7 @@ vi.mock('@/lib/ipc', () => ({
     recording: {
       reportSystemAudioState: h.reportState,
       reportLoopbackStatus: vi.fn(),
-      reportSystemAudioHeard: vi.fn(),
+      reportSystemAudioHeard: h.heard,
       stop: h.stop,
       reportCaptureError: h.captureError,
       claimSystemAudioCapture: async () => ({ success: true }),
@@ -106,6 +107,7 @@ class FakeMediaRecorder {
     if (FakeMediaRecorder.failStart) throw new Error('recorder refused');
     this.state = 'recording';
   }
+  pause() {}
   stop() { this.state = 'inactive'; queueMicrotask(() => this.onstop?.()); }
 }
 
@@ -393,11 +395,15 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
       const system = fakeStream('system');
       h.getDisplayMedia.mockResolvedValueOnce(system).mockImplementation(async () => { throw timeout(); });
       record('a');
-      renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+      const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
       await advance(0);
       expect(isLive('a')).toBe(true);
       system.audio.onended!();
       await advance(9_000);
+      return rerender;
+    };
+    const noMicrophone = () => {
+      h.getUserMedia.mockRejectedValue(new DOMException('Requested device not found', 'NotFoundError'));
     };
 
     test('leaves the microphone, and says so', async () => {
@@ -408,15 +414,16 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
     });
 
     test('stops a recording without a microphone, which would go on in silence', async () => {
-      h.getUserMedia.mockRejectedValue(new DOMException('Requested device not found', 'NotFoundError'));
+      noMicrophone();
       await lose();
       await advance(10_000);
       expect(h.stop).toHaveBeenCalledTimes(1);
+      expect(h.captureError.mock.calls).toEqual([[expect.any(String), undefined, 'sources-lost']]);
       expect(h.micOnly).not.toHaveBeenCalled();
     });
 
     test('goes on with a microphone that comes back meanwhile', async () => {
-      h.getUserMedia.mockRejectedValue(new DOMException('Requested device not found', 'NotFoundError'));
+      noMicrophone();
       await lose();
       h.getUserMedia.mockImplementation(async () => fakeStream());
       navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
@@ -424,5 +431,58 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
       expect(h.stop).not.toHaveBeenCalled();
       expect(h.micOnly).toHaveBeenCalledTimes(1);
     });
+
+    test('waits anew when that microphone goes away again', async () => {
+      noMicrophone();
+      await lose();
+      const microphone = fakeStream();
+      h.getUserMedia.mockImplementation(async () => microphone);
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+      await advance(4_000);
+      noMicrophone();
+      microphone.audio.onended!();
+      await advance(9_000);
+      expect(h.stop).not.toHaveBeenCalled();
+      await advance(3_000);
+      expect(h.stop).toHaveBeenCalledTimes(1);
+    });
+
+    test('leaves the next recording alone when this one is stopped meanwhile', async () => {
+      noMicrophone();
+      const rerender = await lose();
+      h.getDisplayMedia.mockImplementation(async () => fakeStream('system'));
+      record('b');
+      rerender();
+      await advance(20_000);
+      expect(isLive('b')).toBe(true);
+      expect(h.stop).not.toHaveBeenCalled();
+    });
+
+    test('is asked for again when it comes back dead, which is no missing permission', async () => {
+      const system = fakeStream('system');
+      const dead = fakeStream('system');
+      Object.assign(dead.audio, { readyState: 'ended' });
+      const back = fakeStream('back');
+      h.getDisplayMedia.mockResolvedValueOnce(system).mockResolvedValueOnce(dead).mockResolvedValueOnce(back);
+      record('a');
+      renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+      await advance(0);
+      system.audio.onended!();
+      await advance(9_000);
+      expect(sources).toHaveBeenCalledWith('back');
+      expect(h.micOnly).not.toHaveBeenCalled();
+    });
+  });
+
+  test('tells main of system audio in a pause too, since a call can end in it', async () => {
+    h.getDisplayMedia.mockImplementation(async () => fakeStream('system'));
+    record('a');
+    const { rerender } = renderHook(() => useSystemAudioCapture(), { wrapper: Wrapper });
+    await advance(0);
+    h.rec = { ...h.rec, status: 'paused' };
+    rerender();
+    h.heard.mockClear();
+    await advance(1_000);
+    expect(h.heard).toHaveBeenCalledTimes(2);
   });
 });

@@ -1531,8 +1531,9 @@ export interface StenoaiBridge {
     /** Report a renderer-side capture failure so main can surface a native
      *  notification (a failed start would otherwise be silent). Fire-and-forget.
      *  'request': start-recording-ui refused or failed the start, so main's
-     *  state is already right; 'start': capture failed after main accepted it. */
-    reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop']>;
+     *  state is already right; 'start': capture failed after main accepted it;
+     *  'sources-lost': the recording was stopped, nothing was left to record. */
+    reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop' | 'sources-lost']>;
     /** What happened to system audio around a recording's start (failed
      *  attempts, late join). main writes it to processing.log. */
     reportLoopbackStatus: SendFn<[message: string]>;

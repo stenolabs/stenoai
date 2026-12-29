@@ -13394,26 +13394,37 @@ ipcMain.on('recording-loopback-status', (_event, message) => {
 // Voice Memos holds the microphone like a call, but nobody speaks through it.
 const isCallApp = (appId) => isMeetingApp({ app_id: appId }) && !appId.startsWith('com.apple.VoiceMemos');
 
-let silentCallWatch = null; // { recordingId, hear }
+// How often the calendar is asked while only a browser holds the microphone.
+const BROWSER_CALL_LOOKUP_MS = 30_000;
+
+let silentCallWatch = null; // { recordingId, hear, event, lookUpInMs }
 ipcMain.on('system-audio-heard', (_event, recordingId, ms, heard) => {
   const isRecording = () => systemAudioRecordingActive
     && String(recordingRuntimeState.startedAtMs) === recordingId;
   if (!isRecording()) return;
-  const callApps = () => pendingMicStarts.openAppIds().filter(isCallApp);
-  const onSilent = async () => {
-    // A browser holds the microphone for dictation too, so by itself it is a call
-    // only while a calendar event is running (#262).
-    if (callApps().every((appId) => isBrowserApp({ app_id: appId }))
-      && !isCalendarEventInProgress(await getCalendarEventForNow())) return;
-    showSilentCallNotice(isRecording);
-  };
   if (silentCallWatch?.recordingId !== recordingId) {
     silentCallWatch = {
       recordingId,
-      ...createSilentCallWatch({ onSilent: () => { void onSilent(); } }),
+      event: null,
+      lookUpInMs: 0,
+      ...createSilentCallWatch({ onSilent: () => showSilentCallNotice(isRecording) }),
     };
   }
-  silentCallWatch.hear({ ms, heard, inCall: callApps().length > 0, paused: recordingRuntimeState.isPaused });
+  const watch = silentCallWatch;
+  pendingMicStarts.prune();
+  const apps = pendingMicStarts.openAppIds().filter(isCallApp);
+  let inCall = apps.some((appId) => !isBrowserApp({ app_id: appId }));
+  if (!inCall && apps.length > 0) {
+    // A browser holds the microphone for dictation too, so by itself it is a call
+    // only while a calendar event is running (#262).
+    watch.lookUpInMs -= ms;
+    if (watch.lookUpInMs <= 0) {
+      watch.lookUpInMs = BROWSER_CALL_LOOKUP_MS;
+      void getCalendarEventForNow().then((event) => { watch.event = event; });
+    }
+    inCall = isCalendarEventInProgress(watch.event);
+  }
+  watch.hear({ ms, heard, inCall, paused: recordingRuntimeState.isPaused });
 });
 
 ipcMain.handle('process-system-audio-recording', (_event, audioFilePath, sessionName) => {

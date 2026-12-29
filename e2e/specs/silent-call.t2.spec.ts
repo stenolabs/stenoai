@@ -63,7 +63,14 @@ test('a call nothing is heard of is reported, and only a call', async ({ launchA
   await page.waitForTimeout(500);
   expect(logged()).toBe(0);
 
+  // Nor does the silence of a pause count.
   await mic(app, 'start', 'us.zoom.xos');
+  await page.evaluate(() => window.stenoai.recording.pause());
+  await hear(page, false);
+  await page.waitForTimeout(500);
+  expect(logged()).toBe(0);
+  await page.evaluate(() => window.stenoai.recording.resume());
+
   await hear(page, false);
   await expect.poll(logged).toBe(1);
   await expect.poll(() => notices(app), { timeout: 15_000 }).toBe(1);
@@ -91,27 +98,23 @@ test('a browser is a call only during a calendar event', async ({ launchApp, use
   });
   const logged = () => fs.readFileSync(path.join(userDataDir, 'logs', 'processing.log'), 'utf8')
     .includes('nothing heard of the call yet');
-  const record = async () => {
-    await page.evaluate(() => window.stenoai.recording.start('Browser'));
-    await expect.poll(() => recordingId(page)).toBeTruthy();
-    await hear(page, false);
-  };
-  const stop = async () => {
-    await page.evaluate(() => window.stenoai.recording.stop());
-    await expect.poll(() => recordingId(page)).toBeFalsy();
-  };
 
+  // Neither the silence nor the sound of a dictation says anything about a call.
   await mic(app, 'start', 'com.google.Chrome.helper');
-  await record();
-  await page.waitForTimeout(500);
+  await page.evaluate(() => window.stenoai.recording.start('Browser'));
+  await expect.poll(() => recordingId(page)).toBeTruthy();
+  for (const heard of [false, false, true]) {
+    await hear(page, heard);
+    await page.waitForTimeout(300);
+  }
   expect(logged()).toBe(false);
-  await stop();
 
   const at = (ms: number) => new Date(Date.now() + ms).toISOString();
   fs.writeFileSync(calendar, JSON.stringify([
     { id: 'e2e-event', title: 'Weekly', start: at(-60_000), end: at(30 * 60_000) },
   ]));
-  await record();
-  await expect.poll(logged).toBe(true);
-  await stop();
+  await expect.poll(async () => { await hear(page, false); return logged(); }).toBe(true);
+
+  await page.evaluate(() => window.stenoai.recording.stop());
+  await expect.poll(() => recordingId(page)).toBeFalsy();
 });

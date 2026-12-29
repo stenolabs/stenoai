@@ -329,6 +329,15 @@ export function useSystemAudioCapture() {
           appendDebugLog('[sysaudio] no audio input device found; trying system audio only');
         }
 
+        // System audio was the only source, so from here on the recording would
+        // be pure silence, indefinitely if silence auto-stop is off. Stop it the
+        // normal way instead, which keeps and processes what was captured so far.
+        const stopWithoutSource = (reason: string) => {
+          bridge.recording.reportLoopbackStatus(`only audio source lost, stopping the recording (${reason})`);
+          bridge.recording.reportCaptureError(reason, undefined, 'sources-lost');
+          void bridge.recording.stop().catch(() => { /* logged by main */ });
+        };
+
         // The recording goes on without system audio although it was wanted:
         // always say so, because the user otherwise finds out from the
         // transcript, when nothing can be recovered (#694).
@@ -401,19 +410,15 @@ export function useSystemAudioCapture() {
                   void bridge.settings.showSystemAudioMicOnlyNotification();
                   return;
                 }
-                // System-audio-only: that was the ONLY source, so from here on
-                // the recording would be pure silence, indefinitely if silence
-                // auto-stop is off. Stop it the normal way instead, which keeps
-                // and processes what was captured so far. Before the recorder
-                // is running there is nothing to keep, and a global stop would
-                // race this start; flag it and let the start fail below.
+                // System-audio-only. Before the recorder is running there is
+                // nothing to keep, and a global stop would race this start;
+                // flag it and let the start fail below.
                 if (!activeRef.current) return;
                 if (!recorderStarted) {
                   onlySourceEndedEarly = true;
                   return;
                 }
-                appendDebugLog('[linux-loopback] only audio source lost; stopping the recording');
-                void bridge.recording.stop().catch(() => { /* logged by main */ });
+                stopWithoutSource('pw-record ended');
               },
             });
             if (cancelled()) { void linuxLoopback.stop(); stopAcquired(); return; }
@@ -926,11 +931,13 @@ export function useSystemAudioCapture() {
         // would leave the user's side silent to the end of the recording. Go
         // on with the next one, and say so. Without one at the start, take the
         // first that appears.
+        let micLostAtMs = 0;
         stopMicWatchRef.current = keepMicrophoneAlive({
           stream: micStream,
           open: () => openMicrophone(pinnedDeviceId, { replacing: true }),
           isActive: () => !cancelled() && activeRef.current,
           attach: (stream) => {
+            if (!stream) micLostAtMs = Date.now();
             micSource?.disconnect();
             micSource = stream ? ctx.createMediaStreamSource(stream) : null;
             micSource?.connect(micGain);
@@ -967,21 +974,18 @@ export function useSystemAudioCapture() {
         const isRunning = () => !cancelled() && !startFailed && activeRef.current;
         const onLoopbackLost = async (error: unknown) => {
           void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
-          if (!micSource) {
-            // It may just be changing to another microphone.
-            await new Promise((resolve) => { setTimeout(resolve, MIC_REOPEN_GRACE_MS); });
+          // Without a microphone, it may just be changing to another one.
+          const lostAtMs = Date.now();
+          while (!micSource) {
+            const waitMs = Math.max(lostAtMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - Date.now();
+            if (waitMs <= 0) {
+              stopWithoutSource(describeError(error));
+              return;
+            }
+            await new Promise((resolve) => { setTimeout(resolve, waitMs); });
             if (!isRunning()) return;
           }
-          if (micSource) {
-            warnMicOnly(error);
-            return;
-          }
-          // As on Linux: from here on it would be pure silence. A normal stop
-          // keeps and processes what was captured so far.
-          bridge.recording.reportLoopbackStatus(
-            `only audio source lost, stopping the recording (${describeError(error)})`,
-          );
-          void bridge.recording.stop().catch(() => { /* logged by main */ });
+          warnMicOnly(error);
         };
         const keepLoopback = (stream: MediaStream) => keepLoopbackAlive({
           stream,
