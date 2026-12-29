@@ -197,7 +197,41 @@ describe('useLiveMeeting notes save', () => {
     act(() => second.result.current.retryNotesSave());
     await settle();
     expect(saveNotes).toHaveBeenLastCalledWith('Note', 'meeting two');
-    expect(saveNotes).not.toHaveBeenCalledWith('Note', 'meeting one', expect.anything());
+    expect(saveNotes).toHaveBeenCalledTimes(2);
+  });
+
+  test('a save from before the id arrived does not clear a later failure', async () => {
+    Object.assign(rec, { sessionName: 'Note', recordingId: null });
+    let finishFirst: (v: unknown) => void = () => {};
+    saveNotes.mockImplementationOnce(() => new Promise((r) => { finishFirst = r; }));
+    saveNotes.mockResolvedValueOnce({ success: false, error: 'disk full' });
+    const { result, rerender } = renderHook(() => useLiveMeeting(), { wrapper });
+    act(() => result.current.setNotes('a'));
+    await settle();
+    Object.assign(rec, { recordingId: 'r1' });
+    rerender();
+    act(() => result.current.setNotes('ab'));
+    await settle();
+    expect(result.current.notesSaveFailed).toBe(true);
+    await act(async () => finishFirst({ success: true }));
+    await settle();
+    expect(result.current.notesSaveFailed).toBe(true);
+  });
+
+  test('a save without an id that ends after the next recording started leaves its warning alone', async () => {
+    Object.assign(rec, { sessionName: 'Note', recordingId: null });
+    let failFirst: (e: unknown) => void = () => {};
+    saveNotes.mockImplementationOnce(() => new Promise((_r, j) => { failFirst = j; }));
+    const { result, rerender } = renderHook(() => useLiveMeeting(), { wrapper });
+    act(() => result.current.setNotes('one'));
+    await settle();
+    Object.assign(rec, { status: 'idle' });
+    rerender();
+    Object.assign(rec, { status: 'recording', recordingId: 'r2' });
+    rerender();
+    await act(async () => failFirst(new Error('disk full')));
+    await settle();
+    expect(result.current.notesSaveFailed).toBe(false);
   });
 
   test('a failed save is let go once its recording stops', async () => {

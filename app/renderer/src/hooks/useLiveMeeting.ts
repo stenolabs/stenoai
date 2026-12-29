@@ -15,7 +15,9 @@ const notesSaves: { seq: Map<string, number>; latest: NotesSave | null; latestOf
   latest: null,
   latestOf: new Map(),
 };
-const saveKey = (save: NotesSave) => `${save.recordingId ?? ''}\u0000${save.name}`;
+// Keyed by the recording a save was typed in, not by its id: saves before
+// and after the id arrived are one recording and share one counter.
+const saveKey = (save: NotesSave) => `${save.run}\u0000${save.name}`;
 
 // The recording running now, also across mounts of the hook. `run` counts the
 // recordings: a save typed before the recording had its id is told apart from
@@ -103,8 +105,12 @@ export function useLiveMeeting() {
     notesSaves.seq.set(key, seq);
     // Only the newest save says how things stand, and a success only while
     // no newer text waits for its debounce.
+    // A save without an id cannot name its draft, so once the next recording
+    // runs its outcome would land there; it is left unsaid.
+    const stillOurs = () => latest.recordingId !== null || running.run === latest.run;
     mutateAsync({ name: latest.name, notes: latest.notes }).then(
       () => {
+        if (!stillOurs()) return;
         // No text kept for it any more: its recording stopped, nothing newer comes.
         if (seq === notesSaves.seq.get(key) && (notesSaves.latestOf.get(key) ?? latest) === latest) {
           setNotesSaveFailed(latest.name, false, latest.recordingId);
@@ -113,7 +119,7 @@ export function useLiveMeeting() {
         }
       },
       () => {
-        if (seq === notesSaves.seq.get(key)) setNotesSaveFailed(latest.name, true, latest.recordingId);
+        if (stillOurs() && seq === notesSaves.seq.get(key)) setNotesSaveFailed(latest.name, true, latest.recordingId);
       },
     );
   }, [mutateAsync, setNotesSaveFailed]);
