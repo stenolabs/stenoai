@@ -133,13 +133,12 @@ export function useLiveMeeting() {
   const retryNotesSave = React.useCallback(() => {
     if (!sessionName) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    // After the page was left and opened again, the draft holds the text.
-    const latest = notesSaves.latest;
-    if (latest?.name !== sessionName || latest.recordingId !== (recordingId ?? null) || latest.run !== running.run) {
-      const save = { name: sessionName, notes: draftNotes ?? '', recordingId: recordingId ?? null, run: running.run };
-      notesSaves.latest = save;
-      notesSaves.latestOf.set(saveKey(save), save);
-    }
+    // The text comes from the draft of the recording shown now, never from
+    // what an earlier save kept: that may be of a recording that stopped
+    // while the page was closed, under the same name.
+    const save = { name: sessionName, notes: draftNotes ?? '', recordingId: recordingId ?? null, run: running.run };
+    notesSaves.latest = save;
+    notesSaves.latestOf.set(saveKey(save), save);
     saveLatest();
   }, [sessionName, recordingId, draftNotes, saveLatest]);
 

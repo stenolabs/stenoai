@@ -181,6 +181,25 @@ describe('useLiveMeeting notes save', () => {
     expect(saveNotes).not.toHaveBeenCalledWith('Note', 'meeting one');
   });
 
+  test('a retry after the page was closed while the next recording of the name started writes that one', async () => {
+    Object.assign(rec, { sessionName: 'Note', recordingId: null });
+    saveNotes.mockResolvedValueOnce({ success: false, error: 'disk full' });
+    const first = renderHook(() => useLiveMeeting(), { wrapper });
+    act(() => first.result.current.setNotes('meeting one'));
+    await settle();
+    first.unmount();
+    // Stopped and the next one started while no page was open: its own draft.
+    useLiveDraftStore.getState().clear('Note');
+    useLiveDraftStore.getState().ensure('Note', { startedAtMs: 1, recordingId: null });
+    useLiveDraftStore.getState().setNotes('Note', 'meeting two');
+    saveNotes.mockResolvedValue({ success: true });
+    const second = renderHook(() => useLiveMeeting(), { wrapper });
+    act(() => second.result.current.retryNotesSave());
+    await settle();
+    expect(saveNotes).toHaveBeenLastCalledWith('Note', 'meeting two');
+    expect(saveNotes).not.toHaveBeenCalledWith('Note', 'meeting one', expect.anything());
+  });
+
   test('a failed save is let go once its recording stops', async () => {
     saveNotes.mockResolvedValue({ success: false, error: 'disk full' });
     const { result, rerender } = renderHook(() => useLiveMeeting(), { wrapper });
