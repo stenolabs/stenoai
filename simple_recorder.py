@@ -248,8 +248,11 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
     Small models sometimes write '### Key Points' or '# Summary:'. Each section
     is taken once: the first heading of Summary and Key Topics, the last of Key
     Points and Action Items. When Key Topics itself is at another level, the
-    headings one level below it are its topics and become '### '. Headings in
-    the model's reasoning (``outside`` false) are left alone.
+    headings one level below it are its topics and become '### ', up to the
+    next heading at its level or above. Headings in the model's reasoning
+    (``outside`` false) are left alone. A reply that leaves out Key Points or
+    Action Items and names a topic exactly like it gets that topic as the
+    section: telling them apart would mean guessing from the text.
     """
     found: dict = {}
     for i, line in enumerate(lines):
@@ -268,7 +271,9 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
             topics_level = level if at[i] == 'Key Topics' and level != 2 else None
         elif topics_level is not None and outside[i]:
             heading = _HEADING.fullmatch(line)
-            if heading and len(heading.group(1)) == topics_level + 1:
+            if heading and len(heading.group(1)) <= topics_level:
+                topics_level = None  # another section: Key Topics ended
+            elif heading and len(heading.group(1)) == topics_level + 1:
                 fixed[i] = f'### {heading.group(2)}'
     return fixed
 

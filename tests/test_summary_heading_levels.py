@@ -87,6 +87,10 @@ class SummaryHeadingLevelTests(unittest.TestCase):
         md = _summary_from_model(["## Summary\nS\n## Key Topics\n### Release\nx\n## Decisions\ny\n### Action Items\n- A"])
         self.assertEqual(_parse(md)["action_items"], ["A"])
 
+    def test_an_unknown_section_ends_a_key_topics_at_another_level(self):
+        md = _summary_from_model(["### Summary\nS\n### Key Topics\n#### Release\nx\n## Decisions\n#### Rationale\ny"])
+        self.assertEqual(md, "## Summary\nS\n## Key Topics\n### Release\nx\n## Decisions\n#### Rationale\ny")
+
     def test_only_ascii_names_match(self):
         line = "### ACTION \u0130TEMS"
         self.assertEqual(_summary_from_model([f"## Summary\nS\n{line}\n- x"]), f"## Summary\nS\n{line}\n- x")
