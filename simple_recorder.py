@@ -4473,6 +4473,14 @@ def list_meetings():
             essential_meeting['has_audio'] = stem in audio_stems or _has_transfer_audio(
                 summary_file, stem, transfer_receipt
             )
+            # A date edited by hand into null, a number or a list is no date:
+            # new Date(2026) in the app would show 1970. Such a note sorts
+            # last and shows as undated.
+            if not isinstance(sort_key, str):
+                sort_key = ''
+                info = essential_meeting.get('session_info')
+                if isinstance(info, dict) and 'processed_at' in info:
+                    info['processed_at'] = ''
             meetings.append((sort_key, essential_meeting))
         except Exception as e:
             logger.warning(f"Failed to load {summary_file}: {e}")
