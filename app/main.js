@@ -98,6 +98,8 @@ const { registerObsidianIpc } = require('./obsidian-ipc');
 const { registerStenoMcpIpc } = require('./steno-mcp-ipc');
 const { registerMcpActionsIpc } = require('./mcp-actions-ipc');
 const { registerRecipesIpc } = require('./recipes-ipc');
+const chatAttachments = require('./chat-attachments');
+const { registerChatAttachmentsIpc } = require('./chat-attachments-ipc');
 const { createActionsService, removeNoteCards } = require('./mcp-actions');
 const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
@@ -2411,6 +2413,8 @@ function createWindow(options = {}) {
       contextIsolation: true,
       sandbox: true,
       preload: path.join(__dirname, 'preload.js'),
+      // Lets preload.js offer attaching by path; never in a packaged app.
+      ...(ALLOW_E2E_PATH_SEAMS ? { additionalArguments: ['--steno-e2e-paths'] } : {}),
       scrollBounce: true,
       // backgroundThrottling is left at its default (true) and toggled at
       // runtime instead — see applyRecordingBackgroundThrottling(). We only
@@ -4649,6 +4653,13 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
       if (validated.error) throw new Error('This meeting is unavailable.');
       payload.file = validated.realPath;
     }
+    // Documents attached to the conversation: the renderer sends ids, main
+    // resolves them to the stored text files (chat-attachments.js), and the
+    // backend fits them into the prompt.
+    if (payload.attachments) {
+      payload.attachments = chatAttachments.resolveAttachments(chatAttachmentsDir(), payload.attachments);
+      if (!payload.attachments.length) delete payload.attachments;
+    }
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
     const runPlain = () => {
       const query = runChatQuery({
@@ -5255,7 +5266,36 @@ function getChatSessionsStore() {
   return chatSessionsStore;
 }
 
-ipcMain.handle('save-chat-sessions', async (event, data) => getChatSessionsStore().save(data));
+function chatAttachmentsDir() {
+  // Beside the chat history that refers to them. The shared data folder
+  // (getUserDataDir) also serves the dev app and other profiles, whose own
+  // history does not know these files and would sweep them as leftovers.
+  return path.join(app.getPath('userData'), chatAttachments.ATTACHMENTS_DIRNAME);
+}
+
+/**
+ * The attachment ids the saved chat sessions refer to, or null when the file
+ * is missing or unreadable. null means "unknown": the save-time prune and the
+ * launch sweep then delete nothing, so a history that cannot be read never
+ * takes the attachments down with it.
+ */
+function savedChatAttachmentIds() {
+  return chatAttachments.readSavedAttachmentIds(chatSessionsV2Path());
+}
+
+ipcMain.handle('save-chat-sessions', async (event, data) => {
+  // Attachments belong to messages: one referenced before this save and not
+  // after (a deleted chat) has its stored text deleted too, but only once the
+  // new history is on disk. A refused or failed save prunes nothing.
+  const before = savedChatAttachmentIds();
+  const result = getChatSessionsStore().save(data);
+  if (result.success) {
+    chatAttachments.pruneUnreferenced(chatAttachmentsDir(), before, chatAttachments.referencedAttachmentIds(data), {
+      protectedUntil: chatAttachments.damagedHistoryTime(chatSessionsV2Path()),
+    });
+  }
+  return result;
+});
 
 ipcMain.handle('load-chat-sessions', async () => getChatSessionsStore().load());
 
@@ -10728,6 +10768,28 @@ registerFoldersIpc({
 
 // Obsidian vault sync IPC (#413): config toggle + vault picker + conflicts read.
 registerRecipesIpc({ ipcMain, recipesPath: () => path.join(getUserDataDir(), 'recipes.json') });
+
+// Documents attached to a chat: picker / drop / paste → backend extraction →
+// stored text under <userData>/chat-attachments (chat-attachments.js).
+registerChatAttachmentsIpc({
+  ipcMain,
+  dialog,
+  getMainWindow: () => mainWindow,
+  // Its own subprocess with a 60 s kill timeout: a hostile or huge document
+  // is refused ("took too long to read") instead of holding a backend process.
+  runExtract: chatAttachments.makeRunExtract({
+    spawn: require('child_process').spawn,
+    backend: () => getBackendPath(),
+    cwd: () => getBackendCwd(),
+    env: () => getBackendEnv(),
+  }),
+  attachmentsDir: chatAttachmentsDir,
+});
+// Text files no saved chat refers to, older than a week (a crash between
+// attaching and sending), are swept once per launch. With no readable sessions
+// file the references are unknown and the sweep does nothing.
+// Only by the instance that keeps running: a second one quits right away.
+if (gotSingleInstanceLock) try { chatAttachments.sweepOrphans(chatAttachmentsDir(), savedChatAttachmentIds(), { protectedUntil: chatAttachments.damagedHistoryTime(chatSessionsV2Path()) }); } catch (_) {}
 
 registerObsidianIpc({
   ipcMain,
