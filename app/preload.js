@@ -153,6 +153,7 @@ const stenoai = {
     stopLinuxLoopback: (id) => invoke('stop-linux-loopback', id),
     reportCaptureError: (message, name, phase) => send('recording-capture-error', message, name, phase),
     reportLoopbackStatus: (message) => send('recording-loopback-status', message),
+    reportSystemAudioHeard: (recordingId, ms, heard) => send('system-audio-heard', recordingId, ms, heard),
     processSystemAudio: (filePath, name) => invoke('process-system-audio-recording', filePath, name),
     processFile: (filePath, name) => invoke('process-recording', filePath, name),
     pickAudioFile: () => invoke('select-audio-file'),
