@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createActionsService, allowedByList } = require('./mcp-actions');
+const { createActionsService, removeNoteCards, allowedByList } = require('./mcp-actions');
 const { startMockMcpServer, followAuthorizeRedirect } = require('../e2e/fixtures/mock-mcp-server');
 
 const fakeSafeStorage = {
@@ -769,4 +769,43 @@ test('two approvals of one card at the same moment run it once', async () => {
   assert.equal(first.status, 'fulfilled');
   assert.equal(second.reason?.code, 'invalid-state');
   assert.deepEqual(titles(), ['Prep release notes']);
+});
+
+test('a deleted note takes its action cards along; other notes and the audit log stay', async () => {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      return { success: true, note: NOTE, proposals: [{ connection_id: id, tool: 'create_issue', arguments: { title: 'Prep release notes' }, action_item: 1 }] };
+    },
+  });
+  await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  const other = path.join(dir, 'output', 'other_summary.json');
+  fs.writeFileSync(other, '{}');
+  await svc.suggest(summary);
+  await svc.suggest(other);
+  const { cardsFile } = svc._stores;
+  assert.ok(fs.existsSync(cardsFile(summary)));
+  assert.equal(removeNoteCards(dir, summary), true);
+  assert.equal(fs.existsSync(cardsFile(summary)), false);
+  assert.ok(fs.existsSync(cardsFile(other)), 'another note keeps its cards');
+  assert.equal(removeNoteCards(dir, summary), true, 'nothing left is fine');
+  assert.equal((await svc.getCards(summary)).length, 0);
+});
+
+test('a suggestion still running when its note is deleted writes no cards', async () => {
+  mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
+  const svc = service({
+    runSuggest: async (_s, toolsFile) => {
+      const id = JSON.parse(fs.readFileSync(toolsFile, 'utf8')).tools[0].connection_id;
+      // The user deletes the note while the model works.
+      fs.rmSync(summary);
+      removeNoteCards(dir, summary);
+      return { success: true, note: NOTE, proposals: [{ connection_id: id, tool: 'create_issue', arguments: { title: 'Prep release notes' }, action_item: 1 }] };
+    },
+  });
+  await svc.addCustom({ name: 'n8n', url: mock.url, auth: 'bearer', token: 't' });
+  const result = await svc.suggest(summary);
+  assert.equal(result.skipped, true);
+  assert.equal(fs.existsSync(svc._stores.cardsFile(summary)), false);
 });

@@ -777,8 +777,7 @@ function createActionsService({
 
   // ── cards ─────────────────────────────────────────────────────────────
   function cardsFile(summaryPath) {
-    const id = crypto.createHash('sha256').update(path.basename(summaryPath)).digest('hex').slice(0, 32);
-    return path.join(cardsDir, `${id}.json`);
+    return noteCardsFile(userDataDir, summaryPath, path);
   }
 
   function readCards(summaryPath) {
@@ -1055,6 +1054,11 @@ function createActionsService({
         updatedAt: now(),
       });
     }
+    // Deleted while the model ran: its cards went with it and stay gone.
+    if (!fs.existsSync(summaryPath)) {
+      log('[actions] the note was deleted while suggestions ran; they are dropped');
+      return { skipped: true, cards: [] };
+    }
     // Keep the history (approved, failed, dismissed); replace open proposals.
     // Read again: the user may have approved or dismissed a card meanwhile.
     const current = readCards(summaryPath);
@@ -1318,6 +1322,27 @@ function createActionsService({
   };
 }
 
+/** The file that keeps a note's action cards. */
+function noteCardsFile(userDataDir, summaryPath, path = nodePath) {
+  const id = crypto.createHash('sha256').update(path.basename(summaryPath)).digest('hex').slice(0, 32);
+  return path.join(userDataDir, 'mcp-actions', `${id}.json`);
+}
+
+/**
+ * A deleted note's action cards go with it: they hold the arguments of its
+ * proposed and sent actions, so text from the note, and a later note of the
+ * same name would otherwise show them again. The audit log is not touched.
+ * Never throws; true when nothing is left.
+ */
+function removeNoteCards(userDataDir, summaryPath) {
+  try {
+    nodeFs.rmSync(noteCardsFile(userDataDir, summaryPath), { force: true });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /** What a card keeps of a simple action: enough to edit, preview and translate it. */
 function simpleCardPart(action) {
   return { action: action.id, title: action.title, description: action.description, schema: action.schema, template: action.template };
@@ -1364,4 +1389,4 @@ function authorizeFailureCode(kind, err) {
   return null;
 }
 
-module.exports = { createActionsService, ActionError, allowedByList, publicConnection, connectionAllowed, authorizeFailureCode, redactProviderText, failureDetail };
+module.exports = { createActionsService, removeNoteCards, ActionError, allowedByList, publicConnection, connectionAllowed, authorizeFailureCode, redactProviderText, failureDetail };

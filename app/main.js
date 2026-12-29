@@ -97,7 +97,7 @@ const { registerObsidianIpc } = require('./obsidian-ipc');
 const { registerStenoMcpIpc } = require('./steno-mcp-ipc');
 const { registerMcpActionsIpc } = require('./mcp-actions-ipc');
 const { registerRecipesIpc } = require('./recipes-ipc');
-const { createActionsService } = require('./mcp-actions');
+const { createActionsService, removeNoteCards } = require('./mcp-actions');
 const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
@@ -2011,6 +2011,27 @@ function transferMediaStillOwned(entry) {
 }
 
 const noteRemover = createNoteRemover({ fs, trashItem: trashForDeletedNotes(), log: logDelete });
+// A deleted note's action cards hold text from it, so a delete that failed
+// (a lock, a scanner holding the file) is tried again a few times.
+function removeCardsOfDeletedNote(summaryPath, attempt = 1) {
+  // A note at that path owns the cards: a newer one the delete left in place,
+  // or one made meanwhile. A path that cannot be checked just now is asked
+  // again on the next try.
+  let done;
+  try {
+    if (fs.lstatSync(summaryPath, { throwIfNoEntry: false })) return;
+    done = removeNoteCards(getUserDataDir(), summaryPath);
+  } catch (_) {
+    done = false;
+  }
+  if (done) return;
+  if (attempt >= 4) {
+    logDelete('delete: action cards of the note stayed behind');
+    return;
+  }
+  setTimeout(() => removeCardsOfDeletedNote(summaryPath, attempt + 1), 10_000 * attempt).unref?.();
+}
+
 const deleteCommit = createDeleteCommit({
   fs,
   remover: noteRemover,
@@ -2022,6 +2043,8 @@ const deleteCommit = createDeleteCommit({
   // than clobbering it.
   onNoteGone: (entry) => {
     try { obsidianSync.removeNoteBySummaryPath(entry.originalSummaryPath); } catch (_) {}
+    // Its action cards too (the audit log of sent actions stays).
+    removeCardsOfDeletedNote(entry.originalSummaryPath);
   },
   mayRemove: (entry, p) => {
     if (!entry.transferMediaDir || path.dirname(p) !== entry.transferMediaDir) return true;
