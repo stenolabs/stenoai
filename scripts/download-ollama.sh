@@ -354,11 +354,22 @@ fetch_license "$LLAMA_CPP_RAW/vendor/cpp-httplib/LICENSE" llama.cpp/LICENSE-cpp-
 echo "$LLAMA_CPP_VERSION" > licenses/llama.cpp/VERSION
 
 # Vulkan-Hpp (Apache-2.0 OR MIT), compiled into libggml-vulkan.so from the
-# Vulkan SDK headers. Only the Linux bundle keeps the Vulkan runner. The
-# headers are tagged with the SDK version without its last number.
+# Vulkan SDK headers; Vulkan-Headers publishes vulkan.hpp. Only the Linux
+# bundle keeps the Vulkan runner. An SDK update such as 1.4.328.1 has a tag of
+# its own only when its headers changed; otherwise its headers are those of .0.
 if [ "$(uname -s)" = "Linux" ]; then
     VULKAN_SDK_VERSION="$(ollama_vulkan_sdk)"
-    VULKAN_HEADERS_TAG="vulkan-sdk-${VULKAN_SDK_VERSION%.*}.0"
+    VULKAN_HEADERS_TAG="vulkan-sdk-${VULKAN_SDK_VERSION}"
+    status="$(curl --retry 3 --retry-delay 2 -sSL -o /dev/null -w '%{http_code}' \
+        "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/${VULKAN_HEADERS_TAG}/LICENSE.md")" || status=""
+    case "$status" in
+        200) ;;
+        404) VULKAN_HEADERS_TAG="vulkan-sdk-${VULKAN_SDK_VERSION%.*}.0" ;;
+        *)
+            echo "Could not check the Vulkan-Headers tag ${VULKAN_HEADERS_TAG} (HTTP ${status:-none})" >&2
+            exit 1
+            ;;
+    esac
     VULKAN_HEADERS_RAW="https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/${VULKAN_HEADERS_TAG}"
     fetch_license "$VULKAN_HEADERS_RAW/LICENSE.md" vulkan-hpp/LICENSE.md "The Khronos Group Inc."
     fetch_license "$VULKAN_HEADERS_RAW/LICENSES/MIT.txt" vulkan-hpp/LICENSE-MIT "MIT License"
