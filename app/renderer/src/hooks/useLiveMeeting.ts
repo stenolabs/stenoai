@@ -82,7 +82,11 @@ export function useLiveMeeting() {
   // recording that has stopped would write into the draft of the next one
   // under the same name; the stop already handed its notes over from the
   // draft store.
-  followRecording({ active, sessionName: sessionName ?? null, recordingId });
+  // After commit, so a render React throws away cannot end a recording here;
+  // a layout effect still runs before any timer or input of this render.
+  React.useLayoutEffect(() => {
+    followRecording({ active, sessionName: sessionName ?? null, recordingId });
+  }, [active, sessionName, recordingId]);
   const setNotesSaveFailed = useLiveDraftStore((s) => s.setNotesSaveFailed);
   const { mutateAsync } = saveNotes;
   const saveLatest = React.useCallback(() => {
