@@ -2531,10 +2531,11 @@ function createWindow(options = {}) {
   let hiddenAt = -Infinity;
   mainWindow.on('close', (event) => {
     // The second half of a double click on the close button is the same person.
-    const shown = mainWindow.isVisible() || mainWindow.isMinimized() || performance.now() - hiddenAt < 1500;
+    const present = mainWindow.isVisible() || mainWindow.isMinimized();
+    const shown = present || performance.now() - hiddenAt < 1500;
     if (!isQuitting && (process.platform === 'darwin' || (shown && !quitFlowRunning && keepsRunning()))) {
       event.preventDefault();
-      hiddenAt = performance.now();
+      if (present) hiddenAt = performance.now();
       mainWindow.hide();
       return;
     }
