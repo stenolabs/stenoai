@@ -16570,7 +16570,23 @@ ipcMain.handle('org-unshare-by-summary', async (_event, summaryFile) => {
 // attempt state. Centralised in main so the renderer doesn't have to do
 // raw PUT (and so we can keep the bytes off the renderer when the bucket
 // has stricter CORS).
+// The upload of one note is several requests. Signed in to another
+// organisation between them, the rest are not sent: they would carry this
+// note there (#803 stops the same before the first request).
+function sameOrgSession(a, b) {
+  return Boolean(a && b && a.adapterUrl === b.adapterUrl && (a.orgId || null) === (b.orgId || null));
+}
+
 async function uploadMeetingToOrg({ title, body, transcript = '', visibility = 'org' }) {
+  const startedIn = loadOrgSession();
+  const stillThere = () => {
+    if (!sameOrgSession(startedIn, loadOrgSession())) {
+      throw Object.assign(
+        new Error('You switched organisation while this note was being shared. Share it again to send it there.'),
+        { notAFailure: true },
+      );
+    }
+  };
   const safeTitle = String(title)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -16579,6 +16595,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   const filename = `${safeTitle}.md`;
 
   // Step 1: presign — adapter returns a 15-minute PUT URL + s3_key
+  stillThere();
   const presign = await adapterFetch('/uploads/presign', {
     method: 'POST',
     body: JSON.stringify({ filename, content_type: 'text/markdown' }),
@@ -16586,6 +16603,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
 
   // Step 2: PUT the markdown bytes straight to S3. Bucket has SSE-AES256
   // by default; the upload inherits that.
+  stillThere();
   const putRes = await net.fetch(presign.upload_url, {
     method: 'PUT',
     headers: { 'content-type': 'text/markdown' },
@@ -16610,6 +16628,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   const transcriptText = String(transcript || '').trim();
   if (transcriptText) {
     try {
+      stillThere();
       const tPresign = await adapterFetch('/uploads/presign', {
         method: 'POST',
         body: JSON.stringify({
@@ -16617,6 +16636,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
           content_type: 'text/plain',
         }),
       });
+      stillThere();
       const tPut = await net.fetch(tPresign.upload_url, {
         method: 'PUT',
         headers: { 'content-type': 'text/plain' },
@@ -16630,6 +16650,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
         console.warn(`transcript upload failed (${tPut.status}): ${detail.slice(0, 200)}`);
       }
     } catch (err) {
+      if (err?.notAFailure) throw err;
       console.warn(
         'transcript upload skipped:',
         err instanceof Error ? err.message : String(err),
@@ -16641,6 +16662,7 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   // the adapter holds only the s3_key (+ optional transcript_s3_key) and
   // serves a presigned GET / inlined body when someone in the org opens
   // the note.
+  stillThere();
   const meeting = await adapterFetch('/meetings', {
     method: 'POST',
     body: JSON.stringify({
@@ -16967,6 +16989,9 @@ async function tryOrgAutoBackup(payload) {
       if (skipped) return { attempted: false, reason: skipped };
       return { attempted: true, meeting: uploaded.meeting, s3_key: uploaded.s3_key };
     } catch (e) {
+      // Signed in to another organisation mid-upload: nothing failed, and the
+      // note stays due for the one it was written in.
+      if (e.notAFailure) return { attempted: false, reason: 'not-due' };
       // Persist the failure (without marking the note attempted) so the
       // renderer can surface a "Backup failed · Retry" affordance instead
       // of the failure being silently console.warn'd. Scoped to the actual
