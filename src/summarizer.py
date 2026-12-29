@@ -2516,7 +2516,10 @@ ANSWER:"""
         else:
             self._ensure_ollama_ready()
             self.client = ollama.Client()
-        stream = self.client.chat(
+        # Rejected rather than cut from the front when too long for num_ctx, so
+        # the chat can retry with less context (src.chat_query.fit_to_context).
+        stream = _chat_untruncated(
+            self.client,
             model=self.model_name,
             messages=[{"role": "user", "content": prompt}],
             stream=True,
