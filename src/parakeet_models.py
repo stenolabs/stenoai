@@ -48,26 +48,10 @@ def _configure_tls_for_huggingface() -> None:
 
 
 def _missing_ca_override_error() -> str | None:
-    """A fixed message naming CA variables whose path is missing or the wrong kind.
-
-    tls_bootstrap removes such a variable so unrelated commands keep working,
-    which would leave the download trusting certifi instead of the CA the
-    operator meant. Refuse and name the variable (never its value, which is a
-    local path) so the fix is obvious.
-    """
+    """A fixed message naming CA variables whose path is missing or the wrong kind."""
     from src import tls_bootstrap
 
-    _configure_tls_for_huggingface()
-    missing = tls_bootstrap.missing_ca_variables()
-    if not missing:
-        return None
-    names = " and ".join(missing)
-    verb = "points" if len(missing) == 1 else "point"
-    return (
-        f"Parakeet model download failed because {names} {verb} at a path that "
-        "doesn't exist or is the wrong kind (SSL_CERT_FILE needs a file, "
-        "SSL_CERT_DIR a folder). Fix or remove it, then restart Steno."
-    )
+    return tls_bootstrap.missing_ca_error("Parakeet")
 
 
 # Kept under their old names: the warning filter below and tests use them.

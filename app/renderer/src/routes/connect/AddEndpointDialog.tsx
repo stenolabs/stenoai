@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { useAddCustomEndpoint, useAddLocalServer } from '@/hooks/useActions';
 import { parseEnvLines, splitCommandLine } from '@/lib/commandLine';
 import { actionErrorMessage } from '@/lib/actionErrors';
+import { isWindows } from '@/lib/utils';
 import type { ActionAuth, ActionLocality } from '@/lib/ipc';
 import { t } from '@/i18n';
 import { LocalCommandFields } from './LocalCommandFields';
@@ -83,7 +84,7 @@ export function AddEndpointDialog({
         (auth !== 'header' || headerName.trim() !== '');
 
   const saveLocal = () => {
-    const words = splitCommandLine(commandLine.trim());
+    const words = splitCommandLine(commandLine.trim(), { windows: isWindows });
     if (!words || words.length === 0) {
       setError(t('connect.actions.add.local.badCommand'));
       return;

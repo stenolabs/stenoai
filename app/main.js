@@ -80,6 +80,7 @@ const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { viewMenuItem, reloadBlockedMessage } = require('./view-menu');
 const { createWindowsMenuKey } = require('./windows-menu-key');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
 const pendingRecordings = require('./pending-recordings');
@@ -97,7 +98,7 @@ const { registerObsidianIpc } = require('./obsidian-ipc');
 const { registerStenoMcpIpc } = require('./steno-mcp-ipc');
 const { registerMcpActionsIpc } = require('./mcp-actions-ipc');
 const { registerRecipesIpc } = require('./recipes-ipc');
-const { createActionsService } = require('./mcp-actions');
+const { createActionsService, removeNoteCards } = require('./mcp-actions');
 const { getLaunchSpec: getStenoMcpLaunchSpec } = require('./steno-mcp-install');
 const { ensureLauncher: ensureStenoMcpLauncherFile } = require('./steno-mcp-launcher');
 const { isSafeToAutoInstall } = require('./update-idle-gate');
@@ -203,7 +204,7 @@ const {
 // `spawn` (windowsHide wrapper) and `killProcessTree` now live in ./backend-cli
 // (imported above), with unit coverage in backend-cli.test.js.
 const fs = require('fs');
-const { createMainHttp } = require('./main-http');
+const { createMainHttp, declineClientCertificate } = require('./main-http');
 const http = require('http');
 const os = require('os');
 const { URL, URLSearchParams } = require('url');
@@ -529,6 +530,7 @@ const windowBuilds = createWindowBuilds();
 // tray menu, Take Notes via the record shortcut or tray, Summarise in the note
 // (#412).
 const { EventEmitter } = require('events');
+const { checkNotificationServer, closeNativeNotifications, showNativeNotification } = require('./linux-notifications');
 
 class Notification extends EventEmitter {
   constructor(options = {}) {
@@ -556,8 +558,68 @@ class Notification extends EventEmitter {
   }
 
   show() {
+    // Linux: the desktop's own notifications; see linux-notifications.js.
+    if (useLinuxNativeNotifications() && this._showNative()) return;
     // One toast on screen at a time; later ones wait their turn (#412).
     toastScheduler.show(this);
+  }
+
+  // False when the desktop shows no notifications, so the toast is used.
+  _showNative() {
+    // As in toastScheduler's present(): nothing new on the way out.
+    if (isQuitting) {
+      this.emit('close');
+      return true;
+    }
+    const release = () => {
+      this._native = null;
+      if (this.tag && nativeNotificationsByTag.get(this.tag) === this) nativeNotificationsByTag.delete(this.tag);
+    };
+    const native = showNativeNotification(require('electron').Notification, this.payload, {
+      persistent: this.persistent,
+      onShow: () => this.emit('show'),
+      onAction: (key) => this._onNativeAction(key),
+      onClosed: () => {
+        release();
+        this.emit('close');
+      },
+      onFailed: () => {
+        release();
+        this._nativeFailed = true;
+        toastScheduler.show(this);
+      },
+    });
+    if (!native) return false;
+    if (this._nativeFailed) return true;
+    this._native = native;
+    // Notifications sharing a tag replace each other (#412).
+    if (this.tag) {
+      const previous = nativeNotificationsByTag.get(this.tag);
+      nativeNotificationsByTag.set(this.tag, this);
+      if (previous && previous !== this) previous.close();
+    }
+    return true;
+  }
+
+  _onNativeAction(key) {
+    if (isQuitting) return;
+    this._nativeInteracted = true;
+    const { premeeting, autoOpen, meeting_url: url, event_id: eventId, title } = this.payload;
+    if (premeeting) {
+      trackEvent('notification_clicked', { type: autoOpen === 'ask' ? 'meeting_open_ask' : 'premeeting' });
+    }
+    if (key === 'default') {
+      if (premeeting) exposeMainWindow();
+      else this.emit('click');
+    } else if (key === 'join') {
+      // The toast's "Join & take notes": open the meeting, then record.
+      if (url) void openExternalUrl(url, eventId);
+      void startRecordingFromUi({ sender: null }, title || null, 'notification_click');
+    } else if (key === 'open') {
+      void openExternalUrl(url, eventId);
+    } else {
+      this.emit('action', { actionIndex: Number(key.slice('action:'.length)) });
+    }
   }
 
   // Called by toastScheduler when it is this toast's turn.
@@ -681,6 +743,10 @@ class Notification extends EventEmitter {
   }
 
   close() {
+    if (this._native) {
+      this._native.close();
+      return;
+    }
     // A toast still waiting its turn is dropped without ever showing; the one
     // on screen has its window closed, which emits 'close' via 'closed'.
     if (toastScheduler.cancel(this) === 'removed') this.emit('close');
@@ -690,6 +756,14 @@ class Notification extends EventEmitter {
     return true;
   }
 }
+
+// Linux uses the desktop's notification server instead of the toast window,
+// which Wayland cannot place, keep on top or hide from the window switcher.
+// E2E keeps the toast, which the specs read.
+function useLinuxNativeNotifications() {
+  return process.platform === 'linux' && !IS_E2E;
+}
+const nativeNotificationsByTag = new Map();
 
 const toastScheduler = createToastScheduler({
   present: (notif) => {
@@ -721,6 +795,10 @@ let shortcutQueue = [];
 let pendingShortcutUrls = [];
 let rendererShortcutReady = false;
 let launchedByShortcut = false;
+// Whether the window being created stays hidden at first because a Shortcuts
+// deep link started Steno: set with launchedByShortcut, which the dispatched
+// action clears, possibly before the window is ready. A Dock click clears it.
+let shortcutHidesFirstShow = false;
 // true when this launch was triggered by the OS login item (auto-launch).
 // Set once at startup (before the app_opened event). On a login launch we
 // suppress the first window show so Steno starts hidden in the tray/menu bar,
@@ -988,6 +1066,7 @@ async function handleShortcutUrl(incomingUrl) {
 
     if (!ensureMainWindow()) {
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
       pendingShortcutUrls.push(incomingUrl);
       return;
     }
@@ -1005,6 +1084,7 @@ async function handleShortcutUrl(incomingUrl) {
 
   if (!ensureMainWindow()) {
     launchedByShortcut = true;
+    shortcutHidesFirstShow = true;
     pendingShortcutUrls.push(incomingUrl);
     return;
   }
@@ -1063,9 +1143,8 @@ function mainHttp() {
  * Cross-platform: Electron's setLoginItemSettings covers macOS and Windows
  * (Windows writes HKCU\...\Run under the hood). Hidden launch differs per OS:
  * on Windows we register with `--hidden` and detect it via argv at startup; on
- * macOS the deprecated openAsHidden no longer works (macOS 13+), so the window
- * suppression is driven by getLoginItemSettings().wasOpenedAtLogin instead —
- * openAsHidden is passed only as a legacy best-effort, never relied on.
+ * macOS there is no such argument, so the window suppression is driven by
+ * getLoginItemSettings().wasOpenedAtLogin instead.
  *
  * No-op under E2E and in dev (unpackaged), so tests and `npm start` never
  * register a login item on the developer's machine. Silent-fail — a login-item
@@ -1080,7 +1159,6 @@ function applyLoginItemSetting(enabled) {
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
-      openAsHidden: enabled, // macOS legacy best-effort; not relied on for correctness
       args: process.platform === 'win32' && enabled ? ['--hidden'] : [],
     });
   } catch (e) {
@@ -1500,9 +1578,37 @@ const obsidianSync = registerObsidianSync({
 // by the async `get-recordings-dir` handler (custom storage > packaged data
 // dir > dev scratch). Use this anywhere we need the path inside an IPC
 // handler that can't `await runPythonScript`.
+// A chosen storage folder that is missing, or has none of the recordings/,
+// transcripts/ and output/ folders choosing it created, is a drive or share
+// that is not there right now, or the empty mount point it leaves behind.
+// Creating folders there would put notes and recordings on another disk,
+// where they vanish from Steno once the drive is back. Mirrors
+// storage_location_reachable() in src/config.py. Returns that folder, or null
+// when the default location is in use or the chosen one is there.
+function unreachableStorageLocation(base = _cachedCustomStoragePath) {
+  if (!base || process.env.STENOAI_USER_DATA_DIR) return null;
+  const isDir = (p) => {
+    try { return fs.statSync(p).isDirectory(); } catch { return false; }
+  };
+  if (isDir(base) && ['recordings', 'transcripts', 'output'].some((sub) => isDir(path.join(base, sub)))) {
+    return null;
+  }
+  return base;
+}
+
+class StorageUnreachableError extends Error {
+  constructor(dir) {
+    super(`Storage location not reachable: ${dir}`);
+    this.code = 'STORAGE_UNREACHABLE';
+    this.path = dir;
+  }
+}
+
 function resolveRecordingsDir() {
   let dir;
   if (_cachedCustomStoragePath && !process.env.STENOAI_USER_DATA_DIR) {
+    const gone = unreachableStorageLocation();
+    if (gone) throw new StorageUnreachableError(gone);
     dir = path.join(_cachedCustomStoragePath, 'recordings');
   } else {
     // getUserDataDir() resolves the per-OS data dir when packaged (Windows
@@ -1934,6 +2040,27 @@ function transferMediaStillOwned(entry) {
 }
 
 const noteRemover = createNoteRemover({ fs, trashItem: trashForDeletedNotes(), log: logDelete });
+// A deleted note's action cards hold text from it, so a delete that failed
+// (a lock, a scanner holding the file) is tried again a few times.
+function removeCardsOfDeletedNote(summaryPath, attempt = 1) {
+  // A note at that path owns the cards: a newer one the delete left in place,
+  // or one made meanwhile. A path that cannot be checked just now is asked
+  // again on the next try.
+  let done;
+  try {
+    if (fs.lstatSync(summaryPath, { throwIfNoEntry: false })) return;
+    done = removeNoteCards(getUserDataDir(), summaryPath);
+  } catch (_) {
+    done = false;
+  }
+  if (done) return;
+  if (attempt >= 4) {
+    logDelete('delete: action cards of the note stayed behind');
+    return;
+  }
+  setTimeout(() => removeCardsOfDeletedNote(summaryPath, attempt + 1), 10_000 * attempt).unref?.();
+}
+
 const deleteCommit = createDeleteCommit({
   fs,
   remover: noteRemover,
@@ -1945,8 +2072,8 @@ const deleteCommit = createDeleteCommit({
   // than clobbering it.
   onNoteGone: (entry) => {
     try { obsidianSync.removeNoteBySummaryPath(entry.originalSummaryPath); } catch (_) {}
-    // Action cards quote the note, a "Send to" card all of it.
-    try { getMcpActionsService().forgetNote(entry.originalSummaryPath); } catch (_) {}
+    // Its action cards too, which quote it (the audit log of sent actions stays).
+    removeCardsOfDeletedNote(entry.originalSummaryPath);
   },
   mayRemove: (entry, p) => {
     if (!entry.transferMediaDir || path.dirname(p) !== entry.transferMediaDir) return true;
@@ -1995,6 +2122,17 @@ quitHold.register('deleted notes', {
   hasWork: () => pendingDeletes.size > 0,
   finish: () => Promise.all([...pendingDeletes.keys()].map((id) => commitPendingDelete(id))),
 });
+
+// What a reload of the window would interrupt now (view-menu.js): the capture
+// of a running recording, or the processing view, which also covers a stopped
+// recording still handed over to processing and a reprocess run. Null when a
+// reload is fine.
+function reloadBusyReason() {
+  if (systemAudioRecordingActive) return 'recording';
+  if (pendingCaptureStop || sysAudioHandoff || isProcessing || processingQueue.length > 0
+    || activeReprocessJobs.size > 0) return 'processing';
+  return null;
+}
 
 // Whether this launch works on a recording (records, hands over, queues or
 // processes it), or the delete of its note waits for Undo.
@@ -2344,24 +2482,24 @@ function createWindow(options = {}) {
     .catch(() => { /* reporting the failure failed */ });
 
   windowReadyToShow = false;
+  shortcutHidesFirstShow = launchedByShortcut;
 
   const showWhenReady = () => {
     // Always mark readiness so activate/focus handlers (which gate on
-    // windowReadyToShow) can reveal the window later — even on a login launch
-    // where we skip the initial show. Only the show() itself is suppressed when
-    // launched hidden, so Steno starts in the tray/menu bar; a tray/Dock click
-    // then brings it up normally.
+    // windowReadyToShow) can reveal the window later — even on a login or
+    // Shortcuts launch where we skip the initial show. Only the show() itself
+    // is suppressed then, so Steno starts in the tray/menu bar; a tray/Dock
+    // click then brings it up normally.
     windowReadyToShow = true;
-    if (launchedHidden) {
+    if (launchedHidden || shortcutHidesFirstShow) {
       return;
     }
     exposeMainWindow({ focus: false });
   };
 
   mainWindow.once('ready-to-show', () => {
-    if (launchedByShortcut) {
-      return;
-    }
+    // A Shortcuts deep link records without showing the window
+    // (shortcutHidesFirstShow, read once the interface is ready).
     // Wait until React signals it has mounted. Fall back to showing after
     // 4s in case the signal never arrives.
     const onRendererReady = () => {
@@ -2793,6 +2931,7 @@ if (!gotSingleInstanceLock) {
   }
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
+  app.on('select-client-certificate', declineClientCertificate);
   app.on('second-instance', (event, argv) => {
     if (process.platform === 'darwin') {
       for (const arg of argv.slice(1)) meetingTransfer.openFile(arg);
@@ -2805,6 +2944,7 @@ if (!gotSingleInstanceLock) {
         });
       } else {
         launchedByShortcut = true;
+        shortcutHidesFirstShow = true;
         pendingShortcutUrls.push(shortcutUrl);
       }
     }
@@ -2843,6 +2983,7 @@ if (!gotSingleInstanceLock) {
 
     if (!app.isReady()) {
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
       pendingShortcutUrls.push(incomingUrl);
       return;
     }
@@ -2864,8 +3005,8 @@ if (!gotSingleInstanceLock) {
 
     // Resolve whether this launch was an OS login-item auto-launch BEFORE the
     // app_opened event and the first window show below. macOS reports it via
-    // wasOpenedAtLogin (the deprecated openAsHidden no longer works on 13+);
-    // Windows carries the `--hidden` arg we registered the login item with.
+    // wasOpenedAtLogin; Windows carries the `--hidden` arg we registered the
+    // login item with.
     // Only treat it as hidden if the setting isn't explicitly off, so a stale
     // OS login item (setting since disabled) doesn't wrongly hide the window.
     try {
@@ -2963,6 +3104,15 @@ if (!gotSingleInstanceLock) {
         { label: 'Report a Bug', click: () => shell.openExternal('https://discord.gg/DZ6vcQnxxu') }
       ]
     };
+    // Reload waits while a recording or its processing runs (view-menu.js).
+    const viewItem = viewMenuItem({
+      label: process.platform === 'darwin' ? 'View' : '&View',
+      busy: reloadBusyReason,
+      blocked: (reason, win) => {
+        dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], ...reloadBlockedMessage(reason) })
+          .catch(() => {});
+      },
+    });
     const appMenu = Menu.buildFromTemplate(
       process.platform === 'darwin'
         ? [
@@ -2986,14 +3136,14 @@ if (!gotSingleInstanceLock) {
             },
             { role: 'fileMenu' },
             { role: 'editMenu' },
-            { role: 'viewMenu' },
+            viewItem,
             { role: 'windowMenu' },
             helpSubmenu
           ]
         : [
             { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit' }] },
             { role: 'editMenu' },
-            { role: 'viewMenu' },
+            viewItem,
             { role: 'windowMenu' },
             helpSubmenu
           ]
@@ -3056,6 +3206,7 @@ if (!gotSingleInstanceLock) {
 
     recoverLastRun();
     createWindow();
+    if (useLinuxNativeNotifications()) checkNotificationServer({ env: withoutBackendCredentials(process.env) });
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
     setupAutoMeetingDetector();
@@ -3257,10 +3408,13 @@ if (!gotSingleInstanceLock) {
     if (argvShortcutUrl) {
       pendingShortcutUrls.push(argvShortcutUrl);
       launchedByShortcut = true;
+      shortcutHidesFirstShow = true;
     }
   }
 
   app.on('will-quit', async (event) => {
+    // Before the hold below: "Join & take notes" could still be clicked during it.
+    closeNativeNotifications();
     // The note editor saves what was typed last as its window closes, and that
     // write may still be running; deleted notes whose undo window ends now (#234)
     // still have to go to the trash. Hold this exit for both, before any teardown:
@@ -3329,6 +3483,8 @@ if (!gotSingleInstanceLock) {
       if (windowReadyToShow) {
         exposeMainWindow();
       }
+      // Still loading: the window then shows once it is ready.
+      shortcutHidesFirstShow = false;
       launchedByShortcut = false;
     } else {
       launchedByShortcut = false;
@@ -3551,10 +3707,9 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
       return { success: false, error: 'Unsupported file type' };
     }
 
-    // Copy the import into our recordings/ dir first: process-streaming
-    // unlinks the source after a successful transcribe (keep_recordings
-    // defaults off), so queueing the user's original path would delete it.
-    const queuedFile = await copyImportIntoRecordings(realAudioFile);
+    // Taken before the copy: a file put under the original's name while a
+    // long copy runs is newer than the retry and stays.
+    const retriedAt = Date.now();
     // "Try again" on a failed recording re-imports it from recordings/: the
     // copy carries the work from here on, the typed notes its marker kept
     // included (the failed run's notes snapshot is gone), so once the copy is
@@ -3563,6 +3718,28 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
     const recordingsDir = resolveRecordingsDir();
     const inRecordings = path.dirname(realAudioFile)
       === await fs.promises.realpath(recordingsDir).catch(() => path.resolve(recordingsDir));
+    // Only a recording that still waits (its marker is there: it failed, or
+    // was never processed) is retried. A recording kept in recordings/ and
+    // imported again stays where it is whatever happens to its copy.
+    const retried = inRecordings && fs.existsSync(pendingRecordings.markerPath(realAudioFile));
+    // Each with the time it was retried: a file put under its name later is
+    // another recording and stays.
+    let retryOf = retried
+      ? pendingRecordings.retriedOriginals(realAudioFile)
+      : [];
+    // Its marker is there but cannot be read just now: which recordings
+    // it stands for is not known, so nothing is copied or queued yet.
+    if (retryOf === null) {
+      return { success: false, error: 'The recording cannot be read just now. Try again in a moment.' };
+    }
+    if (retried) {
+      retryOf = [{ path: realAudioFile, at: retriedAt }, ...retryOf
+        .filter((o) => path.dirname(o.path) === path.dirname(realAudioFile) && o.path !== realAudioFile)];
+    }
+    // Copy the import into our recordings/ dir first: process-streaming
+    // unlinks the source after a successful transcribe (keep_recordings
+    // defaults off), so queueing the user's original path would delete it.
+    const queuedFile = await copyImportIntoRecordings(realAudioFile);
     const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
     let notesFile = null;
     if (typeof notesText === 'string') {
@@ -3574,7 +3751,8 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
         sendDebugLog(`[notes] failed to snapshot the notes for Try again: ${e.message}`);
       }
     }
-    const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile);
+    const copyMarked = addToProcessingQueue(queuedFile, sessionName, notesFile,
+      undefined, undefined, undefined, undefined, { retryOf });
     // The original keeps its marker unless the copy's marker holds its notes
     // (none, or the same text): a marker or snapshot that could not be read or
     // written keeps them with the original.
@@ -5087,6 +5265,10 @@ ipcMain.handle('save-meeting-notes', async (event, sessionName, notes) => {
     // INSIDE the app bundle: read-only in a packaged/signed app (so saving notes
     // failed for real users on macOS + Windows), and a dir the Python pipeline
     // never reads notes from, so reprocess's _load_user_notes couldn't find them.
+    // Not on a chosen storage folder that is gone (unreachableStorageLocation):
+    // the folder made here would put the draft on the empty mount point.
+    const gone = unreachableStorageLocation();
+    if (gone) return { success: false, error: new StorageUnreachableError(gone).message, unreachable: true };
     const outputDir = getOutputDir();
     if (!fs.existsSync(outputDir)) fs.mkdirSync(outputDir, { recursive: true });
     const notesFile = userNotesFilePath(outputDir, sessionName);
@@ -7478,6 +7660,7 @@ async function processNextInQueue() {
           console.log(`✅ Completed streaming processing: ${currentProcessingJob.sessionName}`);
           // Its note is written: the recording no longer waits.
           pendingRecordings.clearPending(currentProcessingJob.audioFile);
+          removeRetriedOriginal(currentProcessingJob);
           const sessionNameAtClose = currentProcessingJob.sessionName;
           const recordingIdAtClose = currentProcessingJob.recordingId;
           // Mirror the finished note into an Obsidian vault when sync is on
@@ -7870,7 +8053,39 @@ function sweepStuckProcessingFlags() {
   }
 }
 
-function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId) {
+// "Try again" runs on a copy of the failed recording, so process-streaming's
+// rule for the audio (gone after a successful transcribe unless
+// keep_recordings is on, kept with a live transcript or a gap) only reached the
+// copy, and the original stayed in recordings/ for good. Whatever the run did
+// with the copy now holds for the originals as well: the failed recording, and
+// the earlier ones when it was itself a Try again copy whose run failed. An
+// original whose marker is still there keeps notes the copy did not take, so
+// it stays too. Returns how many were removed.
+function removeRetriedOriginal(job) {
+  const originals = Array.isArray(job?.retryOf) ? job.retryOf : [];
+  if (!originals.length || fs.existsSync(job.audioFile)) return 0;
+  let removed = 0;
+  for (const { path: original, at } of originals) {
+    if (fs.existsSync(pendingRecordings.markerPath(original))) continue;
+    try {
+      // Written, moved or renamed there after it was retried (mtime or the
+      // inode's change time is later): another recording under its name. On a
+      // file system with coarse times (FAT: 2 s) a move right after the retry
+      // can still look older.
+      // The entry itself, not what a link there points to.
+      const stat = fs.lstatSync(original, { throwIfNoEntry: false });
+      if (stat && stat.isFile() && Math.max(stat.mtimeMs, stat.ctimeMs) <= at) {
+        fs.rmSync(original, { force: true });
+        removed += 1;
+      }
+    } catch (e) {
+      sendDebugLog(`[retry] could not remove the original of a retried recording: ${e.message}`);
+    }
+  }
+  return removed;
+}
+
+function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId, { retryOf = [] } = {}) {
   // Until a run writes its note, the recording waits (pending-recordings.js),
   // and its marker keeps the job's typed notes (else the ones it has).
   let notesText;
@@ -7879,8 +8094,9 @@ function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptF
   } catch (_) { /* keep what the marker has */ }
   const marked = pendingRecordings.markPending(audioFile, {
     sessionName, appendTo: appendTo || null, notesText, queued: true,
+    ...(retryOf.length ? { retryOf } : {}),
   });
-  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null });
+  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null, retryOf });
   updateOrgBackupDue(appendTo, summaryFile || summaryFileForAudio(audioFile));
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
@@ -7992,7 +8208,9 @@ function abandonCaptureForRenderer(webContents) {
 // renderer arg can't smuggle an arbitrary string into PostHog.
 const RECORDING_TRIGGERS = new Set(['manual', 'notification_click', 'auto_record', 'hotkey', 'tray', 'url_scheme']);
 
-ipcMain.handle('start-recording-ui', async (event, sessionName, trigger, appendTo, meetingId) => {
+// Kept for "Join & take notes" in a native notification, which has no window to call it from.
+let startRecordingFromUi;
+ipcMain.handle('start-recording-ui', startRecordingFromUi = async (event, sessionName, trigger, appendTo, meetingId) => {
   const requestVersion = recordingRequestVersion;
   const isCancelled = () => requestVersion !== recordingRequestVersion
     || Boolean(meetingId && meetingId <= stoppedMeetingCount);
@@ -8541,7 +8759,7 @@ function isDiarizationEngine(value) {
 // `engine` (optional) targets that engine's models instead of the saved
 // setting -- Settings prepares a choice before persisting it.
 async function runSpeakerModelCommand(command, engine) {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') {
     return {
       success: false,
       ready: false,
@@ -9160,6 +9378,7 @@ let detectionOffTimer = null; // set-auto-detect-meetings: waits for a recording
 // Detection was turned off while a detected meeting is recorded or about to be:
 // nothing new is detected, but the monitor still has to tell when it ends.
 let micMonitorEndsWithMeeting = false;
+let offeredDetection = null; // the latest "Meeting detected" notification
 let micMonitorRespawnTimer = null;
 let micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
 const lastNotifiedAt = new Map();
@@ -9703,11 +9922,16 @@ function showMeetingDetectedNotification(appName, originatingEvt, calEvent) {
     tag: 'meeting-detected',
   });
   // Both the "Take Notes" button and the notification body start recording — one
-  // action, so a single tap anywhere works.
-  const trigger = () => requestAutoRecord(appName, originatingEvt, calEvent);
+  // action, so a single tap anywhere works. Not on one that was withdrawn: a
+  // toast's window takes a moment to close.
+  const trigger = () => {
+    if (notif === offeredDetection) requestAutoRecord(appName, originatingEvt, calEvent);
+  };
   notif.on('action', () => trigger()); // shown when banner style = Alerts
   notif.on('click', () => trigger());              // body tap (always available)
   trackNotificationLifecycle(notif, 'meeting_detected');
+  offeredDetection?.close(); // also when one is a toast and the other is not
+  offeredDetection = notif;
   notif.show();
 }
 
@@ -11886,16 +12110,21 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
         } else {
           startMicMonitor();
         }
-      } else if (ownMeeting()) {
-        micMonitorEndsWithMeeting = true;
-        clearBrowserRechecks();
-        // Unless its recording never comes.
-        clearTimeout(detectionOffTimer);
-        detectionOffTimer = setTimeout(() => {
-          if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
-        }, MEETING_START_WAIT_MS);
       } else {
-        stopMicMonitor();
+        // Its "Take Notes" would start a recording that nothing ends any more.
+        offeredDetection?.close();
+        offeredDetection = null;
+        if (ownMeeting()) {
+          micMonitorEndsWithMeeting = true;
+          clearBrowserRechecks();
+          // Unless its recording never comes.
+          clearTimeout(detectionOffTimer);
+          detectionOffTimer = setTimeout(() => {
+            if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
+          }, MEETING_START_WAIT_MS);
+        } else {
+          stopMicMonitor();
+        }
       }
     }
     return parsed;
@@ -12827,6 +13056,39 @@ ipcMain.handle('test-cloud-api', async () => {
   }
 });
 
+// Whether the chosen storage folder is there (StorageUnreachableNotice in the
+// renderer asks on launch and whenever the window comes back to the front).
+// Asked on every focus, so it does not block the main process on a share
+// that does not answer (fs.promises, not statSync).
+// A share that does not answer holds its stat calls in libuv's small thread
+// pool (four threads), so one probe runs at a time and asks the folder itself
+// first: a share that hangs holds one thread, not all four. One that takes
+// too long counts as not reachable; the next focus asks again once that call
+// is back.
+const STORAGE_PROBE_TIMEOUT_MS = 5000;
+let storageProbe = null;
+function probeStorageLocation(base) {
+  if (storageProbe?.base === base) return storageProbe.result;
+  const isDir = (p) => fs.promises.stat(p).then((st) => st.isDirectory(), () => false);
+  const probe = isDir(base).then((there) => there
+    && Promise.all(['recordings', 'transcripts', 'output'].map((sub) => isDir(path.join(base, sub))))
+      .then((subs) => subs.some(Boolean)));
+  const entry = { base, result: null };
+  let timer;
+  entry.result = Promise.race([probe, new Promise((resolve) => { timer = setTimeout(() => resolve(false), STORAGE_PROBE_TIMEOUT_MS); })])
+    .finally(() => clearTimeout(timer));
+  storageProbe = entry;
+  // Kept until the stat calls themselves are back, not just the timeout.
+  probe.finally(() => { if (storageProbe === entry) storageProbe = null; });
+  return entry.result;
+}
+
+ipcMain.handle('get-storage-status', async () => {
+  const base = _cachedCustomStoragePath;
+  if (!base || process.env.STENOAI_USER_DATA_DIR) return { success: true, reachable: true, path: base || null };
+  return { success: true, reachable: await probeStorageLocation(base), path: base };
+});
+
 ipcMain.handle('get-recordings-dir', async () => {
   try {
     // Get recordings directory from Python config
@@ -12847,7 +13109,12 @@ ipcMain.handle('get-recordings-dir', async () => {
       recordingsDir = path.join(getUserDataDir(), 'recordings');
     }
 
-    // Ensure directory exists
+    // Ensure directory exists, unless it is on a chosen storage folder that
+    // is not there (see unreachableStorageLocation).
+    if (jsonData.storage_path && !process.env.STENOAI_USER_DATA_DIR) {
+      const gone = unreachableStorageLocation(jsonData.storage_path);
+      if (gone) return { success: false, error: new StorageUnreachableError(gone).message, unreachable: true };
+    }
     if (!fs.existsSync(recordingsDir)) {
       fs.mkdirSync(recordingsDir, { recursive: true });
     }
@@ -13542,6 +13809,15 @@ function getOllamaEnv() {
     ollamaDir = path.join(__dirname, '..', 'bin');
   }
   const env = getBackendEnv();
+  // The server Steno probes and talks to is 127.0.0.1:11434: an OLLAMA_HOST
+  // left by another Ollama install must not move it (src/local_ollama.py does
+  // the same for the backend's own clients).
+  // Windows names are case-insensitive, so a differently spelled one
+  // (ollama_host) would stay beside ours in the plain object.
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'OLLAMA_HOST') delete env[key];
+  }
+  env.OLLAMA_HOST = '127.0.0.1:11434';
   if (process.platform === 'darwin') {
     const existing = env.DYLD_LIBRARY_PATH || '';
     env.DYLD_LIBRARY_PATH = existing ? `${ollamaDir}:${existing}` : ollamaDir;
@@ -13722,7 +13998,13 @@ ipcMain.handle('open-release-page', async (event, url) => {
 // Generic external-URL opener for renderer-triggered links (e.g. meeting
 // join URLs on Home). Http/https only — rejects custom schemes so a
 // compromised renderer cannot launch arbitrary protocol handlers.
-ipcMain.handle('open-external', async (event, url, eventId) => {
+ipcMain.handle('open-external', (event, url, eventId) => openExternalUrl(url, eventId));
+
+// Opens an http(s) URL in the browser. With an eventId it is a meeting being
+// joined: the auto-open/pre-meeting scheduler is told, so it does not open or
+// announce the same meeting again. Shared by the renderer's open-external and
+// the native pre-meeting notification's buttons on Linux.
+async function openExternalUrl(url, eventId) {
   try {
     if (typeof url !== 'string' || !url) {
       return { success: false, error: 'invalid url' };
@@ -13756,7 +14038,7 @@ ipcMain.handle('open-external', async (event, url, eventId) => {
   } catch (error) {
     return { success: false, error: error.message };
   }
-});
+}
 // Decodes the payload of a JWT (e.g. an OAuth id_token) without verifying
 // its signature — safe here because the token came straight from the
 // provider's own token endpoint over TLS, not from an untrusted party.
@@ -14092,7 +14374,8 @@ async function getValidAccessToken() {
   } catch (error) {
     if (googleTokenGeneration !== tokenGeneration) return null;
     console.error('Token refresh failed:', error.message);
-    if (error.message && (error.message.includes('invalid_grant') || error.message.includes('Token has been expired or revoked'))) {
+    if (error.oauthError === 'invalid_grant'
+      || (error.message && (error.message.includes('invalid_grant') || error.message.includes('Token has been expired or revoked')))) {
       deleteGoogleTokens();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('google-auth-changed');
@@ -14379,8 +14662,10 @@ async function getValidOutlookAccessToken() {
     if (outlookTokenGeneration !== tokenGeneration) return null;
     console.error('Outlook token refresh failed:', error.message);
     // Only delete tokens for irrecoverable errors (revoked/expired grant)
-    // Transient network errors should not force re-authentication
-    if (error.message && (error.message.includes('invalid_grant') || error.message.includes('interaction_required'))) {
+    // Transient network errors should not force re-authentication. Microsoft
+    // puts AADSTS text in the description, so the code is checked on its own.
+    if (['invalid_grant', 'interaction_required'].includes(error.oauthError)
+      || (error.message && (error.message.includes('invalid_grant') || error.message.includes('interaction_required')))) {
       deleteOutlookTokens();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('outlook-auth-changed');
@@ -14917,8 +15202,13 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // A token getter returns null both when nothing is connected and when a
+    // refresh failed for a moment; only in the second case are tokens still
+    // stored. That is a fetch blip, not a disconnect, so the reminders stay,
+    // unless the other calendar gives a token.
     const googleToken = await getValidAccessToken();
     if (generation !== calendarConnectionGeneration) return null;
+    const googleBlip = !googleToken && Boolean(loadGoogleTokens());
     if (googleToken) {
       const raw = await fetchCalendarEvents(googleToken, 50, controller.signal);
       if (generation !== calendarConnectionGeneration) return null;
@@ -14926,12 +15216,13 @@ async function fetchCalendarEventsForScheduler(timeoutMs = 4000) {
     }
     const outlookToken = await getValidOutlookAccessToken();
     if (generation !== calendarConnectionGeneration) return null;
+    if (!outlookToken && loadOutlookTokens()) return SCHEDULER_FETCH_FAILED;
     if (outlookToken) {
       const raw = await fetchOutlookCalendarEvents(outlookToken, 50, controller.signal);
       if (generation !== calendarConnectionGeneration) return null;
       return raw.map(normalizeCalendarEvent).filter(Boolean);
     }
-    return null; // no calendar connected
+    return googleBlip ? SCHEDULER_FETCH_FAILED : null; // null: no calendar connected
   } catch (err) {
     if (generation !== calendarConnectionGeneration) return null;
     sendDebugLog(`[premeeting] calendar fetch failed: ${err.message}`);
@@ -15144,7 +15435,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
     trackEvent('notification_shown', { type: 'premeeting' });
   });
   notif.on('close', () => {
-    if (premeetingShown && (!notif._window || !notif._window._analyticsInteracted)) {
+    if (premeetingShown && !notif._nativeInteracted && (!notif._window || !notif._window._analyticsInteracted)) {
       trackEvent('notification_dismissed', { type: 'premeeting' });
     }
   });
@@ -16264,25 +16555,90 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   return { meeting, s3_key: presign.s3_key, transcript_s3_key: transcriptKey };
 }
 
-ipcMain.handle('org-share-meeting', async (_event, payload) => {
+// The uploads of one note, one after another. An upload of a note waits for
+// the one already running for it and is handed the last upload that landed
+// (null if none did), so Share pressed during the auto-backup of the same
+// note does not put a second copy into the org. An upload that skips or fails
+// passes the earlier one on. The entry goes once nothing waits.
+const orgNoteUploads = new Map();
+
+// One key per note, however its path is spelled (a storage folder behind a
+// link, as with isSameNoteFile).
+function orgNoteUploadKey(summaryFile) {
+  try {
+    return fs.realpathSync.native(summaryFile);
+  } catch (_) {
+    return path.resolve(summaryFile);
+  }
+}
+
+function runOrgNoteUpload(summaryFile, upload) {
+  if (!summaryFile) return upload(null);
+  const key = orgNoteUploadKey(summaryFile);
+  const before = orgNoteUploads.get(key) || Promise.resolve(null);
+  const run = before.then((previous) => upload(previous));
+  const settled = run.then((result) => result || before, () => before);
+  orgNoteUploads.set(key, settled);
+  settled.then(() => {
+    if (orgNoteUploads.get(key) === settled) orgNoteUploads.delete(key);
+  });
+  return run;
+}
+
+// What an upload put where, to tell whether a later one is the same: the
+// organisation it went to (signed in elsewhere since is another share) and
+// the note as it was sent.
+function orgUploadContent({ title, body, transcript, visibility = 'org' }) {
+  const session = loadOrgSession();
+  return JSON.stringify([
+    session?.adapterUrl || null, session?.orgId || null,
+    String(title), String(body), String(transcript || '').trim(), visibility,
+  ]);
+}
+
+async function shareMeetingToOrg(payload) {
   try {
     const { title, body, transcript, visibility = 'org', summaryFile } = payload || {};
     if (!title) return { success: false, error: 'title is required' };
     if (typeof body !== 'string') return { success: false, error: 'body is required' };
 
-    const { meeting, s3_key } = await uploadMeetingToOrg({ title, body, transcript, visibility });
-    // Mark this note as shared so a later auto-backup trigger doesn't push a
-    // second copy into the org.
-    if (summaryFile) recordOrgBackupAttempt(summaryFile, meeting?.id);
+    // The organisation the user shared into. Signed in to another one while
+    // this waited for a backup of the note, nothing is sent there unasked.
+    const clickedIn = orgUploadContent({ title, body, transcript, visibility });
+    const { meeting, s3_key } = await runOrgNoteUpload(summaryFile, async (previous) => {
+      const content = orgUploadContent({ title, body, transcript, visibility });
+      if (content !== clickedIn) {
+        throw Object.assign(
+          new Error('You switched organisation while this note was being shared. Share it again to send it there.'),
+          { notAFailure: true },
+        );
+      }
+      // The upload this one waited for already put this very note into the
+      // org: that copy is the share. Edited since, it is shared again.
+      // Marked under the path this Share came with as well: the notes list
+      // may reach the note through another spelling than the backup did.
+      if (previous?.meeting && previous.content === content) {
+        if (summaryFile) recordOrgBackupAttempt(summaryFile, previous.meeting.id);
+        return previous;
+      }
+      const uploaded = { ...await uploadMeetingToOrg({ title, body, transcript, visibility }), content };
+      // Mark this note as shared so a later auto-backup trigger doesn't push a
+      // second copy into the org.
+      if (summaryFile) recordOrgBackupAttempt(summaryFile, uploaded.meeting?.id);
+      return uploaded;
+    });
     return { success: true, meeting, s3_key };
   } catch (e) {
     // Record the failure so a manual Share that fails also leaves a
     // persistent, retryable indicator on the note (mirrors auto-backup).
+    // Stopped because the user switched organisation: nothing failed.
     const sf = payload?.summaryFile;
-    if (sf) recordOrgBackupFailure(sf, e.message);
+    if (sf && !e.notAFailure) recordOrgBackupFailure(sf, e.message);
     return { success: false, error: e.message };
   }
-});
+}
+
+ipcMain.handle('org-share-meeting', (_event, payload) => shareMeetingToOrg(payload));
 
 ipcMain.handle('org-get-auto-backup', async () => {
   try {
@@ -16438,7 +16794,7 @@ function isOrgAutoBackupOff() {
 // may predate the sign-in or have been unshared, and is left alone. A due note
 // stays due until it is uploaded, unshared, or no longer wanted: the user has
 // turned auto-backup off or signed out, or signed in to another organisation.
-ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
+async function tryOrgAutoBackup(payload) {
   try {
     const { summaryFile, title, body, transcript, visibility = 'org' } = payload || {};
     if (!summaryFile) return { attempted: false, reason: 'missing-summary-file' };
@@ -16470,28 +16826,46 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
       return { attempted: false, reason: 'disabled' };
     }
 
-    if (isOrgBackupAttempted(summaryFile)) {
-      return { attempted: false, reason: 'already-attempted' };
-    }
-    // Switched off, unshared, or signed in elsewhere, while the toggle was read.
-    // A config or session that cannot be read right now decides nothing.
-    const config = readConfigFile(configJsonPath());
-    if (!config || config.org_auto_backup_enabled === false) {
-      if (config) dropPendingOrgBackup(summaryFile);
-      return { attempted: false, reason: 'disabled' };
-    }
-    const sessionNow = loadOrgSession();
-    if (!isDueForOrg(getPendingOrgBackup(summaryFile), sessionNow)) {
-      if (sessionNow) dropPendingOrgBackup(summaryFile);
-      return { attempted: false, reason: sessionNow ? 'not-due' : 'not-signed-in' };
-    }
-
     // Reuse the proven manual-share path verbatim. On failure the note stays
     // due, so the next run that writes its notes tries again.
+    let skipped = null;
     try {
-      const { meeting, s3_key } = await uploadMeetingToOrg({ title, body, transcript, visibility });
-      recordOrgBackupAttempt(summaryFile, meeting?.id);
-      return { attempted: true, meeting, s3_key };
+      const uploaded = await runOrgNoteUpload(summaryFile, async (previous) => {
+        // Checked once the upload of this note that ran before is done.
+        // Shared by hand meanwhile:
+        if (isOrgBackupAttempted(summaryFile)) {
+          skipped = 'already-attempted';
+          return null;
+        }
+        // Switched off, unshared, or signed in elsewhere, while the toggle
+        // was read or that upload ran. A config or session that cannot be
+        // read right now decides nothing.
+        const config = readConfigFile(configJsonPath());
+        if (!config || config.org_auto_backup_enabled === false) {
+          if (config) dropPendingOrgBackup(summaryFile);
+          skipped = 'disabled';
+          return null;
+        }
+        const sessionNow = loadOrgSession();
+        if (!isDueForOrg(getPendingOrgBackup(summaryFile), sessionNow)) {
+          if (sessionNow) dropPendingOrgBackup(summaryFile);
+          skipped = sessionNow ? 'not-due' : 'not-signed-in';
+          return null;
+        }
+        const content = orgUploadContent({ title, body, transcript, visibility });
+        // Shared by hand just before, through another spelling of the path:
+        // that copy is the backup, marked under this path too.
+        if (previous?.meeting && previous.content === content) {
+          recordOrgBackupAttempt(summaryFile, previous.meeting.id);
+          skipped = 'already-attempted';
+          return previous;
+        }
+        const result = { ...await uploadMeetingToOrg({ title, body, transcript, visibility }), content };
+        recordOrgBackupAttempt(summaryFile, result.meeting?.id);
+        return result;
+      });
+      if (skipped) return { attempted: false, reason: skipped };
+      return { attempted: true, meeting: uploaded.meeting, s3_key: uploaded.s3_key };
     } catch (e) {
       // Persist the failure (without marking the note attempted) so the
       // renderer can surface a "Backup failed · Retry" affordance instead
@@ -16506,7 +16880,9 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
   } catch (e) {
     return { attempted: false, reason: 'error', error: e.message };
   }
-});
+}
+
+ipcMain.handle('org-try-auto-backup', (_event, payload) => tryOrgAutoBackup(payload));
 
 ipcMain.handle('org-ai-chat', async (_event, payload) => {
   try {

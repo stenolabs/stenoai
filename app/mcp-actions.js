@@ -213,9 +213,6 @@ function createActionsService({
   const running = new Set();
   /** Suggestion runs in progress, by the note's cards file. */
   const suggesting = new Map();
-  // How often a note's cards were deleted for good, so that a suggestion run
-  // still under way does not bring them back.
-  const forgets = new Map();
   const sharing = new Set(); // note + connection of each "Send to" under way
   const simpleCache = new Map(); // connection id -> { key, at, actions }
   let activeAuth = null;
@@ -223,10 +220,46 @@ function createActionsService({
   const secretKey = (id) => `conn:${id}`;
   const registrationKey = (issuer) => `dcr:${issuer}`;
 
+  // Registrations a server rejected that could not be deleted: not offered
+  // again in this run, so the next sign-in registers anew.
+  const rejectedClients = new Set();
+  const rejectedKey = (issuer, clientId) => `${issuer}\u0000${clientId}`;
   const registrations = {
-    get: async (issuer) => secrets.load(registrationKey(issuer), originOf(issuer)),
+    get: async (issuer) => {
+      const cached = secrets.load(registrationKey(issuer), originOf(issuer));
+      return cached && rejectedClients.has(rejectedKey(issuer, cached.client_id)) ? null : cached;
+    },
     save: async (issuer, record) => secrets.save(registrationKey(issuer), originOf(issuer), record),
+    remove: async (issuer) => secrets.remove(registrationKey(issuer)),
   };
+
+  /**
+   * The server answered invalid_client: it has forgotten the client Steno
+   * registered with it (deleted, expired, server reset). Drop that stored
+   * registration so the next sign-in registers again instead of reusing a
+   * client id the server rejects every time. Only the registration for this
+   * client id goes; a newer one saved meanwhile stays.
+   */
+  async function forgetRejectedRegistration(e, issuer, clientId) {
+    if (e?.oauthError !== 'invalid_client') return;
+    await forgetRegistration(issuer, clientId);
+  }
+
+  async function forgetRegistration(issuer, clientId) {
+    if (!issuer || !clientId) return;
+    try {
+      // Compared and deleted in one go, with no await between: a sign-in
+      // that saves a new registration meanwhile keeps it.
+      const cached = secrets.load(registrationKey(issuer), originOf(issuer));
+      if (cached?.client_id !== clientId) return;
+      if (secrets.remove(registrationKey(issuer))) {
+        log(`[actions] ${originOf(issuer)} no longer knows the registered client; it registers again at the next sign-in`);
+        return;
+      }
+    } catch (_) { /* below */ }
+    rejectedClients.add(rejectedKey(issuer, clientId));
+    log(`[actions] ${originOf(issuer)} no longer knows the registered client, which could not be deleted; it is not used again`);
+  }
 
   // ── policy ────────────────────────────────────────────────────────────
   async function policy() {
@@ -353,8 +386,25 @@ function createActionsService({
     return tm;
   }
 
-  function markNeedsReauth(connection) {
+  function markNeedsReauth(connection, e) {
+    const record = secrets.load(secretKey(connection.id), originOf(connection.url));
+    // A refresh that failed for a client this connection no longer signs in
+    // as: a newer sign-in replaced it meanwhile and the connection is fine.
+    if (e?.clientId && record?.client?.client_id && record.client.client_id !== e.clientId) {
+      return forgetRejectedRegistration(e, String(e.issuer || '').replace(/\/$/, ''), e.clientId);
+    }
     connections.update(connection.id, { status: 'needs-auth' });
+    // The client of the request that failed, not whatever is stored now: a
+    // sign-in may have saved a new one while that request ran. Registrations
+    // are kept under the issuer the resource named, which need not be spelt
+    // like the authorization server's own.
+    if (e?.oauthError !== 'invalid_client') return undefined;
+    // A record saved before registrationIssuer existed: the issuer as the
+    // resource names it is the authorization server's without a trailing slash.
+    const issuer = record?.client?.client_id === e.clientId && record?.registrationIssuer
+      ? record.registrationIssuer
+      : String(e.issuer || '').replace(/\/$/, '');
+    return forgetRejectedRegistration(e, issuer, e.clientId);
   }
 
   /** { authProvider?, headers } for one connection. Throws if its secret is gone. */
@@ -377,7 +427,7 @@ function createActionsService({
             last = await tm.accessToken();
             return last;
           } catch (e) {
-            if (e instanceof oauth.ReauthRequiredError) markNeedsReauth(connection);
+            if (e instanceof oauth.ReauthRequiredError) await markNeedsReauth(connection, e);
             throw e;
           }
         },
@@ -385,7 +435,7 @@ function createActionsService({
           try {
             await tm.refresh(last);
           } catch (e) {
-            if (e instanceof oauth.ReauthRequiredError) markNeedsReauth(connection);
+            if (e instanceof oauth.ReauthRequiredError) await markNeedsReauth(connection, e);
             throw e;
           }
         },
@@ -583,6 +633,8 @@ function createActionsService({
     const vendor = connectorById(connection.kind);
 
     let flow;
+    let dcrIssuer = null;
+    let reusedClient = null;
     try {
       const { challenge } = await probe(connection.url);
       const pr = await oauth.discoverProtectedResource({ serverUrl: connection.url, fetch: fetchImpl, challenge, allowLoopbackHttp });
@@ -601,15 +653,25 @@ function createActionsService({
       const client = await oauth.chooseClient({
         asMeta, issuer: pr.issuer, redirectUri: flow.redirectUri, scope, fetch: fetchImpl, registrations, vendor, clientMetadataUrl,
       });
+      if (client.method === 'dcr') {
+        dcrIssuer = pr.issuer;
+        if (client.reused) reusedClient = client;
+      }
       const pkce = oauth.pkcePair();
       const authorizeUrl = oauth.buildAuthorizeUrl({
         asMeta, client, redirectUri: flow.redirectUri, state, challenge: pkce.challenge, scope, resource: pr.resource,
       });
       await openAuthorizeUrl(authorizeUrl);
       const { code } = await flow.result;
-      const tokens = await oauth.exchangeCode({
-        fetch: fetchImpl, asMeta, client, code, verifier: pkce.verifier, redirectUri: flow.redirectUri, resource: pr.resource, now: now(),
-      });
+      let tokens;
+      try {
+        tokens = await oauth.exchangeCode({
+          fetch: fetchImpl, asMeta, client, code, verifier: pkce.verifier, redirectUri: flow.redirectUri, resource: pr.resource, now: now(),
+        });
+      } catch (e) {
+        await forgetRejectedRegistration(e, pr.issuer, e?.clientId);
+        throw e;
+      }
       secrets.save(secretKey(id), originOf(connection.url), {
         type: 'oauth',
         tokens,
@@ -617,6 +679,9 @@ function createActionsService({
         client: { client_id: client.client_id, client_secret: client.client_secret, token_endpoint_auth_method: client.token_endpoint_auth_method },
         asMeta: { issuer: asMeta.issuer, token_endpoint: asMeta.token_endpoint, authorization_endpoint: asMeta.authorization_endpoint },
         resource: pr.resource,
+        // Where a dynamic registration of this client is kept, to drop it once
+        // the server no longer knows the client.
+        ...(client.method === 'dcr' ? { registrationIssuer: pr.issuer } : {}),
       });
       tokenManagers.delete(id);
       connections.update(id, { status: 'ok', lastError: null });
@@ -628,6 +693,14 @@ function createActionsService({
         : '';
       log(`[actions] ${originOf(connection.url)} sign-in failed (${code})${provider}`);
       connections.update(id, { status: 'needs-auth' });
+      // A server that forgot the client usually shows an error page and never
+      // comes back to Steno. A sign-in with a stored registration that did not
+      // come back, or that the server refused as unknown, registers anew next
+      // time; the worst case is one spare registration.
+      if (reusedClient && (code === 'timeout' || code === 'cancelled'
+        || e?.providerError === 'invalid_client' || e?.providerError === 'unauthorized_client')) {
+        await forgetRegistration(dcrIssuer, reusedClient.client_id);
+      }
       if (e instanceof ActionError) throw e;
       const mapped = authorizeFailureCode(connection.kind, e);
       if (mapped) throw new ActionError(mapped, 'Sign-in did not complete');
@@ -713,8 +786,7 @@ function createActionsService({
 
   // ── cards ─────────────────────────────────────────────────────────────
   function cardsFile(summaryPath) {
-    const id = crypto.createHash('sha256').update(path.basename(summaryPath)).digest('hex').slice(0, 32);
-    return path.join(cardsDir, `${id}.json`);
+    return noteCardsFile(userDataDir, summaryPath, path);
   }
 
   /** `strict`: a file that is there but cannot be read now is an error, not an empty list to write back. */
@@ -935,7 +1007,6 @@ function createActionsService({
     // Cards the user filed with "Send to" are not suggestions: they neither
     // stop the first run after a note nor go when suggestions are replaced.
     const all = readCards(summaryPath);
-    const forgetsBefore = forgets.get(cardsFile(summaryPath)) || 0;
     const existing = all.filter((c) => !c.share);
     if (auto && (!connections.getAutoSuggest() || existing.length > 0)) return { skipped: true, cards: all.map((c) => enrichCard(c, p)) };
     if (!toolCatalogue(p).length) {
@@ -1003,8 +1074,11 @@ function createActionsService({
         updatedAt: now(),
       });
     }
-    // Deleted for good meanwhile: nothing that quotes the note is written again.
-    if ((forgets.get(cardsFile(summaryPath)) || 0) !== forgetsBefore) return { skipped: true, cards: [] };
+    // Deleted while the model ran: its cards went with it and stay gone.
+    if (!fs.existsSync(summaryPath)) {
+      log('[actions] the note was deleted while suggestions ran; they are dropped');
+      return { skipped: true, cards: [] };
+    }
     // Keep the history (approved, failed, dismissed); replace open proposals.
     // Read again: the user may have approved or dismissed a card meanwhile.
     // One whose approval is still being checked is on disk as proposed.
@@ -1042,13 +1116,6 @@ function createActionsService({
       updateCard(summaryPath, cardId, { status: 'dismissed' });
     }
     return getCards(summaryPath);
-  }
-
-  /** The note was deleted for good: its cards, which quote it, go with it. */
-  function forgetNote(summaryPath) {
-    const file = cardsFile(summaryPath);
-    forgets.set(file, (forgets.get(file) || 0) + 1);
-    fs.rmSync(file, { force: true });
   }
 
   /**
@@ -1220,7 +1287,6 @@ function createActionsService({
    * content gets a card of its own, since the user may have edited the first.
    */
   async function proposeChatAction(chatKey, { connectionId, tool: toolName, arguments: args, reason, simple: simpleId }, { share = false } = {}) {
-    const forgetsBefore = forgets.get(cardsFile(chatKey)) || 0;
     const p = await policy();
     if (!p.actionsEnabled) throw new ActionError('disabled-by-org', 'Your organisation has turned off actions');
     let connection;
@@ -1254,8 +1320,8 @@ function createActionsService({
     }
     const missing = placeholderArguments(schema, safeArgs);
     if (missing.length) return { rejected: 'placeholder', missing };
-    // The note was deleted for good meanwhile.
-    if ((forgets.get(cardsFile(chatKey)) || 0) !== forgetsBefore) throw new ActionError('not-found', 'The note is gone');
+    // Deleted meanwhile: nothing that quotes the note is written again.
+    if (share && !fs.existsSync(chatKey)) throw new ActionError('not-found', 'The note is gone');
     let card = {
       id: crypto.randomUUID(),
       connectionId: connection.id,
@@ -1333,11 +1399,32 @@ function createActionsService({
 
   return {
     list, addCustom, addLocal, shutdown, connectConnector, authorize, cancelAuthorize, refreshTools, setEnabled, remove, setAutoSuggest, setAutoApprove,
-    getCards, suggest, approve, dismiss, forgetNote, recent, hasUsableConnections,
+    getCards, suggest, approve, dismiss, recent, hasUsableConnections,
     chatToolset, callReadTool, proposeChatAction, proposeShare,
     // exposed for tests
     _stores: { connections, secrets, audit, cardsFile, local },
   };
+}
+
+/** The file that keeps a note's action cards. */
+function noteCardsFile(userDataDir, summaryPath, path = nodePath) {
+  const id = crypto.createHash('sha256').update(path.basename(summaryPath)).digest('hex').slice(0, 32);
+  return path.join(userDataDir, 'mcp-actions', `${id}.json`);
+}
+
+/**
+ * A deleted note's action cards go with it: they hold the arguments of its
+ * proposed and sent actions, so text from the note, and a later note of the
+ * same name would otherwise show them again. The audit log is not touched.
+ * Never throws; true when nothing is left.
+ */
+function removeNoteCards(userDataDir, summaryPath) {
+  try {
+    nodeFs.rmSync(noteCardsFile(userDataDir, summaryPath), { force: true });
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 /** What a card keeps of a simple action: enough to edit, preview and translate it. */
@@ -1386,4 +1473,4 @@ function authorizeFailureCode(kind, err) {
   return null;
 }
 
-module.exports = { createActionsService, ActionError, allowedByList, publicConnection, connectionAllowed, authorizeFailureCode, redactProviderText, failureDetail };
+module.exports = { createActionsService, removeNoteCards, ActionError, allowedByList, publicConnection, connectionAllowed, authorizeFailureCode, redactProviderText, failureDetail };

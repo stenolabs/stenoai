@@ -97,20 +97,20 @@ class SetupCheckJsonTests(unittest.TestCase):
         )
 
     def test_missing_optional_speaker_models_are_a_warning(self):
-        with patch("simple_recorder.sys.platform", "darwin"), patch(
-            "simple_recorder._run_speaker_model_command",
-            return_value={"success": True, "ready": False},
-        ):
-            res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform), patch("simple_recorder.sys.platform", platform), patch(
+                "simple_recorder._run_speaker_model_command",
+                return_value={"success": True, "ready": False},
+            ):
+                res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])
+                self.assertEqual(res.exit_code, 0, res.output)
+                data = _only_json(res.output)
+                speaker = next(c for c in data["checks"] if c["name"] == "speaker-diarization-model")
+                self.assertEqual(speaker["status"], "warn")
+                self.assertTrue(speaker["ok"])
 
-        self.assertEqual(res.exit_code, 0, res.output)
-        data = _only_json(res.output)
-        speaker = next(c for c in data["checks"] if c["name"] == "speaker-diarization-model")
-        self.assertEqual(speaker["status"], "warn")
-        self.assertTrue(speaker["ok"])
-
-    def test_non_macos_setup_omits_the_speaker_model_check(self):
-        with patch("simple_recorder.sys.platform", "linux"), patch(
+    def test_windows_setup_omits_the_speaker_model_check(self):
+        with patch("simple_recorder.sys.platform", "win32"), patch(
             "simple_recorder._run_speaker_model_command",
         ) as run_speaker_check:
             res = CliRunner().invoke(simple_recorder.setup_check, ["--json"])

@@ -376,6 +376,7 @@ const stenoai = {
     getUserName: () => invoke('get-user-name'),
     setUserName: (name) => invoke('set-user-name', name),
     getStoragePath: () => invoke('get-storage-path'),
+    getStorageStatus: () => invoke('get-storage-status'),
     setStoragePath: (p) => invoke('set-storage-path', p),
     pickStorageFolder: () => invoke('select-storage-folder'),
     getObsidianSync: () => invoke('get-obsidian-sync'),

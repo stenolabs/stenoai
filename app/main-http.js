@@ -34,7 +34,12 @@ async function postForm(fetch, url, params) {
   });
 }
 
-/** POST an OAuth token request; reject with `${label}: …` on an error body. */
+/**
+ * POST an OAuth token request; reject with `${label}: …` on an error body. The
+ * message prefers the provider's description, so the OAuth error code itself
+ * (`invalid_grant`, ...) rides along as `oauthError` for callers that must tell
+ * a refused grant from a passing failure.
+ */
 async function requestToken(fetch, url, params, { label, parseError, stampExpiry = false }) {
   const data = await postForm(fetch, url, params);
   let parsed;
@@ -43,7 +48,11 @@ async function requestToken(fetch, url, params, { label, parseError, stampExpiry
   } catch {
     throw new Error(parseError);
   }
-  if (parsed.error) throw new Error(`${label}: ${parsed.error_description || parsed.error}`);
+  if (parsed.error) {
+    const err = new Error(`${label}: ${parsed.error_description || parsed.error}`);
+    if (typeof parsed.error === 'string') err.oauthError = parsed.error;
+    throw err;
+  }
   if (stampExpiry) parsed.expires_at = Date.now() + (parsed.expires_in * 1000);
   return parsed;
 }
@@ -219,4 +228,16 @@ function createMainHttp({
   };
 }
 
-module.exports = { createMainHttp };
+/**
+ * Handler for app's 'select-client-certificate'. Since Electron 44 a net.fetch
+ * reaches it too (webContents is null), and left alone Electron would send the
+ * first matching certificate from the user's store. No main-process request
+ * needs one, so go on without. Requests of a window keep Electron's default.
+ */
+function declineClientCertificate(event, webContents, _url, _certificates, callback) {
+  if (webContents) return;
+  event.preventDefault();
+  callback();
+}
+
+module.exports = { createMainHttp, declineClientCertificate };

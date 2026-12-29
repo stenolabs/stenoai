@@ -61,6 +61,34 @@ describe('parseTranscript — diarised', () => {
   });
 });
 
+describe('parseTranscript — bracketed tags inside a turn', () => {
+  // Whisper writes sound tags such as [Music] or [Laughter] into the text, and
+  // a speaker may be named anything. Only a marker that starts a line is a
+  // speaker; a tag inside a turn stays part of its text.
+  test('a tag in the middle of a turn is not a speaker', () => {
+    const segs = parseTranscript('[00:01] [You] Welcome [Music] everyone\n\n[00:09] [Others] Thanks', true);
+    expect(segs).toEqual([
+      { speaker: 'You', text: 'Welcome [Music] everyone', timestamp: '00:01' },
+      { speaker: 'Others', text: 'Thanks', timestamp: '00:09' },
+    ]);
+  });
+
+  test('a tag right after the speaker marker stays in the text', () => {
+    const segs = parseTranscript('[00:01] [You] [Laughter] that was good', true);
+    expect(segs).toEqual([
+      { speaker: 'You', text: '[Laughter] that was good', timestamp: '00:01' },
+    ]);
+  });
+
+  test('a tag at the end of a turn stays in the text', () => {
+    const segs = parseTranscript('[You] See you [Applause]\n\n[Anna Schmidt] Bye', true);
+    expect(segs).toEqual([
+      { speaker: 'You', text: 'See you [Applause]', timestamp: undefined },
+      { speaker: 'Anna Schmidt', text: 'Bye', timestamp: undefined },
+    ]);
+  });
+});
+
 describe('parseTranscript — non-diarised', () => {
   test('splits into sentence segments with no speaker or timestamp', () => {
     const segs = parseTranscript('First sentence. Second sentence.', false);

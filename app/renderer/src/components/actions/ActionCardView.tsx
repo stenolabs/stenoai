@@ -176,6 +176,33 @@ export function ActionCardView({
   const inlineFields = fields ? fields.filter((f) => inlineKeys.includes(f.key)) : [];
   // A draft reads top to bottom like an email: To, Subject, Message.
   if (isEmail) inlineFields.sort((a, b) => inlineKeys.indexOf(a.key) - inlineKeys.indexOf(b.key));
+  // The fields not shown inline, under "More fields".
+  const moreFields = fields ? fields.filter((f) => !inlineKeys.includes(f.key)) : [];
+  const renderField = (f: FormField) => {
+    const id = `${idBase}-${f.key}`;
+    const fieldErrors = errors.filter((e) => fieldMatches(f, e));
+    return (
+      <div
+        key={f.key}
+        className={f.kind === 'boolean' ? 'flex items-center justify-between gap-3' : ''}
+      >
+        <label htmlFor={id} className="mb-1 block text-[12.5px]" style={{ color: 'var(--fg-2)' }}>
+          {f.required ? t('actions.card.requiredLabel', { label: f.label }) : f.label}
+        </label>
+        <FieldInput
+          id={id}
+          field={f}
+          value={formState[f.key] ?? ''}
+          onChange={(v) => setFormState((s) => ({ ...s, [f.key]: v }))}
+        />
+        {fieldErrors.map((e) => (
+          <p key={e.message} className="mt-1 text-[12px]" style={{ color: 'var(--fg-1)' }}>
+            {t('actions.card.fieldError', { field: f.label, message: e.message })}
+          </p>
+        ))}
+      </div>
+    );
+  };
   // Problems on nothing shown above are listed on their own.
   const otherErrors = errors.filter((e) => !inlineFields.some((f) => fieldMatches(f, e)));
   const summary = fields ? [] : summaryLines(card.arguments);
@@ -255,43 +282,17 @@ export function ActionCardView({
       {finished ? null : (
         <>
           {inlineFields.length > 0 && (
-            <div className="mt-3 flex flex-col gap-2.5">
-              {inlineFields.map((f) => {
-                const id = `${idBase}-${f.key}`;
-                const fieldErrors = errors.filter((e) => fieldMatches(f, e));
-                return (
-                  <div
-                    key={f.key}
-                    className={
-                      f.kind === 'boolean' ? 'flex items-center justify-between gap-3' : ''
-                    }
-                  >
-                    <label
-                      htmlFor={id}
-                      className="mb-1 block text-[12.5px]"
-                      style={{ color: 'var(--fg-2)' }}
-                    >
-                      {f.required ? t('actions.card.requiredLabel', { label: f.label }) : f.label}
-                    </label>
-                    <FieldInput
-                      id={id}
-                      field={f}
-                      value={formState[f.key] ?? ''}
-                      onChange={(v) => setFormState((s) => ({ ...s, [f.key]: v }))}
-                    />
-                    {fieldErrors.map((e) => (
-                      <p
-                        key={e.message}
-                        className="mt-1 text-[12px]"
-                        style={{ color: 'var(--fg-1)' }}
-                      >
-                        {t('actions.card.fieldError', { field: f.label, message: e.message })}
-                      </p>
-                    ))}
-                  </div>
-                );
-              })}
-            </div>
+            <div className="mt-3 flex flex-col gap-2.5">{inlineFields.map(renderField)}</div>
+          )}
+
+          {/* The other fields Approve sends, folded away but there to check. */}
+          {moreFields.length > 0 && (
+            <details className="mt-2.5" data-testid="action-more-fields">
+              <summary className="cursor-pointer text-[12.5px]" style={{ color: 'var(--fg-2)' }}>
+                {t('actions.card.moreFields', { count: moreFields.length })}
+              </summary>
+              <div className="mt-2 flex flex-col gap-2.5">{moreFields.map(renderField)}</div>
+            </details>
           )}
 
           {summary.length > 0 && (

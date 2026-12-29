@@ -37,7 +37,7 @@ const KNOWN: Record<string, KnownModel> = {
   // AWS Bedrock (SUPPORTED_BEDROCK_MODELS in src/config.py)
   'anthropic.claude-haiku-4-5-20251001-v1:0': { name: 'Claude Haiku 4.5', tier: 'fast' },
   'anthropic.claude-3-5-haiku-20241022-v1:0': { name: 'Claude Haiku 3.5', tier: 'fast' },
-  'anthropic.claude-sonnet-4-5-20250929-v2:0': { name: 'Claude Sonnet 4.5', tier: 'balanced' },
+  'anthropic.claude-sonnet-4-5-20250929-v1:0': { name: 'Claude Sonnet 4.5', tier: 'balanced' },
   'anthropic.claude-3-5-sonnet-20241022-v2:0': { name: 'Claude Sonnet 3.5', tier: 'balanced' },
   'anthropic.claude-opus-4-1-20250805-v1:0': { name: 'Claude Opus 4.1', tier: 'best' },
   // OpenRouter (OPENROUTER_RECOMMENDED_MODELS in src/cloud_providers.py)
