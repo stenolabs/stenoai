@@ -12636,8 +12636,11 @@ function getAiEnv() {
 // require_same_provider), so a question asked of a local model, with the notes
 // and files in it, does not go to a cloud service chosen meanwhile.
 function getChatEnv() {
-  const cfg = readConfigFile(configJsonPath()) || {};
-  return getBackendEnv({ ...getAiEnv(), ...chatProviderEnv(cfg) });
+  // With a second try, like the backend's own read: taking a file that is busy
+  // for a moment for "local" would get the question refused.
+  const cfg = readConfigFileAtLaunch(configJsonPath()) || {};
+  const aiEnv = getAiEnv();
+  return getBackendEnv({ ...aiEnv, ...chatProviderEnv(cfg, aiEnv) });
 }
 
 function getBackendEnv(extra = {}) {
