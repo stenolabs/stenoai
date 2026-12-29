@@ -17,7 +17,8 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
   const webContents = new EventEmitter();
   const events = [];
   webContents.send = (channel, value) => { events.push({ channel, value }); };
-  const win = { webContents, isDestroyed: () => false };
+  let visible = true;
+  const win = { webContents, isDestroyed: () => false, isVisible: () => visible };
   let response = 0;
   let checkBox = false;
   let source = null;
@@ -32,10 +33,10 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
     ipcMain: { handle: (name, callback) => { handlers[name] = callback; } },
     dialog: {
       showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
-      showMessageBox: async (_win, options) => { boxes.push(options); return { response, checkboxChecked: checkBox }; },
+      showMessageBox: async (_win, options) => { boxes.push({ ...options, visible }); return { response, checkboxChecked: checkBox }; },
       showSaveDialog: async () => { if (onSave) await onSave(); return { canceled: false, filePath: destination }; },
     },
-    getMainWindow: () => win, exposeMainWindow() {}, isBusy: () => busy,
+    getMainWindow: () => win, exposeMainWindow: () => { visible = true; }, isBusy: () => busy,
     ...(enterStorage ? { enterStorage } : {}), ...extra,
     getOutputDir: () => path.join(root, 'output'), getUserDataDir: () => root, isDeletePending,
     readMeeting: async () => ({ realPath: path.join(root, 'output', 'original_summary.json'), fingerprint: fingerprint ? fingerprint() : 'same',
@@ -46,6 +47,7 @@ async function setup(t, { platform = 'darwin', busy = false, findAudio, onSave, 
   });
   return { root, app, events, webContents, file, destination, service, meeting,
     invoke: (name, ...args) => handlers[name]({ sender: webContents }, ...args),
+    hide: () => { visible = false; }, visible: () => visible,
     response: value => { response = value; }, shared: () => shared, boxes,
     source: value => { source = value; },
     includeAudio: value => { checkBox = value; },
@@ -374,6 +376,35 @@ test('a quit can wait for a running import, but not forever', async t => {
     assert.equal((await importing).success, true);
     assert.equal(ctx.service.isWriting(), false);
   }
+});
+
+test('a quit waits for a running export too', async t => {
+  let waited;
+  const ctx = await setup(t, { prepareAudio: async () => {
+    waited = ctx.service.whenWritten();
+    return { audio: [], cleanup: async () => {} };
+  } });
+  ctx.source({ sourcePath: '/recordings/original.webm', identity: { dev: 1n, ino: 2n, size: 3n, mtimeNs: 4n, ctimeNs: 5n } });
+  ctx.includeAudio(true);
+  const exporting = ctx.invoke('export-meeting-package', 'original_summary.json');
+  await until(() => waited);
+  await waited;
+  assert.equal((await exporting).success, true);
+  assert.ok((await fs.stat(ctx.destination)).size > 0);
+  assert.equal(ctx.service.isWriting(), false);
+});
+
+test('a window closed meanwhile comes back for a question and for a failure', async t => {
+  const ctx = await setup(t);
+  ctx.hide();
+  assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).success, true);
+  assert.equal(ctx.boxes[0].visible, true);
+  ctx.hide();
+  assert.equal((await ctx.invoke('import-meeting-package', '/missing.stenomeeting')).success, false);
+  assert.equal(ctx.visible(), true);
+  const failing = await setup(t, { onSave: async () => { failing.hide(); await fs.writeFile(failing.destination, ''); } });
+  assert.equal((await failing.invoke('export-meeting-package', 'original_summary.json')).success, false);
+  assert.equal(failing.visible(), true);
 });
 
 test('nothing is imported any more once the app is on its way out', async t => {
