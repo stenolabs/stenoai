@@ -197,6 +197,28 @@ class LiteLlmClientTests(unittest.TestCase):
                         OllamaSummarizer(config=config)
                     fake_openai.assert_not_called()
 
+    def test_a_chat_asked_of_another_provider_is_refused(self):
+        # Asked of a local model or another Ollama server; since then a cloud
+        # service (which may need no key) or a different server was chosen.
+        from src.chat_query import require_same_provider
+        cloud = {"ai_provider": "cloud", "cloud_provider": "litellm", "litellm_api_url": "https://gw.example.com/v1"}
+        remote = {"ai_provider": "remote", "remote_ollama_url": "http://10.0.0.2:11434"}
+        cases = (
+            (cloud, "local", "", True), (cloud, "remote", "http://10.0.0.2:11434", True), (cloud, "cloud", "", False),
+            (remote, "local", "", True), (remote, "remote", "http://10.0.0.9:11434", True),
+            (remote, "remote", "http://10.0.0.2:11434", False), ({}, "from-a-later-version", "", False),
+        )
+        for settings, asked, url, refused in cases:
+            with self.subTest(settings=settings, asked=asked, url=url), tempfile.TemporaryDirectory() as tmp:
+                config, _ = _config(tmp, settings)
+                env = {**_env_without_key(), "STENOAI_CHAT_AI_PROVIDER": asked, "STENOAI_CHAT_REMOTE_URL": url}
+                with mock.patch.dict(os.environ, env, clear=True):
+                    if refused:
+                        with self.assertRaisesRegex(ValueError, "provider was changed"):
+                            require_same_provider(config)
+                    else:
+                        require_same_provider(config)
+
     def test_a_model_is_stored_for_the_service_it_was_chosen_for(self):
         with tempfile.TemporaryDirectory() as tmp:
             config, _ = _config(tmp, {"cloud_provider": "openai", "cloud_models": {"openai": "gpt-5-mini"}, "cloud_model": "gpt-5-mini"})

@@ -2,6 +2,7 @@
 import base64
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -94,6 +95,22 @@ def emit_step(step):
     print(f'CHAT_STEP:{encoded}', flush=True)
 
 
+def require_same_provider(config):
+    """Refuse a chat call Electron started for another AI provider (or another
+    remote Ollama server) than the one configured by now: the question, its
+    notes and files were meant for that one only. A call that names no provider
+    (the CLI by hand) goes ahead."""
+    asked = os.environ.get('STENOAI_CHAT_AI_PROVIDER')
+    if asked is None:
+        return
+    provider = config.get_ai_provider()
+    same = (asked if asked in config.VALID_AI_PROVIDERS else 'local') == provider
+    if same and provider == 'remote':
+        same = os.environ.get('STENOAI_CHAT_REMOTE_URL', '') == (config.get_remote_ollama_url() or '')
+    if not same:
+        raise ValueError('The AI provider was changed while this request was waiting. Try again.')
+
+
 def build_prompt_parts(data, config, load_note, load_corpus, resolve_language=None):
     """The pieces of a chat prompt: instructions, bounded context and history."""
     from src.chat_charts import CHART_INSTRUCTIONS
@@ -180,6 +197,7 @@ def run_chat_query(load_note, load_corpus, resolve_language=None):
         data = validate_request(json.loads(raw))
         from src.config import get_config
         from src.summarizer import OllamaSummarizer
+        require_same_provider(get_config())
         parts = build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language)
         emit_step(parts['step'])
         prompt = build_prompt(data, None, load_note, load_corpus, resolve_language, parts=parts)

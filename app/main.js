@@ -4585,7 +4585,7 @@ ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
 
 const activeQueryProcs = new Map();
 const contextQueries = new Map();
-const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, aiErrorCode } = require('./chat-query');
+const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode } = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   const sender = event.sender;
@@ -4631,6 +4631,9 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   };
   try {
     const payload = validateChatRequest(request);
+    // One environment for the whole answer, its plain-chat fallback included:
+    // it names the AI service the question was asked for.
+    const env = getChatEnv();
     if (payload.scope === 'live') {
       if (!systemAudioRecordingActive || request.recordingId !== String(recordingRuntimeState.startedAtMs)
           || !recordingRuntimeState.startedAtMs) throw new Error('This recording is no longer active.');
@@ -4650,7 +4653,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     const runPlain = () => {
       const query = runChatQuery({
         spawn,
-        backend: getBackendPath(), env: getBackendEnv(getAiEnv()), cwd: getBackendCwd(),
+        backend: getBackendPath(), env, cwd: getBackendCwd(),
         payload, send, onFinish: cleanup,
       });
       entry.cancel = query.cancel;
@@ -4659,7 +4662,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     // as an agent (chat-agent.js); otherwise exactly as before.
     const agentTools = await prepareChatAgentTools(payload, send);
     if (cancelled || sender.isDestroyed()) { cleanup(); return; }
-    if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, entry, send, cleanup, runPlain });
+    if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, env, entry, send, cleanup, runPlain });
     else runPlain();
   } catch (error) {
     if (!cancelled) send('query-done', { success: false, error: error.message });
@@ -4695,9 +4698,8 @@ async function prepareChatAgentTools(payload, send = () => {}) {
   }
 }
 
-function runChatAgent({ queryId, payload, tools, entry, send, cleanup, runPlain }) {
+function runChatAgent({ queryId, payload, tools, env, entry, send, cleanup, runPlain }) {
   const spawn = require('child_process').spawn;
-  const env = getBackendEnv(getAiEnv());
   const service = getMcpActionsService();
   const chatKey = `chat-${crypto.createHash('sha256').update(String(queryId)).digest('hex').slice(0, 24)}`;
   const procs = new Set();
@@ -12510,6 +12512,16 @@ function getAiEnv() {
     env.STENOAI_ADAPTER_TOKEN = session.token;
   }
   return env;
+}
+
+// A chat answer can take several backend calls and wait for an approval in
+// between. The backend refuses the next call when another AI provider (or
+// remote Ollama server) is configured by then (src/chat_query.py
+// require_same_provider), so a question asked of a local model, with the notes
+// and files in it, does not go to a cloud service chosen meanwhile.
+function getChatEnv() {
+  const cfg = readConfigFile(configJsonPath()) || {};
+  return getBackendEnv({ ...getAiEnv(), ...chatProviderEnv(cfg) });
 }
 
 function getBackendEnv(extra = {}) {
