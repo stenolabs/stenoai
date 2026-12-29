@@ -33,6 +33,8 @@ from src.chat_query import (
     MAX_PAYLOAD,
     build_prompt_parts,
     emit_step,
+    fit_scales,
+    fit_to_context,
     require_same_provider,
     user_turn_text,
     validate_request,
@@ -331,7 +333,8 @@ def _ollama_step(s, system, question, turns, tools, on_text):
         return o.get(k) if isinstance(o, dict) else getattr(o, k, None)
 
     text, calls = [], []
-    for chunk in s._chat_stream_no_think(client, **kwargs):
+    # reject_oversized: see src.chat_query.fit_to_context.
+    for chunk in s._chat_stream_no_think(client, reject_oversized=True, **kwargs):
         message = get(chunk, 'message') or {}
         piece = get(message, 'content') or ''
         if piece:
@@ -382,13 +385,22 @@ def run_chat_agent_step(load_note, load_corpus, resolve_language=None, make_summ
             from src.summarizer import OllamaSummarizer
             make_summarizer = OllamaSummarizer
         require_same_provider(get_config())
-        parts = build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language)
-        if not data.get('turns'):
-            emit_step(parts['step'])
+        summarizer = make_summarizer()
+        started = []
+
         def on_text(piece):
+            started.append(True)
             print(f"CHAT_AGENT_DELTA:{base64.b64encode(piece.encode('utf-8')).decode('ascii')}", flush=True)
 
-        result = run_step(data, make_summarizer(), parts, on_text)
+        def step(parts):
+            if not data.get('turns'):
+                emit_step(parts['step'])
+            return run_step(data, summarizer, parts, on_text)
+
+        result = fit_to_context(
+            lambda scale: build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language,
+                                             budget_scale=scale),
+            step, started=lambda: bool(started), scales=fit_scales(get_config()))
         encoded = base64.b64encode(json.dumps(result).encode('utf-8')).decode('ascii')
         print(f'CHAT_AGENT:{encoded}', flush=True)
     except ToolsUnsupported:

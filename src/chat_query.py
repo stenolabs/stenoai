@@ -243,15 +243,63 @@ def require_same_provider(config):
         raise ValueError('The AI provider was changed while this request was waiting. Try again.')
 
 
-def build_prompt_parts(data, config, load_note, load_corpus, resolve_language=None):
-    """The pieces of a chat prompt: instructions, bounded context and history."""
+# Shares of the room for meeting context, history and documents tried in turn
+# while a local or remote Ollama model rejects the prompt as longer than its
+# context window. The budget assumes 3.5 characters per token; a token-dense
+# note (Chinese, Japanese, a diarised transcript full of timestamps) packs far
+# more tokens into the same text. The instructions and the question are never
+# shortened. Cloud providers keep their single request and their own errors.
+FIT_SCALES = (1.0, 0.5, 0.25)
+
+
+def _shortenable_size(parts):
+    return sum(len(parts.get(key) or '') for key in ('context', 'history', 'attachments'))
+
+
+def fit_to_context(build, call, started=lambda: False, scales=FIT_SCALES):
+    """``call(build(scale))`` with the first of ``scales`` the model accepts.
+
+    Only a context-length rejection that came before any answer text is retried,
+    and only while a smaller scale still shortens the prompt; otherwise it
+    becomes ContextTooLargeError (context-too-long).
+    """
+    from src.summarizer import _is_context_overflow
+    previous = None
+    overflow = None
+    for scale in scales:
+        parts = build(scale)
+        if previous is not None and _shortenable_size(parts) >= previous:
+            continue  # the same prompt again; a smaller scale may still shorten it
+        previous = _shortenable_size(parts)
+        try:
+            return call(parts)
+        except Exception as exc:
+            if not _is_context_overflow(exc) or started():
+                raise
+            if len(scales) == 1:
+                raise
+            overflow = exc
+    raise ContextTooLargeError('Prompt longer than the model context') from overflow
+
+
+def fit_scales(config):
+    """FIT_SCALES for a local or remote Ollama model, one try for anything else."""
+    return FIT_SCALES if config.get_ai_provider() in ('local', 'remote') else (1.0,)
+
+
+def build_prompt_parts(data, config, load_note, load_corpus, resolve_language=None, budget_scale=1.0):
+    """The pieces of a chat prompt: instructions, bounded context and history.
+
+    ``budget_scale`` shrinks the room for context, history and documents (see
+    FIT_SCALES).
+    """
     from src.chat_charts import CHART_INSTRUCTIONS
     from src.summarizer import resolve_num_ctx
     # Reserve room for instruction overhead, the question and model output.
     total = (int(resolve_num_ctx(config.get_model()) * 3.5 * .55)
              if config.get_ai_provider() in ('local', 'remote') else 100_000)
     question = data['question'].strip()
-    remaining = max(0, total - len(question) - 1200 - len(CHART_INSTRUCTIONS))
+    remaining = int(max(0, total - len(question) - 1200 - len(CHART_INSTRUCTIONS)) * budget_scale)
     history: list[str] = []
     history_budget = min(12_000, remaining // 3)
     for turn in reversed(data.get('history', [])):
@@ -367,21 +415,30 @@ def run_chat_query(load_note, load_corpus, resolve_language=None):
         from src.config import get_config
         from src.summarizer import OllamaSummarizer
         require_same_provider(get_config())
-        parts = build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language)
-        emit_step(parts['step'])
-        prompt = build_prompt(data, None, load_note, load_corpus, resolve_language, parts=parts)
+        summarizer = OllamaSummarizer()
         answer_size = 0
-        for chunk in OllamaSummarizer().stream_chat_prompt(prompt):
-            if not isinstance(chunk, str):
-                raise ValueError('Invalid chunk')
-            answer_size += len(chunk.encode('utf-8'))
-            if answer_size > MAX_ANSWER:
-                raise ValueError('Answer too large')
-            # Split by characters before encoding: every protocol line remains
-            # far below the 1 MiB cap, even for multi-byte text / one-shot models.
-            for offset in range(0, len(chunk), 4096):
-                encoded = base64.b64encode(chunk[offset:offset + 4096].encode('utf-8')).decode('ascii')
-                print(f'CHAT_CHUNK:{encoded}', flush=True)
+
+        def answer(parts):
+            nonlocal answer_size
+            # A retry sends the same step again; the renderer replaces it by id.
+            emit_step(parts['step'])
+            prompt = build_prompt(data, None, load_note, load_corpus, resolve_language, parts=parts)
+            for chunk in summarizer.stream_chat_prompt(prompt, reject_oversized=True):
+                if not isinstance(chunk, str):
+                    raise ValueError('Invalid chunk')
+                answer_size += len(chunk.encode('utf-8'))
+                if answer_size > MAX_ANSWER:
+                    raise ValueError('Answer too large')
+                # Split by characters before encoding: every protocol line remains
+                # far below the 1 MiB cap, even for multi-byte text / one-shot models.
+                for offset in range(0, len(chunk), 4096):
+                    encoded = base64.b64encode(chunk[offset:offset + 4096].encode('utf-8')).decode('ascii')
+                    print(f'CHAT_CHUNK:{encoded}', flush=True)
+
+        fit_to_context(
+            lambda scale: build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language,
+                                             budget_scale=scale),
+            answer, started=lambda: answer_size > 0, scales=fit_scales(get_config()))
         if not answer_size:
             raise ValueError('Empty answer')
         print('CHAT_STREAM_COMPLETE', flush=True)
