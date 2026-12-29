@@ -394,11 +394,12 @@ test('a quit waits for a running export too', async t => {
   assert.equal(ctx.service.isWriting(), false);
 });
 
-test('a window closed meanwhile comes back for a question and for a failure', async t => {
-  const ctx = await setup(t);
+test('a window closed meanwhile comes back for a question and for a failure, not for a success', async t => {
+  const ctx = await setup(t, { isDeletePending: () => { ctx.hide(); return false; } }); // while it writes
   ctx.hide();
   assert.equal((await ctx.invoke('import-meeting-package', ctx.file)).success, true);
   assert.equal(ctx.boxes[0].visible, true);
+  assert.equal(ctx.visible(), false);
   ctx.hide();
   assert.equal((await ctx.invoke('import-meeting-package', '/missing.stenomeeting')).success, false);
   assert.equal(ctx.visible(), true);

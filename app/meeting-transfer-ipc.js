@@ -118,7 +118,6 @@ function registerMeetingTransferIpc({ app, ipcMain, dialog, getMainWindow, expos
         refuseDeleted();
         result = await importIntoLibrary(pkg, output, { beforePublish: refuseDeleted });
       } finally { leaveStorage(); }
-      showWindow();
       currentWindow().webContents.send('meeting-transfer-imported', result);
       return { success: true, ...result };
     } catch (error) { showWindow(); return safeFailure(error); }
