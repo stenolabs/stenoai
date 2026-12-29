@@ -1021,7 +1021,7 @@ function createActionsService({
   }
 
   function updateCard(summaryPath, cardId, patch) {
-    const cards = readCards(summaryPath);
+    const cards = readCards(summaryPath, { strict: true });
     const i = cards.findIndex((c) => c.id === cardId);
     if (i === -1) throw new ActionError('not-found', 'Action not found');
     cards[i] = { ...cards[i], ...patch, updatedAt: now() };
@@ -1030,13 +1030,14 @@ function createActionsService({
   }
 
   async function dismiss(summaryPath, cardId) {
-    const card = readCards(summaryPath).find((c) => c.id === cardId);
+    const cards = readCards(summaryPath, { strict: true });
+    const card = cards.find((c) => c.id === cardId);
     if (!card) throw new ActionError('not-found', 'Action not found');
     if (card.status === 'running' || card.status === 'done') throw new ActionError('invalid-state', 'This action can no longer be dismissed');
     if (card.share) {
       // A "Send to" card holds the whole note. Nothing refers to it once it is
       // dismissed (a suggestion stays so it is not made again), so it goes.
-      writeCards(summaryPath, readCards(summaryPath).filter((c) => c.id !== cardId));
+      writeCards(summaryPath, cards.filter((c) => c.id !== cardId));
     } else {
       updateCard(summaryPath, cardId, { status: 'dismissed' });
     }

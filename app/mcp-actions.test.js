@@ -658,6 +658,7 @@ test('cards that cannot be read just now are not written over', async () => {
   try {
     release();
     await assert.rejects(run, { code: 'read-failed' });
+    await assert.rejects(svc.dismiss(summary, card.id), { code: 'read-failed' });
   } finally {
     fs.readFileSync = read;
   }
