@@ -1,9 +1,11 @@
 import { test, expect } from '../fixtures/electron';
 import { skipWithoutSecureStorage } from '../fixtures/secure-storage';
-import { writeUserConfig, writeMeetingSummary } from '../fixtures/user-config';
+import { readUserConfig, writeUserConfig, writeMeetingSummary } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { startMockMcpServer } from '../fixtures/mock-mcp-server';
 import { existsSync, readFileSync } from 'fs';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import path from 'path';
 import { settleSetupGate } from '../fixtures/setup-gate';
 
@@ -18,6 +20,8 @@ import { settleSetupGate } from '../fixtures/setup-gate';
  *      and nothing is sent;
  *   3. Approve sends the edited arguments, the audit log records it, and the
  *      result goes back to the model, whose reply mentions it.
+ * A second test switches the AI provider while a card waits: the answer ends
+ * there and nothing reaches the newly chosen server.
  * Model-free (no real LLM, no network): runs in the t2 lanes.
  */
 
@@ -107,6 +111,64 @@ test('chat asks to create an issue: approval card in chat, approve sends the edi
     expect(JSON.parse(lines[0]!)).toMatchObject({ tool: 'create_issue', status: 'ok', connectionName: 'Team n8n' });
     expect(lines[0]).not.toContain('Prep release notes');
   } finally {
+    await ollama.close();
+    await mcp.close();
+  }
+});
+
+test('switching the AI provider while a card waits does not send the question to the new one', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.setTimeout(120_000);
+  writeUserConfig(userDataDir, { ai_provider: 'local', model: 'qwen3.5:9b', privacy_notice_seen: true });
+  const mcp = await startMockMcpServer({ auth: 'bearer', token: 'e2e-chat-token' });
+  const ollama = await startMockOllama({
+    installedModels: ['qwen3.5:9b'],
+    chatMessageQueue: [
+      { content: '', tool_calls: [{ function: { name: 'team_n8n__create_issue', arguments: { title: 'Prep the release notes', priority: 'high' } } }] },
+      { content: 'This answer must not appear.' },
+    ],
+  });
+  let otherRequests = 0;
+  const other = createServer((_req, res) => {
+    otherRequests += 1;
+    res.writeHead(500).end();
+  });
+  await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
+  const otherUrl = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+  try {
+    const { app, page } = await launchApp();
+    await skipWithoutSecureStorage(app);
+    await settleSetupGate(page);
+    const added = await page.evaluate(
+      (url) => (window as unknown as { stenoai: Bridge }).stenoai.actions.addCustom({ name: 'Team n8n', url, auth: 'bearer', token: 'e2e-chat-token' }),
+      mcp.url,
+    );
+    expect(added.connection.status).toBe('ok');
+    await page.evaluate(() => {
+      window.location.hash = '#/chat';
+    });
+    const whatsNew = page.getByRole('dialog').filter({ hasText: 'What’s new in Steno' });
+    if (await whatsNew.waitFor({ timeout: 5_000 }).then(() => true, () => false)) {
+      await page.keyboard.press('Escape');
+      await expect(whatsNew).toHaveCount(0);
+    }
+    const input = page.getByRole('textbox').first();
+    await input.fill('Create an issue for the release notes');
+    await input.press('Enter');
+    const card = page.getByRole('article', { name: 'Create issue via Team n8n' });
+    await expect(card.getByRole('button', { name: 'Approve' })).toBeVisible({ timeout: 60_000 });
+    const asked = ollama.chatRequests().length;
+
+    writeUserConfig(userDataDir, { ...readUserConfig(userDataDir), ai_provider: 'remote', remote_ollama_url: otherUrl });
+    await card.getByRole('button', { name: 'Approve' }).click();
+
+    await expect(page.getByText('Couldn’t get an answer').first()).toBeVisible({ timeout: 60_000 });
+    expect(ollama.chatRequests()).toHaveLength(asked);
+    expect(otherRequests).toBe(0);
+  } finally {
+    await new Promise((resolve) => other.close(resolve));
     await ollama.close();
     await mcp.close();
   }

@@ -2,6 +2,9 @@
 
 const MAX_BYTES = 1024 * 1024;
 const ERROR = 'Unable to answer. Check your AI provider and try again.';
+// Documents attached to a question (chat-attachments.js; src/chat_query.py MAX_ATTACHMENTS).
+const MAX_ATTACHMENTS = 5;
+const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 // Stable failure codes from src/ai_errors.py (CHAT_STREAM_ERROR:<code>,
 // CHAT_AGENT_ERROR:<code>). They carry no provider text, so they may travel to
@@ -26,9 +29,20 @@ function validateRequest(request) {
       || !['user', 'assistant'].includes(t.role) || typeof t.content !== 'string' || t.content.length > 4000)
       || history.reduce((sum, t) => sum + t.content.length, 0) > 12000) throw new Error('Invalid conversation history.');
   if (request.folder != null && (typeof request.folder !== 'string' || request.folder.length > 256)) throw new Error('Invalid folder.');
+  // Attached documents arrive as ids + names only; main resolves the ids to the
+  // stored text files (chat-attachments.js) before the backend sees them.
+  const attachments = request.attachments == null ? undefined : request.attachments;
+  if (attachments !== undefined && (!Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS
+      || attachments.some((a) => !a || typeof a !== 'object' || !ATTACHMENT_ID.test(String(a.id))
+        || typeof a.name !== 'string' || !a.name.trim() || a.name.length > 255))) {
+    throw new Error('Invalid attachments.');
+  }
   // Pick fields explicitly: a renderer cannot attach its own live transcript or
   // arbitrary file to a general query. Main resolves trusted context separately.
-  return { scope: request.scope, question: request.question, history, folder: request.scope === 'notes' ? request.folder : undefined };
+  return {
+    scope: request.scope, question: request.question, history, folder: request.scope === 'notes' ? request.folder : undefined,
+    ...(attachments && attachments.length ? { attachments: attachments.map((a) => ({ id: a.id, name: a.name, ...(a.truncated === true ? { truncated: true } : {}) })) } : {}),
+  };
 }
 
 function liveSnapshot(state, maxChars = 100000) {
@@ -40,6 +54,15 @@ function liveSnapshot(state, maxChars = 100000) {
   const prior = format(state.priorSegments, true);
   return [prior && `EARLIER IN THIS MEETING (before resume):\n${prior}`, current && `CURRENT RECORDING:\n${current}`]
     .filter(Boolean).join('\n\n').slice(-maxChars);
+}
+
+/** Names the AI provider a question is asked for; the backend checks it. */
+function chatProviderEnv(cfg) {
+  const provider = typeof cfg.ai_provider === 'string' ? cfg.ai_provider : 'local';
+  return {
+    STENOAI_CHAT_AI_PROVIDER: provider,
+    STENOAI_CHAT_REMOTE_URL: provider === 'remote' && typeof cfg.remote_ollama_url === 'string' ? cfg.remote_ollama_url : '',
+  };
 }
 
 /** Own a query's child/timeout/protocol lifecycle, independently of recording. */
@@ -102,4 +125,4 @@ function runQuery({ spawn, backend, env, cwd, payload, send, onFinish, timeoutMs
   return { cancel: () => finish(false, 'Answer stopped.') };
 }
 
-module.exports = { validateRequest, liveSnapshot, runQuery, aiErrorCode, AI_ERROR_CODES };
+module.exports = { validateRequest, liveSnapshot, runQuery, chatProviderEnv, aiErrorCode, AI_ERROR_CODES };

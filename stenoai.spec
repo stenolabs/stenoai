@@ -86,6 +86,10 @@ hiddenimports = [
     # CLI
     'click',
 
+    # Chat attachments: PDF text extraction (src/attachments.py). pypdf
+    # imports its codecs and filters lazily, so collect the whole package.
+    'pypdf',
+
     # Date handling
     'dateutil',
     'dateutil.parser',
@@ -135,6 +139,7 @@ else:
 # bundle silently breaks at runtime ("module not found" deep inside model
 # load). collect_submodules is the safe sledgehammer.
 hiddenimports += collect_submodules('pydantic')
+hiddenimports += collect_submodules('pypdf')
 hiddenimports += collect_submodules('numpy')
 hiddenimports += collect_submodules('huggingface_hub')
 

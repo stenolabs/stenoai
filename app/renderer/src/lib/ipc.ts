@@ -170,7 +170,26 @@ export interface ChatRequest {
   folder?: string | null;
   /** The chat conversation asking: a new question declines cards an earlier turn of it still waits on. */
   sessionId?: string;
+  /** Documents attached to this conversation, by id; main resolves them to their stored text. */
+  attachments?: Array<{ id: string; name: string; truncated?: true }>;
 }
+
+/** A document attached to a chat message: its extracted text is stored by main (chat-attachments.js). */
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  kind: 'pdf' | 'docx' | 'text' | 'markdown' | 'csv';
+  /** Characters of extracted text kept. */
+  chars: number;
+  /** The text was cut at the extraction cap. */
+  truncated: boolean;
+}
+
+export type AttachmentsResponse = Result<{
+  cancelled?: boolean;
+  attachments: ChatAttachment[];
+  errors: Array<{ name: string; code: string; error: string }>;
+}>;
 
 /** A read tool a chat-agent turn ran ("Searched Linear…"). */
 export interface ChatToolStep {
@@ -181,6 +200,14 @@ export interface ChatToolStep {
   title: string | null;
   /** context steps: how many notes the answer read. */
   count?: number;
+  /** context steps: how many attached documents the answer read. */
+  documents?: number;
+  /** context steps: how many of those were cut to fit the model. */
+  documentsShortened?: number;
+  /** context steps: attached documents that did not fit at all. */
+  documentsOmitted?: number;
+  /** Attached documents whose stored text is gone. */
+  documentsMissing?: number;
   /** connection reads on a custom URL or local command: the arguments, one bounded line. */
   detail?: string;
 }
@@ -209,6 +236,8 @@ export interface ChatSessionsBlob {
       actions?: ChatActionRecord[];
       /** A failed answer: its stable failure code (lib/aiError.ts). */
       error?: string;
+      /** User turns: the documents attached with this message; they stay in context for the rest of the chat. */
+      attachments?: ChatAttachment[];
     }>;
     createdAt: number;
     updatedAt: number;
@@ -386,7 +415,7 @@ export type MicPermissionStatus =
   | 'unknown';
 
 export type AiProvider = 'local' | 'remote' | 'cloud' | 'adapter';
-export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter';
+export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter' | 'litellm';
 
 /** The service a cloud API key is for; `url` counts for `custom` only. */
 export type CloudKeyService = { provider: CloudProvider; url: string };
@@ -1632,6 +1661,15 @@ export interface StenoaiBridge {
   chat: {
     save: RequestFn<[data: ChatSessionsBlob], Result<Record<string, never>>>;
     load: RequestFn<[], LoadChatSessionsResponse>;
+    /** Native picker for documents to attach (PDF, Word, text, Markdown, CSV). */
+    pickAttachments: RequestFn<[room: number], AttachmentsResponse>;
+    /** Dropped or pasted files; the preload resolves their paths. */
+    attachFiles: RequestFn<[files: File[]], AttachmentsResponse>;
+    /** e2e only: absent from the bridge outside the test harness. */
+    attachPaths?: RequestFn<[paths: string[]], AttachmentsResponse>;
+    removeAttachment: RequestFn<[id: string], Result<{ removed: boolean }>>;
+    /** The stored extracted text, for the preview. */
+    readAttachment: RequestFn<[id: string], Result<{ text: string }>>;
   };
 
   folders: {
@@ -1936,15 +1974,18 @@ export interface StenoaiBridge {
     setProvider: RequestFn<[p: AiProvider], Result<Record<string, never>>>;
     setRemoteOllamaUrl: RequestFn<[url: string], Result<Record<string, never>>>;
     testRemoteOllama: RequestFn<[url: string], Result<{ ok: boolean; message?: string }>>;
-    setCloudApiUrl: RequestFn<[url: string], Result<Record<string, never>>>;
+    /** `provider`: the service the address was typed for; each keeps its own. */
+    setCloudApiUrl: RequestFn<[url: string, provider?: 'custom' | 'litellm'], Result<{ cloud_api_url?: string }>>;
     /** Refused (`service_changed`) when `service` is no longer the configured one. */
     setCloudApiKey: RequestFn<[key: string, service: CloudKeyService], Result<Record<string, never>>>;
     setCloudProvider: RequestFn<[p: CloudProvider], Result<Record<string, never>>>;
-    setCloudModel: RequestFn<[m: string], Result<Record<string, never>>>;
+    setCloudModel: RequestFn<[m: string, provider?: 'litellm' | 'openrouter'], Result<Record<string, never>>>;
     setBedrockRegion: RequestFn<[region: string], Result<Record<string, never>>>;
     setBedrockInferenceProfile: RequestFn<[profile: string], Result<Record<string, never>>>;
     /** `warning: 'no_credit'`: the key works but its spending limit is used up (OpenRouter). */
     testCloudApi: RequestFn<[], Result<{ models?: string[]; warning?: 'no_credit' }>>;
+    /** LiteLLM only: the models the configured gateway lists (GET /v1/models). */
+    listCloudModels: RequestFn<[], Result<{ models: string[] }>>;
   };
 
   calendar: {

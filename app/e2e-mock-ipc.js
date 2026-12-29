@@ -474,8 +474,13 @@ function callerIdSettings(state) {
 // One cloud key per service, by the rule of the real store. Null for a custom
 // service without a usable address.
 const { bindingFor } = require('./cloud-key-store');
+// Each addressed service keeps its own address, like src/config.py.
+function cloudAddress(state) {
+  return (state.cloudProvider === 'litellm' ? state.litellmUrl : state.cloudApiUrl) || '';
+}
+
 function cloudKeyId(state) {
-  return bindingFor({ provider: state.cloudProvider, url: state.cloudApiUrl || '' })?.id ?? null;
+  return bindingFor({ provider: state.cloudProvider, url: cloudAddress(state) })?.id ?? null;
 }
 
 function cloudKeyOf(state) {
@@ -507,7 +512,8 @@ function install({ ipcMain, noteWrites }) {
     everSignedIn: false,
     model: 'gemma4:e2b-it-qat', // local/remote Ollama model (config.model)
     cloudProvider: 'openai',
-    cloudApiUrl: '',
+    cloudApiUrl: '', // the custom endpoint's address
+    litellmUrl: '', // the LiteLLM gateway's own address
     cloudModel: 'gpt-6-luna',
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
@@ -1614,7 +1620,7 @@ function install({ ipcMain, noteWrites }) {
       success: true,
       ai_provider: state.provider,
       cloud_provider: state.cloudProvider,
-      cloud_api_url: state.cloudApiUrl,
+      cloud_api_url: cloudAddress(state),
       cloud_model: state.cloudModel,
       model: state.model,
       remote_ollama_url: state.remoteUrl,
@@ -1644,6 +1650,7 @@ function install({ ipcMain, noteWrites }) {
         bedrock: 'anthropic.claude-haiku-4-5-20251001-v1:0',
         custom: 'gpt-4o-mini',
         openrouter: 'google/gemini-2.5-flash',
+        litellm: 'gpt-4o-mini',
       };
       if (!Object.prototype.hasOwnProperty.call(defaults, provider)) {
         return { success: false, error: `Invalid cloud provider: ${provider}` };
@@ -1652,17 +1659,45 @@ function install({ ipcMain, noteWrites }) {
       state.cloudModel = defaults[provider];
       return { success: true, cloud_provider: provider };
     },
-    'set-cloud-model': async (_event, model) => {
-      state.cloudModel = model;
+    // Mirrors set-cloud-api-url: http(s) only; a LiteLLM gateway is stored as
+    // its /v1 base.
+    'set-cloud-api-url': async (_event, url, provider = state.cloudProvider) => {
+      let value = String(url || '').trim();
+      if (value && !/^https?:\/\/[^/]/i.test(value)) {
+        return { success: false, error: 'The URL must start with http:// or https://.' };
+      }
+      if (value && provider === 'litellm') {
+        value = value.replace(/\/+$/, '').replace(/\/(chat\/completions|completions|models)$/, '');
+        if (!/\/v1$/.test(value)) value = `${value}/v1`;
+      }
+      if (provider === 'litellm') state.litellmUrl = value;
+      else state.cloudApiUrl = value;
+      return { success: true, cloud_api_url: value };
+    },
+    // LiteLLM model list. A gateway URL containing "nolist" has no /models
+    // route; a key containing "bad" is refused; anything else lists two models.
+    // global.__litellmCalls records { channel, url, key } per call.
+    'list-cloud-models': async () => {
+      const calls = global.__litellmCalls ||= [];
+      calls.push({ channel: 'list', url: cloudAddress(state), key: cloudKeyOf(state) || '' });
+      if (state.cloudProvider !== 'litellm') {
+        return { success: false, error: 'Model listing is only for a LiteLLM gateway', error_code: 'unknown' };
+      }
+      if ((cloudKeyOf(state) || '').includes('bad')) {
+        return { success: false, error: 'Gateway HTTP 401: Authentication Error', error_code: 'invalid_key' };
+      }
+      if (cloudAddress(state).includes('nolist')) {
+        return { success: false, error: 'Gateway HTTP 404: Not Found', error_code: 'unknown' };
+      }
+      return { success: true, models: ['team-gpt-4o', 'team-claude-sonnet'] };
+    },
+    'set-cloud-model': async (_event, model, provider = state.cloudProvider) => {
+      if (provider === state.cloudProvider) state.cloudModel = model;
       return { success: true, cloud_model: model };
     },
-    'set-cloud-api-url': async (_event, url) => {
-      state.cloudApiUrl = String(url || '').trim();
-      return { success: true, cloud_api_url: state.cloudApiUrl };
-    },
     'set-cloud-api-key': async (_event, key, service) => {
-      const custom = state.cloudProvider === 'custom';
-      if (service?.provider !== state.cloudProvider || (custom && service.url !== state.cloudApiUrl)) {
+      const addressed = state.cloudProvider === 'custom' || state.cloudProvider === 'litellm';
+      if (service?.provider !== state.cloudProvider || (addressed && service.url !== cloudAddress(state))) {
         return { success: false, error: 'service changed', error_code: 'service_changed' };
       }
       if (!cloudKeyId(state)) {
@@ -1675,6 +1710,23 @@ function install({ ipcMain, noteWrites }) {
       const tests = global.__cloudKeyTests ||= { calls: 0, providers: [] };
       tests.calls++;
       tests.providers.push(state.cloudProvider);
+      if (state.cloudProvider === 'litellm') {
+        // The tiny completion: no key needed; "bad" keys and a model named
+        // "missing" fail like a real gateway would.
+        (global.__litellmCalls ||= []).push({
+          channel: 'test',
+          url: cloudAddress(state),
+          key: cloudKeyOf(state) || '',
+          model: state.cloudModel,
+        });
+        if ((cloudKeyOf(state) || '').includes('bad')) {
+          return { success: false, error: 'Error code: 401 - Authentication Error', error_code: 'invalid_key' };
+        }
+        if (state.cloudModel.includes('missing')) {
+          return { success: false, error: 'Error code: 400 - Invalid model name passed in model=missing', error_code: 'unknown' };
+        }
+        return { success: true, model: state.cloudModel, models: [] };
+      }
       const key = cloudKeyOf(state);
       if (!key) return { success: false, error: 'No API key configured' };
       if (key.includes('bad')) {
@@ -2888,6 +2940,36 @@ function install({ ipcMain, noteWrites }) {
     }, 20);
     return { success: true, card };
   };
+  // Chat attachments (chat-attachments.js). The picker is a native dialog, so
+  // under mock IPC STENOAI_E2E_ATTACHMENT=<name> stands in for the user's choice:
+  // each pick "extracts" one document of that name; its text lives here so the
+  // preview reads it back; remove deletes it (the spec checks both).
+  const attachmentTexts = new Map();
+  global.__mockAttachments = attachmentTexts;
+  let attachmentSeq = 0;
+  const mockAttachment = (name) => {
+    attachmentSeq += 1;
+    const id = `att-e2e-${attachmentSeq}`;
+    const ext = String(name).split('.').pop().toLowerCase();
+    const kind = { pdf: 'pdf', docx: 'docx', md: 'markdown', csv: 'csv' }[ext] || 'text';
+    const text = `Extracted text of ${name}: the Q3 roadmap ships document attachments.`;
+    attachmentTexts.set(id, text);
+    return { id, name, kind, chars: text.length, truncated: process.env.STENOAI_E2E_ATTACHMENT_TRIMMED === '1' };
+  };
+  MOCKS['chat-attachment-pick'] = async () => {
+    const name = process.env.STENOAI_E2E_ATTACHMENT;
+    if (!name) return { success: true, cancelled: true, attachments: [], errors: [] };
+    return { success: true, attachments: [mockAttachment(name)], errors: [] };
+  };
+  MOCKS['chat-attachment-add'] = async (_event, paths) => ({
+    success: true,
+    attachments: (Array.isArray(paths) ? paths : []).filter((p) => /\.(pdf|docx|txt|md|csv)$/i.test(p)).map((p) => mockAttachment(p.split(/[\\/]/).pop())),
+    errors: (Array.isArray(paths) ? paths : []).filter((p) => !/\.(pdf|docx|txt|md|csv)$/i.test(p)).map((p) => ({ name: p.split(/[\\/]/).pop(), code: 'unsupported', error: 'Only these document types can be attached: .pdf, .docx, .txt, .md, .csv.' })),
+  });
+  MOCKS['chat-attachment-remove'] = async (_event, id) => ({ success: true, removed: attachmentTexts.delete(id) });
+  MOCKS['chat-attachment-read'] = async (_event, id) => (attachmentTexts.has(id)
+    ? { success: true, text: attachmentTexts.get(id) }
+    : { success: false, error: 'This attachment is no longer available.' });
   let chatData = null;
   MOCKS['load-chat-sessions'] = async () => ({ success: true, data: chatData });
   MOCKS['save-chat-sessions'] = async (_event, data) => {
@@ -2921,9 +3003,15 @@ function install({ ipcMain, noteWrites }) {
       return originalOn(channel, (event, queryId, request) => {
         global.__mockIpcCalls.push({ channel, args: [queryId, request] });
         const reply = process.env.STENOAI_E2E_CHAT_REPLY || '1. First point\n\n2. Second point\n\n3. Third point';
+        // What the answer read, as the backend reports it (src/chat_query.py
+        // context_step): the notes count plus the attached documents the
+        // request carried, so the trace line can say "Read 1 document · 3 notes".
+        const documents = Array.isArray(request && request.attachments) ? request.attachments.length : 0;
+        const contextStep = { id: 'context', source: 'context', connection: '', tool: 'notes', count: DEMO ? DEMO_MEETINGS.length : 3, title: null, ...(documents ? { documents } : {}) };
         // Tests release held answers explicitly to exercise recording transitions.
         const finish = () => {
           if (event.sender.isDestroyed()) return;
+          if (documents) event.sender.send('query-tool-step', { queryId, step: contextStep });
           event.sender.send('query-chunk', { queryId, chunk: reply });
           event.sender.send('query-done', { queryId, success: true });
         };
@@ -2975,7 +3063,7 @@ function install({ ipcMain, noteWrites }) {
           // Word by word, holding before the last word until __finishChat.
           const words = reply.split(/(?<= )/);
           const send = (c, d) => { if (!event.sender.isDestroyed()) event.sender.send(c, { queryId, ...d }); };
-          send('query-tool-step', { step: { id: 'context', source: 'context', connection: '', tool: 'notes', count: DEMO ? DEMO_MEETINGS.length : 3, title: null } });
+          send('query-tool-step', { step: contextStep });
           // STENOAI_E2E_CHAT_STREAM_MS slows the stream to a readable pace (demo tour).
           const stepMs = Number(process.env.STENOAI_E2E_CHAT_STREAM_MS) || 20;
           words.slice(0, -1).forEach((w, i) => setTimeout(() => send('query-chunk', { chunk: w }), 400 + stepMs * i));

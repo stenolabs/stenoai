@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { validateRequest, liveSnapshot, runQuery } = require('./chat-query');
+const { validateRequest, liveSnapshot, runQuery, chatProviderEnv } = require('./chat-query');
 
 test('snapshot excludes partials, keeps prior speech distinct, and caps context', () => {
   const segment = { text: 'Friday release', speaker: 'You', start: 12, isFinal: true };
@@ -21,6 +21,16 @@ test('general requests cannot inject a transcript or file; history is bounded', 
   assert.throws(() => validateRequest({ scope: 'live', question: 'a'.repeat(2001) }));
   for (const history of [new Array(2), Array(7).fill({ role: 'user', content: 'short' }), [{ role: 'user', content: 'x'.repeat(4001) }], Array(4).fill({ role: 'user', content: 'x'.repeat(3100) })]) {
     assert.throws(() => validateRequest({ scope: 'general', question: 'Q', history }));
+  }
+});
+
+test('attachments travel as bounded id + name pairs only', () => {
+  const ok = validateRequest({ scope: 'notes', question: 'Q', attachments: [{ id: 'att-1', name: 'a.pdf', path: '/etc/passwd', text: 'x' }] });
+  assert.deepEqual(ok.attachments, [{ id: 'att-1', name: 'a.pdf' }]);
+  assert.equal(validateRequest({ scope: 'notes', question: 'Q', attachments: [] }).attachments, undefined);
+  assert.equal(validateRequest({ scope: 'notes', question: 'Q' }).attachments, undefined);
+  for (const attachments of ['x', [{ id: '../x', name: 'a' }], [{ id: 'att-1' }], [{ id: 'att-1', name: ' ' }], Array(6).fill({ id: 'att-1', name: 'a' })]) {
+    assert.throws(() => validateRequest({ scope: 'notes', question: 'Q', attachments }), /Invalid attachments/);
   }
 });
 
@@ -102,4 +112,11 @@ test('aiErrorCode accepts only known codes', () => {
   assert.equal(aiErrorCode('failed'), 'unknown');
   assert.equal(aiErrorCode('tools-unsupported'), 'unknown');
   assert.equal(aiErrorCode(undefined), 'unknown');
+});
+
+test('a question names the provider it is asked for, and the server only for remote Ollama', () => {
+  const url = 'http://10.0.0.2:11434';
+  assert.deepEqual(chatProviderEnv({}), { STENOAI_CHAT_AI_PROVIDER: 'local', STENOAI_CHAT_REMOTE_URL: '' });
+  assert.deepEqual(chatProviderEnv({ ai_provider: 'cloud', remote_ollama_url: url }), { STENOAI_CHAT_AI_PROVIDER: 'cloud', STENOAI_CHAT_REMOTE_URL: '' });
+  assert.deepEqual(chatProviderEnv({ ai_provider: 'remote', remote_ollama_url: url }), { STENOAI_CHAT_AI_PROVIDER: 'remote', STENOAI_CHAT_REMOTE_URL: url });
 });

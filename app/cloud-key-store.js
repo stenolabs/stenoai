@@ -8,7 +8,8 @@
  * endpoint, handed the old key to the new party. A key now belongs to the
  * service it was entered for:
  *   - openai, anthropic, openrouter, bedrock: one key each;
- *   - custom: one key per origin of the configured address.
+ *   - custom and litellm: one key per origin of the configured address, each
+ *     service with an address and keys of its own.
  * A service without a key of its own gets none, and switching back finds the
  * earlier key again.
  *
@@ -16,7 +17,12 @@
  * bound to its origin and written atomically.
  */
 
-const VALID_CLOUD_PROVIDERS = ['openai', 'anthropic', 'bedrock', 'custom', 'openrouter'];
+const VALID_CLOUD_PROVIDERS = ['openai', 'anthropic', 'bedrock', 'custom', 'openrouter', 'litellm'];
+
+// The services reached at an address the person enters, and the setting that
+// holds it (src/config.py, _cloud_api_url_key).
+const ADDRESS_SETTING = { custom: 'cloud_api_url', litellm: 'litellm_api_url' };
+const hasAddress = (provider) => Object.hasOwn(ADDRESS_SETTING, provider);
 
 // Where each fixed service's key goes. Bedrock's host depends on the region,
 // the key does not, so it is bound to the service as a whole.
@@ -49,14 +55,15 @@ function readCloudTarget({ fs, configPath }) {
   }
   if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
   const provider = VALID_CLOUD_PROVIDERS.includes(config.cloud_provider) ? config.cloud_provider : 'openai';
-  const url = typeof config.cloud_api_url === 'string' ? config.cloud_api_url : '';
+  const address = config[ADDRESS_SETTING[provider] || 'cloud_api_url'];
+  const url = typeof address === 'string' ? address : '';
   return { provider, url };
 }
 
 /** What a key for this target is stored under, or null when it has no address yet. */
 function bindingFor(target) {
   if (!target) return null;
-  if (target.provider !== 'custom') {
+  if (!hasAddress(target.provider)) {
     const origin = FIXED_PROVIDER_ORIGINS[target.provider];
     return origin ? { id: target.provider, origin } : null;
   }
@@ -67,14 +74,14 @@ function bindingFor(target) {
     return null;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-  return { id: `custom:${parsed.origin}`, origin: parsed.origin };
+  return { id: `${target.provider}:${parsed.origin}`, origin: parsed.origin };
 }
 
 /** Whether a key entered for `expected` belongs to `target`, the service configured now. */
 function sameService(target, expected) {
   if (!target || !expected || typeof expected !== 'object') return false;
   if (expected.provider !== target.provider) return false;
-  if (target.provider !== 'custom') return true;
+  if (!hasAddress(target.provider)) return true;
   return typeof expected.url === 'string' && expected.url.trim() === target.url.trim();
 }
 
@@ -129,7 +136,8 @@ function brokenConfigNames(text, target) {
       return null;
     }
   };
-  return sameService(target, { provider: last('cloud_provider'), url: last('cloud_api_url') });
+  const provider = last('cloud_provider');
+  return sameService(target, { provider, url: last(ADDRESS_SETTING[provider] || 'cloud_api_url') });
 }
 
 /**
@@ -215,7 +223,24 @@ function createCloudKeyStore({
     let key = secretStore.load(binding.id, binding.origin);
     if ((typeof key !== 'string' || !key) && owner === binding.id) key = takeOverEarlierKey(binding);
     if (!key) return null;
-    return { key, provider: target.provider, url: target.provider === 'custom' ? target.url : '' };
+    return { key, provider: target.provider, url: hasAddress(target.provider) ? target.url : '' };
+  }
+
+  /**
+   * What a backend job gets in its environment: the service it is started for
+   * and that service's key, if it has one. The service is named without a key
+   * too, because a LiteLLM gateway may need none and a job that waited must
+   * still not go to another gateway.
+   */
+  function env() {
+    const cloud = load();
+    const target = cloud || readTarget();
+    if (!target) return {};
+    return {
+      ...(cloud ? { STENOAI_CLOUD_API_KEY: cloud.key } : {}),
+      STENOAI_CLOUD_API_KEY_PROVIDER: target.provider,
+      STENOAI_CLOUD_API_KEY_URL: hasAddress(target.provider) ? target.url : '',
+    };
   }
 
   function has() {
@@ -270,7 +295,7 @@ function createCloudKeyStore({
     return { success: true };
   }
 
-  return { load, has, save, decideEarlierKeyOwner };
+  return { load, env, has, save, decideEarlierKeyOwner };
 }
 
 module.exports = {
