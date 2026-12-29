@@ -85,6 +85,10 @@ import { whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
 import { cn, isMac } from '@/lib/utils';
 
+// One queue for every mount of the setup page: left and opened again while a
+// test runs, the next test still waits for it.
+const runConnectionTest = latestOnlyRunner();
+
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
 
@@ -815,7 +819,6 @@ export function Setup() {
 
   // One test at a time: each saves the provider settings it tests, and only
   // the newest may report.
-  const [runConnectionTest] = React.useState(latestOnlyRunner);
   const connect = async (keyOverride?: string) => {
     const key = (keyOverride ?? cloudApiKey).trim();
     if (!key) return;
