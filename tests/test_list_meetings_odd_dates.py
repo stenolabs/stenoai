@@ -41,9 +41,12 @@ class ListMeetingsOddDatesTests(unittest.TestCase):
                 _md(tmp, "newer", "Newer", 'date: "2026-08-02T10:00:00"')
                 _md(tmp, "older", "Older", 'date: "2026-07-01T10:00:00"')
                 _md(tmp, "odd", "Odd", date_line)
-                names = [m["session_info"]["name"] for m in _run(tmp) or []]
-                # Dated notes keep their order; the odd one comes last.
+                listed = _run(tmp) or []
+                names = [m["session_info"]["name"] for m in listed]
+                # Dated notes keep their order; the odd one comes last, undated:
+                # new Date(2026) in the app would read as a day in 1970.
                 self.assertEqual(names, ["Newer", "Older", "Odd"])
+                self.assertEqual(listed[2]["session_info"]["processed_at"], "")
 
     def test_a_json_note_with_a_null_date(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -51,8 +54,18 @@ class ListMeetingsOddDatesTests(unittest.TestCase):
             out = Path(tmp) / "output"
             (out / "nulled_summary.json").write_text(json.dumps(
                 {"session_info": {"name": "Nulled", "processed_at": None}, "summary": "s"}), encoding="utf-8")
-            names = [m["session_info"]["name"] for m in _run(tmp) or []]
-            self.assertEqual(names, ["Dated", "Nulled"])
+            listed = _run(tmp) or []
+            self.assertEqual([m["session_info"]["name"] for m in listed], ["Dated", "Nulled"])
+            self.assertEqual(listed[1]["session_info"]["processed_at"], "")
+
+    def test_a_json_note_with_a_number_for_a_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _md(tmp, "dated", "Dated", 'date: "2026-08-02T10:00:00"')
+            (Path(tmp) / "output" / "num_summary.json").write_text(json.dumps(
+                {"session_info": {"name": "Num", "processed_at": 2026}, "summary": "s"}), encoding="utf-8")
+            listed = _run(tmp) or []
+            self.assertEqual([m["session_info"]["name"] for m in listed], ["Dated", "Num"])
+            self.assertEqual(listed[1]["session_info"]["processed_at"], "")
 
 
 if __name__ == "__main__":
