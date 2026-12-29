@@ -242,7 +242,10 @@ test('a newer detection or turning detection off closes the one still offered, a
       show() {}
       close() { closed.push(this.body); }
     };
-    if (recorded) t.detect(ZOOM);
+    if (recorded) {
+      t.detect(ZOOM);
+      await t.start('auto_record');
+    }
     const requested = [];
     t.sandbox.requestAutoRecord = (appName) => requested.push(appName);
     t.sandbox.showMeetingDetectedNotification('First', OTHER, null);
