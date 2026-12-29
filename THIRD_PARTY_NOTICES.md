@@ -21,7 +21,7 @@ binary from the same source, run `scripts/build-ffmpeg-minimal.sh` (on Windows i
 MSYS2 UCRT64 shell, or on Linux with `FFMPEG_TARGET=windows-x86_64`).
 
 Not listed here: the libraries inside the Ollama archive (such as llama.cpp and
-ggml, MLX on macOS and the NVIDIA CUDA runtime on Linux), the FluidAudio package
+ggml, and MLX on macOS), the FluidAudio package
 in the macOS speaker detection helper, the Silero VAD model weights, and the Python
 and JavaScript dependencies.
 

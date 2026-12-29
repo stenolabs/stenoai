@@ -251,8 +251,8 @@ overrides an agent's own test-level defaults.
   diarize-sidecar/** + native-audio-helper/**>`); a hit skips the build and every T2 job
   restores from the cache, falling back to the uploaded artifact only on a miss. Bump
   `BACKEND_CACHE_VERSION` in `e2e.yml` to invalidate. The CI-only Linux bundle is built
-  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which drops Ollama's cuda/vulkan runners (~0.9 GB
-  that a GPU-less runner can never use) and is verified with
+  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which also drops Ollama's Vulkan runner
+  (Linux packages never ship the CUDA runners) and is verified with
   `scripts/verify_ollama_gpu_bundle.py --expect-pruned`; release builds
   (`build-linux.yml`) never set it.
   `.github/workflows/e2e-nightly.yml` (scheduled) and `e2e-release-gate.yml` reuse that
@@ -362,7 +362,7 @@ The app ships on **macOS** (primary, signed + notarised DMG), **Windows** (alpha
 - **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win`/`linux` blocks, or in the blocks electron-builder expects at the top level (`dmg`, `nsis`, `deb`, `rpm`, `toolsets`).
 - **Paths must be cross-platform.** Use `os.pathsep` (not `:`), `src.config.get_user_data_dir()` (Python) and `getUserDataDir()` (main.js) — never hardcode `~/Library/Application Support/...`. The `.exe` suffix + `shutil.which` for bundled binaries.
 - **Transcription backend dispatches by platform**: macOS uses `parakeet-mlx` (Apple Silicon GPU); Windows/Linux use `onnx-asr` (ONNX Runtime, CPU) — both behind `src/parakeet.py`. Call sites must not branch on engine. Windows is CPU-only today (slower; DirectML is a tracked follow-up).
-- **PyInstaller spec (`stenoai.spec`) is conditional per `sys.platform`** — MLX hidden-imports/dylibs on darwin, onnx-asr + `copy_metadata('onnx-asr')` + onnxruntime DLLs off-darwin; UPX off and Ollama GPU libs pruned on Windows. Keep new bundling additions gated so they don't bloat or break the other platform's bundle.
+- **PyInstaller spec (`stenoai.spec`) is conditional per `sys.platform`** — MLX hidden-imports/dylibs on darwin, onnx-asr + `copy_metadata('onnx-asr')` + onnxruntime DLLs off-darwin; UPX off and Ollama GPU libs pruned on Windows; Linux ships Ollama's Vulkan runner but not CUDA. Keep new bundling additions gated so they don't bloat or break the other platform's bundle.
 - **Verify all three.** Windows is built + smoke-tested in CI (`.github/workflows/build-windows.yml`, includes `onnx-selftest`), Linux via `build-linux.yml`; macOS via `build-release.yml`. When you can't test another platform locally, at minimum confirm the change is correctly gated.
 
 ## Brand Colors

@@ -1175,12 +1175,11 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Linux backend bundle. Built with STENOAI_PRUNE_OLLAMA_GPU=1: hosted runners
-  # have no GPU, and the cuda_v13/vulkan runners a Linux package ships are ~0.9 GB
-  # that every Linux job would download. The summariser still has
-  # its CPU runner (libggml-cpu*) and transcription is onnx-asr on CPU, so the
-  # T2 + pipeline lanes see the same code paths as before. Release bundles
-  # (build-linux.yml) never set the flag and keep those two runners; that
-  # workflow's verify step asserts they are present.
+  # have no GPU, so the vulkan runner a Linux package ships is left out here.
+  # The summariser still has its CPU runner (libggml-cpu*) and transcription is
+  # onnx-asr on CPU, so the T2 + pipeline lanes see the same code paths as before. Release bundles
+  # (build-linux.yml) never set the flag and keep that runner; that
+  # workflow's verify step asserts it is present.
   # ---------------------------------------------------------------------------
   build-backend-linux:
     name: Build backend bundle (Linux)

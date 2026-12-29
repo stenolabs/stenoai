@@ -416,7 +416,7 @@ jobs:
             echo "$line" >> "$GITHUB_STEP_SUMMARY"
           done
 
-      # One artifact per package: each is close to 1 GB, and testers need only one.
+      # One artifact per package: they are large, and testers need only one.
       - name: Upload Linux AppImage
         if: always()
         uses: actions/upload-artifact@v4
