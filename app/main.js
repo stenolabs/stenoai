@@ -80,6 +80,7 @@ const { createTeardownRegistry } = require('./teardown');
 const { createChildTracker } = require('./child-tracker');
 const { killProcessTreeNow } = require('./backend-cli');
 const { quitConfirmation, coversWork } = require('./quit-confirmation');
+const { viewMenuItem, reloadBlockedMessage } = require('./view-menu');
 const { createWindowsMenuKey } = require('./windows-menu-key');
 const { registerQuitDialog } = require('./quit-dialog-ipc');
 const pendingRecordings = require('./pending-recordings');
@@ -2094,6 +2095,17 @@ quitHold.register('deleted notes', {
   finish: () => Promise.all([...pendingDeletes.keys()].map((id) => commitPendingDelete(id))),
 });
 
+// What a reload of the window would interrupt now (view-menu.js): the capture
+// of a running recording, or the processing view, which also covers a stopped
+// recording still handed over to processing and a reprocess run. Null when a
+// reload is fine.
+function reloadBusyReason() {
+  if (systemAudioRecordingActive) return 'recording';
+  if (pendingCaptureStop || sysAudioHandoff || isProcessing || processingQueue.length > 0
+    || activeReprocessJobs.size > 0) return 'processing';
+  return null;
+}
+
 // Whether this launch works on a recording (records, hands over, queues or
 // processes it), or the delete of its note waits for Undo.
 function isRecordingInUse(audioFile) {
@@ -3064,6 +3076,15 @@ if (!gotSingleInstanceLock) {
         { label: 'Report a Bug', click: () => shell.openExternal('https://discord.gg/DZ6vcQnxxu') }
       ]
     };
+    // Reload waits while a recording or its processing runs (view-menu.js).
+    const viewItem = viewMenuItem({
+      label: process.platform === 'darwin' ? 'View' : '&View',
+      busy: reloadBusyReason,
+      blocked: (reason, win) => {
+        dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], ...reloadBlockedMessage(reason) })
+          .catch(() => {});
+      },
+    });
     const appMenu = Menu.buildFromTemplate(
       process.platform === 'darwin'
         ? [
@@ -3087,14 +3108,14 @@ if (!gotSingleInstanceLock) {
             },
             { role: 'fileMenu' },
             { role: 'editMenu' },
-            { role: 'viewMenu' },
+            viewItem,
             { role: 'windowMenu' },
             helpSubmenu
           ]
         : [
             { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit' }] },
             { role: 'editMenu' },
-            { role: 'viewMenu' },
+            viewItem,
             { role: 'windowMenu' },
             helpSubmenu
           ]
