@@ -3,17 +3,32 @@
 import sys
 from pathlib import Path
 
-# What scripts/build-ffmpeg-minimal.sh and scripts/download-ollama.sh write to
+# What scripts/build-ffmpeg-minimal.sh, scripts/download-ollama.sh and
+# scripts/build-diarize-sidecar.sh write to
 # bin/licenses/ for each binary on each platform.
-_OLLAMA = ("ollama/LICENSE",)
+_OLLAMA = (
+    "ollama/LICENSE",
+    # llama.cpp and ggml inside the Ollama archive (#695)
+    "llama.cpp/LICENSE",
+    "llama.cpp/LICENSE-jsonhpp",
+    "llama.cpp/LICENSE-cpp-httplib",
+)
+_OLLAMA_MAC = (*_OLLAMA, "mlx/LICENSE", "mlx-c/LICENSE")
 _FFMPEG_SOURCE_BUILD = ("ffmpeg/COPYING.LGPLv2.1", "ffmpeg/LICENSE.md")
 REQUIRED_LICENSES = {
-    "darwin": {"ffmpeg": _FFMPEG_SOURCE_BUILD, "ollama": _OLLAMA},
+    "darwin": {
+        "ffmpeg": _FFMPEG_SOURCE_BUILD,
+        "ollama": _OLLAMA_MAC,
+        # written by scripts/build-diarize-sidecar.sh
+        "steno-diarize": ("fluidaudio/LICENSE",),
+    },
     "linux": {"ffmpeg": (*_FFMPEG_SOURCE_BUILD, "musl/COPYRIGHT"), "ollama": _OLLAMA},
     # COPYING.winpthreads only exists with some toolchains;
     # build-ffmpeg-minimal.sh checks when it is needed.
     "win32": {"ffmpeg.exe": (*_FFMPEG_SOURCE_BUILD, "mingw-w64/COPYING"), "ollama.exe": _OLLAMA},
 }
+
+_SCRIPT = {"steno-diarize": "scripts/build-diarize-sidecar.sh"}
 
 
 def require_licenses(bin_dir: Path, *, platform: str = sys.platform) -> None:
@@ -29,5 +44,5 @@ def require_licenses(bin_dir: Path, *, platform: str = sys.platform) -> None:
             if not path.is_file() or path.stat().st_size == 0:
                 raise SystemExit(
                     f"bin/{binary} cannot be bundled: bin/licenses/{text} is missing or empty. "
-                    "Run scripts/download-ollama.sh again."
+                    f"Run {_SCRIPT.get(binary, 'scripts/download-ollama.sh')} again."
                 )

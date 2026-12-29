@@ -10,6 +10,10 @@ resources; this file says which component each one covers and where its source c
 | musl libc (statically linked into the Linux FFmpeg) | Linux | MIT | `licenses/musl/COPYRIGHT` | The `musl-dev` package of the build runner |
 | mingw-w64 runtime, and winpthreads where linked (statically linked into the Windows FFmpeg) | Windows | ZPL-2.1, MIT, BSD-3-Clause and public domain | `licenses/mingw-w64/COPYING`, `licenses/mingw-w64/COPYING.winpthreads` when MSYS2 ships it separately | The mingw-w64 toolchain of the build (MSYS2 UCRT64 `mingw-w64-ucrt-x86_64-gcc` in CI) |
 | Ollama | all | MIT | `licenses/ollama/LICENSE` | https://github.com/ollama/ollama at the tag pinned in `scripts/download-ollama.sh` |
+| llama.cpp and ggml, with nlohmann/json and cpp-httplib (`llama-server`, `libllama*`, `libggml*`, `libmtmd` in the Ollama archive) | all | MIT | `licenses/llama.cpp/LICENSE`, `licenses/llama.cpp/LICENSE-jsonhpp`, `licenses/llama.cpp/LICENSE-cpp-httplib` | https://github.com/ggml-org/llama.cpp at the tag in Ollama's `LLAMA_CPP_VERSION` (written to `licenses/llama.cpp/VERSION`) |
+| MLX and MLX C (`mlx_metal_v3/` in the Ollama archive) | macOS | MIT | `licenses/mlx/LICENSE`, `licenses/mlx-c/LICENSE` | https://github.com/ml-explore/mlx and https://github.com/ml-explore/mlx-c at the commits in Ollama's `MLX_VERSION` and `MLX_C_VERSION` (written to `licenses/mlx*/VERSION`) |
+| FluidAudio (linked into the speaker detection helper `steno-diarize`) | macOS | Apache-2.0; the code it includes from other projects under the licences in its `ThirdPartyLicenses/` | `licenses/fluidaudio/LICENSE`, `licenses/fluidaudio/ThirdPartyLicenses/` | https://github.com/FluidInference/FluidAudio at the version pinned in `diarize-sidecar/Package.resolved` |
+| Silero VAD model weights (`src/data/silero_vad.onnx`, and `src/data/silero_vad_16k.npz` taken from it by `scripts/export_silero_weights.py`) | all | MIT | `licenses/silero-vad/silero_vad.LICENSE` | https://github.com/snakers4/silero-vad, `src/silero_vad/data/silero_vad.onnx` as of v6.2 (unchanged through v6.2.3) |
 | Speech samples `src/data/lead_in_*.wav` (one sentence per language) | all | CC-BY-4.0 | https://creativecommons.org/licenses/by/4.0/ | FLEURS, by Google (Conneau et al., 2022), https://huggingface.co/datasets/google/fleurs; from the `dev` split, trimmed to the speech and scaled in volume: de 10128878214126221959, en 10280794863324544626, es 10027710469591428283, fr 10572150933399515603, it 10055650398672901952, nl 6329212200601542666, pt 10777509745863636963, ru 10479628937192443242 |
 
 The Linux and Windows FFmpeg also contain small parts of GCC's own runtime library
@@ -20,10 +24,10 @@ FFmpeg runs as a separate program; Steno does not link against it. To rebuild th
 binary from the same source, run `scripts/build-ffmpeg-minimal.sh` (on Windows in an
 MSYS2 UCRT64 shell, or on Linux with `FFMPEG_TARGET=windows-x86_64`).
 
-Not listed here: the libraries inside the Ollama archive (such as llama.cpp and
-ggml, MLX on macOS and the NVIDIA CUDA runtime on Linux), the FluidAudio package
-in the macOS speaker detection helper, the Silero VAD model weights, and the Python
-and JavaScript dependencies.
+Not listed here: the NVIDIA CUDA libraries in the Linux Ollama runner
+(`lib/ollama/cuda_v13/`), the compiler runtimes in the Ollama archive (GNU
+libgomp on Linux; LLVM libc++, libomp, libunwind and winpthreads on Windows), the
+libraries MLX builds in, and the Python and JavaScript dependencies.
 
 ## Speaker models on Linux
 

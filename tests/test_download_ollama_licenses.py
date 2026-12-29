@@ -1,0 +1,118 @@
+"""The licence part of scripts/download-ollama.sh (#604, #695), with curl faked."""
+
+import os
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+START = "# Ollama's release archives include no licence texts"
+END = "# Ollama's darwin tarball is universal"
+
+MIT = "MIT License\n\nCopyright (c) test\n"
+
+
+def _licence_part():
+    source = (REPO / "scripts/download-ollama.sh").read_text()
+    return source[source.index(START):source.index(END)]
+
+
+class DownloadOllamaLicensesTests(unittest.TestCase):
+    def run_part(self, system, served):
+        """Run the part in a temp bin/ with curl serving ``served`` (URL suffix -> text)."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)], check=False))
+        fake = tmp / "fakebin"
+        fake.mkdir()
+        files = tmp / "served"
+        files.mkdir()
+        table = []
+        for i, (suffix, text) in enumerate(served.items()):
+            (files / str(i)).write_text(text)
+            table.append(f'  *"{suffix}") src="{files / str(i)}" ;;')
+        (fake / "curl").write_text(textwrap.dedent("""\
+            #!/bin/bash
+            out=""; url=""
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                -o) out="$2"; shift 2 ;;
+                --retry|--retry-delay) shift 2 ;;
+                -*) shift ;;
+                *) url="$1"; shift ;;
+              esac
+            done
+            echo "$url" >> "$CURL_LOG"
+            case "$url" in
+            """) + "\n".join(table) + textwrap.dedent("""
+              *) exit 22 ;;
+            esac
+            if [ -n "$out" ]; then cp "$src" "$out"; else cat "$src"; fi
+            """))
+        (fake / "uname").write_text(f"#!/bin/sh\necho {system}\n")
+        for f in fake.iterdir():
+            f.chmod(0o755)
+        script = tmp / "part.sh"
+        script.write_text('set -e\nOLLAMA_VERSION="v9.9.9"\n' + _licence_part())
+        work = tmp / "bin"
+        work.mkdir()
+        env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "CURL_LOG": str(tmp / "curl.log")}
+        result = subprocess.run(["bash", str(script)], cwd=work, env=env, capture_output=True, text=True)
+        log = (tmp / "curl.log").read_text() if (tmp / "curl.log").exists() else ""
+        return result, work / "licenses", log
+
+    def served(self, **extra):
+        base = {
+            "ollama/v9.9.9/LICENSE": MIT,
+            "ollama/v9.9.9/LLAMA_CPP_VERSION": "b1234\n",
+            "ollama/v9.9.9/MLX_VERSION": "abc123\n",
+            "ollama/v9.9.9/MLX_C_VERSION": "def456\n",
+            "llama.cpp/b1234/LICENSE": MIT,
+            "llama.cpp/b1234/licenses/LICENSE-jsonhpp": MIT,
+            "llama.cpp/b1234/vendor/cpp-httplib/LICENSE": MIT,
+            "mlx/abc123/LICENSE": MIT,
+            "mlx-c/def456/LICENSE": MIT,
+        }
+        base.update(extra)
+        return base
+
+    def test_linux_takes_llama_cpp_texts_at_ollamas_pin(self):
+        result, lic, log = self.run_part("Linux", self.served())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for text in ("ollama/LICENSE", "llama.cpp/LICENSE", "llama.cpp/LICENSE-jsonhpp",
+                     "llama.cpp/LICENSE-cpp-httplib"):
+            self.assertEqual((lic / text).read_text(), MIT, text)
+        self.assertEqual((lic / "llama.cpp/VERSION").read_text().strip(), "b1234")
+        self.assertIn("ggml-org/llama.cpp/b1234/LICENSE", log)
+        self.assertFalse((lic / "mlx").exists())
+        self.assertNotIn("MLX_VERSION", log)
+
+    def test_macos_adds_mlx_and_mlx_c(self):
+        result, lic, _ = self.run_part("Darwin", self.served())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "mlx/LICENSE").read_text(), MIT)
+        self.assertEqual((lic / "mlx-c/LICENSE").read_text(), MIT)
+        self.assertEqual((lic / "mlx/VERSION").read_text().strip(), "abc123")
+
+    def test_a_pin_that_is_not_a_plain_tag_stops(self):
+        result, lic, _ = self.run_part("Linux", self.served(**{"ollama/v9.9.9/LLAMA_CPP_VERSION": "../evil\n"}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected LLAMA_CPP_VERSION", result.stderr)
+        self.assertFalse((lic / "llama.cpp/LICENSE").exists())
+
+    def test_a_text_that_is_not_the_expected_licence_leaves_nothing(self):
+        result, lic, _ = self.run_part("Linux", self.served(**{"llama.cpp/b1234/LICENSE": "404: Not Found"}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((lic / "llama.cpp/LICENSE").exists())
+
+    def test_a_failed_download_stops(self):
+        served = self.served()
+        del served["llama.cpp/b1234/vendor/cpp-httplib/LICENSE"]
+        result, lic, _ = self.run_part("Linux", served)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((lic / "llama.cpp/LICENSE-cpp-httplib").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

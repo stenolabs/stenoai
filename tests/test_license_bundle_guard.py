@@ -20,7 +20,7 @@ class LicenseBundleGuardTests(unittest.TestCase):
 
     def test_each_missing_or_empty_text_stops_the_build(self):
         for platform, binaries in REQUIRED_LICENSES.items():
-            for text in (text for texts in binaries.values() for text in texts):
+            for binary, text in ((b, t) for b, texts in binaries.items() for t in texts):
                 with self.subTest(platform=platform, text=text):
                     bin_dir = self._bin(platform)
                     require_licenses(bin_dir, platform=platform)
@@ -31,13 +31,22 @@ class LicenseBundleGuardTests(unittest.TestCase):
                         require_licenses(bin_dir, platform=platform)
 
                     path.unlink()
-                    with self.assertRaisesRegex(SystemExit, "download-ollama.sh"):
+                    script = "build-diarize-sidecar.sh" if binary == "steno-diarize" else "download-ollama.sh"
+                    with self.assertRaisesRegex(SystemExit, script):
                         require_licenses(bin_dir, platform=platform)
 
     def test_a_binary_that_is_not_there_needs_no_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             for platform in REQUIRED_LICENSES:
                 require_licenses(Path(tmp), platform=platform)
+
+    def test_the_native_libraries_need_their_texts(self):
+        for platform in ("darwin", "linux", "win32"):
+            ollama = next(t for b, t in REQUIRED_LICENSES[platform].items() if b.startswith("ollama"))
+            self.assertIn("llama.cpp/LICENSE", ollama)
+        self.assertIn("mlx/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
+        self.assertIn("mlx-c/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
+        self.assertEqual(REQUIRED_LICENSES["darwin"]["steno-diarize"], ("fluidaudio/LICENSE",))
 
 
 if __name__ == "__main__":

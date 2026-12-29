@@ -38,3 +38,18 @@ test -x "$OUT"
 codesign --sign - "$OUT" 2>/dev/null || true
 
 file "$OUT"
+
+# FluidAudio's licence and the ones it keeps for the code it includes, from the
+# exact checkout SwiftPM built (#695). Bundled under licenses/ by stenoai.spec.
+FLUID_SRC="$PKG/.build/checkouts/FluidAudio"
+FLUID_LICENSES="$ROOT/bin/licenses/fluidaudio"
+if [ ! -s "$FLUID_SRC/LICENSE" ]; then
+    echo "FluidAudio's LICENSE is missing from $FLUID_SRC" >&2
+    exit 1
+fi
+rm -rf "$FLUID_LICENSES"
+mkdir -p "$FLUID_LICENSES"
+cp "$FLUID_SRC/LICENSE" "$FLUID_LICENSES/LICENSE"
+if [ -d "$FLUID_SRC/ThirdPartyLicenses" ]; then
+    cp -R "$FLUID_SRC/ThirdPartyLicenses" "$FLUID_LICENSES/ThirdPartyLicenses"
+fi
