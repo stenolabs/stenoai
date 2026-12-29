@@ -980,6 +980,7 @@ export function useSystemAudioCapture() {
                 sysStreamsRef.current.some((s) => s.getAudioTracks().some((t) => t.readyState !== 'ended')),
               ),
             });
+            if (!switched && loopbackLost) void sourceReturns();
           },
           ...(followsCall && { preferredDevice: callMicrophone }),
         });
@@ -999,9 +1000,9 @@ export function useSystemAudioCapture() {
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now. One whose
         //    capture ends is asked for again (Linux reports that by itself).
-        let loopbacks = 0;
+        let loopbackLost: { error: unknown; atMs: number } | null = micOnlyReason ? { error: micOnlyReason, atMs: 0 } : null;
         const attachLoopback = (stream: MediaStream) => {
-          loopbacks += 1;
+          loopbackLost = null;
           const source = ctx.createMediaStreamSource(stream);
           source.connect(sysGain);
           source.connect(sysAnalyser);
@@ -1015,22 +1016,33 @@ export function useSystemAudioCapture() {
           sysStreamsRef.current = [...sysSources.keys()];
         };
         const isRunning = () => !cancelled() && !startFailed && activeRef.current;
-        const onLoopbackLost = async (error: unknown) => {
-          void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
-          // Without a microphone, it may just be changing to another one.
-          const lostAtMs = performance.now();
-          const before = loopbacks;
+        // System audio is lost. True if there is a microphone, or one comes in
+        // time: it may just be changing to another one. Else the recording is
+        // stopped. Whichever of the two was lost last asks.
+        let waitingFor: typeof loopbackLost = null;
+        const sourceReturns = async () => {
+          const lost = loopbackLost;
+          // One wait is enough: it sees by itself that a microphone came and went.
+          if (!lost || waitingFor === lost) return false;
+          waitingFor = lost;
           while (!micSource) {
-            const waitMs = Math.max(lostAtMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
+            const waitMs = Math.max(lost.atMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
             if (waitMs <= 0) {
-              await stopWithoutSource(describeError(error));
-              return;
+              await stopWithoutSource(describeError(lost.error));
+              waitingFor = null;
+              return false;
             }
             await new Promise((resolve) => { setTimeout(resolve, waitMs); });
-            // System audio can have been back too. Its next loss is another call.
-            if (!isRunning() || loopbacks !== before) return;
+            // System audio can have been back too. Its next loss is another ask.
+            if (!isRunning() || loopbackLost !== lost) return false;
           }
-          warnMicOnly(error);
+          waitingFor = null;
+          return true;
+        };
+        const onLoopbackLost = async (error: unknown) => {
+          loopbackLost = { error, atMs: performance.now() };
+          void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
+          if (await sourceReturns()) warnMicOnly(error);
         };
         const keepLoopback = (stream: MediaStream) => keepLoopbackAlive({
           stream,
@@ -1047,7 +1059,11 @@ export function useSystemAudioCapture() {
           onLost: (error) => { void onLoopbackLost(error); },
         });
         if (sysStream && !isLinux) keepLoopback(sysStream);
-        onLinuxLoopbackEnded = (error) => { if (isRunning()) void onLoopbackLost(error); };
+        onLinuxLoopbackEnded = (error) => {
+          if (!isRunning()) return;
+          if (sysStream) detachLoopback(sysStream);
+          void onLoopbackLost(error);
+        };
         if (lateLoopback) {
           bridge.recording.reportLoopbackStatus('recording started before system audio was ready');
           void lateLoopback.then((result) => {
