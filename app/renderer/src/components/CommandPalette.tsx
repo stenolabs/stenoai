@@ -47,6 +47,7 @@ interface SettingsEntry {
    *  exist, so indexing them would jump to a tab where nothing's there —
    *  filtered out below when not on mac (#405). */
   macOnly?: boolean;
+  notMac?: boolean;
 }
 
 // Searchable index of the app's settings, mapped to the tab each one lives on
@@ -69,6 +70,8 @@ const SETTINGS_INDEX: SettingsEntry[] = [
   { id: 'general-system-audio', tab: 'general', title: 'Record system audio', sub: 'Capture other participants', macOnly: true },
   { id: 'general-silence', tab: 'general', title: 'Auto-stop on silence', sub: 'End a recording when it goes quiet' },
   { id: 'general-launch', tab: 'general', title: 'Launch on login', sub: 'Start Steno automatically' },
+  { id: 'general-keep-running', tab: 'general', title: t('settings.general.keepRunning'), sub: t('settings.general.keepRunning.search'), notMac: true },
+  { id: 'general-spellcheck', tab: 'general', title: t('settings.general.spellcheck'), sub: t('settings.general.spellcheck.search'), notMac: true },
   // Cross-platform row (Electron's Tray covers the macOS menu bar and the
   // Windows system tray); its rendered label switches on platform, so mirror
   // that here so the title matches whatever GeneralTab shows.
@@ -99,7 +102,7 @@ const SETTINGS_INDEX: SettingsEntry[] = [
 // ("Record system audio", "Hide dock icon") don't exist on Windows/Linux, so
 // they're dropped from the index there — otherwise selecting one would jump to
 // a tab where the row isn't shown (#405).
-const AVAILABLE_SETTINGS = SETTINGS_INDEX.filter((s) => !s.macOnly || isMac);
+const AVAILABLE_SETTINGS = SETTINGS_INDEX.filter((s) => (isMac ? !s.notMac : !s.macOnly));
 
 /**
  * Global ⌘K search. Provides `open()` to descendants (the sidebar trigger) and

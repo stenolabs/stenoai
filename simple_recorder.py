@@ -2862,6 +2862,30 @@ def set_auto_install_when_idle_cmd(enabled: bool):
         print(json.dumps({"success": False, "error": "Failed to persist setting"}))
 
 
+@cli.command(name='set-keep-running')
+@click.argument('enabled', type=bool)
+def set_keep_running_cmd(enabled: bool):
+    """Set whether Steno keeps running when its window is closed."""
+    from src.config import get_config
+    config = get_config()
+    if config.set_keep_running_enabled(enabled):
+        print(json.dumps({"success": True, "keep_running_enabled": enabled}))
+    else:
+        print(json.dumps({"success": False, "error": "Failed to persist setting"}))
+
+
+@cli.command(name='set-spellcheck')
+@click.argument('enabled', type=bool)
+def set_spellcheck_cmd(enabled: bool):
+    """Set whether spelling is checked while typing."""
+    from src.config import get_config
+    config = get_config()
+    if config.set_spellcheck_enabled(enabled):
+        print(json.dumps({"success": True, "spellcheck_enabled": enabled}))
+    else:
+        print(json.dumps({"success": False, "error": "Failed to persist setting"}))
+
+
 @cli.command(name='get-identity-matching-enabled')
 def get_identity_matching_enabled_cmd():
     """Get whether cross-recording speaker identification is enabled."""

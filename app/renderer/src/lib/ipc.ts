@@ -894,6 +894,8 @@ export type GetTelemetryResponse = Result<{
 }>;
 export type GetPrivacyNoticeSeenResponse = Result<{ privacy_notice_seen: boolean }>;
 export type GetDockIconResponse = Result<{ hide_dock_icon: boolean }>;
+export type GetKeepRunningResponse = Result<{ keep_running_enabled: boolean }>;
+export type GetSpellcheckResponse = Result<{ spellcheck_enabled: boolean }>;
 export type GetMenuBarIconResponse = Result<{ show_menu_bar_icon: boolean }>;
 export type GetSystemAudioResponse = Result<{ system_audio_enabled: boolean }>;
 export type GetAutoDetectMeetingsResponse = Result<{ auto_detect_meetings_enabled: boolean }>;
@@ -1795,6 +1797,10 @@ export interface StenoaiBridge {
     >;
     getDockIcon: RequestFn<[], GetDockIconResponse>;
     setDockIcon: RequestFn<[v: boolean], Result<Record<string, never>>>;
+    getKeepRunning: RequestFn<[], GetKeepRunningResponse>;
+    setKeepRunning: RequestFn<[v: boolean], Result<Record<string, never>>>;
+    getSpellcheck: RequestFn<[], GetSpellcheckResponse>;
+    setSpellcheck: RequestFn<[v: boolean], Result<Record<string, never>>>;
     getMenuBarIcon: RequestFn<[], GetMenuBarIconResponse>;
     setMenuBarIcon: RequestFn<[v: boolean], Result<Record<string, never>>>;
     getSystemAudio: RequestFn<[], GetSystemAudioResponse>;

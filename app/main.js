@@ -120,6 +120,7 @@ const {
 } = require('./calendar-now');
 const { createMicActivity, micSourceKey } = require('./mic-activity');
 
+const { setUpSpellcheck } = require('./spellcheck');
 const { readConfigFile, readConfigFileAtLaunch, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -2523,9 +2524,10 @@ function createWindow(options = {}) {
 
 
 
-  // On macOS, hide to tray instead of destroying (like Slack, Spotify)
+  // On macOS, hide to tray instead of destroying (like Slack, Spotify).
+  // Elsewhere that is a setting.
   mainWindow.on('close', (event) => {
-    if (process.platform === 'darwin' && !isQuitting) {
+    if (!isQuitting && (process.platform === 'darwin' || (!quitFlowRunning && keepsRunning()))) {
       event.preventDefault();
       mainWindow.hide();
       return;
@@ -2910,6 +2912,13 @@ function quitAgain() {
   app.quit();
 }
 
+let spellcheck = null; // see spellcheck.js
+
+// Linux and Windows: whether closing the window leaves Steno running.
+function keepsRunning() {
+  return readConfigFlag(configJsonPath(), 'keep_running_enabled');
+}
+
 // Linux and Windows: closing the window quits the app (window-all-closed), and
 // once the window is gone there is nowhere left to ask. So while there is
 // something to ask about, or a recording is still being saved, turn the close
@@ -2939,6 +2948,9 @@ if (!gotSingleInstanceLock) {
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
   app.on('select-client-certificate', declineClientCertificate);
+  spellcheck = setUpSpellcheck({
+    app, isEnabled: () => readConfigFlag(configJsonPath(), 'spellcheck_enabled'),
+  });
   app.on('second-instance', (event, argv) => {
     if (process.platform === 'darwin') {
       for (const arg of argv.slice(1)) meetingTransfer.openFile(arg);
@@ -12085,6 +12097,26 @@ ipcMain.handle('set-dock-icon', async (event, hidden) => {
     sendDebugLog(`Error setting dock icon: ${error.message}`);
     return { success: false, error: error.message };
   }
+});
+
+// Two settings of Linux and Windows. main reads both from config.json itself.
+async function saveFlag(command, enabled) {
+  try {
+    return JSON.parse(await runPythonScript('simple_recorder.py', [command, String(Boolean(enabled))]));
+  } catch (error) {
+    sendDebugLog(`Error in ${command}: ${error.message}`);
+    return { success: false, error: error.message };
+  }
+}
+ipcMain.handle('get-keep-running', () => ({ success: true, keep_running_enabled: keepsRunning() }));
+ipcMain.handle('set-keep-running', (_event, enabled) => saveFlag('set-keep-running', enabled));
+ipcMain.handle('get-spellcheck', () => (
+  { success: true, spellcheck_enabled: readConfigFlag(configJsonPath(), 'spellcheck_enabled') }
+));
+ipcMain.handle('set-spellcheck', async (_event, enabled) => {
+  const saved = await saveFlag('set-spellcheck', enabled);
+  if (saved.success) spellcheck?.apply();
+  return saved;
 });
 
 ipcMain.handle('get-menu-bar-icon', async () => {
