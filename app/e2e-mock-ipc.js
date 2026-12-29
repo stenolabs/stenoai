@@ -67,7 +67,9 @@ const MINIMAL_WAV_BASE64 = buildSilentWavBase64(SILENT_WAV_SECONDS, SILENT_WAV_S
 // DetailContent renders without a backend.
 const SEED_MEETING = {
   session_info: {
-    name: 'Epsilon Planning',
+    // STENOAI_E2E_SEED_MEETING_NAME renames it (a placeholder-like title such
+    // as "TBD" for the share-send-to T1); every other spec keeps the default.
+    name: process.env.STENOAI_E2E_SEED_MEETING_NAME || 'Epsilon Planning',
     summary_file: process.env.STENOAI_E2E_EDIT_MARKDOWN === '1' ? 'epsilon_summary.md' : 'epsilon_summary.json',
     processed_at: '2026-06-19T12:00:00Z',
     duration_seconds: 1500,
@@ -973,7 +975,7 @@ function install({ ipcMain, noteWrites }) {
   if (process.env.STENOAI_E2E_SEED_ACTIONS === 'notion') {
     const notion = mockConnection({
       name: 'Notion', url: 'https://mcp.notion.com/mcp', origin: 'https://mcp.notion.com', locality: 'internet',
-      kind: 'notion', auth: 'oauth', account: 'Acme workspace', tools: NOTION_TOOLS,
+      kind: 'notion', auth: 'oauth', account: 'Acme workspace', tools: NOTION_TOOLS, takesNotes: true,
     });
     actionsState.connections.push(notion);
     // A simple action (app/mcp-simple-actions.js): flat fields on the card,
@@ -1007,7 +1009,7 @@ function install({ ipcMain, noteWrites }) {
     });
     const notion = mockConnection({
       name: 'Notion', url: 'https://mcp.notion.com/mcp', origin: 'https://mcp.notion.com', locality: 'internet',
-      kind: 'notion', auth: 'oauth', account: 'Larkspur', tools: NOTION_TOOLS,
+      kind: 'notion', auth: 'oauth', account: 'Larkspur', tools: NOTION_TOOLS, takesNotes: true,
     });
     actionsState.connections.push(linear, notion);
     actionsState.cards = [
@@ -1184,6 +1186,43 @@ function install({ ipcMain, noteWrites }) {
       return { success: true, cards: actionsState.cards.map(enrichMockCard) };
     },
     'actions-recent': async () => ({ success: true, entries: actionsState.recent }),
+    // "Send to" from the Share menu: a card built from the note, run at once on
+    // an "Always allow" connection, as the real proposeShare does.
+    'actions-propose-share': async (_event, _summaryFile, input) => {
+      global.__actionsProposedShare = [...(global.__actionsProposedShare || []), input];
+      const connection = input.target === 'email'
+        ? emailConnection
+        : actionsState.connections.find((c) => c.id === input.connectionId && c.kind === 'notion');
+      if (!connection) return { success: false, error_code: 'connection-unavailable', error: 'Connect Notion first' };
+      const tool = input.target === 'email' ? 'draft_email' : 'notion-create-pages';
+      const card = {
+        ...mockCard(connection, tool, input.arguments, '', ''),
+        share: true,
+        ...(input.target === 'email'
+          ? { connectionKind: 'email', toolTitle: 'Draft email', inputSchema: emailTool.EMAIL_TOOL.inputSchema }
+          : { connectionKind: 'notion', toolTitle: 'Create page', inputSchema: { type: 'object', properties: { title: { type: 'string', minLength: 1 }, content: { type: 'string' } }, required: ['title'], additionalProperties: false } }),
+      };
+      actionsState.cards.push(card);
+      if (connection.autoApprove && actionsPolicy().autoApproveAllowed) {
+        if (typeof global.__actionsFailDetail === 'string') {
+          Object.assign(card, { status: 'failed', autoApproved: true, result: { status: 'tool-error', link: null, text: '', detail: global.__actionsFailDetail } });
+          return { success: true, card: enrichMockCard(card), auto: true };
+        }
+        if (input.target === 'email') {
+          // The real mailto builder and shell.openExternal, as in actions-approve.
+          const res = await emailTool.runDraftEmail(input.arguments, {
+            openMailto: (url) => require('electron').shell.openExternal(url),
+            writeClipboard: async (text) => require('electron').clipboard.writeText(text),
+          });
+          Object.assign(card, { status: 'done', autoApproved: true, result: { status: 'ok', link: null, text: res.text } });
+          return { success: true, card: enrichMockCard(card), auto: true };
+        }
+        Object.assign(card, { status: 'done', autoApproved: true, result: { status: 'ok', link: 'https://mock.example/items/1', text: '' } });
+        recordRun(card, { autoApproved: true });
+        return { success: true, card: enrichMockCard(card), auto: true };
+      }
+      return { success: true, card: enrichMockCard(card) };
+    },
   };
 
   // Launch on login, stateful so a spec can see what Setup/Settings write.
@@ -2036,7 +2075,9 @@ function install({ ipcMain, noteWrites }) {
     // enough to tell a PDF from markdown, but a branded PDF's first 200 chars
     // are doctype and font CSS — the note itself is thousands of characters in,
     // so asserting WHICH note was shared needs the whole payload.
-    'share-note-file': async (_event, kind, defaultFilename, payload, anchor) => {
+    'share-system-locale': async () => process.env.STENOAI_E2E_SYSTEM_LOCALE || 'en-US',
+
+    'share-note-file': async (_event, kind, defaultFilename, payload, anchor, fallbackText) => {
       const logPath = process.env.STENOAI_E2E_SHARE_LOG;
       if (logPath) {
         fs.appendFileSync(
@@ -2047,6 +2088,7 @@ function install({ ipcMain, noteWrites }) {
             anchor,
             payloadLength: typeof payload === 'string' ? payload.length : null,
             payloadHead: typeof payload === 'string' ? payload.slice(0, 200) : null,
+            fallbackText: typeof fallbackText === 'string' ? fallbackText.slice(0, 200) : null,
           }) + '\n',
           'utf-8',
         );
@@ -2057,6 +2099,11 @@ function install({ ipcMain, noteWrites }) {
       }
       const delay = Number(process.env.STENOAI_E2E_SHARE_DELAY_MS || 0);
       if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      // STENOAI_E2E_SHARE_FALLBACK=1: answer as the real handler does when the
+      // PDF render failed and the fallback text was shared instead.
+      if (kind === 'pdf' && process.env.STENOAI_E2E_SHARE_FALLBACK === '1' && typeof fallbackText === 'string') {
+        return { success: true, fallback: 'text' };
+      }
       return { success: true };
     },
 

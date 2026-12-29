@@ -14,6 +14,7 @@ import {
   Download,
   FileDown,
   FileText,
+  Mail,
   PackageOpen,
   Folder as FolderIcon,
   Globe,
@@ -84,12 +85,23 @@ import {
   useCreateFolder,
 } from '@/hooks/useFolders';
 import { useActiveMeeting } from '@/lib/askBarContext';
-import { ipc, type Meeting, type Report, type Template } from '@/lib/ipc';
+import { ipc, type ActionConnection, type Meeting, type Report, type Template } from '@/lib/ipc';
 import { buildTranscriptBundle, defaultExportFilename } from '@/lib/transcriptBundle';
-import { buildNotesCopyText, type StructuredNoteSections } from '@/lib/notesCopy';
+import type { StructuredNoteSections } from '@/lib/notesCopy';
 import { buildNotesMarkdown } from '@/lib/notesMarkdown';
 import { buildNotesHtml, hasNotesContent } from '@/lib/notesPdf';
-import { unwrap } from '@/lib/result';
+import {
+  buildEmailText,
+  buildNotesClipboardHtml,
+  buildSlackMrkdwn,
+  reportAsMarkdown,
+  shareTitle,
+  type ShareTextReport,
+} from '@/lib/noteShareText';
+import { actionsKeys, useActionsOverview } from '@/hooks/useActions';
+import { actionErrorMessage } from '@/lib/actionErrors';
+import { BRAND_LOGOS, MULTICOLOR_LOGOS } from '@/routes/connect/brandLogos';
+import { ResultError, unwrap } from '@/lib/result';
 import { cn } from '@/lib/utils';
 import { navigate, setNavigationGuard } from '@/lib/router';
 import { NoteMarkdown, ReportProperties, splitFrontmatter, stripReasoning } from '@/lib/markdown';
@@ -139,6 +151,41 @@ function MenuDivider() {
       className="mx-2 my-1 h-px"
       style={{ background: 'var(--border-subtle)' }}
     />
+  );
+}
+
+// A menu-sized brand mark for the "Send to" entries: Slack in its own colours,
+// Notion in ink. Decorative; the entry's label names the destination.
+function MenuBrandMark({ brand }: { brand: 'slack' | 'notion' }) {
+  if (brand === 'slack') {
+    const logo = MULTICOLOR_LOGOS.slack;
+    return (
+      <svg viewBox={logo.viewBox} className="size-[13px] shrink-0" aria-hidden>
+        {logo.paths.map((p) => (
+          <path key={p.fill} d={p.d} fill={p.fill} />
+        ))}
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" className="size-[13px] shrink-0" aria-hidden>
+      <path d={BRAND_LOGOS.notion.path} fill="var(--fg-1)" />
+    </svg>
+  );
+}
+
+// In-flight key of the built-in email draft (Notion keys carry the connection id).
+const EMAIL_SEND_KEY = 'email';
+
+// Small-caps group label inside the Share menu ("Send to").
+function MenuGroupLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      className="px-3 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em]"
+      style={{ color: 'var(--fg-2)' }}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -752,6 +799,14 @@ function DetailContent({
     deleteReport.mutate({ summaryFile, reportId });
   };
 
+  // My notes tab: an always-available editable notes layer, independent of
+  // the summary. Persists to the `## User Notes` section (autosave). Local
+  // state resets per meeting because DetailContent is keyed by summaryFile.
+  const hasUserNotes = Boolean((meeting.user_notes ?? '').trim());
+  const [tab, setTab] = React.useState<'summary' | 'notes'>(() =>
+    meeting.steno_transfer && !meeting.summary?.trim() && hasUserNotes ? 'notes' : 'summary'
+  );
+
   const [copiedTranscript, setCopiedTranscript] = React.useState(false);
   const [exportError, setExportError] = React.useState<string | null>(null);
   // Built once per meeting — the transcript can be large, and it's read on every
@@ -822,6 +877,13 @@ function DetailContent({
   // built lazily on click in saveNotesPdf, not on every render. An open report
   // counts on its own: a transcript-only note (auto-summarise off) has no
   // structured sections but can still have a generated report on screen.
+  // The OS locale (with region) picks Letter or A4 for the PDF.
+  const systemLocale = useQuery({
+    queryKey: ['share', 'systemLocale'],
+    queryFn: () => ipc().share.systemLocale(),
+    staleTime: Infinity,
+  });
+
   // A report can OPEN with YAML frontmatter (a template that asks for it).
   // Markdown has no concept of it, so react-markdown renders the delimiters as
   // a rule and a heading underline (see splitFrontmatter). Split once here,
@@ -838,6 +900,20 @@ function DetailContent({
     ? Boolean(reportParts.body.trim() || reportParts.properties.length)
     : hasNotesContent(noteSections);
 
+  // The open report as the view renders it, for the PDF and the rich copy.
+  const renderedReport = () =>
+    activeReport
+      ? {
+          templateName: activeReport.template_name,
+          contentHtml: renderToStaticMarkup(
+            <>
+              <ReportProperties properties={reportParts.properties} />
+              <NoteMarkdown>{reportParts.body}</NoteMarkdown>
+            </>,
+          ),
+        }
+      : null;
+
   // Branded PDF of whichever note is on screen — the open template report when
   // one is selected, otherwise the Standard structured note. The report's
   // markdown is serialised with the SAME renderer the view above uses
@@ -850,20 +926,23 @@ function DetailContent({
   // from disagreeing again. Called on click, never on render: the branded shell
   // is ~45KB with its base64 font.
   const buildNotesPdfHtml = () =>
-    buildNotesHtml(
-      noteSections,
-      activeReport
-        ? {
-            templateName: activeReport.template_name,
-            contentHtml: renderToStaticMarkup(
-              <>
-                <ReportProperties properties={reportParts.properties} />
-                <NoteMarkdown>{reportParts.body}</NoteMarkdown>
-              </>,
-            ),
-          }
-        : null
-    );
+    buildNotesHtml(noteSections, renderedReport(), {
+      locale: systemLocale.data || navigator.language,
+      exportedAt: new Date(),
+      // The chips under the title in the view, as one line: the same
+      // formatters and labels, so the PDF says what the screen says. Not the
+      // space: a PDF is for others, and the folder's name is the user's own.
+      metaLine: [
+        noteSections.meta,
+        noteSections.participants.length === 0
+          ? undefined
+          : noteSections.participants.length === 1
+            ? t('meeting.participantCount.one', { count: 1 })
+            : t('meeting.participantCount.other', { count: noteSections.participants.length }),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    });
 
   // Hands finished HTML to the export-note-pdf IPC, which rasterises + writes it.
   const saveNotesPdf = async () => {
@@ -884,17 +963,35 @@ function DetailContent({
     }
   };
 
-  // Copies whichever note is on screen: the open template report when one is
-  // selected, otherwise the Standard structured note.
-  const copyNotes = () => {
-    if (notesExportBlocked) return;
-    const text = buildNotesCopyText(
-      noteSections,
-      activeReport ? { content: stripReasoning(activeReport.content) } : null
-    );
-    void navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  // Copies whichever note is on screen (the open report, or the Standard
+  // note) in two formats at once: text/html, clean semantic markup that Gmail,
+  // Outlook, Notion and Google Docs paste as formatted text, and text/plain,
+  // the Markdown that Obsidian, GitHub and editors want. Where the rich
+  // clipboard API is missing it falls back to the Markdown alone. Returns
+  // whether the copy landed, so the menu only self-closes on success.
+  const copyNotes = async () => {
+    if (notesExportBlocked) return false;
+    setExportError(null);
+    try {
+      const markdown = buildNotesMarkdown(noteSections, reportForExport);
+      const html = buildNotesClipboardHtml(noteSections, renderedReport());
+      if (typeof ClipboardItem !== 'undefined' && typeof navigator.clipboard.write === 'function') {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([markdown], { type: 'text/plain' }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(markdown);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+      return true;
+    } catch (error) {
+      setExportError(t('noteShare.copyFailed', { error: getErrorMessage(error) }));
+      return false;
+    }
   };
 
   // The active report, reasoning stripped, in the shape the note builders take.
@@ -990,6 +1087,22 @@ function DetailContent({
   type ShareEntry = 'notes-pdf' | 'notes-md' | 'transcript';
   const [sharing, setSharing] = React.useState<ShareEntry | null>(null);
 
+  // A non-error outcome worth telling the user about (the PDF fell back to
+  // text). Shown under the header like exportError, as a polite status.
+  const [shareNotice, setShareNotice] = React.useState<string | null>(null);
+  const shareNoticeTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showShareNotice = (message: string) => {
+    setShareNotice(message);
+    if (shareNoticeTimer.current) clearTimeout(shareNoticeTimer.current);
+    shareNoticeTimer.current = setTimeout(() => setShareNotice(null), 8000);
+  };
+  React.useEffect(
+    () => () => {
+      if (shareNoticeTimer.current) clearTimeout(shareNoticeTimer.current);
+    },
+    []
+  );
+
   const runShare = async (
     entry: ShareEntry,
     kind: 'pdf' | 'text',
@@ -997,6 +1110,7 @@ function DetailContent({
     filename: string,
     payload: string,
     trigger: HTMLElement,
+    fallbackText?: string,
   ) => {
     // The disabled attribute already blocks the second click; this is what
     // actually holds if a re-render lands between the click and the state
@@ -1009,10 +1123,15 @@ function DetailContent({
     const anchor = { x: Math.round(rect.left), y: Math.round(rect.bottom) };
     setSharing(entry);
     setExportError(null);
+    setShareNotice(null);
     try {
-      const res = await ipc().share.shareFile(kind, filename, payload, anchor);
+      const res = await ipc().share.shareFile(kind, filename, payload, anchor, fallbackText);
       if (!res.success) {
         setExportError(`Couldn't share ${what}: ${res.error || 'unknown error'}`);
+      } else if (res.fallback === 'text') {
+        // The PDF render failed and the note went to the sheet as text: say
+        // so, or the user finds a .txt attachment with no explanation.
+        showShareNotice(t('noteShare.sharedAsText'));
       }
     } catch (error) {
       setExportError(`Couldn't share ${what}: ${getErrorMessage(error)}`);
@@ -1020,6 +1139,163 @@ function DetailContent({
       setSharing(null);
     }
   };
+
+  // ── Send to ─────────────────────────────────────────────────────────
+  // The open report in the shape the text builders take, frontmatter apart.
+  const shareReport: ShareTextReport | null = activeReport
+    ? { templateName: activeReport.template_name, body: reportParts.body, properties: reportParts.properties }
+    : null;
+
+  // Copy for Slack: the entry's own label says it landed, then the
+  // menu closes, the same feedback the other copies give.
+  const [copiedFor, setCopiedFor] = React.useState<'slack' | null>(null);
+  const copyFor = async (target: 'slack') => {
+    if (notesExportBlocked || !canExportNotesPdf) return false;
+    setExportError(null);
+    try {
+      await navigator.clipboard.writeText(buildSlackMrkdwn(noteSections, shareReport));
+      setCopiedFor(target);
+      setTimeout(() => setCopiedFor(null), 1500);
+      return true;
+    } catch (error) {
+      setExportError(t('noteShare.copyFailed', { error: getErrorMessage(error) }));
+      return false;
+    }
+  };
+
+  // Connected apps that can take the note: enabled, signed in, allowed by the
+  // org, and offering the tool. Nothing shows for a connection that is not set
+  // up, so the group only lists places the note can actually go.
+  const actionsOverview = useActionsOverview();
+  const actionsPolicy = actionsOverview.data?.policy;
+  const notionConnections = (actionsOverview.data?.connections ?? []).filter(
+    (c) =>
+      c.kind === 'notion' &&
+      c.enabled &&
+      c.status === 'ok' &&
+      !c.blockedByPolicy &&
+      c.takesNotes
+  );
+  // Two workspaces must not read the same: a note could go to the wrong one.
+  const notionLabel = (connection: ActionConnection) => {
+    if (notionConnections.length < 2) return t('noteShare.sendToNotion');
+    const account = connection.account ?? '';
+    const unique = account && notionConnections.filter((c) => c.account === account).length === 1;
+    const number = `#${notionConnections.indexOf(connection) + 1}`;
+    return t('noteShare.sendToNotionAccount', {
+      account: unique ? account : [account, number].filter(Boolean).join(' '),
+    });
+  };
+  const emailConnection = (actionsOverview.data?.connections ?? []).find(
+    (c) => c.kind === 'email' && c.enabled && !c.blockedByPolicy
+  );
+  const canSendToApps = Boolean(actionsPolicy?.actionsEnabled);
+  const canEmailDraft = canSendToApps && Boolean(emailConnection) && actionsPolicy?.emailDraftsAllowed !== false;
+
+  // Which send is in flight, and what the last one did: ran ('sent', the app
+  // is "Always allow") or is waiting for approval as a card under the note.
+  const myNotesUnsaved = React.useRef(false);
+  const onMyNotesUnsaved = React.useCallback((unsaved: boolean) => {
+    myNotesUnsaved.current = unsaved;
+  }, []);
+  const [sendingTo, setSendingTo] = React.useState<string | null>(null);
+  const [sentTo, setSentTo] = React.useState<{ key: string; outcome: 'sent' | 'review' } | null>(null);
+  const sendToApp = async (
+    key: string,
+    buildInput: () => Parameters<ReturnType<typeof ipc>['actions']['proposeShare']>[1]
+  ) => {
+    if (sendingTo || sentTo || notesExportBlocked || !canExportNotesPdf) return;
+    // Captured BEFORE the await, as for the copies.
+    const epoch = shareEpoch.current;
+    setSendingTo(key);
+    setExportError(null);
+    try {
+      const res = await ipc().actions.proposeShare(routeSummaryFile, buildInput());
+      if (!res.success) {
+        setExportError(
+          t('noteShare.sendFailed', {
+            error:
+              res.error_code === 'note-too-long'
+                ? t('noteShare.tooLong')
+                : res.error_code === 'invalid-arguments'
+                  ? t('noteShare.needsTitleAndText')
+                  : actionErrorMessage(new ResultError(res.error || '', res.error_code)),
+          })
+        );
+        return;
+      }
+      void qc.invalidateQueries({ queryKey: actionsKeys.all });
+      // `auto` only says that the app is "Always allow" and it was tried.
+      const failed = res.card.status === 'failed';
+      const outcome = res.card.status === 'done' ? 'sent' : 'review';
+      if (failed) {
+        setExportError(
+          t('noteShare.sendFailed', {
+            error:
+              res.card.result?.status === 'needs-auth'
+                ? t('actions.error.needsAuth')
+                : res.card.result?.detail || t('meeting.unknownError'),
+          })
+        );
+      }
+      setSentTo({ key, outcome });
+      // The label says what happened, then the menu closes, as for the copies.
+      // Until then the entries stay off, so a second click cannot send again.
+      setTimeout(() => setSentTo((cur) => (cur?.key === key ? null : cur)), 1200);
+      closeShareAfterCopy(epoch);
+      if (outcome === 'review') {
+        // The card waits under the note: bring it into view once it renders.
+        // Not from My notes that are not saved yet: should that fail, they are
+        // only on screen.
+        if (!myNotesUnsaved.current) setTab('summary');
+        setTimeout(() => {
+          document
+            .querySelector('[data-testid="suggested-actions"]')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 1000);
+      }
+    } catch (error) {
+      setExportError(t('noteShare.sendFailed', { error: getErrorMessage(error) }));
+    } finally {
+      setSendingTo(null);
+    }
+  };
+  // A placeholder-like name ("TBD") would be refused as a model placeholder,
+  // so the meeting date is added to it rather than the send failing.
+  const sendTitle = () => shareTitle(info.name || '', formatDetailDate(info) || undefined, t('pdf.untitled'));
+  const sendToNotion = (connectionId: string) =>
+    sendToApp(`notion:${connectionId}`, () => ({
+      target: 'notion',
+      connectionId,
+      arguments: {
+        title: sendTitle(),
+        // The note on screen, as PDF and email send it: the open report (its
+        // properties and body) or the Standard note. Notion takes the title as
+        // the page title, so the body starts after it.
+        content: buildNotesMarkdown(
+          noteSections,
+          shareReport ? { content: reportAsMarkdown(shareReport) } : null
+        )
+          .replace(/^# .*\n?/, '')
+          .trim(),
+      },
+    }));
+  const sendEmailDraft = () =>
+    sendToApp(EMAIL_SEND_KEY, () => ({
+      target: 'email',
+      arguments: {
+        subject: sendTitle(),
+        body: buildEmailText(noteSections, shareReport),
+      },
+    }));
+  const sendLabel = (key: string, idle: string, sent: string) =>
+    sendingTo === key
+      ? t('noteShare.sending')
+      : sentTo?.key === key
+        ? sentTo.outcome === 'sent'
+          ? sent
+          : t('noteShare.reviewBelow')
+        : idle;
 
   const summary = meeting.summary?.trim();
   // Seeded from what the read-only note actually shows, reasoning stripped.
@@ -1179,13 +1455,6 @@ function DetailContent({
     clearReprocess,
   ]);
 
-  // My notes tab: an always-available editable notes layer, independent of
-  // the summary. Persists to the `## User Notes` section (autosave). Local
-  // state resets per meeting because DetailContent is keyed by summaryFile.
-  const hasUserNotes = Boolean((meeting.user_notes ?? '').trim());
-  const [tab, setTab] = React.useState<'summary' | 'notes'>(() =>
-    meeting.steno_transfer && !summary && hasUserNotes ? 'notes' : 'summary'
-  );
 
   // Only a generated report that opens with frontmatter has properties.
   const showProperties =
@@ -1274,7 +1543,7 @@ function DetailContent({
                   <Share className="size-[14px]" />
                 </button>
               </PopoverTrigger>
-              <PopoverContent align="end" className="w-60 p-1" data-testid="note-share-menu">
+              <PopoverContent align="end" className="w-64 p-1" data-testid="note-share-menu">
                 {/* Disabled while a summary/report stream is on screen - the
                     clipboard would otherwise get the old note while the body
                     shows the in-flux streamed text. */}
@@ -1283,13 +1552,29 @@ function DetailContent({
                   className={MENU_ENTRY_CLASS}
                   style={{ color: 'var(--fg-1)' }}
                   onClick={() => {
-                    copyNotes();
-                    closeShareAfterCopy(shareEpoch.current);
+                    // Captured BEFORE the await, as for the transcript copy.
+                    const epoch = shareEpoch.current;
+                    void copyNotes().then((ok) => {
+                      if (ok) closeShareAfterCopy(epoch);
+                    });
                   }}
                   disabled={notesExportBlocked}
+                  aria-describedby="copy-notes-hint"
                 >
-                  <Copy className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
-                  {copied ? t('meeting.copied') : t('meeting.copyNotes')}
+                  <Copy className="size-[13px] shrink-0 self-start mt-[3px]" style={{ color: 'var(--fg-2)' }} />
+                  <span className="flex min-w-0 flex-col">
+                    <span>{copied ? t('noteShare.copiedNotes') : t('meeting.copyNotes')}</span>
+                    {/* A description, not part of the name: the entry stays
+                        "Copy notes" to assistive tech and to the specs. */}
+                    <span
+                      id="copy-notes-hint"
+                      aria-hidden="true"
+                      className="text-[11.5px]"
+                      style={{ color: 'var(--fg-2)' }}
+                    >
+                      {t('noteShare.copyNotesHint')}
+                    </span>
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1340,15 +1625,26 @@ function DetailContent({
                   <Download className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
                   {t('meeting.saveTranscriptAs')}
                 </button>
-                {/* Native share sheet (AirDrop, Mail, Messages, Notes). macOS
-                    only, and rendered only when the main process says a sheet
-                    exists. Share transcript stands as its own entry rather than
-                    riding along inside a combined action: it puts the full
-                    verbatim transcript into an outbound channel, and that
-                    deserves a deliberate click. */}
+                {/* Send to: everywhere the note can go from here. The native
+                    share sheet (macOS only, and rendered only when the main
+                    process says a sheet exists) is where Slack, Mail and
+                    Messages live, so its PDF entry says so. Share transcript
+                    stands as its own entry rather than riding along inside a
+                    combined action: it puts the full verbatim transcript into
+                    an outbound channel, and that deserves a deliberate click.
+                    Copy for Slack / email work on every platform, which is
+                    what Windows gets instead of a sheet. Connected apps list
+                    only connections that are set up and allowed. */}
+                <MenuDivider />
+                <MenuGroupLabel>
+                  {/* Names the open report: from My notes, or with the menu over
+                      it, nothing else says that it is what goes out. */}
+                  {activeReport
+                    ? t('noteShare.sendReportTo', { name: activeReport.template_name })
+                    : t('noteShare.sendTo')}
+                </MenuGroupLabel>
                 {canShareToSheet && (
                   <>
-                    <MenuDivider />
                     <button
                       type="button"
                       className={MENU_ENTRY_CLASS}
@@ -1360,13 +1656,21 @@ function DetailContent({
                           'notes',
                           defaultExportFilename(meeting, 'pdf'),
                           buildNotesPdfHtml(),
-                          e.currentTarget
+                          e.currentTarget,
+                          buildEmailText(noteSections, shareReport)
                         )
                       }
                       disabled={!canExportNotesPdf || notesExportBlocked || sharing !== null}
                     >
-                      <FileDown className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
-                      {sharing === 'notes-pdf' ? t('noteShare.preparing') : t('noteShare.notesPdf')}
+                      <Share className="size-[13px] shrink-0 self-start mt-[3px]" style={{ color: 'var(--fg-2)' }} />
+                      <span className="flex min-w-0 flex-col">
+                        <span>
+                          {sharing === 'notes-pdf' ? t('noteShare.preparing') : t('noteShare.notesPdf')}
+                        </span>
+                        <span className="text-[11.5px]" style={{ color: 'var(--fg-2)' }}>
+                          {t('noteShare.notesPdfHint')}
+                        </span>
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -1407,6 +1711,73 @@ function DetailContent({
                       {sharing === 'transcript' ? t('noteShare.preparing') : t('noteShare.transcript')}
                     </button>
                   </>
+                )}
+                <button
+                  type="button"
+                  className={MENU_ENTRY_CLASS}
+                  style={{ color: 'var(--fg-1)' }}
+                  onClick={() => {
+                    const epoch = shareEpoch.current;
+                    void copyFor('slack').then((ok) => {
+                      if (ok) closeShareAfterCopy(epoch);
+                    });
+                  }}
+                  disabled={!canExportNotesPdf || notesExportBlocked}
+                >
+                  <MenuBrandMark brand="slack" />
+                  <span>
+                    {copiedFor === 'slack' ? t('noteShare.copiedForSlack') : t('noteShare.copyForSlack')}
+                  </span>
+                </button>
+                {/* One polite status region for the group's outcomes (copied,
+                    sent, waiting for review), so they are announced; the
+                    entries' own labels change too, for sighted users. */}
+                <span className="sr-only" role="status" aria-live="polite">
+                  {copiedFor === 'slack'
+                    ? t('noteShare.copiedForSlack')
+                    : copied
+                      ? t('noteShare.copiedNotes')
+                      : sentTo
+                        ? sentTo.outcome === 'review'
+                          ? t('noteShare.reviewBelow')
+                          : sentTo.key === EMAIL_SEND_KEY
+                            ? t('noteShare.emailDraftOpened')
+                            : t('noteShare.sentToNotion')
+                        : ''}
+                </span>
+                {canSendToApps &&
+                  notionConnections.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={MENU_ENTRY_CLASS}
+                      style={{ color: 'var(--fg-1)' }}
+                      onClick={() => void sendToNotion(c.id)}
+                      disabled={!canExportNotesPdf || notesExportBlocked || sendingTo !== null || sentTo !== null}
+                    >
+                      <MenuBrandMark brand="notion" />
+                      <span>
+                        {sendLabel(
+                          `notion:${c.id}`,
+                          notionLabel(c),
+                          t('noteShare.sentToNotion')
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                {canEmailDraft && (
+                  <button
+                    type="button"
+                    className={MENU_ENTRY_CLASS}
+                    style={{ color: 'var(--fg-1)' }}
+                    onClick={() => void sendEmailDraft()}
+                    disabled={!canExportNotesPdf || notesExportBlocked || sendingTo !== null || sentTo !== null}
+                  >
+                    <Mail className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
+                    <span>
+                      {sendLabel(EMAIL_SEND_KEY, t('noteShare.emailDraft'), t('noteShare.emailDraftOpened'))}
+                    </span>
+                  </button>
                 )}
               </PopoverContent>
             </Popover>
@@ -1558,6 +1929,14 @@ function DetailContent({
             {exportError}
           </p>
         )}
+        <p
+          role="status"
+          aria-live="polite"
+          className={cn('text-[12.5px]', !shareNotice && 'sr-only')}
+          style={{ color: 'var(--fg-2)' }}
+        >
+          {shareNotice}
+        </p>
 
         {deleteError && (
           <p role="alert" className="text-[12.5px]" style={{ color: 'var(--danger)' }}>
@@ -1789,26 +2168,29 @@ function DetailContent({
           {streamPhase !== 'idle' ? (
             <StreamingView text={streamText} phase={streamPhase} chunkProgress={chunkProgress} />
           ) : activeReport ? (
-            editLock === null ? (
-              <InlineReport
-                key={activeReport.id}
-                summaryFile={summaryFile}
-                cacheKey={routeSummaryFile}
-                reportId={activeReport.id}
-                frontmatter={reportParts.frontmatter}
-                body={reportParts.body}
-                handleRef={editorRef}
-                onStateChange={setSaveState}
-              />
-            ) : (
-              <section
-                className="stream-markdown"
-                data-testid="report-content"
-                style={{ color: 'var(--fg-1)', maxWidth: '72ch' }}
-              >
-                <NoteMarkdown>{reportParts.body}</NoteMarkdown>
-              </section>
-            )
+            <div className="flex flex-col gap-9">
+              {editLock === null ? (
+                <InlineReport
+                  key={activeReport.id}
+                  summaryFile={summaryFile}
+                  cacheKey={routeSummaryFile}
+                  reportId={activeReport.id}
+                  frontmatter={reportParts.frontmatter}
+                  body={reportParts.body}
+                  handleRef={editorRef}
+                  onStateChange={setSaveState}
+                />
+              ) : (
+                <section
+                  className="stream-markdown"
+                  data-testid="report-content"
+                  style={{ color: 'var(--fg-1)', maxWidth: '72ch' }}
+                >
+                  <NoteMarkdown>{reportParts.body}</NoteMarkdown>
+                </section>
+              )}
+              <SuggestedActions summaryFile={routeSummaryFile} hasNote={false} sharedOnly />
+            </div>
           ) : (
             <div className="flex flex-col gap-9">
               {transcriptionFailed ? (
@@ -1974,10 +2356,11 @@ function DetailContent({
                 </section>
               )}
 
-              {!transcriptionFailed && !backgroundWriterActive && (
+              {!transcriptionFailed && (
                 <SuggestedActions
                   summaryFile={routeSummaryFile}
                   hasNote={Boolean(summary) || actionItems.length > 0}
+                  sharedOnly={backgroundWriterActive}
                 />
               )}
 
@@ -2003,7 +2386,11 @@ function DetailContent({
       )}
 
       {tab === 'notes' && (
-        <MyNotesEditor summaryFile={routeSummaryFile} initialNotes={meeting.user_notes ?? ''} />
+        <MyNotesEditor
+          summaryFile={routeSummaryFile}
+          initialNotes={meeting.user_notes ?? ''}
+          onUnsaved={onMyNotesUnsaved}
+        />
       )}
 
       <Dialog open={unshareOpen} onOpenChange={setUnshareOpen}>
@@ -2369,13 +2756,17 @@ function ViewMenuItem({
 function MyNotesEditor({
   summaryFile,
   initialNotes,
+  onUnsaved,
 }: {
   summaryFile: string;
   initialNotes: string;
+  /** True while something typed is not saved, so it exists only here. */
+  onUnsaved: (unsaved: boolean) => void;
 }) {
   const [value, setValue] = React.useState(initialNotes);
   const [saveFailed, setSaveFailed] = React.useState(false);
   // mutateAsync is stable; the mutation wrapper changes on every render.
+  React.useEffect(() => () => onUnsaved(false), [onUnsaved]);
   const { mutateAsync: save } = useUpdateUserNotes();
   const timerRef = React.useRef<number | null>(null);
   const savedRef = React.useRef(initialNotes);
@@ -2419,6 +2810,7 @@ function MyNotesEditor({
       try {
         storedRef.current = await save({ summaryFile, userNotes: next, baseNotes: savedRef.current });
         savedRef.current = next;
+        if (mountedRef.current && valueRef.current === next) onUnsaved(false);
         if (mountedRef.current && valueRef.current === next) setSaveFailed(false);
       } catch {
         storedRef.current = loadedRef.current; // notes added meanwhile
@@ -2432,7 +2824,7 @@ function MyNotesEditor({
         if (mountedRef.current) showStored();
       }
     })();
-  }, [save, showStored, summaryFile]);
+  }, [onUnsaved, save, showStored, summaryFile]);
 
   // Flush any pending edit on unmount (tab switch / navigation).
   React.useEffect(() => {
@@ -2445,6 +2837,7 @@ function MyNotesEditor({
 
   const onChange = (next: string) => {
     valueRef.current = next;
+    onUnsaved(next !== savedRef.current || pendingRef.current);
     setValue(next);
     setSaveFailed(false);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);

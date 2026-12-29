@@ -660,6 +660,144 @@ test('always allow: approve with alwaysAllow trusts the app; later suggestions a
   assert.equal((await service().list()).connections.find((c) => c.id === added.id).autoApprove, false);
 });
 
+test('share to Notion / email: a card under the note, run at once only on an "Always allow" app; other kinds refused', async () => {
+  const { NOTION_LIKE_TOOLS } = require('../e2e/fixtures/mock-mcp-server');
+  mock = await startMockMcpServer({ auth: 'none', tools: NOTION_LIKE_TOOLS });
+  const svc = service();
+  const notion = svc._stores.connections.add({ name: 'Notion', url: mock.url, kind: 'notion', auth: 'none' });
+  await svc.refreshTools(notion.id);
+  const other = svc._stores.connections.add({ name: 'Other', url: mock.url, kind: 'custom', auth: 'none' });
+
+  // Not trusted: a proposed card under the note, nothing sent.
+  const first = await svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship Friday.' } });
+  assert.equal(first.auto, undefined);
+  assert.equal(first.card.status, 'proposed');
+  assert.equal(first.card.tool, 'notion-create-pages');
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.id), [first.card.id], 'filed under the note');
+  assert.deepEqual(mock.calls(), []);
+
+  // Trusted: runs straight away through approve().
+  await svc.setAutoApprove(notion.id, true);
+  const second = await svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship Friday.' } });
+  assert.equal(second.auto, true);
+  assert.equal(second.card.status, 'done');
+  assert.deepEqual(mock.calls(), [{ name: 'notion-create-pages', args: { pages: [{ properties: { title: 'Release sync' }, content: 'Ship Friday.' }] } }]);
+
+  // The Notion shape is pinned to a Notion connection; placeholders and unknown targets are refused.
+  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: other.id, arguments: { title: 'x' } }), /Connect Notion/);
+  await assert.rejects(svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'TBD' } }), /Fill in: title/);
+  await assert.rejects(svc.proposeShare(summary, { target: 'linear', arguments: {} }), /Unknown destination/);
+
+  // Email: the built-in draft, proposed (Email is not trusted by default).
+  const mail = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'Release sync', body: 'Ship Friday.' } });
+  assert.equal(mail.card.status, 'proposed');
+  assert.equal(mail.card.tool, 'draft_email');
+});
+
+test('share cards: one per content, kept apart from suggestions, gone when dismissed or the note is deleted', async () => {
+  const { svc, state } = await trustedService();
+  const { id } = (await svc.list()).connections.find((c) => c.name === 'n8n');
+  await svc.setAutoApprove(id, false);
+  const send = (body) => svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S'.repeat(250), body } });
+  const first = await send('First');
+  assert.equal((await send('First')).card.id, first.card.id, 'the same again brings up the waiting card');
+  const { card } = await send('Second');
+  assert.equal(card.arguments.subject.length, 200);
+  assert.deepEqual(card.validationErrors, []);
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.arguments.body), ['First', 'Second'], 'the first may hold edits');
+  await svc.dismiss(summary, first.card.id);
+
+  // The run after a note still happens, and neither run drops the card.
+  state.proposals = [{ arguments: { title: 'Prep release notes' }, action_item: 1 }];
+  assert.equal((await svc.suggest(summary, { auto: true })).skipped, false);
+  await svc.suggest(summary);
+  assert.deepEqual((await svc.getCards(summary)).map((c) => Boolean(c.share)), [true, false]);
+
+  await svc.dismiss(summary, card.id);
+  const file = svc._stores.cardsFile(summary);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Second/);
+  await send('Third');
+  removeNoteCards(dir, summary);
+  assert.equal(fs.existsSync(file), false);
+
+  await assert.rejects(send('x'.repeat(20001)), { code: 'note-too-long' });
+});
+
+test('a share card dismissed, or its note deleted, while suggestions are made does not come back', async () => {
+  const { svc, state } = await trustedService();
+  const file = svc._stores.cardsFile(summary);
+  state.proposals = [];
+  for (const gone of ['dismiss', 'forget']) {
+    const { card } = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S', body: 'Whole note' } });
+    let release;
+    state.gate = new Promise((resolve) => { release = resolve; });
+    const runs = state.runs;
+    const run = svc.suggest(summary);
+    while (state.runs === runs) await new Promise((resolve) => setImmediate(resolve));
+    if (gone === 'dismiss') await svc.dismiss(summary, card.id);
+    else { fs.rmSync(summary); removeNoteCards(dir, summary); }
+    release();
+    await run;
+    if (gone === 'dismiss') assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Whole note/);
+    else assert.equal(fs.existsSync(file), false);
+  }
+});
+
+test('cards that cannot be read just now are not written over', async () => {
+  const { svc, state } = await trustedService();
+  const { card } = await svc.proposeShare(summary, { target: 'email', arguments: { subject: 'S', body: 'Whole note' } });
+  state.proposals = [];
+  const file = svc._stores.cardsFile(summary);
+  const read = fs.readFileSync;
+  let release;
+  state.gate = new Promise((resolve) => { release = resolve; });
+  const run = svc.suggest(summary);
+  while (!state.runs) await new Promise((resolve) => setImmediate(resolve));
+  fs.readFileSync = (p, ...rest) => {
+    if (p === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return read(p, ...rest);
+  };
+  try {
+    release();
+    await assert.rejects(run, { code: 'read-failed' });
+    await assert.rejects(svc.dismiss(summary, card.id), { code: 'read-failed' });
+  } finally {
+    fs.readFileSync = read;
+  }
+  assert.deepEqual((await svc.getCards(summary)).map((c) => c.id), [card.id]);
+});
+
+test('share on an "Always allow" app: a double click sends once', async () => {
+  const { NOTION_LIKE_TOOLS } = require('../e2e/fixtures/mock-mcp-server');
+  mock = await startMockMcpServer({ auth: 'none', tools: NOTION_LIKE_TOOLS });
+  const svc = service();
+  const notion = svc._stores.connections.add({ name: 'Notion', url: mock.url, kind: 'notion', auth: 'none' });
+  await svc.refreshTools(notion.id);
+  assert.equal((await svc.list()).connections.find((c) => c.id === notion.id).takesNotes, true);
+  await svc.setAutoApprove(notion.id, true);
+  const send = () => svc.proposeShare(summary, { target: 'notion', connectionId: notion.id, arguments: { title: 'Release sync', content: 'Ship.' } });
+  const results = await Promise.allSettled([send(), send()]);
+  assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected']);
+  assert.equal(mock.calls().length, 1);
+});
+
+test('share respects the org policy: actions off, or email drafts off', async () => {
+  let policy = { actionsEnabled: false, endpointAllowlist: null, managed: true };
+  const svc = service({ getPolicy: async () => policy });
+  const args = { subject: 'Release sync', body: 'Ship Friday.' };
+
+  await assert.rejects(svc.proposeShare(summary, { target: 'email', arguments: args }), (e) => e.code === 'disabled-by-org');
+  assert.deepEqual(await svc.getCards(summary), [], 'nothing filed');
+
+  policy = { actionsEnabled: true, endpointAllowlist: null, managed: true, emailDraftsAllowed: false };
+  await assert.rejects(svc.proposeShare(summary, { target: 'email', arguments: args }), (e) => e.code === 'email-not-allowed');
+  assert.deepEqual(await svc.getCards(summary), [], 'nothing filed');
+
+  policy = { actionsEnabled: true, endpointAllowlist: null, managed: false, emailDraftsAllowed: true };
+  const ok = await svc.proposeShare(summary, { target: 'email', arguments: args });
+  assert.equal(ok.card.status, 'proposed');
+});
+
 /** A service with one connection on "Always allow", whose proposals the test sets. */
 async function trustedService() {
   mock = await startMockMcpServer({ auth: 'bearer', token: 't' });
