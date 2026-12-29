@@ -70,6 +70,10 @@ def safe_name(name) -> str:
     return (text or 'document')[:MAX_NAME_CHARS]
 
 
+# … ‘ ’ “ ” • – — ™, no-break space, « and » in Windows-1252.
+_WINDOWS_PUNCTUATION = frozenset(b'\x85\x91\x92\x93\x94\x95\x96\x97\x99\xa0\xab\xbb')
+
+
 class AttachmentError(Exception):
     """A file this chat cannot attach, with a stable code for the UI."""
 
@@ -100,16 +104,25 @@ def _read_text(path: Path) -> str:
         pass
     # Not clean UTF-8: a UTF-8 file with a few bad bytes, or one in the old
     # Windows encoding (Excel's plain "CSV" export), whose umlauts would all be
-    # lost. In the latter a capital or \u00df before a closing quote can look like one
-    # valid UTF-8 character, but only like a rare one (U+0100 to U+07FF).
+    # lost. Characters that only make sense as UTF-8 decide it.
     text = raw.decode('utf-8-sig', errors='replace')
     if raw.startswith(b'\xef\xbb\xbf'):
         return text
-    other = [ch for ch in text if ch > '\x7f' and ch != '\ufffd']
-    rare = [ch for ch in other if '\u0100' <= ch <= '\u07ff']
-    if len(rare) == len(other) and text.count('\ufffd') >= len(rare):
-        return raw.decode('cp1252', errors='replace')
-    return text
+    bad = text.count('\ufffd')
+    good = sum(
+        1 for i, ch in enumerate(text)
+        if ch > '\x7f' and ch != '\ufffd' and not _may_be_windows_text(ch, text[i + 1:i + 2])
+    )
+    return raw.decode('cp1252', errors='replace') if bad > 3 * good else text
+
+
+def _may_be_windows_text(ch: str, following: str) -> bool:
+    """Whether the bytes of this UTF-8 character also read naturally in the old
+    Windows encoding: a letter and then closing punctuation or a no-break
+    space, as in \u201cCaf\u00e9\u2026\u201d, with no letter right after it."""
+    lead, *rest = ch.encode('utf-8', 'replace')
+    # 0xC2 and 0xC3 start the common accented letters of UTF-8.
+    return lead > 0xC3 and all(b in _WINDOWS_PUNCTUATION for b in rest) and not following.isalpha()
 
 
 def _read_csv(path: Path) -> str:

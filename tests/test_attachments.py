@@ -163,12 +163,15 @@ class ExtractAttachmentTests(unittest.TestCase):
     def test_windows_text_with_a_pair_that_looks_like_utf8(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'old.txt'
-            for text in ('Café “CAFÉ” für Müller', '“CAFÉ”', '„Gruß“'):
+            for text in ('Café “CAFÉ” für Müller', '“CAFÉ”', '„Gruß“', '»Gruß«',
+                         'Müller besuchte “Café…” für Größe', '« Café\xa0» für Größe'):
                 path.write_bytes(text.encode('cp1252'))
                 self.assertEqual(extract_attachment(path)['text'], text)
             # Real UTF-8 with bad bytes stays UTF-8, and so does a file that says so.
             path.write_bytes('Müller'.encode('utf-8') + b' \xff\xff\xff')
             self.assertEqual(extract_attachment(path)['text'], 'Müller \ufffd\ufffd\ufffd')
+            path.write_bytes('Wrocław'.encode('utf-8') + b' \xff')
+            self.assertEqual(extract_attachment(path)['text'], 'Wrocław \ufffd')
             path.write_bytes(b'\xef\xbb\xbfplain \xff')
             self.assertEqual(extract_attachment(path)['text'], 'plain \ufffd')
 

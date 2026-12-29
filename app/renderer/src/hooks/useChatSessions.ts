@@ -217,11 +217,12 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
       if (!cachedBlob()) await loadedBlob();
       const updatedAt = Date.now();
       // Should saving a new chat fail while its first message waits, the
-      // message brings the chat along instead of having nowhere to go.
+      // message brings the chat along instead of having nowhere to go. Only
+      // the chat: a message whose own save failed was reported as not sent.
       const shown = readLatest().sessions.find((s) => s.id === sessionId);
       await persist((current) => {
         const missing = shown && !current.sessions.some((s) => s.id === sessionId);
-        const sessions = missing ? [shown, ...current.sessions] : current.sessions;
+        const sessions = missing ? [{ ...shown, messages: [] }, ...current.sessions] : current.sessions;
         return {
           sessions: sessions.map((s) =>
             s.id === sessionId ? { ...s, messages: [...s.messages, message], updatedAt } : s,
