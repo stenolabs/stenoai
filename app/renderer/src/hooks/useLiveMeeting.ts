@@ -9,13 +9,44 @@ import { useLiveDraftStore } from '@/hooks/liveDraftStore';
 // It outlives the page, so the result is taken from mutateAsync: callbacks
 // passed to mutate() are dropped once the page that sent the save unmounts.
 // recordingId tells apart back-to-back recordings that share the name 'Note'.
-type NotesSave = { name: string; notes: string; recordingId: string | null };
+type NotesSave = { name: string; notes: string; recordingId: string | null; run: number };
 const notesSaves: { seq: Map<string, number>; latest: NotesSave | null; latestOf: Map<string, NotesSave> } = {
   seq: new Map(),
   latest: null,
   latestOf: new Map(),
 };
 const saveKey = (save: NotesSave) => `${save.recordingId ?? ''}\u0000${save.name}`;
+
+// The recording running now, also across mounts of the hook. `run` counts the
+// recordings: a save typed before the recording had its id is told apart from
+// the next recording under the same name by it.
+type Running = { active: boolean; sessionName: string | null; recordingId: string | null; run: number };
+let running: Running = { active: false, sessionName: null, recordingId: null, run: 0 };
+function followRecording(next: Omit<Running, 'run'>) {
+  const prev = running;
+  const another =
+    next.active &&
+    (!prev.active ||
+      prev.sessionName !== next.sessionName ||
+      (prev.recordingId !== null && next.recordingId !== null && prev.recordingId !== next.recordingId));
+  if (prev.active && (!next.active || another)) forgetRun(prev.run);
+  if (
+    another ||
+    prev.active !== next.active ||
+    prev.sessionName !== next.sessionName ||
+    prev.recordingId !== next.recordingId
+  ) {
+    running = { ...next, run: another ? prev.run + 1 : prev.run };
+  }
+}
+// Stopped: its notes went with the stop, so their text is not kept here. The
+// counter stays, so a save still in flight still says how it went.
+function forgetRun(run: number) {
+  for (const [key, save] of notesSaves.latestOf) {
+    if (save.run === run) notesSaves.latestOf.delete(key);
+  }
+  if (notesSaves.latest?.run === run) notesSaves.latest = null;
+}
 
 export function useLiveMeeting() {
   const recording = useRecording();
@@ -45,25 +76,24 @@ export function useLiveMeeting() {
   // itself stays in the draft store meanwhile, and the next edit or
   // retryNotesSave() writes it again.
   const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The recording running now. The notes file is named after the session
-  // only, so a save of a recording that has stopped would write into the
-  // draft of the next one under the same name; the stop already handed its
-  // notes over from the draft store.
-  const runningRef = React.useRef({ recordingId, sessionName, active });
-  runningRef.current = { recordingId, sessionName, active };
+  // The notes file is named after the session only, so a save of a
+  // recording that has stopped would write into the draft of the next one
+  // under the same name; the stop already handed its notes over from the
+  // draft store.
+  followRecording({ active, sessionName: sessionName ?? null, recordingId });
   const setNotesSaveFailed = useLiveDraftStore((s) => s.setNotesSaveFailed);
   const { mutateAsync } = saveNotes;
   const saveLatest = React.useCallback(() => {
     const latest = notesSaves.latest;
     if (!latest) return;
-    const running = runningRef.current;
     if (
       !running.active ||
+      running.run !== latest.run ||
       running.sessionName !== latest.name ||
       (latest.recordingId !== null && running.recordingId !== latest.recordingId)
     ) {
       notesSaves.latestOf.delete(saveKey(latest));
-      notesSaves.seq.delete(saveKey(latest));
+      if (notesSaves.latest === latest) notesSaves.latest = null;
       return;
     }
     // Counted per recording: a save of the next recording does not hide a
@@ -75,7 +105,8 @@ export function useLiveMeeting() {
     // no newer text waits for its debounce.
     mutateAsync({ name: latest.name, notes: latest.notes }).then(
       () => {
-        if (seq === notesSaves.seq.get(key) && notesSaves.latestOf.get(key) === latest) {
+        // No text kept for it any more: its recording stopped, nothing newer comes.
+        if (seq === notesSaves.seq.get(key) && (notesSaves.latestOf.get(key) ?? latest) === latest) {
           setNotesSaveFailed(latest.name, false, latest.recordingId);
           // Saved: the text is no longer needed here.
           notesSaves.latestOf.delete(key);
@@ -90,7 +121,7 @@ export function useLiveMeeting() {
     (next: string) => {
       if (!sessionName) return;
       setNotesStore(sessionName, next);
-      const save = { name: sessionName, notes: next, recordingId: recordingId ?? null };
+      const save = { name: sessionName, notes: next, recordingId: recordingId ?? null, run: running.run };
       notesSaves.latest = save;
       notesSaves.latestOf.set(saveKey(save), save);
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -104,8 +135,8 @@ export function useLiveMeeting() {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     // After the page was left and opened again, the draft holds the text.
     const latest = notesSaves.latest;
-    if (latest?.name !== sessionName || latest.recordingId !== (recordingId ?? null)) {
-      const save = { name: sessionName, notes: draftNotes ?? '', recordingId: recordingId ?? null };
+    if (latest?.name !== sessionName || latest.recordingId !== (recordingId ?? null) || latest.run !== running.run) {
+      const save = { name: sessionName, notes: draftNotes ?? '', recordingId: recordingId ?? null, run: running.run };
       notesSaves.latest = save;
       notesSaves.latestOf.set(saveKey(save), save);
     }

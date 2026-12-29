@@ -167,6 +167,37 @@ describe('useLiveMeeting notes save', () => {
     expect(saveNotes).not.toHaveBeenCalledWith('Note', 'meeting one');
   });
 
+  test('a save typed before the id arrived is not written into the next recording of that name', async () => {
+    Object.assign(rec, { sessionName: 'Note', recordingId: null });
+    saveNotes.mockResolvedValue({ success: true });
+    const { result, rerender } = renderHook(() => useLiveMeeting(), { wrapper });
+    act(() => result.current.setNotes('meeting one'));
+    // Stopped and the next one started before the debounce, already with its id.
+    Object.assign(rec, { status: 'idle' });
+    rerender();
+    Object.assign(rec, { status: 'recording', recordingId: 'r2' });
+    rerender();
+    await settle();
+    expect(saveNotes).not.toHaveBeenCalledWith('Note', 'meeting one');
+  });
+
+  test('a failed save is let go once its recording stops', async () => {
+    saveNotes.mockResolvedValue({ success: false, error: 'disk full' });
+    const { result, rerender } = renderHook(() => useLiveMeeting(), { wrapper });
+    act(() => result.current.setNotes('typed'));
+    await settle();
+    expect(result.current.notesSaveFailed).toBe(true);
+    Object.assign(rec, { status: 'idle' });
+    rerender();
+    // Nothing of it is written again, by a retry or the next recording.
+    saveNotes.mockClear();
+    Object.assign(rec, { status: 'recording', sessionName: 'Weekly', recordingId: 'r2' });
+    rerender();
+    act(() => result.current.retryNotesSave());
+    await settle();
+    expect(saveNotes).not.toHaveBeenCalledWith('Weekly', 'typed');
+  });
+
   test('a save still waiting when the recording stops is dropped', async () => {
     saveNotes.mockResolvedValue({ success: true });
     const { result, rerender } = renderHook(() => useLiveMeeting(), { wrapper });
