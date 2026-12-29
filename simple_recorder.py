@@ -305,8 +305,9 @@ def _summary_list_items_fixed(lines: list, outside: list) -> list:
             in_list = line.strip() in _LIST_SECTIONS
         elif in_list:
             item = _OTHER_LIST_ITEM.fullmatch(line)
-            # '* * *' is a rule, not an item.
-            if item and not _THEMATIC_BREAK.fullmatch(line):
+            # '* * *' is a rule, not an item, and a line with reasoning in it
+            # is left as the model wrote it.
+            if item and not _THEMATIC_BREAK.fullmatch(line) and not _REASONING_TAG_PATTERN.search(line):
                 fixed[i] = f'- {item.group(1)}'
     return fixed
 
