@@ -4414,7 +4414,9 @@ def list_meetings():
             logger.warning(f"Failed to load {summary_file}: {e}")
             continue
 
-    meetings.sort(key=lambda x: x[0], reverse=True)
+    # A date edited by hand into null, a number or a list must not make the sort
+    # raise and the whole list come out empty: such a note goes last.
+    meetings.sort(key=lambda x: x[0] if isinstance(x[0], str) else '', reverse=True)
     meetings = [m for _, m in meetings]
     
     # Output as compact JSON for Electron (no indentation for speed)
