@@ -4592,7 +4592,7 @@ ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
 
 const activeQueryProcs = new Map();
 const contextQueries = new Map();
-const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode } = require('./chat-query');
+const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode, refusal: chatRefusal, queryFailure } = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   const sender = event.sender;
@@ -4643,7 +4643,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     const env = getChatEnv();
     if (payload.scope === 'live') {
       if (!systemAudioRecordingActive || request.recordingId !== String(recordingRuntimeState.startedAtMs)
-          || !recordingRuntimeState.startedAtMs) throw new Error('This recording is no longer active.');
+          || !recordingRuntimeState.startedAtMs) throw chatRefusal('This recording is no longer active.');
       payload.transcript = liveSnapshot(liveTranscriptState);
       // A continued recording can start after a cold launch, with no in-memory
       // prior segments. Read its saved transcript via the validated note path.
@@ -4653,7 +4653,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
       }
     } else if (payload.scope === 'meeting') {
       const validated = await validateMeetingFilePath(request.file);
-      if (validated.error) throw new Error('This meeting is unavailable.');
+      if (validated.error) throw chatRefusal('This meeting is unavailable.');
       payload.file = validated.realPath;
     }
     // Documents attached to the conversation: the renderer sends ids, main
@@ -4679,7 +4679,7 @@ ipcMain.on('chat-context-stream', async (event, queryId, request) => {
     if (agentTools) runChatAgent({ queryId, payload, tools: agentTools, env, entry, send, cleanup, runPlain });
     else runPlain();
   } catch (error) {
-    if (!cancelled) send('query-done', { success: false, error: error.message });
+    if (!cancelled) send('query-done', queryFailure(error));
     cleanup();
   }
 });
@@ -17054,6 +17054,9 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     let buffer = '';
     let success = true;
     let errorMsg = null;
+    // The adapter ends every answer with a "done" line. A stream that stops
+    // before it was cut off (connection lost, adapter restarted).
+    let sawDone = false;
     while (true) {
       if (sender.isDestroyed()) {
         try { controller.abort(); } catch (_) {}
@@ -17075,9 +17078,15 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
         } else if (obj.type === 'error') {
           success = false;
           errorMsg = obj.error;
+        } else if (obj.type === 'done') {
+          // Carries usage info; we don't surface it for now.
+          sawDone = true;
         }
-        // 'done' lines carry usage info; we don't surface it for now.
       }
+    }
+    if (success && !sawDone) {
+      safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });
+      return;
     }
     safeSend('query-done', { queryId: streamId, success, error: errorMsg });
   } catch (e) {

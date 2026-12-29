@@ -15,6 +15,19 @@ const AI_ERROR_CODES = new Set([
   'network', 'timeout', 'context-too-long', 'unknown',
 ]);
 
+// A question main refuses for a reason the user can act on (too long, the
+// recording ended): its own message is the answer. Anything else that fails
+// before the backend runs is a failure with the fixed message and a code, so
+// the chat offers Try again instead of printing the error as answer text.
+function refusal(message) {
+  return Object.assign(new Error(message), { refusal: true });
+}
+
+function queryFailure(error) {
+  if (error?.refusal) return { success: false, error: error.message };
+  return { success: false, error: ERROR, errorCode: aiErrorCode(error?.code) };
+}
+
 function aiErrorCode(value) {
   const code = typeof value === 'string' ? value.trim() : '';
   return AI_ERROR_CODES.has(code) ? code : 'unknown';
@@ -23,19 +36,19 @@ function aiErrorCode(value) {
 function validateRequest(request) {
   if (!request || !['live', 'meeting', 'notes', 'general'].includes(request.scope)
       || typeof request.question !== 'string' || !request.question.trim()
-      || request.question.length > 2000) throw new Error('Enter a question of up to 2,000 characters.');
+      || request.question.length > 2000) throw refusal('Enter a question of up to 2,000 characters.');
   const history = request.history ?? [];
   if (!Array.isArray(history) || history.length > 6 || Array.from(history).some((t) => !t
       || !['user', 'assistant'].includes(t.role) || typeof t.content !== 'string' || t.content.length > 4000)
-      || history.reduce((sum, t) => sum + t.content.length, 0) > 12000) throw new Error('Invalid conversation history.');
-  if (request.folder != null && (typeof request.folder !== 'string' || request.folder.length > 256)) throw new Error('Invalid folder.');
+      || history.reduce((sum, t) => sum + t.content.length, 0) > 12000) throw refusal('Invalid conversation history.');
+  if (request.folder != null && (typeof request.folder !== 'string' || request.folder.length > 256)) throw refusal('Invalid folder.');
   // Attached documents arrive as ids + names only; main resolves the ids to the
   // stored text files (chat-attachments.js) before the backend sees them.
   const attachments = request.attachments == null ? undefined : request.attachments;
   if (attachments !== undefined && (!Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS
       || attachments.some((a) => !a || typeof a !== 'object' || !ATTACHMENT_ID.test(String(a.id))
         || typeof a.name !== 'string' || !a.name.trim() || a.name.length > 255))) {
-    throw new Error('Invalid attachments.');
+    throw refusal('Invalid attachments.');
   }
   // Pick fields explicitly: a renderer cannot attach its own live transcript or
   // arbitrary file to a general query. Main resolves trusted context separately.
@@ -63,7 +76,8 @@ function liveSnapshot(state, maxChars = 100000) {
  */
 function chatProviderEnv(cfg, aiEnv) {
   const provider = typeof cfg.ai_provider === 'string' && cfg.ai_provider ? cfg.ai_provider : 'local';
-  if (provider === 'cloud' && !aiEnv.STENOAI_CLOUD_API_KEY_PROVIDER) throw new Error(ERROR);
+  // No usable key for the cloud service: the same failure as a key it refuses.
+  if (provider === 'cloud' && !aiEnv.STENOAI_CLOUD_API_KEY_PROVIDER) throw Object.assign(new Error(ERROR), { code: 'auth' });
   return {
     STENOAI_CHAT_AI_PROVIDER: provider,
     STENOAI_CHAT_REMOTE_URL: provider === 'remote' && typeof cfg.remote_ollama_url === 'string' ? cfg.remote_ollama_url : '',
@@ -130,4 +144,4 @@ function runQuery({ spawn, backend, env, cwd, payload, send, onFinish, timeoutMs
   return { cancel: () => finish(false, 'Answer stopped.') };
 }
 
-module.exports = { validateRequest, liveSnapshot, runQuery, chatProviderEnv, aiErrorCode, AI_ERROR_CODES };
+module.exports = { validateRequest, liveSnapshot, runQuery, chatProviderEnv, aiErrorCode, AI_ERROR_CODES, refusal, queryFailure };

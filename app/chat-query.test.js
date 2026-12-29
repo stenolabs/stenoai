@@ -122,3 +122,25 @@ test('a question names the provider it is asked for, and the server only for rem
   assert.deepEqual(chatProviderEnv({ ai_provider: 'cloud', remote_ollama_url: url }, { STENOAI_CLOUD_API_KEY_PROVIDER: 'openai' }), { STENOAI_CHAT_AI_PROVIDER: 'cloud', STENOAI_CHAT_REMOTE_URL: '' });
   assert.deepEqual(chatProviderEnv({ ai_provider: 'remote', remote_ollama_url: url }, {}), { STENOAI_CHAT_AI_PROVIDER: 'remote', STENOAI_CHAT_REMOTE_URL: url });
 });
+
+test('a cloud provider without its key fails with the auth code, not as answer text', () => {
+  const { chatProviderEnv, queryFailure } = require('./chat-query');
+  let thrown;
+  try { chatProviderEnv({ ai_provider: 'cloud' }, {}); } catch (e) { thrown = e; }
+  assert.ok(thrown);
+  assert.deepEqual(queryFailure(thrown), { success: false, error: thrown.message, errorCode: 'auth' });
+});
+
+test('a refused question keeps its own message and gets no failure code', () => {
+  const { validateRequest, queryFailure } = require('./chat-query');
+  let thrown;
+  try { validateRequest({ scope: 'notes', question: '' }); } catch (e) { thrown = e; }
+  assert.deepEqual(queryFailure(thrown), { success: false, error: 'Enter a question of up to 2,000 characters.' });
+});
+
+test('an unexpected error in main is a failure with the fixed message and a code', () => {
+  const { queryFailure } = require('./chat-query');
+  const done = queryFailure(new Error("EACCES: permission denied, open '/home/x/attachments/a.txt'"));
+  assert.equal(done.errorCode, 'unknown');
+  assert.doesNotMatch(done.error, /EACCES|home/);
+});
