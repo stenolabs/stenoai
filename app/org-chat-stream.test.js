@@ -16,10 +16,10 @@ const pieces = file.statements.filter((s) => {
     || (ts.isVariableStatement(s) && text.startsWith('const orgStreamAborters'));
 }).map((s) => s.getText(file));
 
-async function run(lines) {
+async function run(lines, { raw, breakOff } = {}) {
   let handler;
   const sent = [];
-  const body = lines.map((l) => `${JSON.stringify(l)}\n`).join('');
+  const body = raw ?? lines.map((l) => `${JSON.stringify(l)}\n`).join('');
   const sandbox = {
     Map, JSON, TextDecoder, AbortController, Promise, Error,
     ipcMain: { on: (_name, fn) => { handler = fn; } },
@@ -32,7 +32,15 @@ async function run(lines) {
         return {
           ok: true,
           status: 200,
-          body: { getReader: () => ({ read: async () => (given ? { done: true } : (given = true, { done: false, value: Buffer.from(body) })) }) },
+          body: {
+            getReader: () => ({
+              read: async () => {
+                if (!given) { given = true; return { done: false, value: Buffer.from(body) }; }
+                if (breakOff) throw new Error('net::ERR_CONNECTION_RESET');
+                return { done: true };
+              },
+            }),
+          },
         };
       },
     },
@@ -59,4 +67,18 @@ test('a stream that ends without "done" is cut off, not an answer', async () => 
 test('an error line stays a failure', async () => {
   const sent = await run([{ type: 'chunk', text: 'Hal' }, { type: 'error', error: 'quota' }, { type: 'done' }]);
   assert.equal(sent.at(-1).success, false);
+});
+
+test('a connection that breaks off mid-answer is a network failure without its raw text', async () => {
+  const sent = await run([{ type: 'chunk', text: 'Hal' }], { breakOff: true });
+  const done = sent.at(-1);
+  assert.equal(done.success, false);
+  assert.equal(done.errorCode, 'network');
+  assert.doesNotMatch(done.error, /ERR_/);
+});
+
+test('a last "done" line without its newline still ends the answer', async () => {
+  const sent = await run([], { raw: `${JSON.stringify({ type: 'chunk', text: 'Hallo' })}\n${JSON.stringify({ type: 'done' })}` });
+  assert.deepEqual(sent.map((e) => e.chunk).filter(Boolean), ['Hallo']);
+  assert.equal(sent.at(-1).success, true);
 });

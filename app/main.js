@@ -17063,8 +17063,9 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
         return;
       }
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      // At the end, the last line may come without its newline.
+      if (done) buffer += decoder.decode() + '\n';
+      else buffer += decoder.decode(value, { stream: true });
       let nl;
       while ((nl = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, nl);
@@ -17083,6 +17084,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
           sawDone = true;
         }
       }
+      if (done) break;
     }
     if (success && !sawDone) {
       safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });
@@ -17093,7 +17095,9 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     if (e.name === 'AbortError') {
       safeSend('query-done', { queryId: streamId, success: false, error: 'cancelled' });
     } else {
-      safeSend('query-done', { queryId: streamId, success: false, error: e.message });
+      // The connection failed or broke off mid-answer: a network failure the
+      // chat offers to retry, not the raw error text under the answer.
+      safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });
     }
   } finally {
     orgStreamAborters.delete(streamId);

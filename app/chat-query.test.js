@@ -141,6 +141,5 @@ test('a refused question keeps its own message and gets no failure code', () => 
 test('an unexpected error in main is a failure with the fixed message and a code', () => {
   const { queryFailure } = require('./chat-query');
   const done = queryFailure(new Error("EACCES: permission denied, open '/home/x/attachments/a.txt'"));
-  assert.equal(done.errorCode, 'unknown');
-  assert.doesNotMatch(done.error, /EACCES|home/);
+  assert.deepEqual(done, { success: false, error: 'Unable to answer. Check your AI provider and try again.', errorCode: 'unknown' });
 });
