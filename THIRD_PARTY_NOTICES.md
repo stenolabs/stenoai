@@ -25,8 +25,7 @@ FFmpeg runs as a separate program; Steno does not link against it. To rebuild th
 binary from the same source, run `scripts/build-ffmpeg-minimal.sh` (on Windows in an
 MSYS2 UCRT64 shell, or on Linux with `FFMPEG_TARGET=windows-x86_64`).
 
-Not listed here: the NVIDIA CUDA libraries in the Linux Ollama runner
-(`lib/ollama/cuda_v13/`), the compiler runtimes in the Ollama archive (GNU
+Not listed here: the compiler runtimes in the Ollama archive (GNU
 libgomp on Linux; LLVM libc++, libomp, libunwind and winpthreads on Windows), the
 libraries MLX builds in, and the Python and JavaScript dependencies.
 

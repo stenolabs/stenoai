@@ -33,16 +33,16 @@ class OllamaGpuPathTests(unittest.TestCase):
             should_prune_ollama_gpu_path("lib/ollama/ggml-cpu.dll", platform="win32")
         )
 
-    def test_linux_keeps_cuda_13_and_vulkan_but_leaves_out_cuda_12(self):
+    def test_linux_keeps_vulkan_but_leaves_out_every_cuda_runner(self):
         for kept in (
-            "lib/ollama/cuda_v13/libggml-cuda.so",
             "lib/ollama/vulkan/libggml-vulkan.so",
             "lib/ollama/libggml-base.so",
         ):
             self.assertFalse(should_prune_ollama_gpu_path(kept, platform="linux"), kept)
-        cuda_12 = "lib/ollama/cuda_v12/libcublasLt.so.12"
-        self.assertTrue(should_prune_ollama_gpu_path(cuda_12, platform="linux"))
-        self.assertFalse(should_prune_ollama_gpu_path(cuda_12, platform="darwin"))
+        for version in ("12", "13", "14"):
+            cuda = f"lib/ollama/cuda_v{version}/libcublasLt.so.{version}"
+            self.assertTrue(should_prune_ollama_gpu_path(cuda, platform="linux"), cuda)
+            self.assertFalse(should_prune_ollama_gpu_path(cuda, platform="darwin"), cuda)
 
     def test_ci_prune_all_drops_gpu_payloads_on_linux_but_never_cpu_libs(self):
         gpu = "lib/ollama/cuda_v13/libggml-cuda.so"
@@ -52,8 +52,8 @@ class OllamaGpuPathTests(unittest.TestCase):
         self.assertTrue(should_prune_ollama_gpu_path(vulkan, platform="linux", prune_all=True))
         self.assertFalse(should_prune_ollama_gpu_path(cpu, platform="linux", prune_all=True))
         self.assertFalse(should_prune_ollama_gpu_path("ollama", platform="linux", prune_all=True))
-        # The default stays release-safe: without the flag Linux keeps GPU libs.
-        self.assertFalse(should_prune_ollama_gpu_path(gpu, platform="linux"))
+        # The default stays release-safe: without the flag Linux keeps Vulkan.
+        self.assertFalse(should_prune_ollama_gpu_path(vulkan, platform="linux"))
 
 
 class OllamaGpuBundleTests(unittest.TestCase):
@@ -64,16 +64,9 @@ class OllamaGpuBundleTests(unittest.TestCase):
         self.bundle = root / "bundle"
         self.target = self.bundle / "_internal" / "ollama"
 
-        for relative_path in (
-            "lib/ollama/cuda_v13/libggml-cuda.so",
-            "lib/ollama/vulkan/libggml-vulkan.so",
-        ):
-            source_path = self.source / relative_path
-            target_path = self.target / relative_path
-            source_path.parent.mkdir(parents=True, exist_ok=True)
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            source_path.write_bytes(b"source payload")
-            target_path.write_bytes(b"bundled payload")
+        self._write(self.source, "lib/ollama/vulkan/libggml-vulkan.so", b"source payload")
+        self._write(self.target, "lib/ollama/vulkan/libggml-vulkan.so", b"bundled payload")
+        self._write(self.source, "lib/ollama/cuda_v13/libggml-cuda.so", b"cuda")
 
         for root_dir in (self.source, self.target):
             (root_dir / "ollama").write_bytes(b"binary")
@@ -82,29 +75,29 @@ class OllamaGpuBundleTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_accepts_every_gpu_payload_offered_by_source(self):
+    def test_accepts_the_vulkan_runner_without_the_cuda_runner_of_the_download(self):
         result = verify_ollama_gpu_bundle(self.source, self.bundle)
 
-        self.assertEqual(result["families"], ("cuda", "vulkan"))
-        self.assertEqual(result["payload_count"], 2)
-        self.assertEqual(result["gpu_logical_bytes"], 30)
-        self.assertEqual(result["ollama_logical_bytes"], 36)
-        self.assertEqual(result["bundle_logical_bytes"], 36)
+        self.assertEqual(result["families"], ("vulkan",))
+        self.assertEqual(result["payload_count"], 1)
+        self.assertEqual(result["gpu_logical_bytes"], 15)
+        self.assertEqual(result["ollama_logical_bytes"], 21)
+        self.assertEqual(result["bundle_logical_bytes"], 21)
 
     def test_accepts_valid_relative_gpu_symlink(self):
-        cuda_dir = self.source / "lib/ollama/cuda_v13"
-        source_versioned = cuda_dir / "libggml-cuda.so.0"
+        vulkan_dir = self.source / "lib/ollama/vulkan"
+        source_versioned = vulkan_dir / "libggml-vulkan.so.0"
         source_versioned.write_bytes(b"source versioned payload")
-        (cuda_dir / "libggml-cuda.so.link").symlink_to(source_versioned.name)
+        (vulkan_dir / "libggml-vulkan.so.link").symlink_to(source_versioned.name)
 
-        target_cuda_dir = self.target / "lib/ollama/cuda_v13"
-        target_versioned = target_cuda_dir / "libggml-cuda.so.0"
+        target_vulkan_dir = self.target / "lib/ollama/vulkan"
+        target_versioned = target_vulkan_dir / "libggml-vulkan.so.0"
         target_versioned.write_bytes(b"bundled versioned payload")
-        (target_cuda_dir / "libggml-cuda.so.link").symlink_to(target_versioned.name)
+        (target_vulkan_dir / "libggml-vulkan.so.link").symlink_to(target_versioned.name)
 
         result = verify_ollama_gpu_bundle(self.source, self.bundle)
 
-        self.assertEqual(result["payload_count"], 4)
+        self.assertEqual(result["payload_count"], 3)
 
     def test_rejects_missing_gpu_payload(self):
         (self.target / "lib/ollama/vulkan/libggml-vulkan.so").unlink()
@@ -113,13 +106,13 @@ class OllamaGpuBundleTests(unittest.TestCase):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
     def test_rejects_empty_gpu_payload(self):
-        (self.target / "lib/ollama/cuda_v13/libggml-cuda.so").write_bytes(b"")
+        (self.target / "lib/ollama/vulkan/libggml-vulkan.so").write_bytes(b"")
 
         with self.assertRaisesRegex(FileNotFoundError, "empty"):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
     def test_rejects_broken_gpu_symlink(self):
-        target = self.target / "lib/ollama/cuda_v13/libggml-cuda.so"
+        target = self.target / "lib/ollama/vulkan/libggml-vulkan.so"
         target.unlink()
         target.symlink_to("missing.so")
 
@@ -129,7 +122,7 @@ class OllamaGpuBundleTests(unittest.TestCase):
     def test_rejects_gpu_symlink_that_escapes_ollama_tree(self):
         outside = self.bundle.parent / "outside.so"
         outside.write_bytes(b"outside payload")
-        target = self.target / "lib/ollama/cuda_v13/libggml-cuda.so"
+        target = self.target / "lib/ollama/vulkan/libggml-vulkan.so"
         target.unlink()
         target.symlink_to(outside)
 
@@ -143,18 +136,11 @@ class OllamaGpuBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, "Downloaded.*invalid.*empty"):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
-    def test_rejects_source_without_required_cuda_payload(self):
-        cuda_source = self.source / "lib/ollama/cuda_v13/libggml-cuda.so"
-        cuda_source.unlink()
+    def test_rejects_vulkan_directory_without_vulkan_backend_library(self):
+        vulkan_source = self.source / "lib/ollama/vulkan/libggml-vulkan.so"
+        vulkan_source.rename(vulkan_source.with_name("README"))
 
-        with self.assertRaisesRegex(FileNotFoundError, "required GPU families: cuda"):
-            verify_ollama_gpu_bundle(self.source, self.bundle)
-
-    def test_rejects_cuda_directory_without_cuda_backend_library(self):
-        cuda_source = self.source / "lib/ollama/cuda_v13/libggml-cuda.so"
-        cuda_source.rename(cuda_source.with_name("README"))
-
-        with self.assertRaisesRegex(FileNotFoundError, "required GPU families: cuda"):
+        with self.assertRaisesRegex(FileNotFoundError, "required GPU families: vulkan"):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
     def _write(self, root: Path, relative_path: str, content: bytes) -> Path:
@@ -163,27 +149,24 @@ class OllamaGpuBundleTests(unittest.TestCase):
         path.write_bytes(content)
         return path
 
-    def test_accepts_bundle_without_the_omitted_cuda_12_runner(self):
-        self._write(self.source, "lib/ollama/cuda_v12/libggml-cuda.so", b"cuda 12")
+    def test_rejects_bundle_that_carries_a_cuda_runner(self):
+        self._write(self.target, "lib/ollama/cuda_v13/libggml-cuda.so", b"cuda")
 
-        result = verify_ollama_gpu_bundle(self.source, self.bundle)
-
-        self.assertEqual(result["families"], ("cuda", "vulkan"))
-        self.assertEqual(result["payload_count"], 2)
-
-    def test_rejects_bundle_that_still_carries_cuda_12(self):
-        for root in (self.source, self.target):
-            self._write(root, "lib/ollama/cuda_v12/libggml-cuda.so", b"cuda 12")
-
-        with self.assertRaisesRegex(ValueError, "does not ship.*cuda_v12/libggml-cuda.so"):
+        with self.assertRaisesRegex(ValueError, "does not ship.*cuda_v13/libggml-cuda.so"):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
-    def test_rejects_download_whose_only_cuda_runner_is_omitted(self):
-        self._write(self.source, "lib/ollama/cuda_v12/libggml-cuda.so", b"cuda 12")
+    def test_rejects_cuda_libraries_in_an_unknown_place(self):
+        for name in ("cuda-v14/libggml-cuda.so", "libcublas.so.14"):
+            paths = [self._write(root, f"lib/ollama/{name}", b"cuda") for root in (self.source, self.target)]
+            with self.subTest(name), self.assertRaisesRegex(ValueError, f"carries CUDA libraries: .*{name}"):
+                verify_ollama_gpu_bundle(self.source, self.bundle)
+            for path in paths:
+                path.unlink()
+
+    def test_accepts_a_download_without_cuda(self):
         (self.source / "lib/ollama/cuda_v13/libggml-cuda.so").unlink()
 
-        with self.assertRaisesRegex(FileNotFoundError, "leaving out cuda_v12: cuda"):
-            verify_ollama_gpu_bundle(self.source, self.bundle)
+        self.assertEqual(verify_ollama_gpu_bundle(self.source, self.bundle)["families"], ("vulkan",))
 
     def test_rejects_download_without_vulkan(self):
         (self.source / "lib/ollama/vulkan/libggml-vulkan.so").unlink()
@@ -194,20 +177,20 @@ class OllamaGpuBundleTests(unittest.TestCase):
     def test_rejects_a_large_library_that_is_bundled_twice(self):
         library = b"x" * 1_000_000
         for root in (self.source, self.target):
-            self._write(root, "lib/ollama/cuda_v13/libcublasLt.so.13.1", library)
-        self._write(self.bundle, "_internal/libcublasLt.so.13", library)
+            self._write(root, "lib/ollama/vulkan/libextra.so.1.0", library)
+        self._write(self.bundle, "_internal/libextra.so.1", library)
 
         with self.assertRaisesRegex(
             ValueError,
-            "more than once: _internal/libcublasLt.so.13 = "
-            "_internal/ollama/lib/ollama/cuda_v13/libcublasLt.so.13.1",
+            "more than once: _internal/libextra.so.1 = "
+            "_internal/ollama/lib/ollama/vulkan/libextra.so.1.0",
         ):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
     def test_accepts_links_small_copies_and_different_files_of_one_size(self):
         for root in (self.source, self.target):
-            self._write(root, "lib/ollama/cuda_v13/libcublas.so.13.1", b"x" * 1_000_000)
-            (root / "lib/ollama/cuda_v13/libcublas.so.13").symlink_to("libcublas.so.13.1")
+            self._write(root, "lib/ollama/vulkan/libextra.so.1.0", b"x" * 1_000_000)
+            (root / "lib/ollama/vulkan/libextra.so.1").symlink_to("libextra.so.1.0")
         self._write(self.bundle, "_internal/same-size.bin", b"y" * 1_000_000)
         self._write(self.bundle, "_internal/small-a", b"small")
         self._write(self.bundle, "_internal/small-b", b"small")
@@ -215,10 +198,10 @@ class OllamaGpuBundleTests(unittest.TestCase):
         verify_ollama_gpu_bundle(self.source, self.bundle)
 
     def test_rejects_a_gpu_library_outside_the_ollama_tree(self):
-        self._write(self.source, "lib/ollama/cuda_v12/libcublasLt.so.12", b"cuda 12")
-        self._write(self.bundle, "_internal/libcublasLt.so.12", b"cuda 12")
+        self._write(self.source, "lib/ollama/cuda_v13/libcublasLt.so.13", b"cuda")
+        self._write(self.bundle, "_internal/libcublasLt.so.13", b"cuda")
 
-        with self.assertRaisesRegex(ValueError, "outside the Ollama tree: _internal/libcublasLt.so.12"):
+        with self.assertRaisesRegex(ValueError, "outside the Ollama tree: _internal/libcublasLt.so.13"):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
     def test_rejects_a_symlink_that_became_a_copy_or_points_elsewhere(self):
@@ -232,7 +215,7 @@ class OllamaGpuBundleTests(unittest.TestCase):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
         link.unlink()
-        link.symlink_to("cuda_v13/libggml-cuda.so")
+        link.symlink_to("vulkan/libggml-vulkan.so")
         with self.assertRaisesRegex(ValueError, "symlinks differ.*libggml-base.so.0"):
             verify_ollama_gpu_bundle(self.source, self.bundle)
 
@@ -274,7 +257,7 @@ class OllamaGpuBundleTests(unittest.TestCase):
                 path.unlink()
 
     def test_rejects_a_gpu_file_that_is_not_in_the_download(self):
-        for name in ("cuda_v13/libstale.so", "cuda_v14/libggml-cuda.so", "rocm/libggml-hip.so"):
+        for name in ("vulkan/libstale.so", "cuda_v14/libggml-cuda.so", "rocm/libggml-hip.so"):
             path = self.target / "lib/ollama" / name
             self._write(self.target, f"lib/ollama/{name}", b"extra")
             with self.subTest(name), self.assertRaisesRegex(ValueError, f"does not ship: lib/ollama/{name}"):
@@ -316,15 +299,25 @@ class OllamaGpuPrunedBundleTests(unittest.TestCase):
     def test_accepts_bundle_without_gpu_payloads(self):
         result = verify_ollama_gpu_pruned(self.source, self.bundle)
 
-        self.assertEqual(result["pruned_families"], ("cuda", "vulkan"))
+        self.assertEqual(result["pruned_families"], ("vulkan",))
         self.assertEqual(result["cpu_runner_count"], 1)
 
     def test_rejects_bundle_that_still_carries_a_gpu_payload(self):
-        leaked = self.target / "lib/ollama/cuda_v13/libggml-cuda.so"
-        leaked.parent.mkdir(parents=True)
-        leaked.write_bytes(b"leaked")
+        for name in ("cuda_v13/libggml-cuda.so", "vulkan/libggml-vulkan.so"):
+            leaked = self.target / "lib/ollama" / name
+            leaked.parent.mkdir(parents=True)
+            leaked.write_bytes(b"leaked")
+            with self.subTest(name), self.assertRaisesRegex(
+                FileNotFoundError, f"still carries GPU payloads.*{name}"
+            ):
+                verify_ollama_gpu_pruned(self.source, self.bundle)
+            leaked.unlink()
 
-        with self.assertRaisesRegex(FileNotFoundError, "still carries GPU payloads.*cuda_v13"):
+    def test_rejects_cuda_libraries_in_an_unknown_place(self):
+        for root in (self.source, self.target):
+            (root / "lib/ollama/libcudart.so.14").write_bytes(b"cuda")
+
+        with self.assertRaisesRegex(ValueError, "carries CUDA libraries: .*libcudart.so.14"):
             verify_ollama_gpu_pruned(self.source, self.bundle)
 
     def test_rejects_bundle_and_download_without_a_cpu_runner(self):
@@ -340,10 +333,11 @@ class OllamaGpuPrunedBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, "Downloaded.*invalid.*empty"):
             verify_ollama_gpu_pruned(self.source, self.bundle)
 
-    def test_still_requires_cuda_in_the_download(self):
-        (self.source / "lib/ollama/cuda_v13/libggml-cuda.so").unlink()
+    def test_still_requires_vulkan_in_the_download(self):
+        (self.source / "lib/ollama/vulkan/libskipped.so").unlink()
+        (self.source / "lib/ollama/vulkan/libggml-vulkan.so").unlink()
 
-        with self.assertRaisesRegex(FileNotFoundError, "required GPU families: cuda"):
+        with self.assertRaisesRegex(FileNotFoundError, "required GPU families: vulkan"):
             verify_ollama_gpu_pruned(self.source, self.bundle)
 
     def test_rejects_a_large_library_that_is_bundled_twice(self):
@@ -372,12 +366,6 @@ class OllamaGpuPrunedBundleTests(unittest.TestCase):
         (self.target / "lib/ollama/libggml-base.so.0").write_bytes(b"cpu payload")
 
         with self.assertRaisesRegex(ValueError, "symlinks differ.*libggml-base.so.0"):
-            verify_ollama_gpu_pruned(self.source, self.bundle)
-
-    def test_rejects_download_whose_only_cuda_runner_is_left_out(self):
-        (self.source / "lib/ollama/cuda_v13").rename(self.source / "lib/ollama/cuda_v12")
-
-        with self.assertRaisesRegex(FileNotFoundError, "leaving out cuda_v12: cuda"):
             verify_ollama_gpu_pruned(self.source, self.bundle)
 
 
