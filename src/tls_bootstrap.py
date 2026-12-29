@@ -32,6 +32,26 @@ def missing_ca_variables() -> tuple[str, ...]:
     return tuple(_missing_ca_variables)
 
 
+def missing_ca_error(models: str) -> str | None:
+    """Why ``models`` ("Whisper" etc.) must not be downloaded now, or None.
+
+    With such a variable removed, the download would trust certifi instead of
+    the CA the operator meant. Names the variable, never its value, which is a
+    local path.
+    """
+    configure()
+    missing = missing_ca_variables()
+    if not missing:
+        return None
+    names = " and ".join(missing)
+    verb = "points" if len(missing) == 1 else "point"
+    return (
+        f"{models} model download failed because {names} {verb} at a path that "
+        "doesn't exist or is the wrong kind (SSL_CERT_FILE needs a file, "
+        "SSL_CERT_DIR a folder). Fix or remove it, then restart Steno."
+    )
+
+
 def _points_at_something(name: str, value: str) -> bool:
     if name == "SSL_CERT_FILE":
         return os.path.isfile(value)

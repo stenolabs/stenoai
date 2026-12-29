@@ -23,6 +23,7 @@ import {
   useIdentityMatchingEnabledSetting,
   useSetIdentityMatchingEnabled,
 } from '@/hooks/useSettings';
+import { isLinux, SPEAKER_MODELS_SIZE } from '@/lib/utils';
 import { COMPACT_BTN, COMPACT_TRIGGER, SettingRow } from '../primitives';
 
 // The name is what the trigger shows once picked; the tagline only appears
@@ -46,9 +47,10 @@ const DIARIZATION_ENGINE_OPTIONS: {
 ];
 
 /**
- * Opt-in download of the speaker-separation models (macOS), and which engine
- * separates the speakers. Until the models are on disk, transcripts keep the
- * plain You / Others labels; the pipeline already falls back without them,
+ * Opt-in download of the speaker-separation models, and which engine separates
+ * the speakers (macOS only; Linux has a single one, src/speaker_onnx.py). Until
+ * the models are on disk, transcripts keep the plain You / Others labels; the
+ * pipeline already falls back without them,
  * so this row only manages the download and the engine choice.
  *
  * Download fetches the saved engine's models. Picking another engine
@@ -116,12 +118,12 @@ export function SpeakerSeparationSetting() {
     <div data-settings-speaker-models>
       <SettingRow
         label={t('settings.ai.speakers.label')}
-        description={t('settings.ai.speakers.description')}
+        description={t('settings.ai.speakers.description', { size: SPEAKER_MODELS_SIZE })}
         descriptionId="speaker-models-description"
       >
         <div className="flex items-center gap-2">
           {control}
-          {!unavailable && (
+          {!unavailable && !isLinux && (
             <Select
               value={value}
               onValueChange={(v) => {
