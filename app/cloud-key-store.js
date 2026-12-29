@@ -254,6 +254,11 @@ function createCloudKeyStore({
    */
   function save(key, expected) {
     if (typeof key !== 'string') return { success: false, error: 'API key must be a string' };
+    // A pasted key often brings a space or line break along, which every
+    // request would then fail on. Only blanks is no key, not a removal.
+    const typed = key;
+    key = key.trim();
+    if (typed && !key) return { success: false, error: 'API key is empty' };
     const target = readTarget();
     if (!sameService(target, expected)) {
       return {

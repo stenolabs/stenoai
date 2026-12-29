@@ -314,7 +314,7 @@ function createBackendCli({
         ? setTimeout(() => {
           late = () => {
             clearTimeout(giveUp);
-            reject(new Error(`Python script did not answer within ${timeoutMs} ms`));
+            reject(Object.assign(new Error(`Python script did not answer within ${timeoutMs} ms`), { timedOut: true }));
           };
           // Only once it is gone (see 'close'), so that it writes nothing after
           // the caller went on. One that hangs in the system may never go.

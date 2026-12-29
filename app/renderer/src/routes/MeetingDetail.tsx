@@ -1806,31 +1806,26 @@ function DetailContent({
                   <FolderIcon className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
                   {t('meeting.viewContainingFolder')}
                 </button>
-                {ipc().app.platform === 'darwin' && (
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-[color:var(--surface-hover)] disabled:opacity-50"
-                    style={{ color: 'var(--fg-1)' }}
-                    onClick={() => exportMeeting.mutate(info.summary_file)}
-                    disabled={
-                      noteUnsaved ||
-                      exportMeeting.isPending ||
-                      recording.isLoading ||
-                      recording.reprocessingSummaryFiles.size > 0 ||
-                      recording.status === 'recording' ||
-                      recording.status === 'paused' ||
-                      recording.status === 'processing' ||
-                      backgroundWriterActive ||
-                      streamPhase !== 'idle'
-                    }
-                  >
-                    <PackageOpen
-                      className="size-[13px] shrink-0"
-                      style={{ color: 'var(--fg-2)' }}
-                    />
-                    {MEETING_TRANSFER_COPY.exportAction}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-[color:var(--surface-hover)] disabled:opacity-50"
+                  style={{ color: 'var(--fg-1)' }}
+                  onClick={() => exportMeeting.mutate(info.summary_file)}
+                  disabled={
+                    noteUnsaved ||
+                    exportMeeting.isPending ||
+                    recording.isLoading ||
+                    recording.reprocessingSummaryFiles.size > 0 ||
+                    recording.status === 'recording' ||
+                    recording.status === 'paused' ||
+                    recording.status === 'processing' ||
+                    backgroundWriterActive ||
+                    streamPhase !== 'idle'
+                  }
+                >
+                  <PackageOpen className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
+                  {MEETING_TRANSFER_COPY.exportAction}
+                </button>
                 {/* Re-transcribe (#266): only when the source recording still
                     exists (keep-recordings was on). Disabled while a stream is on
                     screen or a recording is live on this note. */}
@@ -3381,7 +3376,7 @@ function formatDuration(seconds?: number): string | undefined {
   if (!seconds || seconds <= 0) return undefined;
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
+  const s = Math.max(1, Math.floor(seconds % 60)); // imported meetings have fractions
   if (h > 0) return t('meeting.duration.hoursMinutes', { hours: h, minutes: m });
   if (m > 0) return t('meeting.duration.minutes', { minutes: m });
   return t('meeting.duration.seconds', { seconds: s });

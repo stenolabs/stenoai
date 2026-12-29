@@ -74,6 +74,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {}, cra
     ipcMain,
     isQuitting: false,
     windowBuilds: createWindowBuilds(),
+    meetingTransfer: null,
     quitHold: createQuitHold({ quit: () => app.quit() }),
     installingUpdate: false,
     updateHoldsQueue: false,
@@ -124,7 +125,7 @@ function load({ recording = false, jobs = 0, stopRecording = async () => {}, cra
   // not land on the sandbox as an accidental global.
   const leaked = () => Object.keys(sandbox)
     .filter((key) => !globals.includes(key) && !(key in parts));
-  return { sandbox, window, quit, close, restart, shown, answer, expire, sent, channels, quits, stops, installs, leaked, boxes };
+  return { sandbox, window, quit, close, restart, shown, answer, expire, sent, channels, quits, stops, installs, leaked, boxes, id };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -664,4 +665,84 @@ test('a quit on the way into an update waits for the constructor too', async () 
   await settle();
   assert.deepEqual(t.quits, [true]);
   assert.equal(t.quit(), false);
+});
+
+test('a quit waits for a package that is being imported, without a question', async () => {
+  const t = load();
+  let finish;
+  let importing = new Promise((resolve) => { finish = () => { importing = null; resolve(); }; });
+  t.sandbox.meetingTransfer = { isWriting: () => importing !== null, whenWritten: () => importing };
+  assert.equal(t.close(), true, 'the window stays');
+  assert.equal(t.quit(), true);
+  await settle();
+  assert.deepEqual(t.channels(), []);
+  assert.equal(t.sandbox.isQuitting, false);
+  finish();
+  await settle();
+  assert.equal(t.sandbox.isQuitting, true);
+});
+
+test('Cancel stands, although a package is being imported and quit was pressed twice', async () => {
+  const t = load({ jobs: 1 });
+  assert.equal(t.quit(), true);
+  await settle();
+  let finish;
+  let importing = new Promise((resolve) => { finish = () => { importing = null; resolve(); }; });
+  t.sandbox.meetingTransfer = { isWriting: () => importing !== null, whenWritten: () => importing };
+  assert.equal(t.quit(), true);
+  t.answer(false);
+  finish();
+  await settle();
+  assert.equal(t.sandbox.isQuitting, false);
+  assert.equal(t.quits.length, 0);
+});
+
+test('Stop & quit stops the recording at once, then waits for an import', async () => {
+  const t = load({ recording: true });
+  let finish;
+  let importing = new Promise((resolve) => { finish = () => { importing = null; resolve(); }; });
+  t.sandbox.meetingTransfer = { isWriting: () => importing !== null, whenWritten: () => importing };
+  t.quit();
+  await settle();
+  t.answer(true);
+  await settle();
+  assert.equal(t.stops.length, 1);
+  assert.equal(t.sandbox.isQuitting, false);
+  // Work that began during the wait is asked about.
+  t.sandbox.activeReprocessJobs.set('note', {});
+  finish();
+  await settle();
+  assert.equal(t.sandbox.isQuitting, false);
+  t.answer(true);
+  await settle();
+  assert.equal(t.sandbox.isQuitting, true);
+  assert.equal(t.stops.length, 1);
+});
+
+test('Stop & quit covers neither a rewrite nor a recording begun after it', async () => {
+  const begun = {
+    'a rewrite during the stop': { stop: async (s) => { s.activeReprocessJobs.set('note', {}); } },
+    'a recording after a late handover': {
+      stop: async (s) => { s.pendingCaptureStop = { promise: new Promise(() => {}) }; },
+      later: (s) => { s.pendingCaptureStop = null; s.systemAudioRecordingActive = true; },
+    },
+  };
+  for (const [name, { stop, later }] of Object.entries(begun)) {
+    const t = load({ recording: true, stopRecording: stop });
+    let finish;
+    let importing = new Promise((resolve) => { finish = () => { importing = null; resolve(); }; });
+    t.sandbox.meetingTransfer = { isWriting: () => importing !== null, whenWritten: () => importing };
+    t.quit();
+    await settle();
+    const first = t.id();
+    t.answer(true);
+    await settle();
+    t.expire();
+    await settle();
+    later?.(t.sandbox);
+    finish();
+    await settle();
+    assert.equal(t.sandbox.isQuitting, false, name);
+    assert.notEqual(t.id(), first, `${name}: asked again`);
+  }
 });

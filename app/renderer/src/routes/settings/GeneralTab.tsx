@@ -30,6 +30,7 @@ import {
   useAutoInstallWhenIdleSetting,
   useAutoOpenMeetingsSetting,
   useDockIconSetting,
+  useKeepRunningSetting,
   useLaunchOnLoginSetting,
   useLaunchOnLoginSupported,
   useMicrophoneSetting,
@@ -40,7 +41,10 @@ import {
   useSetAutoInstallWhenIdle,
   useSetAutoOpenMeetings,
   useSetDockIcon,
+  useSetKeepRunning,
   useSetLaunchOnLogin,
+  useSetSpellcheck,
+  useSpellcheckSetting,
   useSetMicrophone,
   useSetNotifications,
   useSetRecordHotkey,
@@ -128,6 +132,10 @@ export function GeneralTab() {
   const skipLeadCommitRef = React.useRef(false);
   const leadInputRef = React.useRef<HTMLInputElement>(null);
   const focusLeadOnCloseRef = React.useRef(false);
+  const keepRunning = useKeepRunningSetting();
+  const setKeepRunning = useSetKeepRunning();
+  const spellcheck = useSpellcheckSetting();
+  const setSpellcheck = useSetSpellcheck();
   const dockIcon = useDockIconSetting();
   const setDockIcon = useSetDockIcon();
   const menuBarIcon = useShowMenuBarIconSetting();
@@ -769,6 +777,19 @@ export function GeneralTab() {
         />
       </SettingRow>
 
+      {!isMac && (
+        <SettingRow
+          label={t('settings.general.keepRunning')}
+          description={t('settings.general.keepRunning.description')}
+        >
+          <Switch
+            checked={keepRunning.data ?? false}
+            onCheckedChange={(v) => setKeepRunning.mutate(v)}
+            disabled={keepRunning.data === undefined || setKeepRunning.isPending}
+          />
+        </SettingRow>
+      )}
+
       <SettingRow
         label={t('settings.general.installUpdatesAutomatically')}
         description={
@@ -802,6 +823,19 @@ export function GeneralTab() {
           disabled={menuBarIcon.data === undefined}
         />
       </SettingRow>
+
+      {!isMac && (
+        <SettingRow
+          label={t('settings.general.spellcheck')}
+          description={t('settings.general.spellcheck.description')}
+        >
+          <Switch
+            checked={spellcheck.data ?? false}
+            onCheckedChange={(v) => setSpellcheck.mutate(v)}
+            disabled={spellcheck.data === undefined || setSpellcheck.isPending}
+          />
+        </SettingRow>
+      )}
 
       {/* The dock is a macOS-only concept and the apply logic in main.js is
           darwin-gated, so this toggle is a no-op off-mac. Hide it entirely on

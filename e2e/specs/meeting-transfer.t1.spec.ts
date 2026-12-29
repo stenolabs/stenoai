@@ -45,6 +45,7 @@ test("dropping a .stenomeeting package imports it through the meeting-transfer p
     const input = document.createElement("input");
     input.type = "file";
     input.id = "meeting-transfer-drop-fixture";
+    document.getElementById(input.id)?.remove();
     document.body.appendChild(input);
   });
   await page.setInputFiles("#meeting-transfer-drop-fixture", packagePath);
@@ -77,28 +78,65 @@ test("dropping a .stenomeeting package imports it through the meeting-transfer p
   await expect.poll(() => mockCalls(app)).toContain("import-meeting-package");
 });
 
-test("meeting-transfer actions stay hidden on Windows", async ({
-  launchApp,
-}) => {
-  const { page } = await launchApp({
-    mockIpc: true,
-    env: { ...TRANSFER_ENV, STENOAI_E2E_RENDERER_PLATFORM: "win32" },
-  });
+for (const platform of ["win32", "linux"]) {
+  test(`meeting-transfer actions are available on ${platform}`, async ({
+    launchApp,
+    userDataDir,
+  }) => {
+    const { app, page } = await launchApp({
+      mockIpc: true,
+      env: { ...TRANSFER_ENV, STENOAI_E2E_RENDERER_PLATFORM: platform },
+    });
 
-  await page.getByRole("button", { name: "Recording options" }).click();
-  await expect(
-    page.getByRole("button", { name: "Import Steno package…" }),
-  ).toHaveCount(0);
+    await page.getByRole("button", { name: "Recording options" }).click();
+    await page.getByRole("button", { name: "Import Steno package…" }).click();
+    await expect(page).toHaveURL(/#\/meetings\/imported-swift-note_summary\.md/);
+    await expect.poll(() => mockCalls(app)).toContain("import-meeting-package");
 
-  await page.evaluate(() => {
-    window.location.hash = "#/meetings/imported-swift-note_summary.md";
+    await expect(page.getByTestId("meeting-detail")).toBeVisible();
+    await page.getByRole("button", { name: "More options" }).click();
+    await expect(
+      page.getByRole("button", { name: "Share Steno package…" }),
+    ).toBeEnabled();
+
+    // Drag and drop takes the same route as on macOS.
+    const packagePath = path.join(userDataDir, "dropped.stenomeeting");
+    writeFileSync(packagePath, "synthetic T1 package bytes");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.id = "meeting-transfer-drop-fixture";
+      document.body.appendChild(input);
+    });
+    await page.setInputFiles("#meeting-transfer-drop-fixture", packagePath);
+    const before = (await mockCalls(app)).filter(
+      (call) => call === "import-meeting-package",
+    ).length;
+    await page.evaluate(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        "#meeting-transfer-drop-fixture",
+      )!;
+      const transfer = new DataTransfer();
+      transfer.items.add(input.files![0]);
+      window.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: transfer,
+        }),
+      );
+    });
+    await expect
+      .poll(
+        async () =>
+          (await mockCalls(app)).filter(
+            (call) => call === "import-meeting-package",
+          ).length,
+      )
+      .toBe(before + 1);
   });
-  await expect(page.getByTestId("meeting-detail")).toBeVisible();
-  await page.getByRole("button", { name: "More options" }).click();
-  await expect(
-    page.getByRole("button", { name: "Share Steno package…" }),
-  ).toHaveCount(0);
-});
+}
 
 test("Share Steno package is disabled while the note is processing", async ({
   launchApp,
@@ -163,4 +201,73 @@ test("package actions wait for the initial recording status", async ({ launchApp
   await expect(page.getByRole("button", { name: "Share Steno package…" })).toBeEnabled();
   expect((await page.evaluate(() => (window as any).stenoai.recording.getQueue())).success).toBe(true);
   expect(await app.evaluate(() => ((globalThis as any).__pendingTransferQueue ?? []).length)).toBe(0);
+});
+
+/** Drops files with these names (and types) on the window, as a file manager does. */
+const dropOnComposer = async (
+  page: import("@playwright/test").Page,
+  dir: string,
+  names: string[],
+) => {
+  await page.evaluate(() => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.id = "chat-drop-fixture";
+    document.getElementById(input.id)?.remove();
+    document.body.appendChild(input);
+  });
+  await page.setInputFiles(
+    "#chat-drop-fixture",
+    names.map((name) => {
+      const file = path.join(dir, name);
+      writeFileSync(file, "synthetic T1 bytes");
+      return file;
+    }),
+  );
+  await page.evaluate(() => {
+    const input = document.querySelector<HTMLInputElement>("#chat-drop-fixture")!;
+    const transfer = new DataTransfer();
+    for (const file of Array.from(input.files!)) transfer.items.add(file);
+    document.querySelector('[aria-label="Ask about your notes"]')!.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }),
+    );
+  });
+};
+
+test("importing a package leaves a chat with unsent attachments open", async ({ launchApp, userDataDir }) => {
+  const { app, page } = await launchApp({ mockIpc: true, env: TRANSFER_ENV });
+  const messages: string[] = [];
+  page.on("dialog", (dialog) => { messages.push(dialog.message()); void dialog.accept(); });
+  await page.evaluate(() => { window.location.hash = "#/chat"; });
+  await expect(page.getByRole("textbox", { name: "Ask about your notes" })).toBeVisible();
+
+  await dropOnComposer(page, userDataDir, ["plan.pdf", "dropped.stenomeeting"]);
+  await expect.poll(() => messages).toEqual([expect.stringContaining("The meeting was imported.")]);
+  await expect.poll(() => mockCalls(app)).toContain("import-meeting-package");
+  await expect(page).toHaveURL(/#\/chat$/);
+  await expect(page.getByTestId("chat-attachments-pending").getByTestId("chat-attachment-card")).toContainText("plan.pdf");
+});
+
+test("a package dropped on the chat during a recording says why nothing happens", async ({ launchApp, userDataDir }) => {
+  const { app, page } = await launchApp({ mockIpc: true, env: {
+    ...TRANSFER_ENV, STENOAI_E2E_RENDERER_PLATFORM: "linux",
+  } });
+  await page.evaluate(() => (window as any).stenoai.recording.start("Synthetic"));
+  await page.evaluate(() => { window.location.hash = "#/chat"; });
+  await expect(page.getByRole("textbox", { name: "Ask about your notes" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open recording in progress" })).toBeVisible();
+  await dropOnComposer(page, userDataDir, ["dropped.stenomeeting"]);
+  await expect(page.getByText("Stop recording to import")).toBeVisible();
+  await expect(page.getByText("Stop recording to import")).toBeHidden();
+  // The next drag ends it at once.
+  await dropOnComposer(page, userDataDir, ["dropped.stenomeeting"]);
+  await expect(page.getByText("Stop recording to import")).toBeVisible();
+  await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["x"], "plan.pdf", { type: "application/pdf" }));
+    window.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  });
+  await expect(page.getByText("Stop recording to import")).toBeHidden({ timeout: 1000 });
+  expect(await mockCalls(app)).not.toContain("import-meeting-package");
 });
