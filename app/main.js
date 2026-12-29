@@ -16322,25 +16322,90 @@ async function uploadMeetingToOrg({ title, body, transcript = '', visibility = '
   return { meeting, s3_key: presign.s3_key, transcript_s3_key: transcriptKey };
 }
 
-ipcMain.handle('org-share-meeting', async (_event, payload) => {
+// The uploads of one note, one after another. An upload of a note waits for
+// the one already running for it and is handed the last upload that landed
+// (null if none did), so Share pressed during the auto-backup of the same
+// note does not put a second copy into the org. An upload that skips or fails
+// passes the earlier one on. The entry goes once nothing waits.
+const orgNoteUploads = new Map();
+
+// One key per note, however its path is spelled (a storage folder behind a
+// link, as with isSameNoteFile).
+function orgNoteUploadKey(summaryFile) {
+  try {
+    return fs.realpathSync.native(summaryFile);
+  } catch (_) {
+    return path.resolve(summaryFile);
+  }
+}
+
+function runOrgNoteUpload(summaryFile, upload) {
+  if (!summaryFile) return upload(null);
+  const key = orgNoteUploadKey(summaryFile);
+  const before = orgNoteUploads.get(key) || Promise.resolve(null);
+  const run = before.then((previous) => upload(previous));
+  const settled = run.then((result) => result || before, () => before);
+  orgNoteUploads.set(key, settled);
+  settled.then(() => {
+    if (orgNoteUploads.get(key) === settled) orgNoteUploads.delete(key);
+  });
+  return run;
+}
+
+// What an upload put where, to tell whether a later one is the same: the
+// organisation it went to (signed in elsewhere since is another share) and
+// the note as it was sent.
+function orgUploadContent({ title, body, transcript, visibility = 'org' }) {
+  const session = loadOrgSession();
+  return JSON.stringify([
+    session?.adapterUrl || null, session?.orgId || null,
+    String(title), String(body), String(transcript || '').trim(), visibility,
+  ]);
+}
+
+async function shareMeetingToOrg(payload) {
   try {
     const { title, body, transcript, visibility = 'org', summaryFile } = payload || {};
     if (!title) return { success: false, error: 'title is required' };
     if (typeof body !== 'string') return { success: false, error: 'body is required' };
 
-    const { meeting, s3_key } = await uploadMeetingToOrg({ title, body, transcript, visibility });
-    // Mark this note as shared so a later auto-backup trigger doesn't push a
-    // second copy into the org.
-    if (summaryFile) recordOrgBackupAttempt(summaryFile, meeting?.id);
+    // The organisation the user shared into. Signed in to another one while
+    // this waited for a backup of the note, nothing is sent there unasked.
+    const clickedIn = orgUploadContent({ title, body, transcript, visibility });
+    const { meeting, s3_key } = await runOrgNoteUpload(summaryFile, async (previous) => {
+      const content = orgUploadContent({ title, body, transcript, visibility });
+      if (content !== clickedIn) {
+        throw Object.assign(
+          new Error('You switched organisation while this note was being shared. Share it again to send it there.'),
+          { notAFailure: true },
+        );
+      }
+      // The upload this one waited for already put this very note into the
+      // org: that copy is the share. Edited since, it is shared again.
+      // Marked under the path this Share came with as well: the notes list
+      // may reach the note through another spelling than the backup did.
+      if (previous?.meeting && previous.content === content) {
+        if (summaryFile) recordOrgBackupAttempt(summaryFile, previous.meeting.id);
+        return previous;
+      }
+      const uploaded = { ...await uploadMeetingToOrg({ title, body, transcript, visibility }), content };
+      // Mark this note as shared so a later auto-backup trigger doesn't push a
+      // second copy into the org.
+      if (summaryFile) recordOrgBackupAttempt(summaryFile, uploaded.meeting?.id);
+      return uploaded;
+    });
     return { success: true, meeting, s3_key };
   } catch (e) {
     // Record the failure so a manual Share that fails also leaves a
     // persistent, retryable indicator on the note (mirrors auto-backup).
+    // Stopped because the user switched organisation: nothing failed.
     const sf = payload?.summaryFile;
-    if (sf) recordOrgBackupFailure(sf, e.message);
+    if (sf && !e.notAFailure) recordOrgBackupFailure(sf, e.message);
     return { success: false, error: e.message };
   }
-});
+}
+
+ipcMain.handle('org-share-meeting', (_event, payload) => shareMeetingToOrg(payload));
 
 ipcMain.handle('org-get-auto-backup', async () => {
   try {
@@ -16496,7 +16561,7 @@ function isOrgAutoBackupOff() {
 // may predate the sign-in or have been unshared, and is left alone. A due note
 // stays due until it is uploaded, unshared, or no longer wanted: the user has
 // turned auto-backup off or signed out, or signed in to another organisation.
-ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
+async function tryOrgAutoBackup(payload) {
   try {
     const { summaryFile, title, body, transcript, visibility = 'org' } = payload || {};
     if (!summaryFile) return { attempted: false, reason: 'missing-summary-file' };
@@ -16528,28 +16593,46 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
       return { attempted: false, reason: 'disabled' };
     }
 
-    if (isOrgBackupAttempted(summaryFile)) {
-      return { attempted: false, reason: 'already-attempted' };
-    }
-    // Switched off, unshared, or signed in elsewhere, while the toggle was read.
-    // A config or session that cannot be read right now decides nothing.
-    const config = readConfigFile(configJsonPath());
-    if (!config || config.org_auto_backup_enabled === false) {
-      if (config) dropPendingOrgBackup(summaryFile);
-      return { attempted: false, reason: 'disabled' };
-    }
-    const sessionNow = loadOrgSession();
-    if (!isDueForOrg(getPendingOrgBackup(summaryFile), sessionNow)) {
-      if (sessionNow) dropPendingOrgBackup(summaryFile);
-      return { attempted: false, reason: sessionNow ? 'not-due' : 'not-signed-in' };
-    }
-
     // Reuse the proven manual-share path verbatim. On failure the note stays
     // due, so the next run that writes its notes tries again.
+    let skipped = null;
     try {
-      const { meeting, s3_key } = await uploadMeetingToOrg({ title, body, transcript, visibility });
-      recordOrgBackupAttempt(summaryFile, meeting?.id);
-      return { attempted: true, meeting, s3_key };
+      const uploaded = await runOrgNoteUpload(summaryFile, async (previous) => {
+        // Checked once the upload of this note that ran before is done.
+        // Shared by hand meanwhile:
+        if (isOrgBackupAttempted(summaryFile)) {
+          skipped = 'already-attempted';
+          return null;
+        }
+        // Switched off, unshared, or signed in elsewhere, while the toggle
+        // was read or that upload ran. A config or session that cannot be
+        // read right now decides nothing.
+        const config = readConfigFile(configJsonPath());
+        if (!config || config.org_auto_backup_enabled === false) {
+          if (config) dropPendingOrgBackup(summaryFile);
+          skipped = 'disabled';
+          return null;
+        }
+        const sessionNow = loadOrgSession();
+        if (!isDueForOrg(getPendingOrgBackup(summaryFile), sessionNow)) {
+          if (sessionNow) dropPendingOrgBackup(summaryFile);
+          skipped = sessionNow ? 'not-due' : 'not-signed-in';
+          return null;
+        }
+        const content = orgUploadContent({ title, body, transcript, visibility });
+        // Shared by hand just before, through another spelling of the path:
+        // that copy is the backup, marked under this path too.
+        if (previous?.meeting && previous.content === content) {
+          recordOrgBackupAttempt(summaryFile, previous.meeting.id);
+          skipped = 'already-attempted';
+          return previous;
+        }
+        const result = { ...await uploadMeetingToOrg({ title, body, transcript, visibility }), content };
+        recordOrgBackupAttempt(summaryFile, result.meeting?.id);
+        return result;
+      });
+      if (skipped) return { attempted: false, reason: skipped };
+      return { attempted: true, meeting: uploaded.meeting, s3_key: uploaded.s3_key };
     } catch (e) {
       // Persist the failure (without marking the note attempted) so the
       // renderer can surface a "Backup failed · Retry" affordance instead
@@ -16564,7 +16647,9 @@ ipcMain.handle('org-try-auto-backup', async (_event, payload) => {
   } catch (e) {
     return { attempted: false, reason: 'error', error: e.message };
   }
-});
+}
+
+ipcMain.handle('org-try-auto-backup', (_event, payload) => tryOrgAutoBackup(payload));
 
 ipcMain.handle('org-ai-chat', async (_event, payload) => {
   try {
