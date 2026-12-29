@@ -700,14 +700,14 @@ export function Setup() {
   const keyConnected = connection.state === 'ok' && connectionCurrent;
   const connected = cloudProvider === 'litellm' ? litellmModel !== null : keyConnected;
   const setCloudProviderAsync = setCloudProviderMut.mutateAsync;
-  const ensureLitellmProvider = React.useCallback(async () => {
+  const ensureLitellmProvider = React.useCallback(async (isOpen: () => boolean) => {
     // From here on the gateway is the configured service, so a key connected
     // on another card has to be tested again before setup can begin with it.
     // In the queue of the tests: one still under way there ends first, and no
-    // longer counts.
+    // longer counts. The card may be closed by then: nothing is chosen.
     setConnection({ state: 'idle' });
     await runConnectionTest(async () => {
-      await setCloudProviderAsync('litellm');
+      if (isOpen()) await setCloudProviderAsync('litellm');
     });
   }, [setCloudProviderAsync]);
   const cloudFieldsReady = (() => {

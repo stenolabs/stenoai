@@ -353,4 +353,21 @@ describe('LiteLlmFields', () => {
     fireEvent.blur(url);
     await waitFor(() => expect(calls.log).toContain('url:https://one.example.com/v1 (litellm)'));
   });
+
+  test('a choice of the service that has to wait learns that the fields were closed', async () => {
+    let turn = () => {};
+    const { unmount } = renderFields({
+      ensureProvider: async (isOpen) => {
+        await new Promise<void>((resolve) => (turn = resolve));
+        calls.log.push(isOpen() ? 'provider:litellm' : 'closed');
+      },
+    });
+    fireEvent.change(screen.getByLabelText('Gateway URL'), { target: { value: 'https://gw.example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Load models' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    unmount();
+    turn();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls.log).toEqual(['closed']);
+  });
 });

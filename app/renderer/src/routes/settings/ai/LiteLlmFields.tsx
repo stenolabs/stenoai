@@ -80,8 +80,9 @@ export interface LiteLlmFieldsProps {
   initialModel?: string;
   /** A key is already stored (Settings): an empty key field keeps it. */
   keyStored?: boolean;
-  /** Make litellm the configured cloud provider before anything is saved. */
-  ensureProvider?: () => Promise<void>;
+  /** Make litellm the configured cloud provider before anything is saved.
+   *  `isOpen`: whether these fields are still there, for a choice that has to wait. */
+  ensureProvider?: (isOpen: () => boolean) => Promise<void>;
   /** The model that answered the last test, or null once anything changes. */
   onConnectedChange?: (model: string | null) => void;
 }
@@ -187,7 +188,7 @@ export function LiteLlmFields({
     }
     setUrlError('');
     setKeyError('');
-    await ensureProvider?.();
+    await ensureProvider?.(() => mounted.current);
     if (!mounted.current && variant === 'setup') return null;
     let saved = base;
     try {
