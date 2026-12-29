@@ -435,6 +435,22 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
       expect(h.micOnly).toHaveBeenCalledTimes(1);
     });
 
+    test('stops too when the microphone is lost after it', async () => {
+      const microphone = fakeStream();
+      h.getUserMedia.mockResolvedValueOnce(microphone);
+      await lose();
+      await advance(30_000);
+      expect(h.micOnly).toHaveBeenCalledTimes(1);
+      noMicrophone();
+      microphone.audio.onended!();
+      await advance(9_000);
+      expect(h.stop).not.toHaveBeenCalled();
+      await advance(1_000);
+      expect(h.stop).toHaveBeenCalledTimes(1);
+      await advance(30_000);
+      expect(h.stop).toHaveBeenCalledTimes(1);
+    });
+
     test('waits anew when that microphone goes away again', async () => {
       noMicrophone();
       await lose();
