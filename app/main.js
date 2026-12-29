@@ -13613,11 +13613,13 @@ const SOURCES_LOST_NOTICE = ['System audio lost, no microphone', 'Recording stop
 function showRecordingFailedNotification(body, title = 'Steno') {
   try {
     if (!Notification.isSupported()) return;
-    new Notification({
+    const notif = new Notification({
       title,
       body: body || "Recording couldn't start.",
       iconType: 'alert',
-    }).show();
+    });
+    notif.on('click', () => exposeMainWindow());
+    notif.show();
   } catch (error) {
     console.error('Failed to show recording-failed notification:', error.message);
   }
