@@ -163,12 +163,14 @@ class ExtractAttachmentTests(unittest.TestCase):
     def test_windows_text_with_a_pair_that_looks_like_utf8(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'old.txt'
-            text = 'Café “CAFÉ” für Müller'
-            path.write_bytes(text.encode('cp1252'))
-            self.assertEqual(extract_attachment(path)['text'], text)
-            # Real UTF-8 with one bad byte stays UTF-8.
-            path.write_bytes('Müller, Größe'.encode('utf-8') + b' \xff')
-            self.assertEqual(extract_attachment(path)['text'], 'Müller, Größe \ufffd')
+            for text in ('Café “CAFÉ” für Müller', '“CAFÉ”', '„Gruß“'):
+                path.write_bytes(text.encode('cp1252'))
+                self.assertEqual(extract_attachment(path)['text'], text)
+            # Real UTF-8 with bad bytes stays UTF-8, and so does a file that says so.
+            path.write_bytes('Müller'.encode('utf-8') + b' \xff\xff\xff')
+            self.assertEqual(extract_attachment(path)['text'], 'Müller \ufffd\ufffd\ufffd')
+            path.write_bytes(b'\xef\xbb\xbfplain \xff')
+            self.assertEqual(extract_attachment(path)['text'], 'plain \ufffd')
 
     def test_damaged_characters_can_still_be_written(self):
         from src.attachments import _clean

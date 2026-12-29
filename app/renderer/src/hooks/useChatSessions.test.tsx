@@ -110,3 +110,20 @@ test('a save that fails takes only its own change with it', async () => {
   const last = h.save.mock.calls[h.save.mock.calls.length - 1][0] as ChatSessionsBlob;
   expect(last.sessions[0].messages.map((m) => m.content)).toEqual(['two']);
 });
+
+test('a message waiting behind a new chat that could not be saved is still stored', async () => {
+  h.load.mockReset();
+  h.save.mockReset();
+  h.load.mockResolvedValue({ success: true, data: { sessions: [saved] } });
+  h.save.mockResolvedValueOnce({ success: false, error: 'busy' }).mockResolvedValue({ success: true });
+  const { result } = harness();
+  await waitFor(() => expect(result.current.isLoading).toBe(false));
+  await act(async () => {
+    const created = result.current.createSession('New').catch(() => 'failed');
+    const id = (h.save.mock.calls[0][0] as ChatSessionsBlob).sessions[0].id;
+    await result.current.appendMessage(id, { role: 'user', content: 'one', ts: 1 });
+    expect(await created).toBe('failed');
+  });
+  const last = h.save.mock.calls[h.save.mock.calls.length - 1][0] as ChatSessionsBlob;
+  expect(last.sessions.map((s) => s.messages.map((m) => m.content))).toEqual([['one'], []]);
+});

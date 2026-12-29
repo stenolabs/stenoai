@@ -216,13 +216,20 @@ export function useChatSessions(summaryFile: string | null, meetingName?: string
     async (sessionId: string, message: ChatMessage) => {
       if (!cachedBlob()) await loadedBlob();
       const updatedAt = Date.now();
-      await persist((current) => ({
-        sessions: current.sessions.map((s) =>
-          s.id === sessionId ? { ...s, messages: [...s.messages, message], updatedAt } : s,
-        ),
-      }));
+      // Should saving a new chat fail while its first message waits, the
+      // message brings the chat along instead of having nowhere to go.
+      const shown = readLatest().sessions.find((s) => s.id === sessionId);
+      await persist((current) => {
+        const missing = shown && !current.sessions.some((s) => s.id === sessionId);
+        const sessions = missing ? [shown, ...current.sessions] : current.sessions;
+        return {
+          sessions: sessions.map((s) =>
+            s.id === sessionId ? { ...s, messages: [...s.messages, message], updatedAt } : s,
+          ),
+        };
+      });
     },
-    [persist, cachedBlob, loadedBlob],
+    [persist, cachedBlob, loadedBlob, readLatest],
   );
 
   const setScope = React.useCallback(async (sessionId: string, scopeFolderId: string | null) => {

@@ -98,14 +98,18 @@ def _read_text(path: Path) -> str:
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError:
         pass
-    # Not clean UTF-8. When most of its non-ASCII text is valid, it is a UTF-8
-    # file with a few bad bytes; otherwise it is a file in the old Windows
-    # encoding (Excel's plain "CSV" export), whose umlauts would all be lost.
-    # Two Windows characters in a row can look like one valid UTF-8 character.
+    # Not clean UTF-8: a UTF-8 file with a few bad bytes, or one in the old
+    # Windows encoding (Excel's plain "CSV" export), whose umlauts would all be
+    # lost. In the latter a capital or \u00df before a closing quote can look like one
+    # valid UTF-8 character, but only like a rare one (U+0100 to U+07FF).
     text = raw.decode('utf-8-sig', errors='replace')
-    bad = text.count('\ufffd')
-    valid = sum(1 for ch in text if ch > '\x7f') - bad
-    return raw.decode('cp1252', errors='replace') if bad > valid else text
+    if raw.startswith(b'\xef\xbb\xbf'):
+        return text
+    other = [ch for ch in text if ch > '\x7f' and ch != '\ufffd']
+    rare = [ch for ch in other if '\u0100' <= ch <= '\u07ff']
+    if len(rare) == len(other) and text.count('\ufffd') >= len(rare):
+        return raw.decode('cp1252', errors='replace')
+    return text
 
 
 def _read_csv(path: Path) -> str:
