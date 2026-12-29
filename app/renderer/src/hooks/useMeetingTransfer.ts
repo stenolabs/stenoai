@@ -62,6 +62,7 @@ export function useMeetingTransferEvents() {
       void queryClient.invalidateQueries({ queryKey: meetingsKeys.all }).then(() => {
         // Leaving the chat would throw away the files attached there.
         if (hasUnsentAttachments()) {
+          ipc().window.focus(); // the window can be closed meanwhile, see showWindow in main
           window.alert(MEETING_TRANSFER_COPY.importedAside);
           return;
         }
