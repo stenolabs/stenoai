@@ -61,6 +61,11 @@ function tmp() {
   return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
+function assertUnreachable(result) {
+  assert.equal(result.success, false);
+  assert.equal(result.unreachable, true);
+}
+
 test('a missing storage folder is not created and the recording has nowhere to go', async () => {
   const t = tmp();
   try {
@@ -69,8 +74,8 @@ test('a missing storage folder is not created and the recording has nowhere to g
     assert.throws(() => sandbox.resolveRecordingsDir(), (e) => e.code === 'STORAGE_UNREACHABLE' && e.path === gone);
     assert.equal(fs.existsSync(gone), false);
     assert.deepEqual({ ...(await handlers['get-storage-status']()) }, { success: true, reachable: false, path: gone });
-    assert.equal((await handlers['get-recordings-dir']()).unreachable, true);
-    assert.equal((await handlers['save-meeting-notes']({}, 'Weekly', 'typed')).unreachable, true);
+    assertUnreachable(await handlers['get-recordings-dir']());
+    assertUnreachable(await handlers['save-meeting-notes']({}, 'Weekly', 'typed'));
     assert.equal(fs.existsSync(gone), false);
   } finally { t.cleanup(); }
 });
@@ -84,8 +89,8 @@ test('an empty mount point (none of the folders choosing it created) counts as m
     assert.throws(() => sandbox.resolveRecordingsDir(), /Storage location not reachable/);
     assert.deepEqual(fs.readdirSync(mount), []);
     assert.equal((await handlers['get-storage-status']()).reachable, false);
-    assert.equal((await handlers['get-recordings-dir']()).unreachable, true);
-    assert.equal((await handlers['save-meeting-notes']({}, 'Weekly', 'typed')).unreachable, true);
+    assertUnreachable(await handlers['get-recordings-dir']());
+    assertUnreachable(await handlers['save-meeting-notes']({}, 'Weekly', 'typed'));
     assert.deepEqual(fs.readdirSync(mount), []);
   } finally { t.cleanup(); }
 });
