@@ -59,6 +59,7 @@ import { renderMarkdown } from '@/lib/markdown';
 import { aiErrorCode, aiErrorSavedText } from '@/lib/aiError';
 import { AiErrorNotice } from '@/components/chat/AiErrorNotice';
 import { t } from '@/i18n';
+import { isComposingKey } from '@/lib/ime';
 
 interface ChatConversationProps {
   sessionId: string;
@@ -581,6 +582,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
             onKeyDown={(e) => {
               // Same '/' recipe menu as the entry page: a leading slash opens
               // it and the text after it filters; a slash mid-sentence is text.
+              if (isComposingKey(e)) return;
               if (slash.onKeyDown(e)) return;
               if (e.key === 'Enter' && !e.shiftKey && !isStreaming) {
                 e.preventDefault();
