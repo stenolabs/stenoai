@@ -29,6 +29,10 @@ Not listed here: the NVIDIA CUDA libraries in the Linux Ollama runner
 libgomp on Linux; LLVM libc++, libomp, libunwind and winpthreads on Windows), the
 libraries MLX builds in, and the Python and JavaScript dependencies.
 
+llama.cpp also builds in stb_image (MIT or public domain), miniaudio (public domain
+or MIT-0) and sheredom's subprocess.h (public domain, Unlicense); their licences sit
+in the headers rather than in separate files.
+
 ## Speaker models on Linux
 
 Not bundled: Steno downloads them only when asked to, during setup or in Settings.

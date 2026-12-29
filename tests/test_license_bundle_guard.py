@@ -48,6 +48,11 @@ class LicenseBundleGuardTests(unittest.TestCase):
         self.assertIn("mlx-c/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
         self.assertEqual(REQUIRED_LICENSES["darwin"]["steno-diarize"], ("fluidaudio/LICENSE",))
 
+    def test_the_silero_licence_sits_beside_the_weights(self):
+        text = (Path(__file__).resolve().parents[1] / "src/data/silero_vad.LICENSE").read_text()
+        self.assertTrue(text.startswith("MIT License"))
+        self.assertIn("Silero Team", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 """The licence part of scripts/download-ollama.sh (#604, #695), with curl faked."""
 
 import os
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -19,11 +20,12 @@ def _licence_part():
     return source[source.index(START):source.index(END)]
 
 
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs bash")
 class DownloadOllamaLicensesTests(unittest.TestCase):
-    def run_part(self, system, served):
+    def run_part(self, system, served, before=None):
         """Run the part in a temp bin/ with curl serving ``served`` (URL suffix -> text)."""
         tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)], check=False))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         fake = tmp / "fakebin"
         fake.mkdir()
         files = tmp / "served"
@@ -57,7 +59,10 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         script.write_text('set -e\nOLLAMA_VERSION="v9.9.9"\n' + _licence_part())
         work = tmp / "bin"
         work.mkdir()
-        env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "CURL_LOG": str(tmp / "curl.log")}
+        for text, content in (before or {}).items():
+            (work / "licenses" / text).parent.mkdir(parents=True, exist_ok=True)
+            (work / "licenses" / text).write_text(content)
+        env = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "CURL_LOG": str(tmp / "curl.log")}
         result = subprocess.run(["bash", str(script)], cwd=work, env=env, capture_output=True, text=True)
         log = (tmp / "curl.log").read_text() if (tmp / "curl.log").exists() else ""
         return result, work / "licenses", log
@@ -112,6 +117,35 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         result, lic, _ = self.run_part("Linux", served)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((lic / "llama.cpp/LICENSE-cpp-httplib").exists())
+
+    def test_a_failed_pin_download_stops(self):
+        served = self.served()
+        del served["ollama/v9.9.9/LLAMA_CPP_VERSION"]
+        result, lic, log = self.run_part("Linux", served)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not read LLAMA_CPP_VERSION", result.stderr)
+        self.assertNotIn("ggml-org", log)
+
+    def test_dot_pins_are_refused(self):
+        for pin in (".", "..", ".hidden"):
+            with self.subTest(pin=pin):
+                result, _, _ = self.run_part("Linux", self.served(**{"ollama/v9.9.9/LLAMA_CPP_VERSION": pin}))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unexpected LLAMA_CPP_VERSION", result.stderr)
+
+    def test_texts_of_an_earlier_run_do_not_survive_a_failed_one(self):
+        served = self.served()
+        del served["ollama/v9.9.9/LLAMA_CPP_VERSION"]
+        old = {"llama.cpp/LICENSE": MIT, "llama.cpp/LICENSE-jsonhpp": MIT, "mlx/LICENSE": MIT}
+        result, lic, _ = self.run_part("Darwin", served, before=old)
+        self.assertNotEqual(result.returncode, 0)
+        for text in old:
+            self.assertFalse((lic / text).exists(), text)
+
+    def test_mlx_c_version_is_recorded(self):
+        result, lic, _ = self.run_part("Darwin", self.served())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "mlx-c/VERSION").read_text().strip(), "def456")
 
 
 if __name__ == "__main__":

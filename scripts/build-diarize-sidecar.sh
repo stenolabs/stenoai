@@ -50,6 +50,8 @@ fi
 rm -rf "$FLUID_LICENSES"
 mkdir -p "$FLUID_LICENSES"
 cp "$FLUID_SRC/LICENSE" "$FLUID_LICENSES/LICENSE"
-if [ -d "$FLUID_SRC/ThirdPartyLicenses" ]; then
-    cp -R "$FLUID_SRC/ThirdPartyLicenses" "$FLUID_LICENSES/ThirdPartyLicenses"
+if [ ! -d "$FLUID_SRC/ThirdPartyLicenses" ] || [ -z "$(ls -A "$FLUID_SRC/ThirdPartyLicenses")" ]; then
+    echo "FluidAudio's ThirdPartyLicenses/ is missing or empty in $FLUID_SRC" >&2
+    exit 1
 fi
+cp -R "$FLUID_SRC/ThirdPartyLicenses" "$FLUID_LICENSES/ThirdPartyLicenses"

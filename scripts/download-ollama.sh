@@ -306,18 +306,23 @@ fetch_license() {  # url, destination under licenses/, text it must contain
 # A version pin Ollama keeps in its repository at this tag, such as
 # LLAMA_CPP_VERSION. Only a plain tag or commit is accepted, as it goes into a URL.
 ollama_pin() {
-    local pin
-    pin="$(curl --fail --retry 3 --retry-delay 2 --retry-all-errors -sSL \
-        "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/$1" | tr -d '[:space:]')" || {
+    local raw pin
+    raw="$(curl --fail --retry 3 --retry-delay 2 --retry-all-errors -sSL \
+        "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/$1")" || {
         echo "Could not read $1 of Ollama ${OLLAMA_VERSION}" >&2
         exit 1
     }
-    if [[ ! "$pin" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    pin="$(printf '%s' "$raw" | tr -d '[:space:]')"
+    if [[ ! "$pin" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
         echo "Unexpected $1 in Ollama ${OLLAMA_VERSION}: $pin" >&2
         exit 1
     fi
     printf '%s' "$pin"
 }
+
+# Texts of an earlier run go first, so a run that stops halfway leaves none the
+# guard would accept for this Ollama.
+rm -rf licenses/ollama licenses/llama.cpp licenses/mlx licenses/mlx-c
 
 fetch_license "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" \
     ollama/LICENSE "MIT License"
