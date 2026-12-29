@@ -228,6 +228,32 @@ def _normalize_markdown_for_parsing(md_text: str) -> str:
     return _REASONING_TAG_HEADER_PATTERN.sub(r'\1\n\2', md_text)
 
 
+# The sections the summary prompt asks for (and Participants, which older
+# prompts asked for). The parsers here and in app/meeting-markdown.js read them
+# at level two only.
+_SUMMARY_SECTIONS = ('Summary', 'Participants', 'Key Topics', 'Key Points', 'Action Items')
+_SUMMARY_SECTION_HEADING = re.compile(
+    r'\s*(#{1,6})\s+(' + '|'.join(_SUMMARY_SECTIONS) + r')\s*:?\s*', re.IGNORECASE)
+
+
+def _summary_section_level_fixed(line: str, seen: set) -> str:
+    """A known section heading written at another level, as '## Name'.
+
+    Small models sometimes write '### Key Points' or '# Summary:'. Only the
+    first heading of each section is taken, so a topic under Key Topics that
+    shares a section's name, such as '### Summary' after '## Summary', stays a
+    topic.
+    """
+    match = _SUMMARY_SECTION_HEADING.fullmatch(line)
+    if not match:
+        return line
+    name = next(n for n in _SUMMARY_SECTIONS if n.lower() == match.group(2).lower())
+    if name in seen:
+        return line
+    seen.add(name)
+    return line if len(match.group(1)) == 2 else f'## {name}'
+
+
 # Steno writes these two sections itself, below the model's markdown.
 _RESERVED_SECTION_PATTERN = re.compile(r'##\s+(?:transcript|user notes)\s*:?', re.IGNORECASE)
 _REASONING_TAG_PATTERN = re.compile(r'<(/?)(?:think|thought|thinking|reasoning)>', re.IGNORECASE)
@@ -246,7 +272,10 @@ def _summary_from_model(chunks) -> str:
     kept = []
     sections = skipping = has_text = False
     open_tags = 0
+    seen_sections: set = set()
     for line in _normalize_markdown_for_parsing(text.strip()).split('\n'):
+        if not open_tags:  # not inside the model's reasoning
+            line = _summary_section_level_fixed(line, seen_sections)
         tags = _REASONING_TAG_PATTERN.findall(line)
         if re.match(r'\s*##\s', line):
             sections = True

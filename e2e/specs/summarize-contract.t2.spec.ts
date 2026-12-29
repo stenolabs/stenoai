@@ -112,6 +112,41 @@ test('@contract reprocess builds a transcript-bearing prompt and parses the repl
   }
 });
 
+test('@contract a reply with its sections at another heading level still fills every field', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  // Small local models sometimes write '### Key Points' or '# Summary:' instead
+  // of '## ...'. Those used to stay in the summary text, leaving Key Points and
+  // Action Items empty.
+  writeUserConfig(userDataDir, { ai_provider: 'local' });
+  const summaryFile = writeMeetingSummary(userDataDir, 'heading-levels', {
+    name: 'Heading Levels Meeting',
+    summary: 'stale',
+    transcript: TRANSCRIPT,
+  });
+  const reply = FIXED_REPLY.replace('## Summary', '# Summary:')
+    .replace('## Key Points', '### Key Points')
+    .replace('## Action Items', '#### Action Items');
+  const ollama = await startMockOllama({ chatReply: reply });
+  try {
+    const { page } = await launchApp();
+    const res = await page.evaluate(
+      (f) => (window as StenoWindow).stenoai.meetings.reprocess(f, false, 'Heading Levels Meeting'),
+      summaryFile,
+    );
+    expect(res.success).toBe(true);
+    await expect
+      .poll(() => readSummary(summaryFile).summary, { timeout: 30_000 })
+      .toBe('The team agreed to ship on Friday within budget.');
+    const updated = readSummary(summaryFile);
+    expect(updated.key_points).toEqual(['Ship date is Friday', 'Budget is fifty thousand']);
+    expect(updated.action_items).toEqual(['Alice to finalize the release', 'Bob to confirm the budget']);
+  } finally {
+    await ollama.close();
+  }
+});
+
 test('@contract reprocess fires the summary-complete event (Windows CRLF completion guard)', async ({
   launchApp,
   userDataDir,

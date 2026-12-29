@@ -182,8 +182,10 @@ test('@summarize-real a real summary model produces a non-empty, parsed summary 
   // (3) Response-parse SUCCEEDED (did not fall back to a raw markdown dump): the
   // structured `summary` field must NOT still contain the section headings the
   // parser is meant to consume. If parsing had degenerated into dumping the raw
-  // reply, those `## Summary` / `## Key Points` / ... markers would leak in.
-  expect(summaryText).not.toMatch(/(^|\n)\s*##\s+(Summary|Key Points|Action Items|Key Topics)\b/i);
+  // reply, those `## Summary` / `### Key Points` / ... markers would leak in.
+  // The parser joins the summary's lines with spaces, so a leaked heading sits
+  // mid-text, and a small model may write it at any level.
+  expect(summaryText).not.toMatch(/(^|\s)#{1,6}\s+(Summary|Key Points|Action Items|Key Topics)\b/i);
 
   // Keystone: the real user-data dir is byte-for-byte untouched.
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
