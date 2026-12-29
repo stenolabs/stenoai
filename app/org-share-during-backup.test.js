@@ -170,13 +170,16 @@ test('Share that waited while the user switched organisation sends nothing to th
 });
 
 test('the same note under another spelling of its path waits as well', async () => {
-  const { call, uploads, release } = app();
+  const { call, uploads, attempts, release } = app();
   const backup = call('org-try-auto-backup', NOTE);
   await tick();
   const share = call('org-share-meeting', { ...NOTE, summaryFile: '/out/./a_summary.json' });
   release();
-  await Promise.all([backup, share]);
+  const [, s] = await Promise.all([backup, share]);
   assert.deepEqual(uploads, ['Weekly: # Weekly']);
+  assert.equal(s.success, true);
+  assert.equal(s.meeting.id, 'm1', 'Share reports the copy that landed');
+  assert.equal(attempts['/out/./a_summary.json'], 'm1', 'shared under the path the Share came with');
 });
 
 test('the same note reached through a link to its folder waits as well', async (ctx) => {
@@ -186,13 +189,16 @@ test('the same note reached through a link to its folder waits as well', async (
   try {
     fs.writeFileSync(path.join(real, 'a_summary.json'), '{}');
     try { fs.symlinkSync(real, link, 'dir'); linked = true; } catch (_) { ctx.skip('no symlinks here'); return; }
-    const { call, uploads, release } = app();
+    const { call, uploads, attempts, release } = app();
     const backup = call('org-try-auto-backup', { ...NOTE, summaryFile: path.join(real, 'a_summary.json') });
     await tick();
     const share = call('org-share-meeting', { ...NOTE, summaryFile: path.join(link, 'a_summary.json') });
     release();
-    await Promise.all([backup, share]);
+    const [, s] = await Promise.all([backup, share]);
     assert.deepEqual(uploads, ['Weekly: # Weekly']);
+    assert.equal(s.success, true);
+    assert.equal(s.meeting.id, 'm1');
+    assert.equal(attempts[path.join(link, 'a_summary.json')], 'm1');
   } finally {
     // Only the link made here.
     if (linked) fs.rmSync(link, { force: true });

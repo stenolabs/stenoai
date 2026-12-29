@@ -16198,7 +16198,12 @@ async function shareMeetingToOrg(payload) {
       }
       // The upload this one waited for already put this very note into the
       // org: that copy is the share. Edited since, it is shared again.
-      if (previous?.meeting && previous.content === content) return previous;
+      // Marked under the path this Share came with as well: the notes list
+      // may reach the note through another spelling than the backup did.
+      if (previous?.meeting && previous.content === content) {
+        if (summaryFile) recordOrgBackupAttempt(summaryFile, previous.meeting.id);
+        return previous;
+      }
       const uploaded = { ...await uploadMeetingToOrg({ title, body, transcript, visibility }), content };
       // Mark this note as shared so a later auto-backup trigger doesn't push a
       // second copy into the org.
