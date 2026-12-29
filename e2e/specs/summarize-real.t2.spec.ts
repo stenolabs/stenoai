@@ -186,7 +186,13 @@ test('@summarize-real a real summary model produces a non-empty, parsed summary 
   // The parser joins the summary's lines with spaces, so a leaked heading sits
   // mid-text, and a small model may write it at any level.
   // Headings inside the model's own reasoning are not a leak.
-  const withoutReasoning = summaryText.replace(/<(think|thought|thinking|reasoning)>[\s\S]*?<\/\1>/gi, ' ');
+  // Innermost blocks first, so nested reasoning goes too.
+  const innermost = /<(think|thought|thinking|reasoning)>(?:(?!<\/?(?:think|thought|thinking|reasoning)>)[\s\S])*<\/\1>/gi;
+  let withoutReasoning = summaryText;
+  for (let before = ''; before !== withoutReasoning;) {
+    before = withoutReasoning;
+    withoutReasoning = withoutReasoning.replace(innermost, ' ');
+  }
   expect(withoutReasoning).not.toMatch(/(^|\s)#{1,6}\s+(Summary|Key Points|Action Items|Key Topics)\b/i);
 
   // Keystone: the real user-data dir is byte-for-byte untouched.
