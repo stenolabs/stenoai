@@ -107,7 +107,7 @@ const { isOSUpdateEligible, updateNeedsPassword, isFlatpakManagedInstall, MIN_MA
 const linuxAutostart = require('./linux-autostart');
 const { isUpdatedByDnf, setUpLinuxUpdater } = require('./linux-updater');
 const processingLog = require('./processing-log');
-const { createSilentCallWatch } = require('./silent-call');
+const { createSilentCallWatch, createBrowserCall } = require('./silent-call');
 const { isBrowserApp, isMeetingApp, allowsDeviceLevelFallback, isMacos14Plus } = require('./meeting-detect');
 const { PW_DUMP_MONITOR_ARGS, createLinuxMicTracker } = require('./linux-mic-monitor');
 const { recordingStartFromStem } = require('./meeting-start');
@@ -13342,6 +13342,7 @@ ipcMain.handle('stop-linux-loopback', (_event, id) => stopActiveLinuxLoopback(id
 // The one refusal whose cause the person can act on. The toast cuts a line off
 // after about 35 characters.
 const STORAGE_CHANGING_NOTICE = ['Try recording again in a moment', 'Storage location is changing'];
+const SOURCES_LOST_NOTICE = ['System audio lost, no microphone', 'Recording stopped'];
 
 function showRecordingFailedNotification(body, title = 'Steno') {
   try {
@@ -13381,6 +13382,10 @@ ipcMain.on('recording-capture-error', (_event, message, name, phase) => {
     showRecordingFailedNotification(...STORAGE_CHANGING_NOTICE);
     return;
   }
+  if (phase === 'sources-lost') {
+    showRecordingFailedNotification(...SOURCES_LOST_NOTICE);
+    return;
+  }
   showRecordingFailedNotification(buildCaptureErrorBody({ name, phase }));
 });
 
@@ -13394,10 +13399,7 @@ ipcMain.on('recording-loopback-status', (_event, message) => {
 // Voice Memos holds the microphone like a call, but nobody speaks through it.
 const isCallApp = (appId) => isMeetingApp({ app_id: appId }) && !appId.startsWith('com.apple.VoiceMemos');
 
-// How often the calendar is asked while only a browser holds the microphone.
-const BROWSER_CALL_LOOKUP_MS = 30_000;
-
-let silentCallWatch = null; // { recordingId, hear, event, lookUpInMs }
+let silentCallWatch = null; // { recordingId, call, browserCall }
 ipcMain.on('system-audio-heard', (_event, recordingId, ms, heard) => {
   const isRecording = () => systemAudioRecordingActive
     && String(recordingRuntimeState.startedAtMs) === recordingId;
@@ -13405,26 +13407,23 @@ ipcMain.on('system-audio-heard', (_event, recordingId, ms, heard) => {
   if (silentCallWatch?.recordingId !== recordingId) {
     silentCallWatch = {
       recordingId,
-      event: null,
-      lookUpInMs: 0,
-      ...createSilentCallWatch({ onSilent: () => showSilentCallNotice(isRecording) }),
+      call: createSilentCallWatch({ onSilent: () => showSilentCallNotice(isRecording) }),
+      // As for detection: a browser by itself is a call only while a calendar
+      // event is running (#262).
+      browserCall: createBrowserCall({
+        getEvents: () => detectionCalendar.getEvents(),
+        isInEvent: (events) => isCalendarEventInProgress(pickCurrentCalendarEvent(events)),
+      }),
     };
   }
-  const watch = silentCallWatch;
+  const { call, browserCall } = silentCallWatch;
+  if (call.settled) return;
   pendingMicStarts.prune();
   const apps = pendingMicStarts.openAppIds().filter(isCallApp);
-  let inCall = apps.some((appId) => !isBrowserApp({ app_id: appId }));
-  if (!inCall && apps.length > 0) {
-    // A browser holds the microphone for dictation too, so by itself it is a call
-    // only while a calendar event is running (#262).
-    watch.lookUpInMs -= ms;
-    if (watch.lookUpInMs <= 0) {
-      watch.lookUpInMs = BROWSER_CALL_LOOKUP_MS;
-      void getCalendarEventForNow().then((event) => { watch.event = event; });
-    }
-    inCall = isCalendarEventInProgress(watch.event);
-  }
-  watch.hear({ ms, heard, inCall, paused: recordingRuntimeState.isPaused });
+  const onlyBrowsers = apps.length > 0 && apps.every((appId) => isBrowserApp({ app_id: appId }));
+  const inCall = onlyBrowsers ? browserCall.isOn(ms) : apps.length > 0;
+  if (!onlyBrowsers) browserCall.reset();
+  call.hear({ ms, heard, inCall, paused: recordingRuntimeState.isPaused });
 });
 
 ipcMain.handle('process-system-audio-recording', (_event, audioFilePath, sessionName) => {

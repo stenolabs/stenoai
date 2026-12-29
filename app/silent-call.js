@@ -21,6 +21,8 @@ function createSilentCallWatch({ onSilent }) {
   let silentMs = 0;
   let goneMs = END_MS; // since the call's microphone was last seen
   return {
+    /** Nothing more to find out in this recording. */
+    get settled() { return settled; },
     hear({ ms, inCall, heard, paused = false }) {
       if (settled) return;
       goneMs = inCall ? 0 : goneMs + ms;
@@ -42,4 +44,38 @@ function createSilentCallWatch({ onSilent }) {
   };
 }
 
-module.exports = { SILENT_MS, END_MS, createSilentCallWatch };
+// How often the calendar is asked while only a browser holds the microphone.
+const LOOKUP_MS = 30_000;
+
+/**
+ * Whether a browser that holds the microphone is on a call. It does so for
+ * dictation too, so the calendar decides: `isInEvent` is asked every time, with
+ * the events of the last lookup. Until the first answer it counts as a call: a
+ * sound missed then could mean a wrong notice, a dictation taken for a call at
+ * most a missing one.
+ */
+function createBrowserCall({ getEvents, isInEvent }) {
+  let events; // undefined until the first answer
+  let lookUpInMs = 0;
+  return {
+    /** For every stretch of system audio while only a browser holds the microphone. */
+    isOn(ms) {
+      lookUpInMs -= ms;
+      if (lookUpInMs <= 0) {
+        lookUpInMs = LOOKUP_MS;
+        getEvents().then(
+          (list) => { events = list || []; },
+          () => { events = events || []; },
+        );
+      }
+      return !events || isInEvent(events);
+    },
+    /** The next browser is looked up anew. */
+    reset() {
+      events = undefined;
+      lookUpInMs = 0;
+    },
+  };
+}
+
+module.exports = { SILENT_MS, END_MS, LOOKUP_MS, createSilentCallWatch, createBrowserCall };

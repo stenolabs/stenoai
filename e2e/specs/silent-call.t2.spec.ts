@@ -19,9 +19,9 @@ const mic = (app: ElectronApplication, event: 'start' | 'stop', app_id: string) 
   app.evaluate((_electron, e) => (globalThis as any).__stenoE2EMicEvent(e), { event, app_id, app_name: app_id, pid: 4242 });
 const recordingId = (page: Page) =>
   page.evaluate(async () => (await window.stenoai.recording.getQueue()).recordingId);
-const hear = async (page: Page, heard: boolean) => {
+const hear = async (page: Page, heard: boolean, ms = 180_000) => {
   const id = (await recordingId(page))!;
-  await page.evaluate(([i, h]) => window.stenoai.recording.reportSystemAudioHeard(i as string, 180_000, h as boolean), [id, heard]);
+  await page.evaluate(([i, h, m]) => window.stenoai.recording.reportSystemAudioHeard(i as string, m as number, h as boolean), [id, heard, ms]);
 };
 const notices = async (app: ElectronApplication) => {
   const toasts = app.windows().filter((w) => !w.isClosed() && w.url().includes('#/notification'));
@@ -103,6 +103,8 @@ test('a browser is a call only during a calendar event', async ({ launchApp, use
   await mic(app, 'start', 'com.google.Chrome.helper');
   await page.evaluate(() => window.stenoai.recording.start('Browser'));
   await expect.poll(() => recordingId(page)).toBeTruthy();
+  await hear(page, false, 500); // looks up the calendar
+  await page.waitForTimeout(500);
   for (const heard of [false, false, true]) {
     await hear(page, heard);
     await page.waitForTimeout(300);

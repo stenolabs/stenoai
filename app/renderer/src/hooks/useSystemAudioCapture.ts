@@ -332,10 +332,10 @@ export function useSystemAudioCapture() {
         // System audio was the only source, so from here on the recording would
         // be pure silence, indefinitely if silence auto-stop is off. Stop it the
         // normal way instead, which keeps and processes what was captured so far.
-        const stopWithoutSource = (reason: string) => {
+        const stopWithoutSource = async (reason: string) => {
           bridge.recording.reportLoopbackStatus(`only audio source lost, stopping the recording (${reason})`);
-          bridge.recording.reportCaptureError(reason, undefined, 'sources-lost');
-          void bridge.recording.stop().catch(() => { /* logged by main */ });
+          const stopped = await bridge.recording.stop().then((r) => r.success, () => false);
+          bridge.recording.reportCaptureError(reason, undefined, stopped ? 'sources-lost' : 'stop');
         };
 
         // The recording goes on without system audio although it was wanted:
@@ -418,7 +418,7 @@ export function useSystemAudioCapture() {
                   onlySourceEndedEarly = true;
                   return;
                 }
-                stopWithoutSource('pw-record ended');
+                void stopWithoutSource('pw-record ended');
               },
             });
             if (cancelled()) { void linuxLoopback.stop(); stopAcquired(); return; }
@@ -937,7 +937,7 @@ export function useSystemAudioCapture() {
           open: () => openMicrophone(pinnedDeviceId, { replacing: true }),
           isActive: () => !cancelled() && activeRef.current,
           attach: (stream) => {
-            if (!stream) micLostAtMs = Date.now();
+            if (!stream && micSource) micLostAtMs = performance.now();
             micSource?.disconnect();
             micSource = stream ? ctx.createMediaStreamSource(stream) : null;
             micSource?.connect(micGain);
@@ -975,11 +975,11 @@ export function useSystemAudioCapture() {
         const onLoopbackLost = async (error: unknown) => {
           void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
           // Without a microphone, it may just be changing to another one.
-          const lostAtMs = Date.now();
+          const lostAtMs = performance.now();
           while (!micSource) {
-            const waitMs = Math.max(lostAtMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - Date.now();
+            const waitMs = Math.max(lostAtMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
             if (waitMs <= 0) {
-              stopWithoutSource(describeError(error));
+              await stopWithoutSource(describeError(error));
               return;
             }
             await new Promise((resolve) => { setTimeout(resolve, waitMs); });

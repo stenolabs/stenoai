@@ -61,11 +61,10 @@ function buildTranscriptReadyBody(title) {
  * Telling a user mid-recording that "the recording didn't start" is exactly the
  * kind of lie this module exists to prevent. A start main refused or failed
  * ('request') is still a start that did not happen, so it reads like 'start'.
- * 'sources-lost' is a recording that ended because nothing was left to record.
  *
  * @param {Object} [o]
  * @param {string} [o.name]     DOMException name (NotFoundError, NotAllowedError, …)
- * @param {'request'|'start'|'ongoing'|'stop'|'sources-lost'} [o.phase] what the caller was doing
+ * @param {'request'|'start'|'ongoing'|'stop'} [o.phase] what the caller was doing
  * @param {string} [o.platform] defaults to the running platform; injectable so the
  *   platform-specific permission hint is testable on either OS
  * @returns {string} one or two sentences, free of errno/DOMException text
@@ -75,9 +74,6 @@ function buildCaptureErrorBody({ name, phase = 'start', platform = process.platf
     // The recording is STILL RUNNING; only the write failed. Saying anything
     // about starting would be false, and the cause is disk, not audio.
     return 'Steno hit a problem while saving this recording, so the note may be incomplete.';
-  }
-  if (phase === 'sources-lost') {
-    return 'System audio was lost and there is no microphone, so Steno ended the recording. What was recorded until then is kept.';
   }
   if (phase === 'stop') {
     return "Steno couldn't finish the recording. Try stopping it again from the toolbar.";

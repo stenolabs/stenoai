@@ -110,12 +110,6 @@ test('a write failure DURING a recording does not claim the recording never star
   assert.doesNotMatch(body, /didn't start|find a microphone|permission/);
 });
 
-test('a recording ended for lack of any audio source says why, and that it is kept', () => {
-  const body = buildCaptureErrorBody({ phase: 'sources-lost' });
-  assert.match(body, /no microphone.*ended the recording.*is kept/);
-  assert.doesNotMatch(body, /didn't start/);
-});
-
 test('a start request main refused reads as a start that did not happen', () => {
   assert.strictEqual(
     buildCaptureErrorBody({ phase: 'request' }),

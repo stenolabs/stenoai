@@ -107,7 +107,7 @@ class FakeMediaRecorder {
     if (FakeMediaRecorder.failStart) throw new Error('recorder refused');
     this.state = 'recording';
   }
-  pause() {}
+  pause() { this.state = 'paused'; }
   stop() { this.state = 'inactive'; queueMicrotask(() => this.onstop?.()); }
 }
 
@@ -136,7 +136,7 @@ let qc: QueryClient | null = null;
 
 describe('useSystemAudioCapture with late system audio (#694)', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
     vi.clearAllMocks();
     h.systemAudioOn = true;
     h.supported = true;
@@ -445,6 +445,24 @@ describe('useSystemAudioCapture with late system audio (#694)', () => {
       expect(h.stop).not.toHaveBeenCalled();
       await advance(3_000);
       expect(h.stop).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not wait longer for devices that are no microphone', async () => {
+      noMicrophone();
+      await lose();
+      for (let i = 0; i < 6; i++) {
+        navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+        await advance(2_000);
+      }
+      expect(h.stop).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not claim to have stopped when that failed', async () => {
+      noMicrophone();
+      h.stop.mockResolvedValueOnce({ success: false });
+      await lose();
+      await advance(10_000);
+      expect(h.captureError.mock.calls).toEqual([[expect.any(String), undefined, 'stop']]);
     });
 
     test('leaves the next recording alone when this one is stopped meanwhile', async () => {
