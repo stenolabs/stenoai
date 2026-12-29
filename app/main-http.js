@@ -219,4 +219,16 @@ function createMainHttp({
   };
 }
 
-module.exports = { createMainHttp };
+/**
+ * Handler for app's 'select-client-certificate'. Since Electron 44 a net.fetch
+ * reaches it too (webContents is null), and left alone Electron would send the
+ * first matching certificate from the user's store. No main-process request
+ * needs one, so go on without. Requests of a window keep Electron's default.
+ */
+function declineClientCertificate(event, webContents, _url, _certificates, callback) {
+  if (webContents) return;
+  event.preventDefault();
+  callback();
+}
+
+module.exports = { createMainHttp, declineClientCertificate };

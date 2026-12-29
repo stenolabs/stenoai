@@ -24,3 +24,13 @@ Not listed here: the libraries inside the Ollama archive (such as llama.cpp and
 ggml, MLX on macOS and the NVIDIA CUDA runtime on Linux), the FluidAudio package
 in the macOS speaker detection helper, the Silero VAD model weights, and the Python
 and JavaScript dependencies.
+
+## Speaker models on Linux
+
+Not bundled: Steno downloads them only when asked to, during setup or in Settings.
+The exact files are pinned in `src/speaker_onnx.py`.
+
+| Model | Licence | Source |
+| --- | --- | --- |
+| Nemotron 3 Diarization by NVIDIA, 8-bit ONNX export | OpenMDW-1.1 | https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX |
+| WeSpeaker ResNet34-LM, trained on VoxCeleb | CC-BY-4.0 | https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM |

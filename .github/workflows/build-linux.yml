@@ -36,6 +36,10 @@ on:
       - 'scripts/diarize_bundle_guard.py'
       - 'scripts/license_bundle_guard.py'
       - 'scripts/check-linux-setup-output.js'
+      - 'scripts/check-linux-update-feed.js'
+      - 'scripts/build-rpm-repo.sh'
+      - 'scripts/check-rpm-repo.sh'
+      - 'website/public/rpm/**'
       - 'stenoai.spec'
       - 'THIRD_PARTY_NOTICES.md'
       - 'requirements.txt'
@@ -267,6 +271,8 @@ jobs:
           test -f /usr/share/applications/stenoai.desktop
           test -f /usr/share/icons/hicolor/512x512/apps/stenoai.png
           test -x /opt/Steno/stenoai
+          # Tells the app how to update itself.
+          test "$(cat /opt/Steno/resources/package-type)" = deb
 
           # The bundled Python backend, run from where it actually lands after
           # an install (extraResources -> resources/stenoai). Exercises the
@@ -314,6 +320,7 @@ jobs:
               chmod 755 "$SANDBOX"
               rpm -V stenoai
               test -x /opt/Steno/stenoai
+              test "$(cat /opt/Steno/resources/package-type)" = rpm
               test -x "$(readlink -f /usr/bin/stenoai)"
               test -f /usr/share/applications/stenoai.desktop
               test -f /usr/share/icons/hicolor/512x512/apps/stenoai.png
@@ -387,8 +394,14 @@ jobs:
           "$APPIMAGE" --appimage-extract > /dev/null
           test -x squashfs-root/stenoai
           test -x squashfs-root/resources/stenoai/stenoai
+          # With this file of the other packages, it would update as one of them.
+          test ! -e squashfs-root/resources/package-type
+          test -f squashfs-root/resources/app-update.yml
           python scripts/verify_ollama_gpu_bundle.py bin squashfs-root/resources/stenoai
           rm -rf squashfs-root
+
+      - name: Check the update feed against the packages
+        run: node scripts/check-linux-update-feed.js app/dist
 
       - name: Show built artifacts
         if: always()
@@ -431,13 +444,44 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      - name: Upload the update feed
+        uses: actions/upload-artifact@v4
+        with:
+          name: stenoai-linux-${{ steps.package_version.outputs.version }}-feed
+          path: app/dist/latest-linux.yml
+          retention-days: 14
+          if-no-files-found: error
+
+  # What release-linux does with the .rpm, tried on a small one.
+  check-rpm-repo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install rpm and createrepo
+        run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c
+
+      - name: Sign, publish, install and update with dnf
+        run: scripts/check-rpm-repo.sh
+
   release-linux:
-    needs: build-linux
+    needs: [build-linux, check-rpm-repo]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: linux-release # has the signing key, for v* tags only
+    # Two runs for a tag would mix their packages and checksums.
+    concurrency:
+      group: release-linux-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
+      actions: write # to start deploy-website.yml
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       # By name, not by pattern: a missing package then fails the step.
       - name: Download verified Linux AppImage
         uses: actions/download-artifact@v4
@@ -457,9 +501,42 @@ jobs:
           name: stenoai-linux-${{ needs.build-linux.outputs.version }}-rpm
           path: app/dist
 
-      # Mirrors build-windows.yml's attach step. Linux publishes no
-      # latest-linux.yml: electron-builder emits one, but auto-update is not
-      # wired on Linux, so only the user-facing installers go up.
+      - name: Download the update feed
+        uses: actions/download-artifact@v4
+        with:
+          name: stenoai-linux-${{ needs.build-linux.outputs.version }}-feed
+          path: app/dist
+
+      # A second run for a tag would build another file, and dnf remembers the
+      # checksum of the first one.
+      - name: Keep an .rpm that is already published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          RPM=$(basename app/dist/*.rpm)
+          PUBLISHED=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq "
+            .[] | select(.tag_name == \"$GITHUB_REF_NAME\" and (.draft | not)) | .assets[]
+            | select(.name == \"$RPM\" and .state == \"uploaded\").name")
+          if [ -n "$PUBLISHED" ]; then
+            gh release download "$GITHUB_REF_NAME" --pattern "$RPM" --dir app/dist --clobber
+            echo "RPM_IS_PUBLISHED=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install rpm and createrepo
+        run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c
+
+      # Here and not in the build job, where packages from npm and PyPI run code
+      # that could read the key.
+      - name: Sign the .rpm and make the dnf repository
+        env:
+          LINUX_PACKAGE_SIGNING_KEY: ${{ secrets.LINUX_PACKAGE_SIGNING_KEY }}
+        run: |
+          scripts/build-rpm-repo.sh app/dist \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" \
+            website/public/rpm/RPM-GPG-KEY-steno
+
+      # Mirrors build-windows.yml's attach step.
       - name: Attach Linux assets to the release (tags only)
         # success() is explicit because supplying any `if:` drops the implicit
         # one — without it this would run after a failed build or a failed
@@ -502,11 +579,25 @@ jobs:
               for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
                 size=$(stat -c %s "$f")
                 if [ "$size" -ge "$LIMIT" ]; then
-                  echo "::warning::Skipping $(basename "$f"): $size bytes exceeds GitHub's 2 GiB release asset limit."
-                  continue
+                  echo "::error::$(basename "$f"): $size bytes exceeds GitHub's 2 GiB release asset limit."
+                  exit 1
                 fi
+              done
+              # On a second run, the feed of the first one has the checksums of
+              # the packages that are replaced now.
+              ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+              if grep -qx latest-linux.yml <<< "$ASSETS"; then
+                gh release delete-asset "$TAG" latest-linux.yml --yes
+              fi
+              for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
+                if [ -n "${RPM_IS_PUBLISHED:-}" ] && [ "$f" = "$RPM" ]; then continue; fi
                 gh release upload "$TAG" "$f" --clobber
               done
+              # Last: from here on, installed apps fetch the packages it names, and
+              # the website offers the .rpm to dnf.
+              gh release upload "$TAG" app/dist/stenoAI-linux-rpm-repodata.tar.gz --clobber
+              gh release upload "$TAG" app/dist/latest-linux.yml --clobber
+              gh workflow run deploy-website.yml --ref main
               echo "Uploaded Linux assets to release $TAG."
               exit 0
             fi

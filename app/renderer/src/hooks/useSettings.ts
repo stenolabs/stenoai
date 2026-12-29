@@ -514,8 +514,10 @@ export function useSetKeepRecordings() {
 export function useAutoInstallWhenIdleSetting() {
   return useQuery({
     queryKey: [...settingsKeys.all, 'autoInstallWhenIdle'] as const,
-    queryFn: async () =>
-      unwrap(await ipc().settings.getAutoInstallWhenIdle()).auto_install_when_idle,
+    queryFn: async () => {
+      const res = unwrap(await ipc().settings.getAutoInstallWhenIdle());
+      return { enabled: res.auto_install_when_idle, supported: res.supported, fromSystem: res.from_system };
+    },
   });
 }
 

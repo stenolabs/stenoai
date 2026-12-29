@@ -904,7 +904,13 @@ export type GetKeepRecordingsResponse = Result<{ keep_recordings: boolean }>;
 
 export type GetAutoSummarizeResponse = Result<{ auto_summarize_enabled: boolean }>;
 
-export type GetAutoInstallWhenIdleResponse = Result<{ auto_install_when_idle: boolean }>;
+// `supported` is false where an update asks for the administrator password (a
+// Linux .deb or .rpm).
+export type GetAutoInstallWhenIdleResponse = Result<{
+  auto_install_when_idle: boolean;
+  supported: boolean;
+  from_system: boolean;
+}>;
 
 export type GetIdentityMatchingEnabledResponse = Result<{ identity_matching_enabled: boolean }>;
 
@@ -1409,8 +1415,10 @@ export interface UpdateDownloadedEvent {
 }
 export interface UpdateErrorEvent {
   message: string;
-  // The restart failed, so it is not on offer until the update is found again.
+  // The restart failed, so it is not on offer until the update is found again,
+  // unless it can be tried again right away.
   installFailed: boolean;
+  canRetry: boolean;
 }
 export interface ShortcutStartRecordingEvent {
   sessionName: string | null;

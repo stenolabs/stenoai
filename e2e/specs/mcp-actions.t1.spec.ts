@@ -122,7 +122,12 @@ test('Note: approve sends the edited arguments, dismiss sends nothing', async ({
   // The card reads as a sentence; only the important fields are inline, and
   // there is no JSON anywhere: no payload preview, no raw editor.
   await expect(issue.getByRole('heading', { name: 'Create issue in Team n8n · Prep the release notes' })).toBeVisible();
-  await expect(issue.getByLabel('Priority')).toHaveCount(0);
+  // The other fields Approve sends are folded away under More fields.
+  const more = issue.getByTestId('action-more-fields');
+  await expect(more.getByText('More fields (1)')).toBeVisible();
+  await expect(issue.getByLabel('Priority')).toBeHidden();
+  await more.getByText('More fields (1)').click();
+  await expect(issue.getByLabel('Priority')).toHaveValue('high');
   await expect(issue.getByText('Show what will be sent')).toHaveCount(0);
   await expect(issue.getByTestId('action-payload')).toHaveCount(0);
   await expect(issue.getByRole('button', { name: 'Edit as JSON' })).toHaveCount(0);

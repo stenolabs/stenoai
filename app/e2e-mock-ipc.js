@@ -1188,6 +1188,10 @@ function install({ ipcMain, noteWrites }) {
   const launchUnsupported = process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN_UNSUPPORTED === '1';
   let mockLaunchOnLogin = !launchUnsupported && process.env.STENOAI_E2E_MOCK_LAUNCH_ON_LOGIN !== '0';
   global.__mockLaunchOnLoginWrites = [];
+  // My notes of a running recording: every write lands in
+  // global.__mockNotesSaves; global.__mockNotesSaveFails makes them fail.
+  global.__mockNotesSaves = [];
+  global.__mockNotesSaveFails = false;
 
   // The chosen storage folder: STENOAI_E2E_MOCK_STORAGE_UNREACHABLE=<path>
   // reports it missing until a spec sets global.__mockStorageReachable.
@@ -1195,6 +1199,10 @@ function install({ ipcMain, noteWrites }) {
 
   const MOCKS = {
     ...ACTIONS_MOCKS,
+    'save-meeting-notes': async (_event, _name, notes) => {
+      global.__mockNotesSaves.push(notes);
+      return global.__mockNotesSaveFails ? { success: false, error: 'disk full' } : { success: true };
+    },
     'get-storage-status': async () => ({
       success: true,
       reachable: Boolean(global.__mockStorageReachable),
@@ -1652,6 +1660,8 @@ function install({ ipcMain, noteWrites }) {
     'get-auto-install-when-idle': async () => ({
       success: true,
       auto_install_when_idle: state.autoInstallWhenIdle,
+      supported: true,
+      from_system: false,
     }),
     'set-auto-install-when-idle': async (_event, enabled) => {
       state.autoInstallWhenIdle = !!enabled;

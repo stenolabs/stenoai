@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/select';
 import { OpenAiIcon } from '@/components/ui/openai-icon';
 import { NvidiaIcon } from '@/components/ui/nvidia-icon';
-import { cn, isMac } from '@/lib/utils';
+import { canSeparateSpeakers, cn } from '@/lib/utils';
 import { t } from '@/i18n';
 import type { TranscriptionEngine } from '@/lib/ipc';
 import {
@@ -121,9 +121,9 @@ export function TranscriptionSection() {
         />
       </SettingRow>
 
-      {isMac && <SpeakerSeparationSetting />}
+      {canSeparateSpeakers && <SpeakerSeparationSetting />}
 
-      {isMac && (
+      {canSeparateSpeakers && (
         <SpeakerIdentificationSetting />
       )}
 
