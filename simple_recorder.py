@@ -11144,7 +11144,7 @@ def set_cloud_provider(provider):
 
 @cli.command()
 @click.argument('model')
-@click.option('--provider', type=click.Choice(['litellm']), default=None,
+@click.option('--provider', type=click.Choice(['litellm', 'openrouter']), default=None,
               help='The service the model was chosen for (default: the selected one)')
 def set_cloud_model(model, provider):
     """Set the cloud model name"""

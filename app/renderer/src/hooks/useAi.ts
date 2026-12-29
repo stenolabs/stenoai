@@ -83,7 +83,7 @@ export function useSetCloudModel() {
   const qc = useQueryClient();
   return useMutation({
     // `provider` when the model belongs to that service whatever is selected by now.
-    mutationFn: async (m: string | { model: string; provider: 'litellm' }) =>
+    mutationFn: async (m: string | { model: string; provider: 'litellm' | 'openrouter' }) =>
       unwrap(await (typeof m === 'string' ? ipc().ai.setCloudModel(m) : ipc().ai.setCloudModel(m.model, m.provider))),
     onSuccess: () => qc.invalidateQueries({ queryKey: aiKeys.provider() }),
   });

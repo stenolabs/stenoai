@@ -901,7 +901,8 @@ export function Setup() {
       // remembered model it no longer lists.
       if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
         model = offered[0];
-        await setCloudModelMut.mutateAsync(model);
+        // Names its service: another connection may have been started by now.
+        await setCloudModelMut.mutateAsync({ model, provider });
       }
       void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
       if (connectRun.current !== run) return;

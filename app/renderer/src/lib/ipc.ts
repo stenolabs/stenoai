@@ -1925,7 +1925,7 @@ export interface StenoaiBridge {
     /** Refused (`service_changed`) when `service` is no longer the configured one. */
     setCloudApiKey: RequestFn<[key: string, service: CloudKeyService], Result<Record<string, never>>>;
     setCloudProvider: RequestFn<[p: CloudProvider], Result<Record<string, never>>>;
-    setCloudModel: RequestFn<[m: string, provider?: 'litellm'], Result<Record<string, never>>>;
+    setCloudModel: RequestFn<[m: string, provider?: 'litellm' | 'openrouter'], Result<Record<string, never>>>;
     setBedrockRegion: RequestFn<[region: string], Result<Record<string, never>>>;
     setBedrockInferenceProfile: RequestFn<[profile: string], Result<Record<string, never>>>;
     /** `warning: 'no_credit'`: the key works but its spending limit is used up (OpenRouter). */

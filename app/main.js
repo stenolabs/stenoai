@@ -12711,7 +12711,7 @@ ipcMain.handle('set-cloud-model', async (event, model, provider) => {
   try {
     const result = await runPythonScript('simple_recorder.py', [
       'set-cloud-model',
-      ...(provider === 'litellm' ? ['--provider', provider] : []),
+      ...(provider === 'litellm' || provider === 'openrouter' ? ['--provider', provider] : []),
       '--',
       model,
     ]);
