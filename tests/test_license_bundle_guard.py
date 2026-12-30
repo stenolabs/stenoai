@@ -66,10 +66,11 @@ class LicenseBundleGuardTests(unittest.TestCase):
         # Compiler runtimes and built-in libraries of the Ollama archive (#695).
         self.assertIn("gcc/COPYING3", REQUIRED_LICENSES["linux"]["ollama"])
         self.assertIn("gcc/COPYING.RUNTIME", REQUIRED_LICENSES["linux"]["ollama"])
-        for text in ("llvm/libcxx-LICENSE.TXT", "llvm/libunwind-LICENSE.TXT", "llvm/openmp-LICENSE.TXT",
-                     "llvm-mingw/COPYING.winpthreads"):
+        for text in ("llvm/libcxx-LICENSE.TXT", "llvm/libcxxabi-LICENSE.TXT", "llvm/libunwind-LICENSE.TXT",
+                     "llvm/openmp-LICENSE.TXT", "llvm/compiler-rt-LICENSE.TXT",
+                     "llvm-mingw/COPYING.winpthreads", "llvm-mingw/COPYING.MinGW-w64-runtime.txt"):
             self.assertIn(text, REQUIRED_LICENSES["win32"]["ollama.exe"])
-        for text in ("metal-cpp/LICENSE.txt", "fmt/LICENSE", "nlohmann-json/LICENSE.MIT"):
+        for text in ("metal-cpp/LICENSE.txt", "fmt/LICENSE", "nlohmann-json/LICENSE.MIT", "mlx/ACKNOWLEDGMENTS.md"):
             self.assertIn(text, REQUIRED_LICENSES["darwin"]["ollama"])
         self.assertEqual(
             REQUIRED_LICENSES["darwin"]["steno-diarize"],
