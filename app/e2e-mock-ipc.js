@@ -521,6 +521,7 @@ function install({ ipcMain, noteWrites }) {
     obsidianEnabled: !!process.env.STENOAI_E2E_OBSIDIAN_VAULT,
     obsidianVaultPath: process.env.STENOAI_E2E_OBSIDIAN_VAULT || '',
     transcriptionEngine: process.env.STENOAI_E2E_MOCK_ENGINE || 'parakeet',
+    parakeetInstalled: process.env.STENOAI_E2E_MOCK_PARAKEET_INSTALLED === '1',
     hebrewModelInstalled: false, // ivrit-large-v3-turbo; flipped by pull-whisper-model
     // STENOAI_E2E_MOCK_WHISPER_CURRENT names the selected main Whisper model
     // (the catalog default leaves it empty). Main models start uninstalled and
@@ -552,14 +553,27 @@ function install({ ipcMain, noteWrites }) {
     ),
     openAiAsrUrl: 'https://api.openai.com/v1',
     openAiAsrModel: 'whisper-1',
-    openAiAsrKeySet: process.env.STENOAI_E2E_OAI_ASR_KEY_SET === '1',
+    openAiAsrKeyOrigin: process.env.STENOAI_E2E_OAI_ASR_KEY_SET === '1' ? 'https://api.openai.com' : null,
   };
+  // The onboarding T1 specs can fail or hold individual IPC operations.
+  // Record only model ids. Never store the ASR key or its arguments here.
+  const setupSpeech = global.__setupSpeech = {
+    blockRead: process.env.STENOAI_E2E_SETUP_ENGINE_READ_FAIL === '1',
+    failWrite: false,
+    holdWrite: false,
+    releaseWrite: null,
+    failParakeet: false,
+    whisperPulls: [],
+  };
+  const openAiAsrKeySet = () => state.openAiAsrKeyOrigin === new URL(state.openAiAsrUrl).origin;
+
   // The select step of whisper-pull-registry.js: use large-v3-turbo unless the
   // engine was changed away from what the requester saw.
   function mockSelectWhisper(expectEngine) {
     const engine = state.transcriptionEngine;
     if (engine !== 'whisper' && engine !== expectEngine) return { selected: false, skipped: 'engine-changed' };
     state.transcriptionEngine = 'whisper';
+    state.whisperCurrentModel = 'large-v3-turbo';
     return { selected: true };
   }
   global.__releaseWhisperPull = () => {
@@ -1485,11 +1499,14 @@ function install({ ipcMain, noteWrites }) {
       };
     },
 
-    'get-transcription-engine': async () => ({
-      success: true,
-      engine: state.transcriptionEngine,
-    }),
+    'get-transcription-engine': async () => setupSpeech.blockRead
+      ? { success: false, error: 'mock read rejected' }
+      : { success: true, engine: state.transcriptionEngine },
     'set-transcription-engine': async (_event, engine) => {
+      if (setupSpeech.holdWrite) {
+        await new Promise((resolve) => { setupSpeech.releaseWrite = resolve; });
+      }
+      if (setupSpeech.failWrite) return { success: false, error: 'mock write rejected' };
       state.transcriptionEngine = engine;
       return { success: true, engine };
     },
@@ -1519,9 +1536,14 @@ function install({ ipcMain, noteWrites }) {
         language_models_enabled: state.languageModelsEnabled,
       };
     },
+    'set-whisper-model': async (_event, model) => {
+      state.whisperCurrentModel = model;
+      return { success: true, whisper_model: model };
+    },
     // Mirrors whisper-pull-registry.js: `select` uses the model after the
     // download unless the engine changed away from `expectEngine`.
     'pull-whisper-model': async (event, name, options) => {
+      setupSpeech.whisperPulls.push(name);
       if (name === 'ivrit-large-v3-turbo') {
         state.hebrewModelInstalled = true;
         return { success: true, model: name };
@@ -1572,7 +1594,7 @@ function install({ ipcMain, noteWrites }) {
       return {
         success: true,
         api_url: state.openAiAsrUrl,
-        api_key_set: state.openAiAsrKeySet,
+        api_key_set: openAiAsrKeySet(),
         model: state.openAiAsrModel,
       };
     },
@@ -1588,11 +1610,11 @@ function install({ ipcMain, noteWrites }) {
       if (cfg?.api_url !== undefined) state.openAiAsrUrl = cfg.api_url;
       if (cfg?.model !== undefined) state.openAiAsrModel = cfg.model;
       // A visible saved-key hint proves React consumed the subsequent refetch.
-      if (race) state.openAiAsrKeySet = true;
+      if (race) state.openAiAsrKeyOrigin = new URL(state.openAiAsrUrl).origin;
       return {
         success: true,
         api_url: state.openAiAsrUrl,
-        api_key_set: state.openAiAsrKeySet,
+        api_key_set: openAiAsrKeySet(),
         model: state.openAiAsrModel,
       };
     },
@@ -1603,8 +1625,8 @@ function install({ ipcMain, noteWrites }) {
       if (process.env.STENOAI_E2E_OAI_ASR_KEY_RACE === '1' && key) {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
-      state.openAiAsrKeySet = Boolean(key);
-      return { success: true, api_key_set: state.openAiAsrKeySet };
+      state.openAiAsrKeyOrigin = key ? new URL(state.openAiAsrUrl).origin : null;
+      return { success: true, api_key_set: openAiAsrKeySet() };
     },
 
     // Default not-installed keeps most T1 specs on their routes; the pill-dock
@@ -1613,7 +1635,7 @@ function install({ ipcMain, noteWrites }) {
     'parakeet-status': async () => ({
       success: true,
       model: '',
-      installed: process.env.STENOAI_E2E_MOCK_PARAKEET_INSTALLED === '1',
+      installed: state.parakeetInstalled,
     }),
 
     'get-ai-provider': async () => ({
@@ -2183,6 +2205,7 @@ function install({ ipcMain, noteWrites }) {
       return new Promise(() => {});
     },
     'setup-parakeet': async (event) => {
+      if (setupSpeech.failParakeet) return { success: false, error: 'mock download rejected' };
       if (process.env.STENOAI_E2E_SETUP_PROGRESS === '1') {
         const wc = event && event.sender;
         if (wc && !wc.isDestroyed()) {
@@ -2191,6 +2214,7 @@ function install({ ipcMain, noteWrites }) {
         }
         return new Promise(() => {});
       }
+      state.parakeetInstalled = true;
       return { success: true, message: 'Parakeet model ready' };
     },
     // Speaker models, per engine (state.speakerModelsMissing). Like the real

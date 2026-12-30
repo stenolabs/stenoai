@@ -1066,10 +1066,11 @@ export function useSetActiveTranscription() {
       if (engine === 'parakeet') {
         await coerceLanguageForParakeet();
       }
-      unwrap(await ipc().transcriptionEngine.set(engine));
+      // If saving the model fails, leave the previous engine selected.
       if (engine === 'whisper' && whisperModel) {
         unwrap(await ipc().whisperModels.set(whisperModel));
       }
+      unwrap(await ipc().transcriptionEngine.set(engine));
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
@@ -1091,8 +1092,9 @@ export function useSetActiveTranscription() {
 // ---------------------------------------------------------------------------
 
 /** Query for the current OpenAI ASR endpoint config (url, api_key_set, model). */
-export function useOpenAiAsrConfig() {
+export function useOpenAiAsrConfig(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: openaiAsrKeys.config(),
     queryFn: async () => unwrap(await ipc().openaiAsr.getConfig()),
   });

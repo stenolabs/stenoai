@@ -55,6 +55,8 @@ vi.mock('@/hooks/useSettings', () => ({
   useSetKeepRecordings: () => idleMutation(),
 }));
 
+vi.mock('@/hooks/useSetup', () => ({ useSetupTranscriptionBusy: () => false }));
+
 vi.mock('@/hooks/useModels', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useModels')>()),
   useDiarizationEngine: () => diarization.engine,

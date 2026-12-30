@@ -90,58 +90,34 @@ describe('transcriptionReadiness', () => {
     ).toEqual({ ready: true });
   });
 
-  it('is ready on the cloud engine without any local model', () => {
-    expect(
-      transcriptionReadiness({
-        engine: engine('openai-asr'),
-        parakeet: parakeet(false),
-        whisper: whisper('large-v3-turbo', {}),
-      }),
-    ).toEqual({ ready: true });
-  });
-
-  it('flags cloud transcription without an API key, without blocking', () => {
-    const cloud = (api_key_set: boolean) => ({
+  it('requires a saved cloud key without requiring local models', () => {
+    const input = {
+      engine: engine('openai-asr'),
+      parakeet: parakeet(false),
+      whisper: whisper('large-v3-turbo', {}),
+    };
+    const cloud = {
       success: true as const,
       api_url: 'https://api.openai.com/v1',
-      api_key_set,
+      api_key_set: false,
       model: 'whisper-1',
-    });
-    expect(
-      transcriptionReadiness({
-        engine: engine('openai-asr'),
-        parakeet: parakeet(false),
-        whisper: whisper('large-v3-turbo', {}),
-        cloud: cloud(false),
-      }),
-    ).toEqual({ ready: true, cloudKeyMissing: true });
-    expect(
-      transcriptionReadiness({
-        engine: engine('openai-asr'),
-        parakeet: parakeet(false),
-        whisper: whisper('large-v3-turbo', {}),
-        cloud: cloud(true),
-      }),
-    ).toEqual({ ready: true });
+    };
+    expect(transcriptionReadiness({ ...input, cloud })).toEqual({ ready: false, install: null });
+    expect(transcriptionReadiness({ ...input, cloud: { ...cloud, api_key_set: true } })).toEqual({ ready: true });
+    expect(() => transcriptionReadiness(input)).toThrow(TranscriptionStatusError);
   });
 
-  it('refuses to guess when neither the engine nor a model list can be read', () => {
+  it('refuses to pick a download when the engine cannot be read', () => {
     for (const lists of [
       { parakeet: null, whisper: null },
       { parakeet: failed, whisper: whisper('large-v3-turbo', {}) },
       { parakeet: parakeet(false), whisper: failed },
+      { parakeet: parakeet(false), whisper: whisper('large-v3-turbo', {}) },
     ]) {
       expect(() => transcriptionReadiness({ engine: failed, ...lists })).toThrow(
         TranscriptionStatusError,
       );
     }
-    expect(
-      transcriptionReadiness({
-        engine: null,
-        parakeet: parakeet(false),
-        whisper: whisper('large-v3-turbo', {}),
-      }),
-    ).toEqual({ ready: false, install: 'parakeet' });
   });
 
   it('falls back to the any-model rule when the engine cannot be read', () => {

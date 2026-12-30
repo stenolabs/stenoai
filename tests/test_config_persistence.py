@@ -84,6 +84,18 @@ class CorruptConfigTests(unittest.TestCase):
             # In-memory we run on defaults.
             self.assertEqual(config.get_ai_provider(), "local")
 
+    def test_unreadable_config_blocks_transcription_changes(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._write_corrupt(tmp_dir)
+            corrupt_bytes = path.read_bytes()
+            with patch("src.config.time.sleep"):
+                config = Config(config_path=path)
+
+            self.assertTrue(config.load_failed)
+            self.assertFalse(config.set_transcription_engine("openai-asr"))
+            self.assertFalse(config.set_whisper_model("large-v3-turbo"))
+            self.assertEqual(path.read_bytes(), corrupt_bytes)
+
     def test_non_dict_json_takes_corrupt_path(self):
         # `null` and `[]` parse as valid JSON but would crash every config
         # accessor — they must route through the corrupt-file recovery too.

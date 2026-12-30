@@ -27,7 +27,7 @@ description: "Download and install Steno on macOS. The setup takes about five mi
   </Step>
 
   <Step title="Complete setup">
-    Steno opens a short setup that downloads its models and asks for microphone access. See [First-launch setup](#first-launch-setup) below.
+    Steno asks you to choose transcription and summarization. Setup downloads the models your choices need and asks for microphone access. See [First-launch setup](#first-launch-setup) below.
   </Step>
 </Steps>
 
@@ -37,25 +37,27 @@ Setup has three short steps, then you're ready to record.
 
 <Steps>
   <Step title="You">
+    Choose **Parakeet TDT v3**, **Whisper Large V3 Turbo**, or **Cloud API** for transcription. Parakeet is the default and downloads about 2.5 GB on macOS or 670 MB on Windows and Linux. Whisper downloads about 1.6 GB. Cloud API uses an OpenAI-compatible endpoint and needs no local speech model. Enter its API base URL, model and API key, then confirm that Steno can send recording audio to that endpoint.
+
     - **What should we call you?**: optional, used for greetings. It stays on this computer.
     - **Separate individual speakers** (macOS only): optional. Labels each voice on a call as Speaker 2, Speaker 3 and so on. It downloads about 250 MB; you can also download it later in **Settings → AI**. See [Speaker labels](/features/speaker-labels).
     - **Anonymous usage analytics**: no meeting content is ever sent. You can change this later in **Settings → Advanced**.
     - **Launch on login**: starts Steno hidden in the menu bar when you log in.
 
-    Click **Continue**. Steno starts downloading its speech model in the background (about 2.5 GB on a Mac, about 670 MB on Windows).
+    Click **Continue**. Steno saves your choice and downloads the selected local speech model in the background if it is missing.
   </Step>
   <Step title="How Steno thinks">
     Choose where the AI that writes your notes runs:
 
     - **On this computer**: private and free. About a 2 GB download.
-    - **Cloud**: faster, and sends text (never audio) to the provider you choose. Pick one of three cards:
+    - **Cloud**: sends text to your summarization provider. The transcription choice on the first screen controls where Steno sends audio. Pick one of three cards:
       - **OpenRouter**, or **Anthropic or OpenAI** (a toggle chooses which): bring your own API key. See [Get an API key](/getting-started/api-key).
       - **LiteLLM**: use your organisation's gateway. Enter its URL and optional virtual key, load its models, pick one and test the connection. See [Use LiteLLM with Steno](/getting-started/litellm).
 
     You can switch any time in **Settings → AI**. Click **Begin setup**.
   </Step>
   <Step title="Getting ready">
-    Steno asks for microphone access, then downloads the transcription model, the speaker models if you chose them, and the local AI model if you chose **On this computer**. Downloads keep going if you switch apps.
+    Steno asks for microphone access and finishes any speech and speaker model downloads. If you chose **On this computer** for summarization, Steno also prepares the local AI model. Downloads keep going if you switch apps.
 
     When macOS asks for microphone permission, click **Allow**.
   </Step>
@@ -70,13 +72,7 @@ To record system audio (both sides of a call), follow the [system audio setup](/
 
 ## Verify the installation
 
-Once setup is complete, go to **Settings → Setup Check** inside the app. This runs a diagnostic that confirms:
-
-- The transcription model is installed and functional
-- Ollama is running and the summarization model is loaded
-- Storage paths are writable
-
-If any check fails, the setup screen will show the specific error and how to resolve it.
+The **Getting ready** screen shows microphone permission, transcription, and summarization status. It also shows speaker setup if you selected it. If setup reports an error, use **Try again** or edit the affected choice.
 
 ## Updates
 

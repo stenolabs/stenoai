@@ -10,21 +10,13 @@ import { ipc } from '@/lib/ipc';
  * Whether the selected speech-to-text engine can transcribe, and if not, what
  * onboarding has to download.
  *
- * Readiness follows the engine in config.json, not "any model on disk": an
- * installed Parakeet model does not make the app ready while Whisper is the
- * selected engine, because recordings are transcribed by the selected one.
- * The cloud engine needs no local model, so it is ready as it stands. When
- * the engine itself cannot be read the old rule applies (any local model
- * counts), so a failed lookup never sends a working install back through
- * setup. When the engine is known but its model status cannot be read,
- * readiness is unknown and TranscriptionStatusError is thrown: guessing
- * would either skip a missing model or download the wrong engine's.
+ * The selected engine must have its own model or a saved cloud key. If the
+ * engine cannot be read, an installed local model lets the app avoid sending
+ * a working install through setup. Unknown status never picks a download.
  */
 export type TranscriptionReadiness =
-  /** `cloudKeyMissing`: cloud transcription is selected but has no API key
-   * yet. Setup can do nothing about that (the key lives in Settings), so it
-   * counts as ready and setup only says where to add the key. */
-  | { ready: true; cloudKeyMissing?: true }
+  | { ready: true }
+  | { ready: false; install: null }
   | { ready: false; install: 'parakeet' }
   | {
       ready: false;
@@ -68,9 +60,8 @@ export function transcriptionReadiness({
   const selected = engine?.success === true ? engine.engine : null;
 
   if (selected === 'openai-asr') {
-    return cloud?.success === true && !cloud.api_key_set
-      ? { ready: true, cloudKeyMissing: true }
-      : { ready: true };
+    if (cloud?.success !== true) throw new TranscriptionStatusError();
+    return cloud.api_key_set ? { ready: true } : { ready: false, install: null };
   }
   if (selected === 'whisper') {
     if (whisper?.success !== true || !whisper.current_model) throw new TranscriptionStatusError();
@@ -92,8 +83,7 @@ export function transcriptionReadiness({
   // The engine could not be read: any local model counts. Without one, a
   // model list that could not be read either leaves readiness unknown.
   if (parakeetInstalled || anyWhisperInstalled(whisper)) return { ready: true };
-  if (parakeet?.success !== true || whisper?.success !== true) throw new TranscriptionStatusError();
-  return { ready: false, install: 'parakeet' };
+  throw new TranscriptionStatusError();
 }
 
 /**

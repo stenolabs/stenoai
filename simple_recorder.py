@@ -2606,9 +2606,12 @@ def set_language_models_enabled_cmd(enabled: bool):
 
 @cli.command(name='get-transcription-engine')
 def get_transcription_engine_cmd():
-    """Get the active ASR engine ('parakeet' or 'whisper')."""
+    """Get the active ASR engine."""
     from src.config import get_config
     config = get_config()
+    if config.load_failed:
+        print(json.dumps({"success": False, "error": "Could not read transcription configuration"}))
+        return
     print(json.dumps({
         "engine": config.get_transcription_engine(),
         "valid_engines": list(config.VALID_TRANSCRIPTION_ENGINES),

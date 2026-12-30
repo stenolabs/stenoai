@@ -2779,6 +2779,11 @@ class Config:
         return self._save()
 
 
+    @property
+    def load_failed(self) -> bool:
+        """Whether reads use in-memory defaults after a config read error."""
+        return self._load_failed
+
     def get_transcription_engine(self) -> str:
         """Return the active ASR engine.
 
@@ -2794,6 +2799,8 @@ class Config:
     def set_transcription_engine(self, engine: str) -> bool:
         """Persist the active ASR engine. Validates against
         VALID_TRANSCRIPTION_ENGINES."""
+        if self._load_failed:
+            return False
         if engine not in self.VALID_TRANSCRIPTION_ENGINES:
             logger.error(
                 f"Invalid transcription engine: {engine}. "
@@ -2835,6 +2842,8 @@ class Config:
 
     def set_whisper_model(self, model_size: str) -> bool:
         """Set the Whisper model size."""
+        if self._load_failed:
+            return False
         if model_size not in self.SUPPORTED_WHISPER_MODELS:
             logger.error(f"Unsupported Whisper model: {model_size}")
             return False

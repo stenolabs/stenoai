@@ -6,7 +6,7 @@ import { settleSetupGate } from '../fixtures/setup-gate';
  * T1 - renderer-only, mock IPC. The stepped onboarding (You -> How Steno
  * thinks -> Getting ready) and its guided cloud-key step:
  *   - leaving the first screen starts the speech-model download in the
- *     background, before any engine is chosen;
+ *     background, once the transcription choice is saved;
  *   - Cloud shows three cards in one row (OpenRouter, Anthropic or OpenAI,
  *     LiteLLM); the shared card's Anthropic | OpenAI toggle picks the provider,
  *     and each provider's guide opens its key page;
@@ -84,6 +84,7 @@ test('the speech model starts downloading as soon as the first screen is left', 
   // Back returns to step 1 without restarting anything.
   await page.getByRole('button', { name: 'Back' }).click();
   await expect(page.getByRole('heading', { name: 'Welcome to Steno' })).toBeVisible();
+  await expect(page.getByRole('radio', { name: /Parakeet TDT v3/ })).toBeDisabled();
 });
 
 test('guided cloud keys: three cards, the Anthropic | OpenAI toggle, detection and a live test', async ({ launchApp }) => {
@@ -366,6 +367,12 @@ for (const [platform, height] of [['darwin', 844], ['win32', 844], ['linux', 800
     else await expect(speakers).toBeVisible();
     expect(await setupOverflow(page), 'step 1 (You)').toBeLessThanOrEqual(0);
 
+    await page.getByText('Cloud API', { exact: true }).click();
+    await expect(page.getByLabel('API base URL')).toBeVisible();
+    await expect(page.getByLabel('API key', { exact: true })).toBeInViewport();
+    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeInViewport();
+    expect(await setupOverflow(page), 'step 1 (Cloud API)').toBeLessThanOrEqual(0);
+    await page.getByText('Parakeet TDT v3', { exact: true }).click();
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'How should Steno think?' })).toBeVisible();
     expect(await setupOverflow(page), 'step 2 (How Steno thinks)').toBeLessThanOrEqual(0);
