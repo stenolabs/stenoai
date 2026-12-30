@@ -90,7 +90,7 @@ const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { compareVersions } = require('./version-compare');
 const { registerSettingsIpc } = require('./settings-ipc');
 const { registerMeetingTransferIpc, copyRegularFile } = require('./meeting-transfer-ipc');
-const { STORE_DOCUMENT_LIMIT } = require('./meeting-transfer-store');
+const { STORE_DOCUMENT_LIMIT, sweepTransferScratch, sweepAbandonedImports } = require('./meeting-transfer-store');
 const { registerPersonSampleIpc } = require('./person-sample-ipc');
 const { registerSpeakerIpc } = require('./speaker-ipc');
 const { registerObsidianSync } = require('./obsidian-sync');
@@ -860,6 +860,12 @@ teardown.register(() => backendJobs.stopAll(killProcessTreeNow));
 // the backend jobs there as well. A no-op after a normal quit (already
 // stopped and closed).
 process.on('exit', () => backendJobs.stopAll(killProcessTreeNow));
+
+// The audio converter of a package export. Kept apart from backendJobs, whose
+// count the quit dialog reports as notes still being updated.
+const transferJobs = createChildTracker();
+teardown.register(() => transferJobs.stopAll(killProcessTreeNow));
+process.on('exit', () => transferJobs.stopAll(killProcessTreeNow));
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -2834,6 +2840,7 @@ function workQuitWouldStop() {
 
 const quitDialog = registerQuitDialog({ ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow });
 let quitFlowRunning = false;
+let meetingTransfer = null; // see meeting-transfer-ipc.js
 
 // Every way out of the app a person can take goes through here first: quitting
 // (before-quit) and restarting into an update (install-update, `restart`). Asks
@@ -2871,38 +2878,47 @@ async function confirmQuit({ restart = false } = {}) {
       // The question may have been open for long. Work that began since then (a
       // detected meeting, the hotkey, a shortcut) was not part of it.
       const work = workQuitWouldStop();
-      if (!work || coversWork(agreed, work)) break;
-      // Not quitting after all: what a Stop handed over while the question
-      // was open runs now (finally below).
-      if (!(await quitDialog.ask({ ...work, restart }))) return false;
-      agreed = work;
-      // Agreed to quit: a Stop that hands a recording over from here on (the
-      // wait above included) marks it for the next launch, but no run of it
-      // may start.
+      if (work && !coversWork(agreed, work)) {
+        // Not quitting after all: what a Stop handed over while the question
+        // was open runs now (finally below).
+        if (!(await quitDialog.ask({ ...work, restart }))) return false;
+        agreed = work;
+        // Agreed to quit: a Stop that hands a recording over from here on (the
+        // wait above included) marks it for the next launch, but no run of it
+        // may start.
+        if (!backendJobs.quitting) held = true;
+        backendJobs.quitting = true;
+        continue;
+      }
       if (!backendJobs.quitting) held = true;
       backendJobs.quitting = true;
-    }
-    if (!backendJobs.quitting) held = true;
-    backendJobs.quitting = true;
-    if (systemAudioRecordingActive) {
-      // Stop the way the Stop button does, so the renderer finalises its WebM,
-      // flushes the typed notes and hands the recording over (and a Parakeet
-      // recording gets its instant note) before the app goes. Bounded: a
-      // wedged renderer must not keep the app from quitting; the file is on
-      // disk either way (written as it was recorded) and the next launch
-      // shows a recording that was never processed (pending-recordings.js).
-      try {
-        await Promise.race([
-          // A Stop pressed while the dialog was open is still handing over.
-          stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
-            .then(() => pendingCaptureStop?.promise),
-          new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
-        ]);
-      } catch (err) {
-        sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
+      if (systemAudioRecordingActive) {
+        // Stop the way the Stop button does, so the renderer finalises its WebM,
+        // flushes the typed notes and hands the recording over (and a Parakeet
+        // recording gets its instant note) before the app goes. Bounded: a
+        // wedged renderer must not keep the app from quitting; the file is on
+        // disk either way (written as it was recorded) and the next launch
+        // shows a recording that was never processed (pending-recordings.js).
+        try {
+          await Promise.race([
+            // A Stop pressed while the dialog was open is still handing over.
+            stopRecordingUi(mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
+              .then(() => pendingCaptureStop?.promise),
+            new Promise((resolve) => setTimeout(resolve, QUIT_RECORDING_STOP_TIMEOUT_MS)),
+          ]);
+        } catch (err) {
+          sendDebugLog(`[quit] stopping the recording failed: ${err?.message || err}`);
+        }
+        systemAudioRecordingActive = false;
+        updateTrayIcon(false);
+        // The yes was for this recording, not for one started from here on.
+        agreed = { ...agreed, type: 'processing', jobCount: (agreed.jobCount || 0) + 1 };
       }
-      systemAudioRecordingActive = false;
-      updateTrayIcon(false);
+      // A package being imported or exported needs no question, only a moment; none starts
+      // from here on. Then look again: more work may have begun meanwhile.
+      const transfer = meetingTransfer?.whenWritten();
+      if (!transfer) break;
+      await transfer;
     }
     going = true;
     return true;
@@ -2933,7 +2949,7 @@ function keepsRunning() {
 // into a quit with the window still open; the quit closes it once it may go.
 function askBeforeClosing(event) {
   if (isQuitting) return;
-  if (!quitFlowRunning && !workQuitWouldStop()) return;
+  if (!quitFlowRunning && !workQuitWouldStop() && !meetingTransfer?.isWriting()) return;
   event.preventDefault();
   app.quit();
 }
@@ -2941,28 +2957,29 @@ function askBeforeClosing(event) {
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  const meetingTransfer = registerMeetingTransferIpc({
+  meetingTransfer = registerMeetingTransferIpc({
     app, ipcMain, dialog, getMainWindow: () => mainWindow, exposeMainWindow,
     getOutputDir, getUserDataDir, enterStorage: storageGate.enter,
+    isStorageReachable: () => !unreachableStorageLocation(),
+    isQuitting: () => isQuitting || installingUpdate || backendJobs.quitting,
+    isDeletePending: summaryFile => pendingDeleteBySummary.has(canonicalPathForCompare(summaryFile)),
     isBusy: () => currentRecordingProcess !== null || systemAudioRecordingActive || isProcessing || activeReprocessJobs.size > 0,
     readMeeting: readMeetingForTransfer,
     findAudioSource: findMeetingTransferAudio,
     prepareAudio: prepareMeetingTransferAudio,
     makeShareMenu: items => new (require('electron').ShareMenu)(items),
   });
-  if (process.platform === 'darwin') {
-    for (const arg of process.argv.slice(1)) meetingTransfer.openFile(arg);
-  }
+  // A package opened from Finder, Explorer or a Linux file manager arrives as
+  // a command-line argument on a cold start (macOS uses open-file once running).
+  for (const arg of process.argv.slice(1)) meetingTransfer.openFile(arg, process.cwd());
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
   app.on('select-client-certificate', declineClientCertificate);
   spellcheck = setUpSpellcheck({
     app, isEnabled: () => readConfigFlag(configJsonPath(), 'spellcheck_enabled'),
   });
-  app.on('second-instance', (event, argv) => {
-    if (process.platform === 'darwin') {
-      for (const arg of argv.slice(1)) meetingTransfer.openFile(arg);
-    }
+  app.on('second-instance', (event, argv, workingDirectory) => {
+    for (const arg of argv.slice(1)) meetingTransfer.openFile(arg, workingDirectory);
     const shortcutUrl = extractShortcutUrlFromArgv(argv);
     if (shortcutUrl) {
       if (app.isReady()) {
@@ -2989,7 +3006,7 @@ if (!gotSingleInstanceLock) {
     // An update's own quit goes through, as in will-quit.
     if (!installingUpdate && quitHold.holdRepeatedQuit(event)) return;
     if (isQuitting) return;
-    if (!quitFlowRunning && !workQuitWouldStop()) {
+    if (!quitFlowRunning && !workQuitWouldStop() && !meetingTransfer?.isWriting()) {
       isQuitting = true;
       return;
     }
@@ -3233,7 +3250,11 @@ if (!gotSingleInstanceLock) {
     }
 
     recoverLastRun();
+    // Before the window exists, so no export can be running yet.
+    sweepTransferScratch(path.join(getUserDataDir(), 'meeting-transfer'));
     createWindow();
+    // Not waited for: the library may be on a network share that hangs.
+    void sweepAbandonedImports(getOutputDir());
     if (useLinuxNativeNotifications()) checkNotificationServer({ env: withoutBackendCredentials(process.env) });
     if (!IS_E2E && loadShowMenuBarIconEnabled()) createTray();
     setupAutoUpdater();
@@ -3961,20 +3982,35 @@ async function findMeetingTransferAudio(summaryFile) {
 async function prepareMeetingTransferAudio(source) {
   const { sourcePath, identity } = source;
   const { privateDirectory } = require('./meeting-transfer-store');
+  const { LIMITS } = require('./meeting-transfer-codec');
   const root = await privateDirectory(getUserDataDir(), 'meeting-transfer');
-  const scratch = await fs.promises.mkdtemp(path.join(root, 'audio-'));
+  const scratch = await fs.promises.mkdtemp(path.join(root, 'export-audio-'));
   const cleanup = () => fs.promises.rm(scratch, { recursive: true, force: true });
   try {
     const input = path.join(scratch, 'source' + path.extname(sourcePath));
+    // Copy and conversion both land on the user data volume, whatever the
+    // destination of the package: keep the free-space reserve there too.
+    const spare = async () => {
+      const stat = await fs.promises.statfs(scratch, { bigint: true });
+      return Number(stat.bavail * stat.bsize) - LIMITS.reserve;
+    };
+    if (await spare() < Number(identity.size)) throw { code: 'insufficient_space' };
     await copyRegularFile(sourcePath, input, identity);
+    const maxBytes = await spare();
+    if (maxBytes <= 0) throw { code: 'insufficient_space' };
     const target = path.join(scratch, 'track.caf');
     const backendDir = path.dirname(getBackendPath());
     const candidates = name => [path.join(backendDir, '_internal', name), path.join(backendDir, name)];
     const helperCandidates = candidates('steno-audio-encode');
     if (!app.isPackaged) helperCandidates.push(path.join(__dirname, '..', 'bin', 'steno-audio-encode'));
+    const ffmpegName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+    const ffmpegCandidates = candidates(ffmpegName);
+    if (!app.isPackaged) ffmpegCandidates.push(path.join(__dirname, '..', 'bin', ffmpegName));
     const values = await require('./meeting-transfer-audio').convertTransferAudio(input, target, {
       nativeHelper: helperCandidates.find(candidate => fs.existsSync(candidate)),
-      ffmpeg: candidates('ffmpeg').find(candidate => fs.existsSync(candidate)),
+      ffmpeg: ffmpegCandidates.find(candidate => fs.existsSync(candidate)),
+      maxBytes,
+      spawnProcess: (...args) => transferJobs.track(spawn(...args)),
     });
     await fs.promises.chmod(target, 0o600);
     const metadata = { ...values, logicalTrackID: 'track-1', kind: 'imported' };
@@ -8963,7 +8999,8 @@ const IDLE_AUTO_INSTALL_CHECK_MS = 60 * 1000;
 //   - otherJobsActive: reprocess (re-summarize), report generation, and title
 //     regeneration all run OUTSIDE isProcessing/processingQueue; each handler
 //     registers its job in activeReprocessJobs for the duration, so a non-empty
-//     map means one of those is in flight and a relaunch would kill it.
+//     map means one of those is in flight and a relaunch would kill it. The
+//     same goes for the import and the export of a package.
 function gatherIdleInstallState() {
   return {
     enabled: loadAutoInstallWhenIdleEnabled() && !installAsksForPassword(),
@@ -8975,7 +9012,7 @@ function gatherIdleInstallState() {
     queueLength: processingQueue.length,
     liveActive: liveTranscribeProcess != null,
     streaming: activeQueryProcs.size > 0 || contextQueries.size > 0,
-    otherJobsActive: activeReprocessJobs.size > 0,
+    otherJobsActive: activeReprocessJobs.size > 0 || Boolean(meetingTransfer?.isWriting()),
     idleSeconds: powerMonitor.getSystemIdleTime(),
     idleThresholdSeconds: IDLE_AUTO_INSTALL_THRESHOLD_SECONDS,
   };

@@ -13,7 +13,9 @@ import {
 import { Button } from '@/components/ui/button';
 import { ipc, type AiProvider, type ChatAttachment, type CloudProvider } from '@/lib/ipc';
 import { isAudioFile } from '@/hooks/useImportAudio';
+import { isMeetingPackage } from '@/hooks/useMeetingTransfer';
 import { MAX_CHAT_ATTACHMENTS, formatAttachmentChars, pastedDocumentFiles } from '@/lib/chat';
+import { setUnsentAttachments } from '@/lib/unsentAttachments';
 import { t } from '@/i18n';
 
 /** Mirrors src/attachments.py MAX_FILE_BYTES, for the menu's hint only. */
@@ -444,6 +446,13 @@ export function useComposerAttachments({ enabled = true, owner = '' }: { enabled
     [owner, setError, updatePending],
   );
 
+  const unsent =
+    Object.values(pendingByOwner).some((list) => list.length > 0) || Object.values(busyByOwner).some((n) => n > 0);
+  React.useEffect(() => {
+    setUnsentAttachments(unsent);
+    return () => setUnsentAttachments(false);
+  }, [unsent]);
+
   const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
   const dropProps = {
     onDragOver: (e: React.DragEvent) => {
@@ -463,7 +472,7 @@ export function useComposerAttachments({ enabled = true, owner = '' }: { enabled
       // which also sees this drop; the composer takes the documents.
       const files = Array.from(e.dataTransfer.files);
       const documents = files.filter((f) => DOCUMENT_EXTENSIONS.test(f.name));
-      const others = files.filter((f) => !DOCUMENT_EXTENSIONS.test(f.name) && !isAudioFile(f.name) && !/\.stenomeeting$/i.test(f.name));
+      const others = files.filter((f) => !DOCUMENT_EXTENSIONS.test(f.name) && !isAudioFile(f.name) && !isMeetingPackage(f.name));
       addFiles([...documents, ...others]);
     },
   };

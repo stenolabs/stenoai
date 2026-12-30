@@ -871,14 +871,12 @@
     },
     "renderer/src/components/ImportDropZone.tsx": {
       "copy": [
-        "Drop audio to import",
         "Files",
         "Stop recording to import",
         "[importDropZone] import failed"
       ],
       "uncertain": [
         "#/chat",
-        ".stenomeeting",
         "application/pdf",
         "application/vnd.ms-excel",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1870,7 +1868,11 @@
         "Open a Steno note package from another device.",
         "Share Steno package…",
         "Steno package transfer failed",
+        "The meeting was imported. You can find it in your notes. This chat stays open because it has files you have not sent yet.",
         "Wait until recording and processing have finished."
+      ],
+      "uncertain": [
+        ".stenomeeting"
       ]
     },
     "renderer/src/hooks/useMeetings.ts": {
