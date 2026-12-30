@@ -52,7 +52,7 @@ vi.mock('@/lib/ipc', () => ({
       disableLoopbackAudio: h.disableLoopback,
       closeSystemAudioFile: h.closeFile,
     },
-    on: { recordingStopRequested: () => () => {} },
+    on: { recordingStopRequested: () => () => {}, callMicrophone: () => () => {} },
     liveTranscript: { stop: h.liveStop, pushChunk: vi.fn() },
   }),
 }));
@@ -73,7 +73,7 @@ describe('useSystemAudioCapture unmount cleanup (#568)', () => {
     h.getUserMedia.mockImplementation(() => new Promise(() => {}));
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
-      value: { getUserMedia: h.getUserMedia },
+      value: Object.assign(new EventTarget(), { getUserMedia: h.getUserMedia }),
     });
   });
 

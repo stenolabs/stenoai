@@ -67,7 +67,7 @@ vi.mock('@/lib/ipc', () => ({
       processSystemAudio: async () => ({ success: true }),
     },
     meetings: { saveNotes: async () => ({ success: true }) },
-    on: { recordingStopRequested: () => () => {} },
+    on: { recordingStopRequested: () => () => {}, callMicrophone: () => () => {} },
     liveTranscript: { stop: vi.fn(), pushChunk: vi.fn() },
   }),
 }));

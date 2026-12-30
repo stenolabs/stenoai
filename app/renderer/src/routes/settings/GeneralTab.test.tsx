@@ -50,6 +50,7 @@ const h = vi.hoisted(() => {
     outlook: makeAuth(),
     userName: { data: undefined as string | undefined, isPending: true, isPlaceholderData: false },
     setUserName: { mutate: vi.fn() },
+    isLinux: false,
     microphone: { data: { device_id: null as string | null, label: null as string | null } },
     setMicrophone: { mutate: vi.fn() },
     audioInputDevices: [] as { deviceId: string; label: string }[],
@@ -96,7 +97,7 @@ vi.mock('@/hooks/useTheme', () => ({
 // "Record system audio" row (isMac-gated in GeneralTab.tsx) is reachable.
 vi.mock('@/lib/utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/utils')>();
-  return { ...actual, isMac: true };
+  return { ...actual, isMac: true, get isLinux() { return h.isLinux; } };
 });
 
 vi.mock('@/hooks/useSettings', () => {
@@ -176,6 +177,7 @@ beforeEach(() => {
   resetAuth(h.outlook);
   h.userName = { data: undefined, isPending: true, isPlaceholderData: false };
   h.setUserName.mutate.mockReset();
+  h.isLinux = false;
   h.microphone.data = { device_id: null, label: null };
   h.setMicrophone.mutate.mockReset();
   h.audioInputDevices = [];
@@ -436,6 +438,25 @@ describe('GeneralTab Microphone setting', () => {
     });
 
     expect(h.setMicrophone.mutate).toHaveBeenCalledWith({ deviceId: 'default', label: '' });
+  });
+
+  test('on Linux no choice is "Auto detect", and "System Default" is one of its own', async () => {
+    h.isLinux = true;
+    const { unmount } = render(<GeneralTab />);
+    const select = () => screen.getByTestId('microphone-select');
+    expect(select().textContent).toContain('Auto detect');
+    await act(async () => { fireEvent.click(select()); });
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: 'System Default' })); });
+    expect(h.setMicrophone.mutate).toHaveBeenLastCalledWith({ deviceId: 'system', label: '' });
+    unmount();
+
+    h.microphone.data = { device_id: 'system', label: null };
+    render(<GeneralTab />);
+    expect(select().textContent).toContain('System Default');
+    await act(async () => { fireEvent.click(select()); });
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Auto detect', 'System Default']);
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: 'Auto detect' })); });
+    expect(h.setMicrophone.mutate).toHaveBeenLastCalledWith({ deviceId: 'default', label: '' });
   });
 
   // No dedicated test for "re-selecting the already-pinned disconnected

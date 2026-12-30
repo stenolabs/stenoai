@@ -1322,6 +1322,8 @@ function install({ ipcMain, noteWrites }) {
     // undefined, making the renderer's bytesPerFrame NaN. Mirror the real
     // handler's shape (main.js start-linux-loopback) instead.
     'start-linux-loopback': async () => ({ success: true, id: 1, sampleRate: 48000, channels: 2 }),
+    // A spec sets global.__callMicrophone to the label of a call's microphone.
+    'get-call-microphone': async () => ({ success: true, label: global.__callMicrophone ?? null }),
     // A spec sets global.__holdNextOpenSystemAudioFile (via app.evaluate) to
     // park a capture start mid-way, then calls global.__releaseOpenSystemAudioFile.
     'open-system-audio-file': async () => {
