@@ -1,7 +1,7 @@
 // licenses/THIRD_PARTY_JS.txt lists the npm packages electron-builder copies
-// into the app. This test fails when package-lock.json and that file disagree,
-// so a dependency change cannot ship without its licence text. To refresh the
-// file, run `npm run licenses:js` in app/.
+// into the app. This test fails when the packages and versions in
+// package-lock.json and in that file disagree, so a dependency change cannot
+// ship without a fresh file. To refresh it, run `npm run licenses:js` in app/.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -34,6 +34,13 @@ function shippedPackages(lock) {
     if (seen.has(key)) continue;
     seen.add(key);
     const info = packages[key];
+    // A linked package (a workspace or a file: dependency) has no version of
+    // its own here; the walk would need to follow it first.
+    assert.ok(!info.link, `${key} is a linked package, which this test does not follow`);
+    // generate-license-file reads the installed node_modules, which hold only
+    // the host's platform packages, so such a package would make the file
+    // depend on where it was generated.
+    assert.ok(!info.os && !info.cpu, `${key} is limited to some platforms, which this file cannot list yet`);
     for (const field of ['dependencies', 'optionalDependencies']) {
       for (const name of Object.keys(info[field] || {})) {
         const found = resolve(key, name);
@@ -51,14 +58,33 @@ function shippedPackages(lock) {
   );
 }
 
-function listedPackages(text) {
-  return new Set([...text.matchAll(/^ - (\S+)$/gm)].map((m) => m[1]));
+// A Windows checkout may turn the generated LF line endings into CRLF.
+function readText(file) {
+  return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+}
+
+const BLOCK_START = /\n(?=The following npm packages? may be included)/;
+
+// Each block lists its packages, then says "...the following license:" and
+// gives the text. Only the list counts, so a line in a licence text that
+// looks like a list entry is not taken for a package.
+function blocks(text) {
+  return text.split(BLOCK_START).slice(1).map((block) => {
+    const at = block.search(/following license:\n/);
+    return at < 0
+      ? { header: block, licence: '' }
+      : { header: block.slice(0, at), licence: block.slice(at).replace(/^following license:\n/, '') };
+  });
+}
+
+function listedPackages(header) {
+  return [...header.matchAll(/^ - (\S+)$/gm)].map((m) => m[1]);
 }
 
 test('THIRD_PARTY_JS.txt lists exactly the shipped npm packages', () => {
   const lock = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package-lock.json'), 'utf8'));
   const shipped = shippedPackages(lock);
-  const listed = listedPackages(fs.readFileSync(LICENSE_FILE, 'utf8'));
+  const listed = new Set(blocks(readText(LICENSE_FILE)).flatMap((b) => listedPackages(b.header)));
   const missing = [...shipped].filter((p) => !listed.has(p)).sort();
   const extra = [...listed].filter((p) => !shipped.has(p)).sort();
   assert.deepEqual(
@@ -69,11 +95,9 @@ test('THIRD_PARTY_JS.txt lists exactly the shipped npm packages', () => {
 });
 
 test('every listed package has a licence text, not just a licence name', () => {
-  const text = fs.readFileSync(LICENSE_FILE, 'utf8');
-  const blocks = text.split(/\n(?=The following npm packages? may be included)/).slice(1);
-  assert.ok(blocks.length > 0);
-  for (const block of blocks) {
-    const licence = block.split(/following license:\n/)[1] || '';
-    assert.ok(licence.trim().length > 200, `short licence text for ${[...listedPackages(block)].join(', ')}`);
+  const all = blocks(readText(LICENSE_FILE));
+  assert.ok(all.length > 0);
+  for (const { header, licence } of all) {
+    assert.ok(licence.trim().length > 200, `short licence text for ${listedPackages(header).join(', ')}`);
   }
 });

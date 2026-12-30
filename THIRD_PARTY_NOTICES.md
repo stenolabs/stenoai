@@ -29,8 +29,8 @@ MSYS2 UCRT64 shell, or on Linux with `FFMPEG_TARGET=windows-x86_64`).
 Not listed here: the compiler runtimes in the Ollama archive (GNU
 libgomp on Linux; LLVM libc++, libomp, libunwind and winpthreads on Windows), the
 libraries MLX builds in, and the Python dependencies. The npm packages the desktop app
-ships, with their licence texts, are listed in `licenses/THIRD_PARTY_JS.txt`, bundled
-beside this file. Not yet listed there: the MCP SDK (`@modelcontextprotocol/server` and
+ships, with their licence texts, are listed in `THIRD_PARTY_JS.txt` beside this file
+(`licenses/` in the source repository). Not yet listed there: the MCP SDK (`@modelcontextprotocol/server` and
 `@modelcontextprotocol/core`) and zod, which the build bundles into the Steno MCP server.
 
 llama.cpp also builds in stb_image (MIT or public domain), miniaudio (public domain

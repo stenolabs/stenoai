@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,7 +97,7 @@ class RepoLicenseGuardTests(unittest.TestCase):
         require_repo_licenses(Path(__file__).resolve().parent.parent)
 
     def test_each_missing_or_empty_text_stops_the_build(self):
-        for text in REPO_LICENSES:
+        for text, command in REPO_LICENSES.items():
             with self.subTest(text=text):
                 tmp = tempfile.TemporaryDirectory()
                 self.addCleanup(tmp.cleanup)
@@ -107,10 +108,10 @@ class RepoLicenseGuardTests(unittest.TestCase):
                 require_repo_licenses(root)
 
                 (root / text).write_bytes(b"")
-                with self.assertRaisesRegex(SystemExit, text):
+                with self.assertRaisesRegex(SystemExit, re.escape(text)):
                     require_repo_licenses(root)
                 (root / text).unlink()
-                with self.assertRaisesRegex(SystemExit, "npm run licenses:js"):
+                with self.assertRaisesRegex(SystemExit, re.escape(command)):
                     require_repo_licenses(root)
 
 
