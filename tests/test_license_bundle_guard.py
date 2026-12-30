@@ -2,8 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.license_bundle_guard import REQUIRED_LICENSES, require_licenses
-from scripts.license_bundle_guard import PORTED_CODE_LICENSES, ported_code_license_datas
+from scripts.license_bundle_guard import (
+    PORTED_CODE_LICENSES,
+    REQUIRED_LICENSES,
+    ported_code_license_datas,
+    reject_gpl_libraries,
+    require_licenses,
+)
 
 
 class LicenseBundleGuardTests(unittest.TestCase):
@@ -90,6 +95,22 @@ class LicenseBundleGuardTests(unittest.TestCase):
         text = (Path(__file__).resolve().parents[1] / "src/data/silero_vad.LICENSE").read_text()
         self.assertTrue(text.startswith("MIT License"))
         self.assertIn("Silero Team", text)
+
+    def test_a_gpl_library_stops_the_build(self):
+        for name in (
+            "libreadline.so.8", "libhistory.so.8.2", "libgdbm.so.6", "libgdbm_compat.so.4",
+            "libdb-5.3.so", "some.libs/libreadline.so", "usr/lib/libindicator3.so.7", "libappindicator3.so.1",
+            "libayatana-indicator3.so.7", "libdb_cxx-5.3.so", "some.libs/libreadline-1234abcd.so.8.2",
+            "libreadline-040039e1-0352e75f.so.8", "libdb-5.3-1234abcd.so",
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, name):
+                reject_gpl_libraries(["libz.so.1", name])
+
+    def test_other_libraries_pass(self):
+        reject_gpl_libraries([
+            "libpython3.11.so.1.0", "libtinfo.so.6", "libdbus-1.so.3", "libgomp-cb35b7ff.so.1.0.0",
+            "python3.11/lib-dynload/_sqlite3.cpython-311-x86_64-linux-gnu.so", "ollama/lib/ollama/libggml-base.so",
+        ])
 
 
 class PortedCodeLicenseTests(unittest.TestCase):
