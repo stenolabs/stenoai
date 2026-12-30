@@ -47,6 +47,7 @@ test('a browser or an app Steno does not know counts while it also plays somethi
   assert.equal(find(recorder(10, 'firefox', WEBCAM), recorder(11, 'mumble', HEADSET), player(20, 'mumble')), 'Headset');
   assert.equal(find(recorder(10, 'firefox', HEADSET), player(20, 'firefox')), 'Headset');
   assert.equal(find(recorder(10, 'mumble', HEADSET), player(20, 'mumble')), 'Headset');
+  assert.equal(find(recorder(10, 'firefox', HEADSET), player(20, 'firefox'), recorder(11, 'zoom', 99)), 'Headset');
   // A meeting app goes first.
   assert.equal(find(recorder(10, 'obs', WEBCAM), player(20, 'obs'), recorder(11, 'zoom', HEADSET)), 'Headset');
 });

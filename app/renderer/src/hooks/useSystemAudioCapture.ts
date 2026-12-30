@@ -320,10 +320,9 @@ export function useSystemAudioCapture() {
         // denied permission is something the user can fix, and silently
         // recording without their voice would hide it.
         let noInputDeviceErr: DOMException | null = null;
-        // Linux only: lets the pw-record onEnded handler tell "the only source
-        // died mid-recording" (stop it) from "died while still starting" (fail
-        // the start).
-        let recorderStarted = false;
+        // Linux: what to do when pw-record ends. Set once the recorder runs (step
+        // 7); until then the start can still fail.
+        let onLinuxLoopbackEnded: ((error: Error) => void) | null = null;
         let onlySourceEndedEarly = false;
         // Linux: with Auto detect, the microphone of the call that is on. It is no
         // choice of the user's: the recording starts with the default one if it
@@ -363,6 +362,7 @@ export function useSystemAudioCapture() {
           bridge.recording.reportLoopbackStatus(`only audio source lost, stopping the recording (${reason})`);
           const stopped = await bridge.recording.stop().then((r) => r.success, () => false);
           bridge.recording.reportCaptureError(reason, undefined, stopped ? 'sources-lost' : 'stop');
+          return stopped;
         };
 
         // The recording goes on without system audio although it was wanted:
@@ -417,35 +417,20 @@ export function useSystemAudioCapture() {
             if (!loopbackSupportedRef.current) throw LOOPBACK_OFF;
             // Bypasses getDisplayMedia — see lib/linuxLoopbackStream.ts.
             const linuxLoopback = await startLinuxLoopbackStream({
-              // pw-record died mid-recording: the track is already closed, so
-              // the mix continues mic-only. NOT reportCaptureError — that
-              // prefixes "Recording couldn't start", which is false here.
-              // The notification follows the same mic-only path (and the same
-              // notifications_enabled gate) the macOS acquisition-failure case
-              // below uses; the debug line above is the ungated record.
+              // pw-record died: the track is already closed.
               onEnded: ({ code, signal }) => {
                 appendDebugLog(`[linux-loopback] capture ended (code=${code}, signal=${signal})`);
                 if (cancelled()) return;
-                // A microphone may have been connected since the start.
-                if (!noInputDeviceErr || micStreamRef.current) {
-                  // Still starting: the start can fail yet, so report it once
-                  // the recorder runs.
-                  if (!recorderStarted) {
-                    micOnlyReason = new Error('pw-record ended while the recording was starting');
-                    return;
-                  }
-                  void bridge.settings.showSystemAudioMicOnlyNotification();
-                  return;
-                }
-                // System-audio-only. Before the recorder is running there is
-                // nothing to keep, and a global stop would race this start;
-                // flag it and let the start fail below.
-                if (!activeRef.current) return;
-                if (!recorderStarted) {
+                const error = new Error('pw-record ended');
+                if (onLinuxLoopbackEnded) {
+                  onLinuxLoopbackEnded(error);
+                } else if (noInputDeviceErr) {
+                  // Nothing to keep yet: let the start fail below.
                   onlySourceEndedEarly = true;
-                  return;
+                } else {
+                  // Reported once the recorder runs.
+                  micOnlyReason = error;
                 }
-                void stopWithoutSource('pw-record ended');
               },
             });
             if (cancelled()) { void linuxLoopback.stop(); stopAcquired(); return; }
@@ -740,7 +725,6 @@ export function useSystemAudioCapture() {
         // 1s timeslice so a crash mid-recording loses at most ~1s of audio.
         recorder.start(1_000);
         recorderRef.current = recorder;
-        recorderStarted = true;
         if (desiredCaptureRef.current.recordingId === captureId && desiredCaptureRef.current.status === 'paused') {
           recorder.pause();
         }
@@ -955,11 +939,37 @@ export function useSystemAudioCapture() {
 
         if (micOnlyReason) warnMicOnly(micOnlyReason);
 
+        let loopbackLost: { error: unknown; atMs: number } | null = micOnlyReason ? { error: micOnlyReason, atMs: 0 } : null;
+        let micLostAtMs = 0;
+        const isRunning = () => !cancelled() && !startFailed && activeRef.current;
+        // System audio is lost. True if there is a microphone, or one comes in
+        // time: it may just be changing to another one. Else the recording is
+        // stopped. Whichever of the two was lost last asks.
+        let waitingFor: typeof loopbackLost = null;
+        const sourceReturns = async () => {
+          const lost = loopbackLost;
+          // One wait is enough: it sees by itself that a microphone came and went.
+          if (!lost || waitingFor === lost) return false;
+          waitingFor = lost;
+          while (!micSource) {
+            const waitMs = Math.max(lost.atMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
+            if (waitMs <= 0) {
+              const stopped = await stopWithoutSource(describeError(lost.error));
+              if (!stopped && waitingFor === lost) waitingFor = null;
+              return false;
+            }
+            await new Promise((resolve) => { setTimeout(resolve, waitMs); });
+            // System audio can have been back too. Its next loss is another ask.
+            if (!isRunning() || loopbackLost !== lost) return false;
+          }
+          waitingFor = null;
+          return true;
+        };
+
         // A microphone that is unplugged or switched off ends its track and
         // would leave the user's side silent to the end of the recording. Go
         // on with the next one, and say so. Without one at the start, take the
         // first that appears.
-        let micLostAtMs = 0;
         const microphone = keepMicrophoneAlive({
           stream: micStream,
           open: (callDeviceId) => openMicrophone(pinnedDeviceId ?? callDeviceId, {
@@ -968,13 +978,15 @@ export function useSystemAudioCapture() {
           }),
           isActive: () => !cancelled() && activeRef.current,
           attach: (stream) => {
-            if (!stream && micSource) micLostAtMs = performance.now();
+            const isLost = !stream && Boolean(micSource);
+            if (isLost) micLostAtMs = performance.now();
             micSource?.disconnect();
             micSource = stream ? ctx.createMediaStreamSource(stream) : null;
             micSource?.connect(micGain);
             micSource?.connect(micAnalyser);
             micStreamRef.current = stream;
             if (followsCall && stream) followedMicrophone.set(deviceIdOf(stream));
+            if (isLost) void sourceReturns();
           },
           onChange: (change) => {
             if (change.kind === 'preferred') {
@@ -1016,9 +1028,8 @@ export function useSystemAudioCapture() {
         // 7. System audio that was not ready at the start joins the running
         //    recording here: same clock, silence on R until now. One whose
         //    capture ends is asked for again (Linux reports that by itself).
-        let loopbacks = 0;
         const attachLoopback = (stream: MediaStream) => {
-          loopbacks += 1;
+          loopbackLost = null;
           const source = ctx.createMediaStreamSource(stream);
           source.connect(sysGain);
           source.connect(sysAnalyser);
@@ -1031,23 +1042,10 @@ export function useSystemAudioCapture() {
           sysSources.delete(stream);
           sysStreamsRef.current = [...sysSources.keys()];
         };
-        const isRunning = () => !cancelled() && !startFailed && activeRef.current;
         const onLoopbackLost = async (error: unknown) => {
+          loopbackLost = { error, atMs: performance.now() };
           void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
-          // Without a microphone, it may just be changing to another one.
-          const lostAtMs = performance.now();
-          const before = loopbacks;
-          while (!micSource) {
-            const waitMs = Math.max(lostAtMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
-            if (waitMs <= 0) {
-              await stopWithoutSource(describeError(error));
-              return;
-            }
-            await new Promise((resolve) => { setTimeout(resolve, waitMs); });
-            // System audio can have been back too. Its next loss is another call.
-            if (!isRunning() || loopbacks !== before) return;
-          }
-          warnMicOnly(error);
+          if (await sourceReturns()) warnMicOnly(error);
         };
         const keepLoopback = (stream: MediaStream) => keepLoopbackAlive({
           stream,
@@ -1064,6 +1062,11 @@ export function useSystemAudioCapture() {
           onLost: (error) => { void onLoopbackLost(error); },
         });
         if (sysStream && !isLinux) keepLoopback(sysStream);
+        onLinuxLoopbackEnded = (error) => {
+          if (!isRunning()) return;
+          if (sysStream) detachLoopback(sysStream);
+          void onLoopbackLost(error);
+        };
         if (lateLoopback) {
           bridge.recording.reportLoopbackStatus('recording started before system audio was ready');
           void lateLoopback.then((result) => {
