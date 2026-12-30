@@ -35,6 +35,8 @@ on:
       - 'scripts/thin-macos-bin.sh'
       - 'scripts/diarize_bundle_guard.py'
       - 'scripts/license_bundle_guard.py'
+      - 'scripts/system_library_licenses.py'
+      - 'licenses/**'
       - 'scripts/check-linux-setup-output.js'
       - 'scripts/check-linux-update-feed.js'
       - 'scripts/build-rpm-repo.sh'
@@ -400,6 +402,12 @@ jobs:
           test -f squashfs-root/resources/app-update.yml
           python scripts/verify_ollama_gpu_bundle.py bin squashfs-root/resources/stenoai
           python scripts/license_bundle_guard.py squashfs-root
+          LICENSES=$(dirname "$(find squashfs-root/resources/stenoai -path '*/licenses/THIRD_PARTY_NOTICES.md')")
+          test -s "$LICENSES"/system/libssl3t64/copyright
+          test -s "$LICENSES"/system/common-licenses/Apache-2.0
+          # licenses/appimage-runtime/ and THIRD_PARTY_NOTICES.md describe this
+          # version of the runtime. After an update, check what it is built from.
+          "$APPIMAGE" --appimage-version 2>&1 | grep -q 'type2-runtime/commit/dd6cebe'
           rm -rf squashfs-root
 
       - name: Check the update feed against the packages

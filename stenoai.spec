@@ -38,6 +38,7 @@ if SPECPATH not in sys.path:
 
 from scripts.diarize_bundle_guard import require_diarize_sidecar
 from scripts.license_bundle_guard import reject_gpl_libraries, require_licenses
+from scripts.system_library_licenses import system_library_licenses
 from scripts.verify_ollama_gpu_bundle import should_prune_ollama_gpu_path
 
 # Apple Silicon uses parakeet-mlx for ASR; Windows / Linux use onnx-asr via
@@ -341,6 +342,9 @@ datas += [(os.path.join(SPECPATH, 'THIRD_PARTY_NOTICES.md'), 'licenses')]
 datas += [(os.path.join(SPECPATH, 'app', 'renderer', 'src', 'lib', 'pdfFonts.LICENSE.txt'), 'licenses/fonts')]
 # The Silero VAD weights live in src/data/ with their licence beside them (#695).
 datas += [(os.path.join(SPECPATH, 'src', 'data', 'silero_vad.LICENSE'), 'licenses/silero-vad')]
+if sys.platform == 'linux':
+    # The program at the start of the AppImage file, which electron-builder adds.
+    datas += [(os.path.join(SPECPATH, 'licenses', 'appimage-runtime'), 'licenses/appimage-runtime')]
 _license_dir = os.path.join(ollama_bin_dir, 'licenses')
 require_licenses(Path(ollama_bin_dir))
 if os.path.isdir(_license_dir):
@@ -413,6 +417,10 @@ a = Analysis(
 
 if sys.platform == 'linux':
     reject_gpl_libraries(name for name, _path, _type in a.binaries + ollama_datas)
+    a.datas += [
+        (dest, source, 'DATA')
+        for source, dest in system_library_licenses(path for _name, path, _type in a.binaries)
+    ]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

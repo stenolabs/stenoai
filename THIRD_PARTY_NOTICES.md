@@ -14,7 +14,6 @@ resources; this file says which component each one covers and where its source c
 | Vulkan-Hpp (compiled into `libggml-vulkan.so` in the Ollama archive) | Linux | Apache-2.0 or MIT, used under MIT | `licenses/vulkan-hpp/LICENSE.md`, `licenses/vulkan-hpp/LICENSE-MIT` | `vulkan.hpp` from https://github.com/KhronosGroup/Vulkan-Hpp as published in https://github.com/KhronosGroup/Vulkan-Headers, at the `vulkan-sdk-` tag of the Vulkan SDK in Ollama's `Dockerfile` (`VULKANVERSION`, or its `.0` release when that version has no tag of its own; the tag used is written to `licenses/vulkan-hpp/VERSION`) |
 | MLX and MLX C (`mlx_metal_v3/` in the Ollama archive) | macOS | MIT | `licenses/mlx/LICENSE`, `licenses/mlx-c/LICENSE` | https://github.com/ml-explore/mlx and https://github.com/ml-explore/mlx-c at the commits in Ollama's `MLX_VERSION` and `MLX_C_VERSION` (written to `licenses/mlx*/VERSION`) |
 | FluidAudio (linked into the speaker detection helper `steno-diarize`) | macOS | Apache-2.0; the code it includes from other projects under the licences in its `ThirdPartyLicenses/` | `licenses/fluidaudio/LICENSE`, `licenses/fluidaudio/ThirdPartyLicenses/` | https://github.com/FluidInference/FluidAudio at the version pinned in `diarize-sidecar/Package.resolved` |
-| libnotify (`usr/lib/libnotify.so.4` in the AppImage only) | Linux | LGPL-2.1-or-later | `licenses/ffmpeg/COPYING.LGPLv2.1` | Unmodified, as shipped in electron-builder's AppImage tools (`appimage@1.0.3` of https://github.com/electron-userland/electron-builder-binaries); source: https://gitlab.gnome.org/GNOME/libnotify. Steno uses it as a shared library, so another build can take its place |
 | Silero VAD model weights (`src/data/silero_vad.onnx`, and `src/data/silero_vad_16k.npz` taken from it by `scripts/export_silero_weights.py`) | all | MIT | `licenses/silero-vad/silero_vad.LICENSE` | https://github.com/snakers4/silero-vad, `src/silero_vad/data/silero_vad.onnx` as of v6.2 (unchanged through v6.2.3) |
 | Speech samples `src/data/lead_in_*.wav` (one sentence per language) | all | CC-BY-4.0 | https://creativecommons.org/licenses/by/4.0/ | FLEURS, by Google (Conneau et al., 2022), https://huggingface.co/datasets/google/fleurs; from the `dev` split, trimmed to the speech and scaled in volume: de 10128878214126221959, en 10280794863324544626, es 10027710469591428283, fr 10572150933399515603, it 10055650398672901952, nl 6329212200601542666, pt 10777509745863636963, ru 10479628937192443242 |
 | Fonts: Ovo (interface and PDF export), Inter and JetBrains Mono (PDF export, Latin subsets) | all | OFL-1.1 | `licenses/fonts/pdfFonts.LICENSE.txt` | Ovo by Sorkin Type Co; `@fontsource-variable/inter` 5.1.0 (https://github.com/rsms/inter); `@fontsource/jetbrains-mono` 5.1.0 (https://github.com/JetBrains/JetBrainsMono) |
@@ -34,6 +33,30 @@ libraries MLX builds in, and the Python and JavaScript dependencies.
 llama.cpp also builds in stb_image (MIT or public domain), miniaudio (public domain
 or MIT-0) and sheredom's subprocess.h (public domain, Unlicense); their licences sit
 in the headers rather than in separate files.
+
+## In the Linux packages only
+
+**System libraries.** The app's backend contains the libraries that Python needs from
+the Ubuntu 24.04 machine that builds the packages, among them OpenSSL, SQLite, XZ
+Utils, zlib, bzip2, libffi, Expat, ncurses, libuuid and GCC's libstdc++ and libgcc. The
+build copies the copyright file of each one to `licenses/system/<package>/copyright` and
+the licence texts these files refer to into `licenses/system/common-licenses/`. A
+copyright file covers the whole source package, so it can name the GPL for tools that
+are not in Steno. Ubuntu publishes the source of each package at
+https://packages.ubuntu.com/source/noble/.
+
+**AppImage.** Only the AppImage contains these parts, which electron-builder adds from
+its AppImage tools (`appimage@1.0.3` of
+https://github.com/electron-userland/electron-builder-binaries), unmodified:
+
+| Component | Licence | Bundled licence text | Source |
+| --- | --- | --- | --- |
+| AppImage type 2 runtime, the program at the start of the file | MIT | `licenses/appimage-runtime/type2-runtime.LICENSE` | https://github.com/AppImage/type2-runtime at commit `dd6cebe`, with the scripts that build it |
+| libfuse 3.15.0 (statically linked into the runtime) | LGPL-2.1 | `licenses/ffmpeg/COPYING.LGPLv2.1` | https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0, with the patch in the runtime's `patches/libfuse/` |
+| squashfuse 0.5.2 (same) | BSD-2-Clause | `licenses/appimage-runtime/squashfuse.LICENSE` | https://github.com/vasi/squashfuse |
+| Zstandard, zlib and mimalloc (same) | BSD-3-Clause, zlib, MIT | `licenses/appimage-runtime/zstd.LICENSE`, `licenses/appimage-runtime/zlib.LICENSE`, `licenses/appimage-runtime/mimalloc.LICENSE` | The packages of Alpine Linux 3.21 |
+| musl libc (same) | MIT | `licenses/musl/COPYRIGHT` | The packages of Alpine Linux 3.21 |
+| libnotify (`usr/lib/libnotify.so.4`) | LGPL-2.1-or-later | `licenses/ffmpeg/COPYING.LGPLv2.1` | https://gitlab.gnome.org/GNOME/libnotify. Steno loads it as a shared library, so another build can take its place |
 
 ## Speaker models on Linux
 
