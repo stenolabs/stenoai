@@ -4,7 +4,13 @@ Used by stenoai.spec at build time; free of PyInstaller imports so the tests
 can load it anywhere.
 """
 
+import argparse
+import importlib.metadata
+import platform as platform_module
+import re
 import sys
+import tempfile
+from pathlib import Path
 
 # Build tools whose Python code must never end up in the bundle's archive.
 # PyInstaller's modules are GPL-2.0-or-later; only its bootloader carries the
@@ -37,5 +43,167 @@ def reject_build_tool_modules(pure_toc) -> None:
         )
 
 
+# --- The licence file of the bundled Python packages -----------------------
+#
+#   python scripts/python_licenses.py dist/stenoai --out licenses/python/linux.txt
+#
+# run in the environment the bundle was built from (it needs PyInstaller to
+# read the archive, and the installed packages' metadata). --site points at
+# other site-packages, for a bundle built elsewhere.
+
+OUTPUT = "THIRD_PARTY_PYTHON-{platform}.txt"
+
+
+def python_licence_datas(repo_root: Path, *, platform: str = sys.platform) -> list:
+    """PyInstaller datas for this platform's THIRD_PARTY_PYTHON file; fails when it is missing."""
+    name = {"darwin": "macos", "win32": "windows"}.get(platform, "linux")
+    path = repo_root / "licenses" / "python" / OUTPUT.format(platform=name)
+    if not path.is_file() or path.stat().st_size == 0:
+        raise SystemExit(
+            f"{path.relative_to(repo_root)} is missing or empty: it holds the licences of the "
+            "Python side of the bundle. Write it with scripts/python_licenses.py."
+        )
+    return [(str(path), "licenses")]
+
+
+_LICENSE_NAME = re.compile(r"(licen[cs]e|copying|notice|thirdpartynotices)", re.IGNORECASE)
+
+
+def bundled_top_level_names(dist_dir: Path) -> set:
+    """Top-level module and file names in a onedir bundle: its archive and _internal/."""
+    from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
+
+    exe = next(p for p in (dist_dir / "stenoai", dist_dir / "stenoai.exe") if p.is_file())
+    names = set()
+    archive = CArchiveReader(str(exe))
+    for name, entry in archive.toc.items():
+        if entry[-1] != "z":
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            pyz = Path(tmp) / "pyz"
+            pyz.write_bytes(archive.extract(name))
+            names.update(n.split(".")[0] for n in ZlibArchiveReader(str(pyz)).toc)
+    for entry in (dist_dir / "_internal").iterdir():
+        names.add(entry.name.split(".")[0].split("-")[0])
+    return names
+
+
+def bundled_distributions(top_level: set, paths=None) -> list:
+    found = {}
+    for dist in importlib.metadata.distributions(**({"path": paths} if paths else {})):
+        names = set()
+        for f in dist.files or []:
+            parts = f.parts
+            if parts and parts[0] not in ("..", "bin") and not parts[0].endswith((".dist-info", ".egg-info")):
+                names.add(parts[0].split(".")[0])
+        name = dist.metadata["Name"]
+        if names & top_level and name.split(".")[0] not in BUILD_TOOL_PACKAGES and name.lower() != "pyinstaller":
+            found.setdefault(name.lower(), dist)
+    return [found[k] for k in sorted(found)]
+
+
+def licence_texts(dist) -> list:
+    texts = []
+    for f in sorted(dist.files or [], key=str):
+        if not _LICENSE_NAME.search(f.name) or any(p in ("tests", "test") for p in f.parts):
+            continue
+        if f.suffix in (".py", ".pyc", ".pyi", ".so", ".pyd", ".dll", ".dylib"):
+            continue
+        path = Path(dist.locate_file(f))
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()
+            if text:
+                texts.append((str(f), text))
+    return texts
+
+
+_LICENCE_DIR = Path(__file__).resolve().parent.parent / "licenses" / "python"
+
+# Per platform: CPython's own licence files, and the native code that wheels
+# bundle without shipping its licence. Paths are relative to licenses/python/.
+PLATFORMS = {
+    "linux": {
+        "cpython": ("cpython-LICENSE.txt", "cpython-incorporated.rst"),
+        "extra": (
+            ("whisper.cpp and ggml (libwhisper, libggml* in pywhispercpp.libs)", ("whisper.cpp-LICENSE",)),
+            (
+                "GNU OpenMP runtime libgomp (pywhispercpp.libs), GPL-3.0-or-later with the GCC Runtime Library Exception 3.1",
+                ("gcc-COPYING.RUNTIME", "gcc-COPYING3"),
+            ),
+        ),
+    },
+    "windows": {
+        # The python.org Windows build's LICENSE.txt also covers the libraries
+        # it ships (OpenSSL, libffi, SQLite, bzip2, xz, zlib, Tcl/Tk) and the
+        # Microsoft distributable code.
+        "cpython": ("cpython-windows-LICENSE.txt", "cpython-incorporated.rst"),
+        "extra": (("whisper.cpp and ggml (whisper*.dll, ggml*.dll)", ("whisper.cpp-LICENSE",)),),
+    },
+    "macos": {
+        "cpython": ("cpython-LICENSE.txt", "cpython-incorporated.rst"),
+        "extra": (
+            ("whisper.cpp and ggml (libwhisper*.dylib, libggml*.dylib)", ("whisper.cpp-LICENSE",)),
+            ("ncurses 5.9 (libncursesw.5.dylib of the python.org macOS build)", ("ncurses-5.9.txt",)),
+        ),
+    },
+}
+
+
+def _read(name: str) -> str:
+    return (_LICENCE_DIR / name).read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+
+
+def render(dists, *, platform: str, python_version: str, bootloader: tuple) -> str:
+    config = PLATFORMS[platform]
+    head = "\n".join([
+        f"Python side of Steno's backend bundle ({platform})",
+        "",
+        "The backend is a PyInstaller bundle of CPython and the Python packages below.",
+        "Each block names a component and holds its licence texts. Written by",
+        "scripts/python_licenses.py from a built bundle; see THIRD_PARTY_NOTICES.md.",
+    ])
+    blocks = [f"CPython {python_version}\n\n" + "\n\n".join(_read(n) for n in config["cpython"])]
+    blocks.append(f"PyInstaller {bootloader[0]} bootloader (starts the bundle)\n\n{bootloader[1]}")
+    for title, names in config["extra"]:
+        blocks.append(title + "\n\n" + "\n\n".join(_read(n) for n in names))
+    for dist in dists:
+        meta = dist.metadata
+        licence = meta.get("License-Expression") or ((meta.get("License") or "").splitlines() or [""])[0]
+        texts = licence_texts(dist)
+        if not texts:
+            raise SystemExit(f"{meta['Name']} {dist.version} is bundled but ships no licence file")
+        body = "\n\n".join(f"[{name}]\n\n{text}" for name, text in texts)
+        blocks.append(f"{meta['Name']} {dist.version} ({licence[:80] or 'see below'})\n\n{body}")
+    sep = "\n\n" + "-" * 72 + "\n"
+    return head + sep + sep.join(blocks) + "\n"
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Write licenses/python/THIRD_PARTY_PYTHON-<platform>.txt")
+    parser.add_argument("dist_dir", type=Path, help="the built bundle, dist/stenoai")
+    parser.add_argument("--platform", choices=sorted(PLATFORMS),
+                        default={"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux"))
+    parser.add_argument("--site", action="append", help="site-packages of the bundle's build, if not this one")
+    parser.add_argument("--python-version", default=platform_module.python_version())
+    parser.add_argument("--pyinstaller-version", help="when the bundle was built with another PyInstaller")
+    args = parser.parse_args(argv)
+
+    dists = bundled_distributions(bundled_top_level_names(args.dist_dir), args.site)
+    pyi = importlib.metadata.distribution("pyinstaller")
+    copying = next(f for f in pyi.files if f.name.upper().startswith("COPYING"))
+    bootloader = (
+        args.pyinstaller_version or pyi.version,
+        Path(pyi.locate_file(copying)).read_text(encoding="utf-8").replace("\r\n", "\n").strip(),
+    )
+    out = _LICENCE_DIR / OUTPUT.format(platform=args.platform)
+    out.write_text(
+        render(dists, platform=args.platform, python_version=args.python_version, bootloader=bootloader),
+        encoding="utf-8",
+        newline="\n",
+    )
+    print(f"{out}: CPython {args.python_version}, {len(dists)} packages")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit("This module is used by stenoai.spec.")
+    sys.exit(main())

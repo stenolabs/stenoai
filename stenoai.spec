@@ -335,6 +335,11 @@ if os.path.exists(ollama_bin_dir):
                 dest = 'ollama' if not rel_dir else os.path.join('ollama', rel_dir)
                 binaries.append((filepath, dest))
 
+# The licences of CPython and the bundled Python packages, written per
+# platform by scripts/python_licenses.py (#695).
+from scripts.python_licenses import python_licence_datas
+datas += python_licence_datas(Path(SPECPATH))
+
 # Third-party notices (#604): the licences scripts/download-ollama.sh and
 # scripts/build-ffmpeg-minimal.sh put beside the bundled binaries, plus the
 # summary that says which component each one covers.
