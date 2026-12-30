@@ -18,6 +18,16 @@ The streaming loop, the speaker cache and the mel features follow NVIDIA
 NeMo's ``SortformerModules`` / ``AudioToMelSpectrogramPreprocessor``.
 """
 
+# compress_speaker_cache() and the FIFO and speaker-cache update in
+# speaker_probabilities() are adapted from SortformerModules in NVIDIA NeMo's
+# nemo/collections/asr/modules/sortformer_modules.py
+# (https://github.com/NVIDIA/NeMo, commit df0c0b35b1ac2a5b9771ce1fd758da4124f12bcf):
+#   Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#   Licensed under the Apache License, Version 2.0; see licenses/nemo/LICENSE.
+# Changed by the Steno authors: translated from PyTorch to NumPy, reduced to
+# one stream (no batch, no speaker permutation, no training paths), and fixed
+# to the settings of the Nemotron 3 Diarization ONNX export.
+
 from __future__ import annotations
 
 import hashlib

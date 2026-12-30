@@ -58,3 +58,30 @@ def require_licenses(bin_dir: Path, *, platform: str = sys.platform) -> None:
                     f"bin/{binary} cannot be bundled: bin/licenses/{text} is missing or empty. "
                     f"Run {_SCRIPT.get(binary, 'scripts/download-ollama.sh')} again."
                 )
+
+
+# Code taken over from other projects into Steno's own sources (#695), with
+# the licence text of each, checked in under licenses/ at the repository root
+# and bundled to the same path. Value: the files of ours that carry that code.
+PORTED_CODE_LICENSES = {
+    "meeting-transcriber/LICENSE": "diarize-sidecar/Sources/main.swift, src/voiceprint.py, src/transcriber.py",
+    "nemo/LICENSE": "src/speaker_onnx.py",
+}
+
+
+def ported_code_license_datas(repo_root: Path) -> list:
+    """PyInstaller datas for the licences in PORTED_CODE_LICENSES.
+
+    Fails when one is missing or empty, so the bundle cannot ship that code
+    without its licence.
+    """
+    datas = []
+    for rel in PORTED_CODE_LICENSES:
+        path = repo_root / "licenses" / rel
+        if not _present(path, directory=False):
+            raise SystemExit(
+                f"licenses/{rel} is missing or empty; it is the licence of code in "
+                f"{PORTED_CODE_LICENSES[rel]} and has to ship with it."
+            )
+        datas.append((str(path), str(Path("licenses", rel).parent)))
+    return datas
