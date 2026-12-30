@@ -79,6 +79,8 @@ def system_library_licenses(paths: Iterable[str], work_dir: Path) -> list[tuple[
         for common in _COMMON_REFERENCE.findall(source.read_text(encoding="utf-8", errors="replace")):
             if (_COMMON / common).is_file():
                 texts[f"licenses/system/common-licenses/{common}"] = _COMMON / common
+            else:
+                _gap(f"{source} refers to {_COMMON / common}, which is missing.")
         origin, version = _query("-W", "-f", "${source:Package} ${source:Version}", package).split()
         sources.append(f"{name}: {origin} {version}\n    https://launchpad.net/ubuntu/+source/{origin}/{version}\n")
 
