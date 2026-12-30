@@ -81,7 +81,11 @@ def system_library_licenses(paths: Iterable[str], work_dir: Path) -> list[tuple[
                 texts[f"licenses/system/common-licenses/{common}"] = _COMMON / common
             else:
                 _gap(f"{source} refers to {_COMMON / common}, which is missing.")
-        origin, version = _query("-W", "-f", "${source:Package} ${source:Version}", package).split()
+        fields = _query("-W", "-f", "${source:Package} ${source:Version}", package).split()
+        if len(fields) != 2:
+            _gap(f"dpkg-query names no source package and version for {package}.")
+            continue
+        origin, version = fields
         sources.append(f"{name}: {origin} {version}\n    https://launchpad.net/ubuntu/+source/{origin}/{version}\n")
 
     listing = work_dir / "SOURCES.txt"
