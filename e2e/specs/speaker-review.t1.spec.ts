@@ -944,6 +944,7 @@ test('the collapsed row opens the player at the quote it shows, and Stop closes 
 
   await dialog.getByRole('button', { name: 'Stop and close' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByTestId('speaker-play-mic:SPEAKER_0')).toBeFocused();
   await expect(page.getByTestId('speaker-video')).toHaveCount(0);
 });
 
@@ -969,6 +970,15 @@ test('a video that cannot load falls back to the audio clip', async ({ launchApp
   await play.click();
   await expect(play).toHaveAttribute('aria-label', 'Stop sample');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('the clip a video falls back to is the excerpt the video would have shown', async ({ launchApp }) => {
+  const { app, page } = await launchApp({ mockIpc: true, env: VIDEO_RECORDING_ENV });
+  await openDetail(page);
+
+  // The row quotes its first excerpt; without an index the backend cuts the longest.
+  await page.getByTestId('speaker-play-mic:SPEAKER_0').click();
+  await expect.poll(() => app.evaluate(() => (globalThis as any).__e2eSampleIndex)).toBe(0);
 });
 
 test('an audio-only recording still plays inline with no player', async ({ launchApp }) => {

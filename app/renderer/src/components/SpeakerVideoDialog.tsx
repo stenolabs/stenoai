@@ -23,6 +23,8 @@ interface SpeakerVideoDialogProps {
   end: number;
   /** What the transcript has for the excerpt, or null. */
   text: string | null;
+  /** Gets the focus when the dialog closes. */
+  openerRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   /** The video could not be loaded or decoded. Called once. */
   onError: () => void;
@@ -31,13 +33,13 @@ interface SpeakerVideoDialogProps {
 /** The whole meeting video, opened at one excerpt, so a person can SEE who
  * is talking -- and scrub to wherever a name caption appears. Custom controls
  * instead of the native ones so the player reads as part of Steno. */
-export function SpeakerVideoDialog({ url, start, end, text, onClose, onError }: SpeakerVideoDialogProps) {
+export function SpeakerVideoDialog({
+  url, start, end, text, openerRef, onClose, onError,
+}: SpeakerVideoDialogProps) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   // Cleared after the one auto-pause, or as soon as the user scrubs: from then
   // on the user drives playback.
   const pauseAtRef = React.useRef<number | null>(end);
-  // Radix hands the focus back to a DialogTrigger, which this dialog has not.
-  const [opener] = React.useState(() => document.activeElement);
   const failedRef = React.useRef(false);
   const [playing, setPlaying] = React.useState(false);
   const [time, setTime] = React.useState(start);
@@ -109,7 +111,8 @@ export function SpeakerVideoDialog({ url, start, end, text, onClose, onError }: 
     const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[event.key];
     if (step === undefined) return;
     event.preventDefault();
-    seek(Math.min(Math.max(time + step, 0), max));
+    // The state is up to 250 ms behind.
+    seek(Math.min(Math.max((videoRef.current?.currentTime ?? time) + step, 0), max));
   };
 
   const max = duration ?? Math.max(end, time);
@@ -120,7 +123,8 @@ export function SpeakerVideoDialog({ url, start, end, text, onClose, onError }: 
         className="max-w-3xl gap-3 p-4"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (opener instanceof HTMLElement) opener.focus();
+          // Radix hands the focus back to a DialogTrigger, which this dialog has not.
+          openerRef?.current?.focus();
         }}
         data-testid="speaker-video-dialog"
       >

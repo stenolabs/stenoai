@@ -2378,7 +2378,9 @@ function install({ ipcMain, noteWrites }) {
     // segment is proven where the selection actually happens -- see
     // tests/test_speaker_multi_marking.py's sample_segments/segment_index
     // cases and the T2 samples-ordering spec.
-    'get-speaker-sample-audio': async (_event, _meetingStem, _channel, _diarizationSpeakerId, _segmentIndex) => {
+    'get-speaker-sample-audio': async (_event, _meetingStem, _channel, _diarizationSpeakerId, _runId, segmentIndex) => {
+      // Which excerpt was asked for, for specs to read through app.evaluate.
+      globalThis.__e2eSampleIndex = segmentIndex ?? 'longest';
       if (!seedSpeakers) return { success: false, error: 'no source audio available' };
       if (process.env.STENOAI_E2E_SPEAKER_SAMPLE_FAIL === '1') {
         return { success: false, error: 'simulated private backend detail' };

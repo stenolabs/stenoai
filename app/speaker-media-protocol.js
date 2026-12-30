@@ -10,9 +10,7 @@ const { validateMeetingStem } = require('./speaker-ipc');
 const VIDEO_TYPES = { mp4: 'video/mp4', mov: 'video/quicktime' };
 
 // Two spellings of one name on Windows, as in _find_recording_file.
-const sameStem = process.platform === 'win32'
-  ? (a, b) => a.toLowerCase() === b.toLowerCase()
-  : (a, b) => a === b;
+const normcase = process.platform === 'win32' ? name => name.toLowerCase() : name => name;
 
 function mediaStem(value) {
   validateMeetingStem(value);
@@ -50,9 +48,9 @@ function createSpeakerMediaProtocol({ getRecordingsDir, extensions }) {
     const realDirectory = await fs.realpath(directory);
     const directoryIdentity = { directory, directoryStatus, realDirectory };
     const names = (await fs.readdir(realDirectory))
-      .filter(name => sameStem(path.parse(name).name, stem)
+      .filter(name => normcase(path.parse(name).name) === normcase(stem)
         && extensions.includes(path.extname(name).slice(1).toLowerCase()))
-      .sort();
+      .sort((a, b) => (normcase(a) < normcase(b) ? -1 : 1));
     const wav = `${stem}.wav`;
     // Probe the WAV path itself, matching Python on case-insensitive volumes.
     const candidates = extensions.includes('wav') ? [wav, ...names.filter(name => name !== wav)] : names;

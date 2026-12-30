@@ -274,7 +274,8 @@ interface PlaySampleButtonProps {
  * pasrom/meeting-transcriber's SpeakerNamingView.swift play button exactly
  * (fetch-on-click, toggle icon, auto-reset when playback ends). Fetched via
  * a mutation (not cached) since nothing needs to stay fresh in the
- * background for a clip a human explicitly triggers. */
+ * background for a clip a human explicitly triggers. Key it by the diarization
+ * run: an excerpt of an earlier run is another moment, maybe another person. */
 function PlaySampleButton({
   meetingStem, channel, diarizationSpeakerId, expectedRunId, segmentIndex, videoSample, disabled,
   label,
@@ -284,6 +285,7 @@ function PlaySampleButton({
   const [video, setVideo] = React.useState<{ url: string; sample: VideoSample } | null>(null);
   // Set when a video could not be shown: its clip is then the same moment.
   const clipIndexRef = React.useRef(segmentIndex);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
   const mountedRef = React.useRef(true);
   React.useEffect(() => {
     mountedRef.current = true;
@@ -306,9 +308,13 @@ function PlaySampleButton({
   const busy = playback.pendingKey !== null || getMedia.isPending;
   const onPlay = async () => {
     if (busy) return;
+    if (playing) {
+      playback.stop();
+      return;
+    }
     const play = ++latestPlay;
     clipIndexRef.current = segmentIndex;
-    if (!playing && videoSample && videoSample.end > videoSample.start) {
+    if (videoSample && videoSample.end > videoSample.start) {
       const media = await getMedia.mutateAsync(meetingStem).catch(() => null);
       // Another excerpt was started, or this row is gone.
       if (play !== latestPlay || !mountedRef.current) return;
@@ -334,6 +340,7 @@ function PlaySampleButton({
   return (
     <span className="inline-flex items-center gap-2">
       <Button
+        ref={buttonRef}
         size="sm"
         variant="ghost"
         aria-label={playing ? 'Stop sample' : title}
@@ -364,6 +371,7 @@ function PlaySampleButton({
           start={video.sample.start}
           end={video.sample.end}
           text={video.sample.text}
+          openerRef={buttonRef}
           onClose={() => setVideo(null)}
           onError={() => {
             setVideo(null);
@@ -798,6 +806,7 @@ export function SpeakerReviewPanel({
               <div className="flex items-center gap-1.5">
                 {recordingAvailable && (
                   <PlaySampleButton
+                    key={diarizationRunId}
                     meetingStem={meetingStem}
                     channel={row.channel}
                     diarizationSpeakerId={row.diarizationSpeakerId}
@@ -1051,6 +1060,7 @@ export function SpeakerReviewPanel({
                           request that can only fail. */}
                       {recordingAvailable && (
                         <PlaySampleButton
+                          key={diarizationRunId}
                           meetingStem={meetingStem}
                           channel={row.channel}
                           diarizationSpeakerId={row.diarizationSpeakerId}
