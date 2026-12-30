@@ -1066,11 +1066,10 @@ export function useSetActiveTranscription() {
       if (engine === 'parakeet') {
         await coerceLanguageForParakeet();
       }
-      // If saving the model fails, leave the previous engine selected.
+      unwrap(await ipc().transcriptionEngine.set(engine));
       if (engine === 'whisper' && whisperModel) {
         unwrap(await ipc().whisperModels.set(whisperModel));
       }
-      unwrap(await ipc().transcriptionEngine.set(engine));
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });

@@ -367,6 +367,7 @@ for (const [platform, height] of [['darwin', 844], ['win32', 844], ['linux', 800
     else await expect(speakers).toBeVisible();
     expect(await setupOverflow(page), 'step 1 (You)').toBeLessThanOrEqual(0);
 
+    await expect(page.getByRole('radio', { name: /Cloud API/ })).toBeEnabled();
     await page.getByText('Cloud API', { exact: true }).click();
     await expect(page.getByLabel('API base URL')).toBeVisible();
     await expect(page.getByLabel('API key', { exact: true })).toBeInViewport();

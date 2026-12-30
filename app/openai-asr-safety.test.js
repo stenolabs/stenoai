@@ -712,3 +712,38 @@ for (const migrated of [true, false]) {
     assert.strictEqual(stored, migrated ? 'replacement-key' : 'old-key');
   });
 }
+
+test('key rotation rejects a different origin after migration and allows an equivalent origin', async () => {
+  const vm = require('node:vm');
+  let handler;
+  const writes = [];
+  let activeOrigin = 'https://speech.example';
+  let resolveMigration;
+  const pending = new Promise((resolve) => { resolveMigration = resolve; });
+  vm.runInNewContext(sourceBetween(
+    "ipcMain.handle('set-openai-asr-key',",
+    "ipcMain.handle('list-parakeet-models',",
+  ), {
+    URL,
+    normalizeOpenAiAsrApiUrl,
+    ipcMain: { handle: (_name, callback) => { handler = callback; } },
+    migrateLegacyOpenAiAsrApiKey: () => pending,
+    getOpenAiAsrEndpointOrigin: () => activeOrigin,
+    saveOpenAiAsrKey: (_key, origin) => { writes.push(origin); return true; },
+  });
+
+  const expectedUrl = 'https://speech.example/v1';
+  const resultPromise = handler({}, 'replacement-key', expectedUrl);
+  activeOrigin = 'https://different.example';
+  resolveMigration(true);
+  const rejected = await resultPromise;
+  assert.strictEqual(rejected.success, false);
+  assert.match(rejected.error, /endpoint changed/);
+  assert.deepStrictEqual(writes, []);
+
+  activeOrigin = 'https://speech.example';
+  const saved = await handler({}, 'replacement-key', 'HTTPS://SPEECH.EXAMPLE:443/other/');
+  assert.strictEqual(saved.success, true);
+  assert.strictEqual(saved.api_key_set, true);
+  assert.deepStrictEqual(writes, [activeOrigin]);
+});

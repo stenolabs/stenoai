@@ -2,8 +2,6 @@ import { ipc, type GetOpenAiAsrConfigResponse } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import { TranscriptionStatusError } from '@/lib/transcriptionReadiness';
 
-export const DEFAULT_SETUP_WHISPER_MODEL = 'large-v3-turbo';
-
 export type SetupTranscriptionChoice =
   | { engine: 'parakeet' }
   | { engine: 'openai-asr' }
@@ -19,7 +17,8 @@ export class SetupCloudAsrError extends Error {
 
 export function sameCloudAsrOrigin(url: string, savedUrl: string): boolean {
   try {
-    return new URL(url).origin === new URL(savedUrl).origin;
+    const { origin } = new URL(url);
+    return origin !== 'null' && origin === new URL(savedUrl).origin;
   } catch {
     return false;
   }
@@ -37,8 +36,9 @@ export async function saveSetupCloudAsr(
     throw new SetupCloudAsrError('missingKey');
   }
   const cloud = ipc().openaiAsr;
+  const configChanged = api_url !== saved.api_url || model !== saved.model;
   let config = saved;
-  if (api_url !== saved.api_url || model !== saved.model) {
+  if (configChanged) {
     try {
       const result = await cloud.setConfig({ api_url, model });
       if (!result.success) throw new SetupCloudAsrError('config');
@@ -47,12 +47,25 @@ export async function saveSetupCloudAsr(
       throw new SetupCloudAsrError('config');
     }
   }
+  if (!sameCloudAsrOrigin(api_url, config.api_url)) throw new SetupCloudAsrError('config');
   if (key) {
     try {
-      const result = await cloud.setKey(key);
-      if (!result.success || !result.api_key_set) throw new SetupCloudAsrError('key');
+      const { api_key_set } = unwrap(await cloud.setKey(key, api_url));
+      if (!api_key_set) throw new SetupCloudAsrError('key');
       config = { ...config, api_key_set: true };
     } catch {
+      if (configChanged) {
+        try {
+          // safeStorage rolls back the credential. Restore its endpoint and
+          // model unless Settings has already changed either value.
+          const current = unwrap(await cloud.getConfig());
+          if (current.api_url === config.api_url && current.model === config.model) {
+            unwrap(await cloud.setConfig({ api_url: saved.api_url, model: saved.model }));
+          }
+        } catch {
+          throw new SetupCloudAsrError('config');
+        }
+      }
       throw new SetupCloudAsrError('key');
     }
   }
@@ -71,21 +84,27 @@ export type SetupTranscriptionStatus =
  */
 export async function checkSetupTranscription(choice: SetupTranscriptionChoice): Promise<SetupTranscriptionStatus> {
   try {
-    const { engine } = unwrap(await ipc().transcriptionEngine.get());
-    if (engine !== choice.engine) throw new TranscriptionStatusError();
+    const bridge = ipc();
+    const checkActiveEngine = async () => {
+      const { engine } = unwrap(await bridge.transcriptionEngine.get());
+      if (engine !== choice.engine) throw new TranscriptionStatusError();
+    };
+    await checkActiveEngine();
     if (choice.engine === 'openai-asr') {
-      if (!unwrap(await ipc().openaiAsr.getConfig()).api_key_set) {
-        throw new SetupCloudAsrError('missingKey');
-      }
+      const { api_key_set } = unwrap(await bridge.openaiAsr.getConfig());
+      await checkActiveEngine();
+      if (!api_key_set) throw new SetupCloudAsrError('missingKey');
       return { ready: true };
     }
     if (choice.engine === 'parakeet') {
-      const { installed } = unwrap(await ipc().parakeetModels.status());
+      const { installed } = unwrap(await bridge.parakeetModels.status());
+      await checkActiveEngine();
       return installed ? { ready: true } : { ready: false, install: 'parakeet' };
     }
-    const { current_model, supported_models } = unwrap(await ipc().whisperModels.list());
+    const { current_model, supported_models } = unwrap(await bridge.whisperModels.list());
     const metadata = supported_models[choice.model];
     if (current_model !== choice.model || !metadata) throw new TranscriptionStatusError();
+    await checkActiveEngine();
     return metadata.installed
       ? { ready: true }
       : { ready: false, install: 'whisper', model: choice.model, name: metadata.name, size: metadata.size };

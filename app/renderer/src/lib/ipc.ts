@@ -1783,7 +1783,7 @@ export interface StenoaiBridge {
       [cfg: { api_url?: string; model?: string }],
       SetOpenAiAsrConfigResponse
     >;
-    setKey: RequestFn<[key: string], SetOpenAiAsrKeyResponse>;
+    setKey: RequestFn<[key: string, expectedUrl?: string], SetOpenAiAsrKeyResponse>;
   };
 
   settings: {

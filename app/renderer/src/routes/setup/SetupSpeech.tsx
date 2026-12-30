@@ -12,7 +12,6 @@ import {
 import { ipc, type TranscriptionEngine } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 import {
-  DEFAULT_SETUP_WHISPER_MODEL,
   sameCloudAsrOrigin,
   saveSetupCloudAsr,
   SetupCloudAsrError,
@@ -65,9 +64,9 @@ export function useSetupSpeech() {
     if (engine !== 'openai-asr') setApiKey('');
   };
 
-  // Preserve the exact Whisper model for a returning Whisper user. A switch
-  // to Whisper from another engine starts with the supported general model.
-  const whisperId = active.data === 'whisper' ? whisper.data?.current_model : DEFAULT_SETUP_WHISPER_MODEL;
+  // The catalog returns the saved Whisper choice even when another engine is
+  // active, with the backend default for a fresh install.
+  const whisperId = whisper.data?.current_model;
   const whisperModel = whisperId ? whisper.data?.supported_models[whisperId] : undefined;
   const readError = active.isError || (active.isSuccess && !active.data)
     ? t('setup.speech.engineReadError')
@@ -103,19 +102,17 @@ export function useSetupSpeech() {
     setSaveError(null);
     const key = apiKey.trim();
     if (selected === 'openai-asr') {
-      // Do not retain the plaintext key in React Query's mutation cache.
-      setApiKey('');
       try {
         const saved = await ipc().openaiAsr.getConfig();
         if (!saved.success) throw new SetupCloudAsrError('config');
+        // Keep the key in this field through a failed write. Calling IPC
+        // directly keeps it out of React Query's mutation cache.
         const result = await saveSetupCloudAsr(saved, {
           api_url: apiUrl.trim() || DEFAULT_OPENAI_ASR_URL,
           model: model.trim() || DEFAULT_OPENAI_ASR_MODEL,
           key,
         });
         qc.setQueryData(openaiAsrKeys.config(), unwrap(result));
-        setApiUrlEdit(undefined);
-        setModelEdit(undefined);
       } catch (err) {
         void qc.invalidateQueries({ queryKey: openaiAsrKeys.config() });
         setSaveError(
@@ -130,13 +127,15 @@ export function useSetupSpeech() {
     }
 
     try {
-      await activate.mutateAsync({
-        engine: next.engine,
-        whisperModel: next.engine === 'whisper' && next.model !== whisper.data?.current_model ? next.model : undefined,
-      });
+      await activate.mutateAsync({ engine: next.engine });
     } catch {
       setSaveError(t('setup.speech.engineSaveError'));
       return null;
+    }
+    if (next.engine === 'openai-asr') {
+      setApiUrlEdit(undefined);
+      setModelEdit(undefined);
+      setApiKey('');
     }
     if (next.engine === 'whisper') void whisper.refetch();
     return next;

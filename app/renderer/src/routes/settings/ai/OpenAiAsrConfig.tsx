@@ -163,6 +163,7 @@ export function OpenAiAsrFields({
   disabled?: boolean;
   compact?: boolean;
 }) {
+  const keyDescriptionId = React.useId();
   // #584: show the private-network restriction before saving an HTTP URL.
   const plainHttp = apiUrl.trim().toLowerCase().startsWith('http://');
   const keyDescription = keySet
@@ -234,6 +235,7 @@ export function OpenAiAsrFields({
             placeholder={keySet ? '••••••••' : t('settings.ai.cloudAsr.apiKeyPlaceholder')}
             onBlur={() => onBlur?.('key')}
             className={cn(COMPACT_INPUT, 'flex-1')}
+            aria-describedby={keyDescriptionId}
           />
           {keySet && onClear && (
             <Button
@@ -247,10 +249,10 @@ export function OpenAiAsrFields({
             </Button>
           )}
         </div>
-        {!compact && <div className="mt-1 text-[11.5px] text-muted-foreground">{keyDescription}</div>}
+        {!compact && <div id={keyDescriptionId} className="mt-1 text-[11.5px] text-muted-foreground">{keyDescription}</div>}
         {error && <p role="alert" className="mt-1 text-[11.5px] text-destructive">{error}</p>}
       </div>
-      {compact && <p className="text-[11.5px] text-muted-foreground sm:col-span-3">{keyDescription}</p>}
+      {compact && <p id={keyDescriptionId} className="text-[11.5px] text-muted-foreground sm:col-span-3">{keyDescription}</p>}
     </div>
   );
 }

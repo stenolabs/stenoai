@@ -11,6 +11,7 @@ type Control = {
   holdWrite: boolean;
   releaseWrite: (() => void) | null;
   failParakeet: boolean;
+  failCloudKey: boolean;
   whisperPulls: string[];
 };
 type Mock = typeof globalThis & { __mockIpcCalls: string[]; __setupSpeech: Control };
@@ -112,7 +113,7 @@ test('default Parakeet waits for a successful engine write and locks the choice 
   await expect(next(page)).toBeDisabled();
 });
 
-test('keyboard selection saves Whisper before pulling its model and leaves local summarization independent', async ({ launchApp }) => {
+test('keyboard selection activates Whisper before pulling its model and leaves local summarization independent', async ({ launchApp }) => {
   const { app, page } = await launchApp({ mockIpc: true });
   await openSetup(page);
   await expect(parakeet(page)).toBeChecked();
@@ -127,31 +128,37 @@ test('keyboard selection saves Whisper before pulling its model and leaves local
 
   const record = await calls(app);
   expect(record.filter((c) => ['set-whisper-model', 'set-transcription-engine', 'setup-parakeet', 'pull-whisper-model'].includes(c)))
-    .toEqual(['set-whisper-model', 'set-transcription-engine', 'pull-whisper-model']);
+    .toEqual(['set-transcription-engine', 'pull-whisper-model']);
   expect(record).toContain('setup-ollama-and-model');
   expect(record).not.toContain('setup-test');
   expect(await app.evaluate(() => (globalThis as Mock).__setupSpeech.whisperPulls))
     .toEqual(['large-v3-turbo']);
 });
 
-test('reopening Setup keeps a saved Whisper model and skips its download when installed', async ({ launchApp }) => {
-  const { app, page } = await launchApp({
-    mockIpc: true,
-    env: {
-      STENOAI_E2E_MOCK_ENGINE: 'whisper',
-      STENOAI_E2E_MOCK_WHISPER_CURRENT: 'saved-whisper',
-      STENOAI_E2E_MOCK_WHISPER_INSTALLED: '1',
-    },
+for (const engine of ['whisper', 'parakeet']) {
+  test(`Setup keeps the installed Whisper model when starting from ${engine}`, async ({ launchApp }) => {
+    const { app, page } = await launchApp({
+      mockIpc: true,
+      env: {
+        STENOAI_E2E_MOCK_ENGINE: engine,
+        STENOAI_E2E_MOCK_WHISPER_CURRENT: 'saved-whisper',
+        STENOAI_E2E_MOCK_WHISPER_INSTALLED: '1',
+      },
+    });
+    await openSetup(page);
+    const saved = page.getByRole('radio', { name: /saved-whisper/ });
+    await expect(saved).toHaveAccessibleName(/Already installed/);
+    if (engine === 'parakeet') {
+      await expect(parakeet(page)).toBeChecked();
+      await page.getByText('saved-whisper', { exact: true }).click();
+    }
+    await expect(saved).toBeChecked();
+    await next(page).click();
+    await page.getByRole('button', { name: 'Begin setup' }).click();
+    await expect(ready(page)).toBeVisible();
+    expect((await calls(app)).filter((c) => ['set-whisper-model', 'setup-parakeet', 'pull-whisper-model'].includes(c))).toEqual([]);
   });
-  await openSetup(page);
-  const saved = page.getByRole('radio', { name: /saved-whisper/ });
-  await expect(saved).toBeChecked();
-  await expect(saved).toHaveAccessibleName(/Already installed/);
-  await next(page).click();
-  await page.getByRole('button', { name: 'Begin setup' }).click();
-  await expect(ready(page)).toBeVisible();
-  expect((await calls(app)).filter((c) => ['set-whisper-model', 'setup-parakeet', 'pull-whisper-model'].includes(c))).toEqual([]);
-});
+}
 
 test('unreadable choice and failed writes offer retry without starting a download', async ({ launchApp }) => {
   const { app, page } = await launchApp({
@@ -195,6 +202,7 @@ test('Cloud API requires consent and its own key, and two cloud services need no
     env: { STENOAI_E2E_SPEAKER_MODELS_MISSING: '1' },
   });
   await openSetup(page);
+  await expect(cloud(page)).toBeEnabled();
   await page.getByText('Cloud API', { exact: true }).click();
   await expect(cloud(page)).toHaveAccessibleName(/No local speech model/);
   const fields = page.getByTestId('openai-asr-config');
@@ -225,6 +233,57 @@ test('Cloud API requires consent and its own key, and two cloud services need no
   expect(record.filter((c) => speechWrites.includes(c))).toEqual(speechWrites);
   expect(record.filter((c) => modelPulls.includes(c) || c === 'setup-test')).toEqual([]);
   expect(await page.evaluate(() => window.stenoai.openaiAsr.getConfig())).toMatchObject({
+    api_url: 'https://speech.example/v1',
+    model: 'speech-test',
+    api_key_set: true,
+  });
+});
+
+test('failed cloud saves retain key input and preserve the previous endpoint and model', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_MOCK_ENGINE: 'openai-asr', STENOAI_E2E_OAI_ASR_KEY_SET: '1' },
+  });
+  await openSetup(page);
+  await expect(cloud(page)).toBeChecked();
+  const fields = page.getByTestId('openai-asr-config');
+  const endpoint = fields.getByLabel('API base URL');
+  const keyInput = fields.getByLabel('API key', { exact: true });
+  await expect(keyInput).toHaveAccessibleDescription(/A key is saved/);
+  await endpoint.fill('not a URL');
+  await fields.getByLabel('Model', { exact: true }).fill('speech-test');
+  const key = randomUUID();
+  await keyInput.fill(key);
+  await expect(keyInput).toHaveAccessibleDescription(/Stored encrypted on your device/);
+
+  const assertPreviousCloudConfig = async () => {
+    expect(await page.evaluate(() => window.stenoai.openaiAsr.getConfig())).toMatchObject({
+      success: true,
+      api_url: 'https://api.openai.com/v1',
+      model: 'whisper-1',
+      api_key_set: true,
+    });
+    await expect(keyInput).toHaveValue(key);
+  };
+  await next(page).click();
+  await confirmCloud(page);
+  await expect(page.getByRole('alert')).toContainText('Could not save the cloud transcription settings');
+  await assertPreviousCloudConfig();
+
+  await endpoint.fill('https://speech.example/v1');
+  await setControl(app, { failCloudKey: true });
+  await next(page).click();
+  await confirmCloud(page);
+  await expect(page.getByRole('alert')).toContainText('Could not securely save the API key');
+  await assertPreviousCloudConfig();
+  expect((await calls(app)).filter((c) => c === 'set-transcription-engine')).toEqual([]);
+
+  await setControl(app, { failCloudKey: false });
+  await next(page).click();
+  await confirmCloud(page);
+  await expect(page.getByRole('heading', { name: 'How should Steno think?' })).toBeVisible();
+  expect(await page.evaluate(() => window.stenoai.openaiAsr.getConfig())).toMatchObject({
+    success: true,
     api_url: 'https://speech.example/v1',
     model: 'speech-test',
     api_key_set: true,

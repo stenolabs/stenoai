@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkSetupTranscription, saveSetupCloudAsr } from '@/lib/setupTranscription';
+import { checkSetupTranscription, saveSetupCloudAsr, type SetupTranscriptionChoice } from '@/lib/setupTranscription';
 import { TranscriptionStatusError } from '@/lib/transcriptionReadiness';
 import { useSetupSpeech } from './SetupSpeech';
 
@@ -28,11 +28,18 @@ vi.mock('@/lib/ipc', () => ({
 }));
 
 const defaultModel = 'large-v3-turbo';
+const savedWhisper = 'saved-whisper';
 const savedCloud = {
   success: true as const,
   api_url: 'https://api.openai.com/v1',
   model: 'whisper-1',
   api_key_set: true,
+};
+const replacementCloud = {
+  success: true as const,
+  api_url: 'https://speech.example/v1',
+  model: 'test-model',
+  api_key_set: false,
 };
 const failed = { success: false, error: 'mock failure' };
 const whisperList = (current_model: string, installed: boolean) => ({
@@ -49,7 +56,7 @@ beforeEach(() => {
   h.getEngine.mockResolvedValue({ success: true, engine: 'parakeet' });
   h.setEngine.mockResolvedValue({ success: true });
   h.setWhisper.mockResolvedValue({ success: true });
-  h.listWhisper.mockResolvedValue(whisperList('saved-whisper', false));
+  h.listWhisper.mockResolvedValue(whisperList(savedWhisper, false));
   h.statusParakeet.mockResolvedValue({ success: true, installed: false });
   h.getCloud.mockResolvedValue(savedCloud);
 });
@@ -74,35 +81,37 @@ describe('onboarding transcription', () => {
     await waitFor(() => expect(result.current.selected).toBe('parakeet'));
   });
 
-  it('awaits the Whisper model and engine writes before returning an install choice', async () => {
+  it('awaits the engine write before returning the default Whisper choice', async () => {
+    h.listWhisper.mockResolvedValue(whisperList(defaultModel, false));
     const { result } = renderSpeech();
     await waitFor(() => expect(result.current.canSave).toBe(true));
     act(() => result.current.choose('whisper'));
-    await waitFor(() => expect(result.current.whisperModel?.name).toBe('Whisper Large V3 Turbo'));
-    h.setWhisper.mockResolvedValueOnce(failed);
+    await waitFor(() => expect(result.current.whisperModel).toBeDefined());
+    h.setEngine.mockResolvedValueOnce(failed);
 
     await act(async () => { expect(await result.current.save()).toBeNull(); });
-    expect(h.setEngine).not.toHaveBeenCalled();
     expect(result.current.saveError).toContain('Could not save');
 
     await act(async () => {
       expect(await result.current.save()).toEqual({ engine: 'whisper', model: defaultModel });
     });
-    expect(h.setWhisper).toHaveBeenLastCalledWith(defaultModel);
-    expect(h.setEngine).toHaveBeenCalledOnce();
-    expect(h.setWhisper.mock.invocationCallOrder.at(-1)!).toBeLessThan(h.setEngine.mock.invocationCallOrder[0]);
+    expect(h.setWhisper).not.toHaveBeenCalled();
+    expect(h.setEngine.mock.calls).toEqual([['whisper'], ['whisper']]);
   });
 
-  it('retains the exact selected Whisper model on reentry', async () => {
-    h.getEngine.mockResolvedValue({ success: true, engine: 'whisper' });
-    h.listWhisper.mockResolvedValue(whisperList('saved-whisper', true));
+  it.each(['whisper', 'parakeet', 'openai-asr'])('retains the saved Whisper model from %s', async (engine) => {
+    h.getEngine.mockResolvedValue({ success: true, engine });
+    h.listWhisper.mockResolvedValue(whisperList(savedWhisper, true));
     const { result } = renderSpeech();
-    await waitFor(() => expect(result.current.canSave).toBe(true));
+    await waitFor(() => expect(result.current.selected).toBe(engine));
+    act(() => result.current.choose('whisper'));
+    await waitFor(() => expect(result.current.whisperModel?.installed).toBe(true));
     await act(async () => {
-      expect(await result.current.save()).toEqual({ engine: 'whisper', model: 'saved-whisper' });
+      expect(await result.current.save()).toEqual({ engine: 'whisper', model: savedWhisper });
     });
     expect(h.setWhisper).not.toHaveBeenCalled();
-    expect(await checkSetupTranscription({ engine: 'whisper', model: 'saved-whisper' })).toEqual({ ready: true });
+    h.getEngine.mockResolvedValue({ success: true, engine: 'whisper' });
+    expect(await checkSetupTranscription({ engine: 'whisper', model: savedWhisper })).toEqual({ ready: true });
   });
 
   it('checks only the committed engine and never substitutes a different model', async () => {
@@ -127,6 +136,23 @@ describe('onboarding transcription', () => {
     expect(h.listWhisper).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { choice: { engine: 'parakeet' }, query: h.statusParakeet, response: { success: true, installed: false } },
+    { choice: { engine: 'whisper', model: savedWhisper }, query: h.listWhisper, response: whisperList(savedWhisper, false) },
+    { choice: { engine: 'openai-asr' }, query: h.getCloud, response: savedCloud },
+  ] satisfies Array<{ choice: SetupTranscriptionChoice; query: typeof h.getEngine; response: unknown }>)(
+    'rejects a changed engine during $choice.engine readiness',
+    async ({ choice, query, response }) => {
+      h.getEngine.mockResolvedValue({ success: true, engine: choice.engine });
+      query.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        h.getEngine.mockResolvedValue({ success: true, engine: choice.engine === 'parakeet' ? 'whisper' : 'parakeet' });
+        return response;
+      });
+      await expect(checkSetupTranscription(choice)).rejects.toBeInstanceOf(TranscriptionStatusError);
+    },
+  );
+
   it('does not replace a saved cloud key while using its existing endpoint', async () => {
     await expect(saveSetupCloudAsr(savedCloud, { ...savedCloud, key: '' })).resolves.toEqual(savedCloud);
     expect(h.setConfig).not.toHaveBeenCalled();
@@ -134,8 +160,7 @@ describe('onboarding transcription', () => {
   });
 
   it('saves a new endpoint before binding its key and refuses to cross origins without a new key', async () => {
-    const api_url = 'https://speech.example/v1';
-    const model = 'test-model';
+    const { api_url, model } = replacementCloud;
     const key = globalThis.crypto.randomUUID();
     await expect(saveSetupCloudAsr(savedCloud, { api_url, model, key: '' })).rejects.toMatchObject({ kind: 'missingKey' });
     expect(h.setConfig).not.toHaveBeenCalled();
@@ -143,12 +168,62 @@ describe('onboarding transcription', () => {
     await expect(saveSetupCloudAsr(savedCloud, { api_url, model, key })).rejects.toMatchObject({ kind: 'config' });
     expect(h.setKey).not.toHaveBeenCalled();
 
-    h.setConfig.mockResolvedValue({ success: true, api_url, model, api_key_set: false });
-    h.setKey.mockResolvedValueOnce(failed);
-    await expect(saveSetupCloudAsr(savedCloud, { api_url, model, key })).rejects.toMatchObject({ kind: 'key' });
+    h.setConfig.mockResolvedValue(replacementCloud);
     h.setKey.mockResolvedValue({ success: true, api_key_set: true });
     await expect(saveSetupCloudAsr(savedCloud, { api_url, model, key })).resolves.toMatchObject({ api_url, model, api_key_set: true });
     expect(h.setConfig).toHaveBeenLastCalledWith({ api_url, model });
+    expect(h.setKey.mock.calls).toEqual([[key, api_url]]);
     expect(h.setConfig.mock.invocationCallOrder.at(-1)!).toBeLessThan(h.setKey.mock.invocationCallOrder.at(-1)!);
+  });
+
+  it('restores the previous endpoint and model if the replacement key fails', async () => {
+    h.setConfig.mockResolvedValueOnce(replacementCloud).mockResolvedValueOnce(savedCloud);
+    h.getCloud.mockResolvedValueOnce(replacementCloud);
+    h.setKey.mockResolvedValueOnce(failed);
+
+    await expect(saveSetupCloudAsr(savedCloud, { ...replacementCloud, key: globalThis.crypto.randomUUID() }))
+      .rejects.toMatchObject({ kind: 'key' });
+
+    expect(h.setConfig.mock.calls).toEqual([
+      [{ api_url: replacementCloud.api_url, model: replacementCloud.model }],
+      [{ api_url: savedCloud.api_url, model: savedCloud.model }],
+    ]);
+  });
+
+  it('preserves a concurrent endpoint update when key storage fails', async () => {
+    h.setConfig.mockResolvedValueOnce(replacementCloud);
+    h.getCloud.mockResolvedValueOnce({ ...replacementCloud, api_url: 'https://different.example/v1' });
+    h.setKey.mockResolvedValueOnce(failed);
+
+    await expect(saveSetupCloudAsr(savedCloud, { ...replacementCloud, key: globalThis.crypto.randomUUID() }))
+      .rejects.toMatchObject({ kind: 'key' });
+    expect(h.setConfig).toHaveBeenCalledOnce();
+  });
+
+  it('retains key input on failed writes and clears it after saving the choice', async () => {
+    h.getEngine.mockResolvedValue({ success: true, engine: 'openai-asr' });
+    const { result } = renderSpeech();
+    await waitFor(() => expect(result.current.cloudFields).not.toBeNull());
+    const key = globalThis.crypto.randomUUID();
+    act(() => {
+      result.current.cloudFields?.onChange('api_url', replacementCloud.api_url);
+      result.current.cloudFields?.onChange('model', replacementCloud.model);
+      result.current.cloudFields?.onChange('key', key);
+    });
+
+    h.setConfig.mockResolvedValueOnce(failed);
+    await act(async () => { expect(await result.current.save()).toBeNull(); });
+    expect(result.current.cloudFields?.apiKey).toBe(key);
+    expect(h.setKey).not.toHaveBeenCalled();
+    expect(h.setEngine).not.toHaveBeenCalled();
+
+    h.setConfig.mockResolvedValue(replacementCloud);
+    h.setKey.mockResolvedValue({ success: true, api_key_set: true });
+    h.setEngine.mockResolvedValueOnce(failed);
+    await act(async () => { expect(await result.current.save()).toBeNull(); });
+    expect(result.current.cloudFields?.apiKey).toBe(key);
+
+    await act(async () => { expect(await result.current.save()).toEqual({ engine: 'openai-asr' }); });
+    expect(result.current.cloudFields?.apiKey).toBe('');
   });
 });
