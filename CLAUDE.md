@@ -482,6 +482,15 @@ A bug that only affects Windows or Linux does not stop the macOS release: that p
 3. Before pushing the tag, run `node app/scripts/release-hold.mjs` on the commit you are about to tag and check that it prints `true` for the platform.
 4. Remove `releaseHold` with the next version bump; a leftover entry fails the unit tests. Restore the links only once the release with the platform's packages is out.
 
+### Pulling back a release
+For a severe bug, such as lost recordings or an app that does not start. A smaller bug only gets a patch version.
+1. Cancel release workflows that are still running for the tag, and do not run them again. If the release already exists, mark it as a pre-release: `gh release edit v0.10.0 --prerelease`. `releases/latest`, the updaters and the download links then use the previous release again, on every platform. Do not delete the release or its tag.
+2. Run `deploy-website.yml` by hand. Until then, the dnf repository keeps offering the version, and computers with cached metadata can still install it for up to 48 hours. If the previous release has no package for a platform, link that platform's last version as in step 2 of "Holding back Windows or Linux".
+3. Put a warning at the top of the release notes and post it on Discord: the release announcement links directly to the bad version. If the app does not start, it cannot update itself, so tell these users to download the fix once it is out.
+4. Release the fix as the next patch version. Everyone who has already installed the bad version needs it, because Steno never downgrades itself. An update that was already downloaded may still be installed. Leave the bad release marked as a pre-release.
+
+Keep the files of the previous release until the new one has run for a few days without a severe bug: they are what users get after step 1.
+
 ## Session Logging
 When the user says "log session" or similar (e.g., "update session log", "document this session"):
 1. Update SESSION_LOG.md in the root directory with the current session details
