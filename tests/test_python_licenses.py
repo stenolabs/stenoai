@@ -103,6 +103,16 @@ class BundledDistributionTests(unittest.TestCase):
             (dist,) = bundled_distributions({"odd"}, site / "none", [str(site)])
             self.assertEqual([name for name, _ in licence_texts(dist)], ["odd/COPYRIGHT"])
 
+    def test_pep639_licence_folder_and_on_disk_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            site, internal = Path(tmp, "site"), Path(tmp, "_internal")
+            _fake_dist(site, "disk", {"disk/__init__.py": "", "disk-1.0.dist-info/licenses/AUTHORS": "authors",
+                                      "disk/data/AUTHORS": "not a licence"})
+            (internal / "disk").mkdir(parents=True)
+            (internal / "disk" / "__init__.py").write_text("")
+            (dist,) = bundled_distributions(set(), internal, [str(site)])
+            self.assertEqual([name for name, _ in licence_texts(dist)], ["disk-1.0.dist-info/licenses/AUTHORS"])
+
 
 if __name__ == "__main__":
     unittest.main()

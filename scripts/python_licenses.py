@@ -128,7 +128,8 @@ def bundled_distributions(modules: set, internal: Path, paths=None) -> list:
             if not parts or parts[0] in ("..", "bin") or parts[0].endswith((".dist-info", ".egg-info")):
                 continue
             module = _module_name(parts)
-            if (module and module in modules) or (not module and internal.joinpath(*parts).is_file()):
+            # A module in the archive, or any file (also .py) on disk in _internal/.
+            if (module and module in modules) or internal.joinpath(*parts).is_file():
                 found.setdefault(name.lower(), dist)
                 break
     return [found[k] for k in sorted(found)]
@@ -136,12 +137,13 @@ def bundled_distributions(modules: set, internal: Path, paths=None) -> list:
 
 def licence_texts(dist) -> list:
     """The licence files a distribution ships: those its metadata names, and any LICENSE/COPYING/NOTICE."""
-    declared = {Path(name).name for name in (dist.metadata.get_all("License-File") or [])}
+    declared = [name.replace("\\", "/") for name in (dist.metadata.get_all("License-File") or [])]
     texts = []
     for f in sorted(dist.files or [], key=str):
         # PEP 639: everything under .dist-info/licenses/ is a licence file.
         pep639 = len(f.parts) > 2 and f.parts[0].endswith(".dist-info") and f.parts[1] == "licenses"
-        if not (pep639 or _LICENSE_NAME.search(f.name) or f.name in declared):
+        named = any(str(f).replace("\\", "/").endswith("/" + d) or str(f) == d for d in declared)
+        if not (pep639 or _LICENSE_NAME.search(f.name) or named):
             continue
         if any(p in ("tests", "test", "testing", "_tests") for p in f.parts):
             continue
@@ -234,8 +236,10 @@ def main(argv=None) -> int:
         Path(pyi.locate_file(copying)).read_text(encoding="utf-8").replace("\r\n", "\n").strip(),
     )
     out = _LICENCE_DIR / OUTPUT.format(platform=args.platform)
+    # Render first: a package without a licence stops before the old file is touched.
+    text = render(dists, platform=args.platform, python_version=args.python_version, bootloader=bootloader)
     with open(out, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(render(dists, platform=args.platform, python_version=args.python_version, bootloader=bootloader))
+        handle.write(text)
     print(f"{out}: CPython {args.python_version}, {len(dists)} packages")
     return 0
 
