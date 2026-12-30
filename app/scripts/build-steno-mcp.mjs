@@ -68,7 +68,7 @@ export function buildManifest(version) {
 // LICENSE, LICENSE.md, LICENSE-MIT, LICENCE.APACHE2, COPYING.LESSER, UNLICENSE ...
 const LICENSE_FILE = /^(un)?licen[cs]e([.-][\w.-]+)?$|^copying([.-][\w.-]+)?$/i;
 // license.js, license.json and the like are code, not licence texts.
-const CODE_FILE = /\.([cm]?[jt]sx?|json|map)$/i;
+const CODE_FILE = /\.([cm]?[jt]sx?|json|map|html?|css|ya?ml|pdf|png|svg)$/i;
 // Apache-2.0 section 4(d): a NOTICE file travels with the licence.
 const NOTICE_FILE = /^notice([.-][\w.-]+)?$/i;
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -92,12 +92,13 @@ export function bundledPackages(modules) {
     roots.set(root, true);
   }
   const packages = new Map();
-  for (const root of roots.keys()) {
+  for (const root of [...roots.keys()].sort(byCodePoint)) {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     const key = `${pkg.name}@${pkg.version}`;
     const files = fs
       .readdirSync(root)
-      .filter((name) => !CODE_FILE.test(name) && fs.statSync(path.join(root, name)).isFile())
+      .filter((name) => (LICENSE_FILE.test(name) || NOTICE_FILE.test(name)) && !CODE_FILE.test(name))
+      .filter((name) => fs.statSync(path.join(root, name), { throwIfNoEntry: false })?.isFile())
       .sort(byCodePoint);
     const read = (name) => fs.readFileSync(path.join(root, name), 'utf8').replace(/\r\n?/g, '\n').trim();
     const licenses = files.filter((name) => LICENSE_FILE.test(name)).map(read).filter(Boolean);
@@ -112,6 +113,7 @@ export function bundledPackages(modules) {
     if (seen) {
       // Another copy of the same version: keep whatever text it adds.
       for (const t of texts) if (!seen.texts.includes(t)) seen.texts.push(t);
+      if (seen.license === 'see below') seen.license = declared;
       continue;
     }
     packages.set(key, { name: pkg.name, version: pkg.version, license: declared, texts });

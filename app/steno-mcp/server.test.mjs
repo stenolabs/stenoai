@@ -149,7 +149,8 @@ test('bundledPackages: every licence file, NOTICE, dedup, tree-shaken and missin
     'dual@1.0.0 MIT OR Apache-2.0',
     'legacy@2.0.0 BSD-2-Clause',
   ]);
-  assert.equal(packages[0].text, 'apache text\n\nmit text\n\nnotice text\n\nsecond notice');
+  // Copies are visited in path order: the nested one sorts first.
+  assert.equal(packages[0].text, 'mit text\n\nsecond notice\n\napache text\n\nnotice text');
   assert.throws(() => bundledPackages({ [id('codeonly', 'x.js')]: { renderedLength: 1 } }), /codeonly@1.0.0 is bundled but ships no licence file/);
   assert.throws(() => bundledPackages({ [id('bare', 'x.js')]: { renderedLength: 1 } }), /bare@1.0.0 is bundled but ships no licence file/);
   fs.rmSync(root, { recursive: true, force: true });
