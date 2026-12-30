@@ -280,6 +280,7 @@ jobs:
           BACKEND=/opt/Steno/resources/stenoai/stenoai
           test -x "$BACKEND"
           python scripts/verify_ollama_gpu_bundle.py bin "$(dirname "$BACKEND")"
+          python scripts/license_bundle_guard.py "$(dirname "$BACKEND")"
           "$BACKEND" --help > /dev/null
           # setup-check exits non-zero with no model downloaded, which is
           # expected on a fresh runner; we only require that it runs to
@@ -398,6 +399,7 @@ jobs:
           test ! -e squashfs-root/resources/package-type
           test -f squashfs-root/resources/app-update.yml
           python scripts/verify_ollama_gpu_bundle.py bin squashfs-root/resources/stenoai
+          python scripts/license_bundle_guard.py squashfs-root
           rm -rf squashfs-root
 
       - name: Check the update feed against the packages
