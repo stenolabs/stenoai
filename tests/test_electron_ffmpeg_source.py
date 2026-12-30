@@ -89,7 +89,8 @@ class ArchiveTests(unittest.TestCase):
             return subprocess.run(
                 ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
                 cwd=upstream, check=True, capture_output=True, text=True,
-                env={**os.environ, "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+                env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                     "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
                      "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z"},
             ).stdout.strip()
 
@@ -130,7 +131,8 @@ class ArchiveTests(unittest.TestCase):
 
     def test_paths_that_leave_the_folder_or_hit_ours_stop(self):
         p = {"electron": "45.8.2", "chromium": "156.0.8078.159", "ffmpeg": REVISION, "order": "", "patches": {}}
-        for name, link in (("../x", ""), ("/x", ""), ("STENO-SOURCE.txt", ""), ("l", "/etc/passwd"), ("d/l", "../../x")):
+        for name, link in (("../x", ""), ("/x", ""), ("STENO-SOURCE.txt", ""), ("./STENO-SOURCE.txt", ""),
+                           ("a/./b", ""), ("l", "inside"), ("d/l", "../../x")):
             out = io.BytesIO()
             with tarfile.open(fileobj=out, mode="w") as tar:
                 info = tarfile.TarInfo(name)

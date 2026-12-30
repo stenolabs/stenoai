@@ -66,8 +66,9 @@ available as named:
 PyInstaller's own Python modules are not part of the bundle; `stenoai.spec` fails
 the build if they get in.
 
-The wheels take these libraries from the build image and change only their names
-(auditwheel rewrites the SONAME and the references between them). The new names carry
+The wheels take these libraries from the build image and change only the names in
+them: auditwheel renames each file and rewrites its SONAME and the references between
+them. The new names carry
 the first eight hex digits of the original file's SHA-256 (`libgomp-cb35b7ff.so.1.0.0`),
 and the packages above are the ones whose library has that prefix. Another numpy or
 pywhispercpp version can carry another build; the match then has to be done again.

@@ -263,7 +263,8 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
     def test_a_libgomp_without_one_package_name_stops(self):
         other = b"libgomp.so.1.0.0-8.5.0-31.el8_10.alma.1.x86_64.debug"
         for gomp in (None, b"\x7fELF stripped", GOMP + other,
-                     {"lib/ollama/libgomp.so.1.0.0": GOMP, "lib/ollama/vulkan/libgomp.so.1": other}):
+                     {"lib/ollama/libgomp.so.1.0.0": GOMP, "lib/ollama/vulkan/libgomp.so.1": other},
+                     {"lib/ollama/libgomp.so.1.0.0": GOMP, "lib/ollama/vulkan/libgomp.so.1": b"stripped"}):
             with self.subTest(gomp=gomp):
                 result, lic, _ = self.run_part("Linux", self.served(), gomp=gomp)
                 self.assertNotEqual(result.returncode, 0)

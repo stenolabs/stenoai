@@ -410,7 +410,12 @@ if [ "$(uname -s)" = "Linux" ]; then
     fi
     GCC_PACKAGE=""
     while IFS= read -r gomp; do
-        GCC_PACKAGE+="$(grep -aoE 'libgomp\.so\.1\.0\.0-[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z_.]+\.debug' "$gomp" || true)"$'\n'
+        found="$(grep -aoE 'libgomp\.so\.1\.0\.0-[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z_.]+\.debug' "$gomp" || true)"
+        if [ -z "$found" ]; then
+            echo "$gomp names no GCC package" >&2
+            exit 1
+        fi
+        GCC_PACKAGE+="$found"$'\n'
     done <<< "$gomps"
     GCC_PACKAGE="$(printf '%s' "$GCC_PACKAGE" | sed '/^$/d' | sort -u)"
     if [[ "$GCC_PACKAGE" == *$'\n'* ]]; then

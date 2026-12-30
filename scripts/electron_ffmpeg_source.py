@@ -12,7 +12,7 @@ generated configuration under chromium/config) are part of that tree.
 
 git checks the FFmpeg commit, and the tar inside the archive depends only on
 those versions and the patches' bytes (their SHA-256 is in its STENO-SOURCE.txt):
-members in name order, the commit's time, no owner, modes 755 or 644. The xz
+the tree in name order and then the added files, the commit's time, no owner, modes 755 or 644. The xz
 around it is the same with the same liblzma; the .sha256 is of the tar.xz.
 """
 
@@ -154,16 +154,14 @@ def build_archive(p: dict, tree: bytes) -> bytes:
     source = tarfile.open(fileobj=io.BytesIO(tree))
     members = []
     for member in source.getmembers():
-        if member.type == tarfile.XGLTYPE or member.name == "pax_global_header":
-            continue
+        # The tree has only files and folders; anything else (a link) stops,
+        # so nothing in the archive can point outside it.
         name = member.name.rstrip("/")
-        if not (member.isfile() or member.isdir() or member.issym()):
+        if not (member.isfile() or member.isdir()):
             raise SystemExit(f"Unexpected entry in the FFmpeg tree: {member.name}")
-        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
-        if (name.startswith("/") or ".." in name.split("/") or name in ("", ".")
-                or name.split("/")[0] in ("STENO-SOURCE.txt", "electron-patches")
-                or (member.issym() and (member.linkname.startswith("/") or target.split("/")[0] == ".."))):
-            raise SystemExit(f"Unexpected path in the FFmpeg tree: {member.name} {member.linkname}")
+        if (name != posixpath.normpath(name) or name.startswith("/") or name.split("/")[0] in ("..", ".")
+                or name.split("/")[0] in ("STENO-SOURCE.txt", "electron-patches")):
+            raise SystemExit(f"Unexpected path in the FFmpeg tree: {member.name}")
         members.append(member)
     members.sort(key=lambda m: m.name.rstrip("/"))
     mtime = max((m.mtime for m in members), default=0)
@@ -183,7 +181,7 @@ def build_archive(p: dict, tree: bytes) -> bytes:
         for member in members:
             data = source.extractfile(member).read() if member.isfile() else None
             info = tarfile.TarInfo(f"{prefix}/{member.name}".rstrip("/"))
-            info.type, info.linkname = member.type, member.linkname
+            info.type = member.type
             info.mode = 0o755 if member.isdir() or member.mode & 0o111 else 0o644
             info.size = len(data) if data is not None else 0
             add(info, data)
