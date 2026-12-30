@@ -112,6 +112,11 @@ export function SpeakerVideoDialog({ url, start, end, onClose, onError }: Speake
             const d = event.currentTarget.duration;
             setDuration(Number.isFinite(d) ? d : null);
           }}
+          onLoadedMetadata={(event) => {
+            // A video codec this platform cannot decode (HEVC on Linux) is not an
+            // error: Chromium plays the sound over an empty picture.
+            if (event.currentTarget.videoWidth === 0) onError();
+          }}
           onError={onError}
           data-testid="speaker-video"
         />

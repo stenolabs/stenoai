@@ -4,8 +4,10 @@ if (process.platform === 'linux' && process.env.APPIMAGE_EXIT_AFTER_INSTALL === 
 
 const { app, BrowserWindow, ipcMain, dialog, shell, systemPreferences, globalShortcut, Tray, Menu, nativeImage, powerMonitor, net, session, clipboard, nativeTheme, protocol } = require('electron');
 
+// The kept recording for the speaker video player (speaker-media-protocol.js). Must
+// run before the app is ready.
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'steno-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+  { scheme: 'steno-media', privileges: { standard: true, secure: true, stream: true } },
 ]);
 
 // safeStorage is accessed lazily via getSafeStorage(), NOT destructured from the
@@ -11697,11 +11699,7 @@ ipcMain.handle('pull-parakeet-model', async (event, modelId) => {
 registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended: () => !installAsksForPassword(), updatesComeFromSystem: () => isFlatpakInstall() || isUpdatedByDnf(linuxPackageType()) });
 registerPersonSampleIpc({ ipcMain, runPythonScript });
 const speakerMedia = createSpeakerMediaProtocol({
-  // The renderer can request media before the async storage-path cache loads.
-  getRecordingsDir: () => path.join(
-    process.env.STENOAI_USER_DATA_DIR || readConfigFile(configJsonPath())?.storage_path || getUserDataDir(),
-    'recordings',
-  ),
+  getRecordingsDir: resolveRecordingsDir,
   extensions: IMPORT_AUDIO_EXTENSIONS,
 });
 registerSpeakerIpc({ ipcMain, runPythonScript, parsePythonFailureJson, getRecordingMedia: speakerMedia.getRecordingMedia });

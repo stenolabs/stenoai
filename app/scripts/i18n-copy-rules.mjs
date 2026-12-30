@@ -85,6 +85,7 @@ export const KNOWN_NON_COPY_ATTRIBUTES = [
   'descriptionId', // aria wiring, an id
   'messageId', // aria wiring, the id of the element holding the message
   'aria-labelledby', // references element ids; the referenced elements carry the copy
+  'aria-valuetext', // the slider's position as a time
   'name', // form field / entity name
   'folderName', // user-entered data
   'meetingName', // user-entered data

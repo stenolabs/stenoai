@@ -1044,7 +1044,7 @@ test('opening a video stops the audio clip another excerpt fell back to', async 
 test('opening a video cancels an audio clip that is still loading', async ({ launchApp }) => {
   const { page } = await launchApp({
     mockIpc: true,
-    env: { ...VIDEO_RECORDING_ENV, STENOAI_E2E_SPEAKER_SAMPLE_DELAY_MS: '1500' },
+    env: { ...VIDEO_RECORDING_ENV, STENOAI_E2E_SPEAKER_SAMPLE_DELAY_MS: '6000' },
   });
   await openDetail(page);
   await trackMedia(page);
@@ -1063,8 +1063,9 @@ test('opening a video cancels an audio clip that is still loading', async ({ lau
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect(a).toBeEnabled();
 
-  // Well past the held request: its clip must never start.
-  await page.waitForTimeout(2500);
+  // Well past the held request (long enough that a slow runner still clicks
+  // excerpt B before it returns): its clip must never start.
+  await page.waitForTimeout(6500);
   expect(await page.evaluate(() => (window as unknown as { __audios: unknown[] }).__audios.length))
     .toBe(0);
   await expect(a).toHaveAttribute('aria-label', 'Play excerpt at 02:10');

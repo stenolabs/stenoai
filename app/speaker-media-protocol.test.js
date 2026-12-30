@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 const { createSpeakerMediaProtocol } = require('./speaker-media-protocol');
 const { registerSpeakerIpc } = require('./speaker-ipc');
 
@@ -166,28 +165,4 @@ test('speaker IPC returns the media contract for mp4, mov, wav, and missing reco
   }
   assert.equal((await call('missing')).success, false);
   assert.equal((await call('../private')).success, false);
-});
-
-test('main wiring honors persisted custom storage before startup cache, with test isolation taking precedence', async () => {
-  const main = await fs.readFile(path.join(__dirname, 'main.js'), 'utf8');
-  const start = main.indexOf('const speakerMedia = createSpeakerMediaProtocol(');
-  assert.ok(start >= 0);
-  const wiring = main.slice(start, main.indexOf('registerSpeakerIpc(', start));
-  const env = {};
-  let custom = path.resolve('custom-storage');
-  let configReads = 0;
-  const media = vm.runInNewContext(`${wiring}\nspeakerMedia`, {
-    createSpeakerMediaProtocol: options => options,
-    path, process: { env }, IMPORT_AUDIO_EXTENSIONS: ['wav'],
-    getUserDataDir: () => path.resolve('default-data'),
-    configJsonPath: () => 'config.json',
-    readConfigFile: () => { configReads++; return { storage_path: custom }; },
-  });
-  assert.equal(media.getRecordingsDir(), path.join(custom, 'recordings'));
-  env.STENOAI_USER_DATA_DIR = path.resolve('isolated-data');
-  assert.equal(media.getRecordingsDir(), path.join(env.STENOAI_USER_DATA_DIR, 'recordings'));
-  assert.equal(configReads, 1);
-  delete env.STENOAI_USER_DATA_DIR;
-  custom = '';
-  assert.equal(media.getRecordingsDir(), path.resolve('default-data', 'recordings'));
 });

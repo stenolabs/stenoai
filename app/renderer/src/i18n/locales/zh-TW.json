@@ -901,5 +901,11 @@
   "litellm.error.network": "無法連線到閘道。請檢查網址，並確認您位於正確的網路或 VPN。",
   "litellm.error.unknown": "閘道回傳錯誤：{{message}}",
   "litellm.error.listFailed": "無法載入模型清單（{{message}}）。",
-  "liveTranscript.unclear": "聽不清楚"
+  "liveTranscript.unclear": "聽不清楚",
+  "speakerVideo.title": "是誰在說話？",
+  "speakerVideo.description": "從 {{time}} 開始播放，並在片段結束時暫停。按「播放」可繼續觀看。",
+  "speakerVideo.play": "播放",
+  "speakerVideo.pause": "暫停",
+  "speakerVideo.stop": "停止並關閉",
+  "speakerVideo.position": "播放位置"
 }

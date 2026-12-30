@@ -109,4 +109,17 @@ describe('SpeakerVideoDialog', () => {
     fireEvent.error(video);
     expect(onError).toHaveBeenCalledTimes(1);
   });
+
+  it('treats a recording without a decodable picture as a failure', () => {
+    const { video, onError } = setup();
+    fireEvent.loadedMetadata(video);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a recording that has a picture', () => {
+    const { video, onError } = setup();
+    vi.spyOn(video, 'videoWidth', 'get').mockReturnValue(640);
+    fireEvent.loadedMetadata(video);
+    expect(onError).not.toHaveBeenCalled();
+  });
 });
