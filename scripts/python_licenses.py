@@ -6,6 +6,7 @@ can load it anywhere.
 
 import argparse
 import importlib.metadata
+import os
 import platform as platform_module
 import re
 import sys
@@ -218,8 +219,22 @@ def render(dists, *, platform: str, python_version: str, bootloader: tuple) -> s
             raise SystemExit(f"{meta['Name']} {dist.version} is bundled but ships no licence file")
         body = "\n\n".join(f"[{name}]\n\n{text}" for name, text in texts)
         blocks.append(f"{meta['Name']} {dist.version} ({licence[:80] or 'see below'})\n\n{body}")
-    sep = "\n\n" + "-" * 72 + "\n"
-    return head + sep + sep.join(blocks) + "\n"
+    return head + _SEPARATOR + _SEPARATOR.join(blocks) + "\n"
+
+
+_SEPARATOR = "\n\n" + "-" * 72 + "\n"
+
+
+def block_titles(text: str) -> list:
+    """The first line of every block but CPython's, whose patch version follows the runner."""
+    titles = [block.split("\n", 1)[0] for block in text.split(_SEPARATOR)[1:]]
+    return [title for title in titles if not title.startswith("CPython ")]
+
+
+def stale_titles(current: str, written: str) -> list:
+    """Lines for the blocks that differ between a fresh render and the file in the repository."""
+    new, old = block_titles(current), block_titles(written)
+    return [f"- {t}" for t in old if t not in new] + [f"+ {t}" for t in new if t not in old]
 
 
 def main(argv=None) -> int:
@@ -229,11 +244,15 @@ def main(argv=None) -> int:
                         default={"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux"))
     parser.add_argument("--site", action="append", help="site-packages of the bundle's build, if not this one")
     parser.add_argument("--python-version", default=platform_module.python_version())
+    parser.add_argument("--check", action="store_true",
+                        help="compare the bundle with the file in the repository instead of writing it")
     args = parser.parse_args(argv)
 
     modules, internal = bundled_names(args.dist_dir)
     dists = bundled_distributions(modules, internal, args.site)
-    pyi = importlib.metadata.distribution("pyinstaller")
+    # The bootloader belongs to the PyInstaller of the bundle's build.
+    pyi = next(iter(importlib.metadata.distributions(name="pyinstaller", path=args.site)), None) if args.site else None
+    pyi = pyi or importlib.metadata.distribution("pyinstaller")
     copying = next(f for f in pyi.files if f.name.upper().startswith("COPYING"))
     bootloader = (
         pyi.version,
@@ -242,6 +261,17 @@ def main(argv=None) -> int:
     out = _LICENCE_DIR / OUTPUT.format(platform=args.platform)
     # Render first: a package without a licence stops before the old file is touched.
     text = render(dists, platform=args.platform, python_version=args.python_version, bootloader=bootloader)
+    if args.check:
+        stale = stale_titles(text, out.read_text(encoding="utf-8") if out.is_file() else "")
+        if stale:
+            if os.environ.get("GITHUB_ACTIONS"):
+                print(f"::warning::{out.name} does not match this build; see this step's log")
+            print(f"{out.name} does not match this bundle (- in the file only, + in the bundle only):")
+            print("\n".join(stale))
+            print("Write it again with scripts/python_licenses.py from this build.")
+            return 1
+        print(f"{out.name} matches this bundle: {len(dists)} packages")
+        return 0
     with open(out, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
     print(f"{out}: CPython {args.python_version}, {len(dists)} packages")
