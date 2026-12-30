@@ -132,5 +132,7 @@ be newer than the versions above.
      cat out/runtime-x86_64 payload.squashfs > Steno-changed.AppImage
      chmod +x Steno-changed.AppImage
 README
-tar -C "$WORK" -cf "$OUT_DIR/$NAME.tar" "$NAME"
+# Same pins, same bytes: no time, owner or order of this run goes into the archive.
+tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    --mode=u=rwX,go=rX -C "$WORK" -cf "$OUT_DIR/$NAME.tar" "$NAME"
 echo "$OUT_DIR/$NAME.tar"
