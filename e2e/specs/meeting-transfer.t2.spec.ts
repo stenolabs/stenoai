@@ -7,12 +7,12 @@ import {
   symlinkSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   statSync,
   readdirSync,
   writeFileSync,
 } from "fs";
 import path from "path";
+import { pathToFileURL } from "url";
 import { settleSetupGate } from "../fixtures/setup-gate";
 
 const { makeWav } = require("../fixtures/make-wav.js") as {
@@ -176,7 +176,11 @@ async function stubNativeDialogs(
     };
     dialog.showMessageBox = async (_window, dialogOptions) => {
       calls.push({ kind: "message", options: dialogOptions });
-      const response = dialogOptions.title === "Export Steno package" ? 1 : 0;
+      // "Save…" without the share menu. macOS offers "Save and share…" first;
+      // other platforms have no share menu, so pick the button by its label.
+      const response = dialogOptions.title === "Export Steno package"
+        ? (dialogOptions.buttons ?? []).indexOf("Save…")
+        : 0;
       return { response, checkboxChecked: options.checkboxAudio === true };
     };
   }, config);
@@ -191,11 +195,10 @@ const importPackage = (
     filePath,
   );
 
-test.describe("macOS meeting transfer", () => {
-  test.skip(
-    process.platform !== "darwin",
-    "The .stenomeeting format is a macOS Swift interop feature.",
-  );
+const MAC_ONLY = "macOS-only: open-file events and the native audio helper";
+const PORTABLE_ONLY = "Off macOS the ffmpeg PCM path replaces the native helper";
+
+test.describe("meeting transfer", () => {
 
   test("imports and re-exports native Swift AAC tracks byte-identically", async ({ launchApp, userDataDir }) => {
     const source = path.resolve(__dirname, "../../tests/fixtures/swift-meeting-aac-v1.stenomeeting");
@@ -248,9 +251,11 @@ test.describe("macOS meeting transfer", () => {
 
     const imported = await importPackage(page);
     expect(imported).toMatchObject({ success: true, duplicate: false });
+    // Spelled like the library path the app was given: the native realpath would
+    // expand Windows 8.3 short names (RUNNER~1), and delete would refuse the note.
     expect(imported.summaryFile).toBe(
       path.join(
-        realpathSync(path.join(userDataDir, "output")),
+        path.join(userDataDir, "output"),
         `transfer_${UUID.toLowerCase()}_summary.json`,
       ),
     );
@@ -327,6 +332,7 @@ test.describe("macOS meeting transfer", () => {
     launchApp,
     userDataDir,
   }) => {
+    test.skip(process.platform !== "darwin", MAC_ONLY);
     // The settle below alone may take 30 s on a loaded runner.
     test.setTimeout(60_000);
     const fixtureDir = path.join(userDataDir, "transfer-fixtures");
@@ -390,6 +396,48 @@ test.describe("macOS meeting transfer", () => {
       .toEqual([{ summaryFile: first.summaryFile, duplicate: true }]);
   });
 
+  test("a package passed to a second instance on the command line imports into the running app", async ({
+    launchApp,
+    userDataDir,
+  }) => {
+    // Explorer and Linux file managers start Steno with the file as an
+    // argument; the single-instance lock forwards it with the caller's cwd.
+    // Other arguments, such as switches and URLs, must not become imports.
+    const fixtureDir = path.join(userDataDir, "transfer-fixtures");
+    mkdirSync(fixtureDir, { recursive: true });
+    const importFile = path.join(fixtureDir, "command-line.stenomeeting");
+    await codec.writePackage(importFile, payload());
+
+    const { app, page } = await launchApp();
+    await stubNativeDialogs(app, {});
+    await page.evaluate(() => {
+      const target = globalThis as typeof globalThis & { __argvTransferEvents?: unknown[] };
+      target.__argvTransferEvents = [];
+      (window as StenoWindow).stenoai.on.meetingTransferImported((event) => {
+        target.__argvTransferEvents!.push(event);
+      });
+    });
+    // Linux desktop entries pass file:// URIs (%U); Explorer passes a path.
+    const argument = process.platform === "linux"
+      ? pathToFileURL(importFile).href
+      : path.basename(importFile);
+    await app.evaluate(({ app: electronApp }, { dir, arg }) => {
+      electronApp.emit("second-instance", {} as any,
+        ["steno", "--some-flag", "https://example.invalid/ignored.stenomeeting", arg], dir);
+    }, { dir: fixtureDir, arg: argument });
+
+    await expect
+      .poll(() => page.evaluate(() => (globalThis as any).__argvTransferEvents.length))
+      .toBe(1);
+    const summaryFile = path.join(
+      path.join(userDataDir, "output"),
+      `transfer_${UUID.toLowerCase()}_summary.json`,
+    );
+    expect(await page.evaluate(() => (globalThis as any).__argvTransferEvents))
+      .toEqual([{ summaryFile, duplicate: false }]);
+    expect(existsSync(summaryFile)).toBe(true);
+  });
+
   test("changed content from the same origin is rejected without creating another meeting", async ({
     launchApp,
     userDataDir,
@@ -422,6 +470,44 @@ test.describe("macOS meeting transfer", () => {
     expect(JSON.stringify(detail.meeting)).not.toContain(
       "changed synthetic text",
     );
+    expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+  });
+
+  test("a deleted import can be undone, and is not imported again meanwhile", async ({
+    launchApp,
+    userDataDir,
+  }) => {
+    const realDirBefore = fileSig(realUserDataDir());
+    const fixtureDir = path.join(userDataDir, "transfer-fixtures");
+    mkdirSync(fixtureDir, { recursive: true });
+    const file = path.join(fixtureDir, "deleted.stenomeeting");
+    await codec.writePackage(file, payload());
+
+    const { app, page } = await launchApp();
+    await stubNativeDialogs(app, {});
+    const imported = await importPackage(page, file);
+    expect(imported.success).toBe(true);
+    const list = () =>
+      page.evaluate(() => (window as StenoWindow).stenoai.meetings.list());
+    const [meeting] = (await list()).meetings;
+
+    const deleted = await page.evaluate(
+      (m) => (window as StenoWindow).stenoai.meetings.delete(m),
+      meeting,
+    );
+    expect(deleted.success, deleted.error).toBe(true);
+    expect(existsSync(imported.summaryFile!)).toBe(false);
+    const again = await importPackage(page, file);
+    expect(again.success).toBe(false);
+    expect(again.error).toMatch(/just deleted/i);
+
+    const undone = await page.evaluate(
+      (id) => (window as StenoWindow).stenoai.meetings.undoDelete(id),
+      deleted.id!,
+    );
+    expect(undone.success, undone.error).toBe(true);
+    expect((await list()).meetings).toHaveLength(1);
+    expect(existsSync(imported.summaryFile!)).toBe(true);
     expect(fileSig(realUserDataDir())).toBe(realDirBefore);
   });
 
@@ -466,6 +552,7 @@ test.describe("macOS meeting transfer", () => {
   });
 
   test("export refuses a recordings directory linked outside the library", async ({ launchApp, userDataDir }) => {
+    test.skip(process.platform === "win32", "Creating a directory symlink needs elevated rights on Windows");
     const stem = "symlink-export";
     const summary = writeMeetingSummary(userDataDir, stem, { name: "Synthetic", summary: "Synthetic notes." });
     const recordings = path.join(userDataDir, "recordings");
@@ -519,6 +606,7 @@ test.describe("macOS meeting transfer", () => {
       launchApp,
       userDataDir,
     }) => {
+      test.skip(process.platform !== "darwin", MAC_ONLY);
       const realDirBefore = fileSig(realUserDataDir());
       const stem = "native-electron-audio";
       const summaryFile = writeMeetingSummary(userDataDir, stem, {
@@ -552,7 +640,7 @@ test.describe("macOS meeting transfer", () => {
         expect(exported).toMatchObject({ success: false, error_code: "unsupported_audio" });
         expect(existsSync(destination)).toBe(false);
         expect(readFileSync(wavFile)).toEqual(original);
-        expect(readdirSync(path.join(userDataDir, "meeting-transfer")).filter(name => name.startsWith("audio-"))).toEqual([]);
+        expect(readdirSync(path.join(userDataDir, "meeting-transfer")).filter(name => name.startsWith("export-audio-"))).toEqual([]);
         expect(fileSig(realUserDataDir())).toBe(realDirBefore);
         return;
       }
@@ -595,10 +683,66 @@ test.describe("macOS meeting transfer", () => {
     });
   }
 
+  for (const container of ["wav", "webm"] as const) {
+    test(`exports a ${container} recording as 16-bit PCM CAF off macOS and reimports it`, async ({
+      launchApp,
+      userDataDir,
+    }) => {
+      test.skip(process.platform === "darwin", PORTABLE_ONLY);
+      const realDirBefore = fileSig(realUserDataDir());
+      const stem = "portable-electron-audio";
+      const summaryFile = writeMeetingSummary(userDataDir, stem, {
+        name: "Portable Electron audio",
+        summary: "Synthetic portable meeting summary.",
+        transcript: "Synthetic portable meeting transcript.",
+      });
+      const recordingsDir = path.join(userDataDir, "recordings");
+      mkdirSync(recordingsDir, { recursive: true });
+      const recording = path.join(recordingsDir, `${stem}.${container}`);
+      if (container === "wav") makeWav(recording, { seconds: 2, sampleRate: 48_000, channels: 2 });
+      else writeFileSync(recording, makeWebMOpus());
+      const original = readFileSync(recording);
+      const destination = path.join(userDataDir, "portable-audio.stenomeeting");
+      const { app, page } = await launchApp();
+      await stubNativeDialogs(app, { saveFile: destination, checkboxAudio: true });
+      const exported = await page.evaluate(
+        (file) => (window as StenoWindow).stenoai.meetingTransfer.exportPackage(file),
+        summaryFile,
+      );
+      expect(exported).toMatchObject({ success: true, cancelled: false });
+      const calls = await app.evaluate(() => (globalThis as any).__meetingTransferDialogCalls);
+      const exportBox = calls.find((call: { kind: string; options: { title?: string } }) =>
+        call.kind === "message" && call.options.title === "Export Steno package");
+      expect(exportBox.options.buttons).toEqual(["Save…", "Cancel"]);
+
+      const pkg = await codec.readPackage(destination);
+      try {
+        expect(pkg.audio).toHaveLength(1);
+        const bytes = readFileSync(pkg.audio[0].sourcePath);
+        const desc = bytes.indexOf("desc", 8, "latin1") + 12;
+        expect(bytes.toString("latin1", desc + 8, desc + 12)).toBe("lpcm");
+        expect(bytes.readUInt32BE(desc + 28)).toBe(16);
+        expect(pkg.audio[0].metadata).toMatchObject({ kind: "imported", sampleRate: 48_000 });
+        expect(pkg.audio[0].metadata.duration).toBeGreaterThan(1.5);
+        expect(pkg.notes).toContain("Synthetic portable meeting summary.");
+      } finally {
+        await pkg.cleanup();
+      }
+      expect(readFileSync(recording)).toEqual(original);
+      const imported = await importPackage(page, destination);
+      expect(imported).toMatchObject({ success: true, duplicate: false });
+      const listed = await page.evaluate(() => (window as StenoWindow).stenoai.meetings.list());
+      expect(listed.meetings.some((meeting) => meeting.session_info.summary_file === imported.summaryFile
+        && meeting.has_audio === true)).toBe(true);
+      expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+    });
+  }
+
   test("a Swift audio package follows the warm open-file route, exports audio by choice, and cleans media on commit", async ({
     launchApp,
     userDataDir,
   }) => {
+    test.skip(process.platform !== "darwin", MAC_ONLY);
     const realDirBefore = fileSig(realUserDataDir());
     const swiftFixture = path.resolve(
       __dirname,
@@ -643,7 +787,7 @@ test.describe("macOS meeting transfer", () => {
       `transfer_${sourceID}_summary.json`,
     );
     expect(path.dirname(expectedSummary)).toBe(
-      realpathSync(path.join(userDataDir, "output")),
+      path.join(userDataDir, "output"),
     );
 
     const mediaFile = path.join(

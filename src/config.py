@@ -1453,6 +1453,10 @@ class Config:
             # notification is unchanged; this only removes the manual click,
             # and main.js keeps autoInstallOnAppQuit as the safe fallback.
             "auto_install_when_idle": True,
+            # Linux and Windows, both default OFF: closing the window quits
+            # Steno, and no dictionary is downloaded (from Google) unasked.
+            "keep_running_enabled": False,
+            "spellcheck_enabled": False,
             # Default OFF: cross-recording speaker identification creates and
             # stores biometric voice profiles. The user must enable it before
             # Steno extracts or stores speaker embeddings.
@@ -2633,6 +2637,18 @@ class Config:
     def set_auto_install_when_idle(self, enabled: bool) -> bool:
         """Set whether idle auto-install is enabled."""
         self._config["auto_install_when_idle"] = enabled
+        return self._save()
+
+    def set_keep_running_enabled(self, enabled: bool) -> bool:
+        """Set whether Steno keeps running when its window is closed (Linux and
+        Windows). Read by the app's main process (app/config-flags.js)."""
+        self._config["keep_running_enabled"] = enabled
+        return self._save()
+
+    def set_spellcheck_enabled(self, enabled: bool) -> bool:
+        """Set whether spelling is checked while typing (Linux and Windows).
+        Read by the app's main process (app/config-flags.js)."""
+        self._config["spellcheck_enabled"] = enabled
         return self._save()
 
     def get_identity_matching_enabled(self) -> bool:
