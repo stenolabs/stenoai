@@ -60,13 +60,15 @@ fetch "https://musl.libc.org/releases/musl-$MUSL_VERSION.tar.gz" \
     "musl-$MUSL_VERSION.tar.gz" a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4
 
 # Alpine's build recipes for the last four, with its patches. The commit is the checksum.
+# No user or system git configuration (tar.umask, attributes) reaches the archive.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
 git init -q "$WORK/aports"
 for attempt in 1 2 3; do
     git -C "$WORK/aports" fetch -q --depth 1 https://github.com/alpinelinux/aports.git "$ALPINE_APORTS" && break
     [ "$attempt" != 3 ] || exit 1
     sleep 2
 done
-git -C "$WORK/aports" archive -o "$PWD/alpine-recipes.tar.gz" "$ALPINE_APORTS" \
+git -C "$WORK/aports" -c tar.umask=0022 -c core.attributesFile=/dev/null archive -o "$PWD/alpine-recipes.tar.gz" "$ALPINE_APORTS" \
     main/zstd main/zlib community/mimalloc2 main/musl
 
 cat > README.txt <<README
