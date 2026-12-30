@@ -142,7 +142,11 @@ def licence_texts(dist) -> list:
     for f in sorted(dist.files or [], key=str):
         # PEP 639: everything under .dist-info/licenses/ is a licence file.
         pep639 = len(f.parts) > 2 and f.parts[0].endswith(".dist-info") and f.parts[1] == "licenses"
-        named = any(str(f).replace("\\", "/").endswith("/" + d) or str(f) == d for d in declared)
+        # License-File is relative to the project; wheels copy it into .dist-info,
+        # flat or under licenses/. Match it there by name, or elsewhere by its full path.
+        rel = str(f).replace("\\", "/")
+        in_dist_info = f.parts[0].endswith(".dist-info")
+        named = any(rel == d or (in_dist_info and f.name == d.rsplit("/", 1)[-1]) for d in declared)
         if not (pep639 or _LICENSE_NAME.search(f.name) or named):
             continue
         if any(p in ("tests", "test", "testing", "_tests") for p in f.parts):
