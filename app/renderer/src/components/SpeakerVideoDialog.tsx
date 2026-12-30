@@ -21,19 +21,24 @@ interface SpeakerVideoDialogProps {
   /** The excerpt: playback starts at `start` and pauses once at `end`. */
   start: number;
   end: number;
+  /** What the transcript has for the excerpt, or null. */
+  text: string | null;
   onClose: () => void;
-  /** The video could not be loaded or decoded. */
+  /** The video could not be loaded or decoded. Called once. */
   onError: () => void;
 }
 
 /** The whole meeting video, opened at one excerpt, so a person can SEE who
  * is talking -- and scrub to wherever a name caption appears. Custom controls
  * instead of the native ones so the player reads as part of Steno. */
-export function SpeakerVideoDialog({ url, start, end, onClose, onError }: SpeakerVideoDialogProps) {
+export function SpeakerVideoDialog({ url, start, end, text, onClose, onError }: SpeakerVideoDialogProps) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   // Cleared after the one auto-pause, or as soon as the user scrubs: from then
   // on the user drives playback.
   const pauseAtRef = React.useRef<number | null>(end);
+  // Radix hands the focus back to a DialogTrigger, which this dialog has not.
+  const [opener] = React.useState(() => document.activeElement);
+  const failedRef = React.useRef(false);
   const [playing, setPlaying] = React.useState(false);
   const [time, setTime] = React.useState(start);
   const [duration, setDuration] = React.useState<number | null>(null);
@@ -79,19 +84,46 @@ export function SpeakerVideoDialog({ url, start, end, onClose, onError }: Speake
     else video.pause();
   };
 
-  const scrub = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const fail = () => {
+    if (failedRef.current) return;
+    failedRef.current = true;
+    videoRef.current?.pause();
+    onError();
+  };
+
+  const seek = (seconds: number) => {
     const video = videoRef.current;
     if (!video) return;
     pauseAtRef.current = null;
-    video.currentTime = Number(event.target.value);
+    video.currentTime = seconds;
     setTime(video.currentTime);
+  };
+
+  const scrub = (event: React.ChangeEvent<HTMLInputElement>) => {
+    seek(Number(event.target.value));
+  };
+
+  // An arrow key moves a range input without steps by 1% of its length, which is
+  // half a minute in an hour of video.
+  const onScrubKey = (event: React.KeyboardEvent) => {
+    const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    seek(Math.min(Math.max(time + step, 0), max));
   };
 
   const max = duration ?? Math.max(end, time);
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-3xl gap-3 p-4" data-testid="speaker-video-dialog">
+      <DialogContent
+        className="max-w-3xl gap-3 p-4"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (opener instanceof HTMLElement) opener.focus();
+        }}
+        data-testid="speaker-video-dialog"
+      >
         <div className="flex flex-col gap-0.5 pr-8">
           <DialogTitle className="text-base font-sans font-medium">
             {t('speakerVideo.title')}
@@ -115,11 +147,16 @@ export function SpeakerVideoDialog({ url, start, end, onClose, onError }: Speake
           onLoadedMetadata={(event) => {
             // A video codec this platform cannot decode (HEVC on Linux) is not an
             // error: Chromium plays the sound over an empty picture.
-            if (event.currentTarget.videoWidth === 0) onError();
+            if (event.currentTarget.videoWidth === 0) fail();
           }}
-          onError={onError}
+          onError={fail}
           data-testid="speaker-video"
         />
+        {text && (
+          <p className="m-0 text-[12.5px] italic" style={{ color: 'var(--fg-2)' }} data-testid="speaker-video-text">
+            {`“${text}”`}
+          </p>
+        )}
         <div className="flex items-center gap-1.5">
           <Button
             size="icon"
@@ -150,6 +187,7 @@ export function SpeakerVideoDialog({ url, start, end, onClose, onError }: Speake
             step="any"
             value={Math.min(time, max)}
             onChange={scrub}
+            onKeyDown={onScrubKey}
             aria-label={t('speakerVideo.position')}
             aria-valuetext={formatOffset(time)}
             className="h-1 flex-1 cursor-pointer"

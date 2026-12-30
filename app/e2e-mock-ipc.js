@@ -2399,6 +2399,9 @@ function install({ ipcMain, noteWrites }) {
     // spec decides whether that load error reaches the player.
     'get-speaker-recording-media': async (_event, meetingStem) => {
       if (!seedSpeakers) return { success: false, error: 'no recording on disk' };
+      // Test-only seam, as for the clip above: a slow drive.
+      const delayMs = Number(process.env.STENOAI_E2E_SPEAKER_RECORDING_DELAY_MS || 0);
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
       return {
         success: true,
         url: `steno-media://recording/${encodeURIComponent(meetingStem)}`,

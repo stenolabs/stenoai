@@ -957,6 +957,8 @@ test('Escape closes the video player', async ({ launchApp }) => {
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByTestId('speaker-review-panel')).toBeVisible();
+  // Back where the keyboard was, not at the top of the page.
+  await expect(page.getByTestId('speaker-play-mic:SPEAKER_0')).toBeFocused();
 });
 
 test('a video that cannot load falls back to the audio clip', async ({ launchApp }) => {
@@ -1070,4 +1072,27 @@ test('opening a video cancels an audio clip that is still loading', async ({ lau
     .toBe(0);
   await expect(a).toHaveAttribute('aria-label', 'Play excerpt at 02:10');
   await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+test('of two excerpts clicked while the recording is looked up, only the last opens', async ({ launchApp }) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: { ...VIDEO_RECORDING_ENV, STENOAI_E2E_SPEAKER_RECORDING_DELAY_MS: '1500' },
+  });
+  await openDetail(page);
+  await ignoreVideoLoadErrors(page);
+  await page.getByTestId('speaker-expand-mic:SPEAKER_0').click();
+  await expect(page.getByTestId('speaker-play-mic:SPEAKER_0-1')).toBeVisible();
+
+  // In one go: a slow runner can take longer between two clicks than the lookup.
+  await page.evaluate(() => {
+    for (const index of [0, 1]) {
+      document.querySelector<HTMLElement>(`[data-testid="speaker-play-mic:SPEAKER_0-${index}"]`)!.click();
+    }
+  });
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await expect(page.getByTestId('speaker-video-time')).toHaveText(/^06:40 \//);
+  // The first answer has long arrived by now.
+  await page.waitForTimeout(1000);
+  await expect(page.getByTestId('speaker-video')).toHaveCount(1);
 });

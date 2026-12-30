@@ -35,6 +35,7 @@ function setup(props: Partial<React.ComponentProps<typeof SpeakerVideoDialog>> =
       url="steno-media://recording/mtg"
       start={10}
       end={20}
+      text="Let us start"
       onClose={onClose}
       onError={onError}
       {...props}
@@ -81,6 +82,23 @@ describe('SpeakerVideoDialog', () => {
     expect(pause).not.toHaveBeenCalled();
   });
 
+  it('moves five seconds per arrow key, however long the video is', () => {
+    const { video } = setup();
+    fireEvent.keyDown(screen.getByRole('slider', { name: 'Playback position' }), { key: 'ArrowRight' });
+    expect(video.currentTime).toBe(15);
+    fireEvent.keyDown(screen.getByRole('slider', { name: 'Playback position' }), { key: 'ArrowLeft' });
+    expect(video.currentTime).toBe(10);
+  });
+
+  it('shows the words of the excerpt and what the button does now', () => {
+    const { video } = setup();
+    expect(screen.getByText('“Let us start”')).toBeTruthy();
+    fireEvent.play(video);
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+    fireEvent.pause(video);
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+  });
+
   it('Stop closes the dialog', () => {
     const { onClose } = setup();
     fireEvent.click(screen.getByRole('button', { name: 'Stop and close' }));
@@ -96,7 +114,7 @@ describe('SpeakerVideoDialog', () => {
   it('releases the stream on unmount', () => {
     const onClose = vi.fn();
     const { unmount } = render(
-      <SpeakerVideoDialog url="steno-media://recording/mtg" start={1} end={2} onClose={onClose} onError={vi.fn()} />,
+      <SpeakerVideoDialog url="steno-media://recording/mtg" start={1} end={2} text={null} onClose={onClose} onError={vi.fn()} />,
     );
     const video = screen.getByTestId('speaker-video') as HTMLVideoElement;
     unmount();
@@ -106,6 +124,7 @@ describe('SpeakerVideoDialog', () => {
 
   it('reports a load or decode failure', () => {
     const { video, onError } = setup();
+    fireEvent.error(video);
     fireEvent.error(video);
     expect(onError).toHaveBeenCalledTimes(1);
   });

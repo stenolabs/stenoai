@@ -6,11 +6,13 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const { validateMeetingStem } = require('./speaker-ipc');
 
-const CONTENT_TYPES = {
-  wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac',
-  webm: 'audio/webm', aiff: 'audio/aiff', aif: 'audio/aiff', flac: 'audio/flac',
-  ogg: 'audio/ogg', caf: 'audio/x-caf', mp4: 'video/mp4', mov: 'video/quicktime',
-};
+// Only these are served: the page has the short clips for everything else.
+const VIDEO_TYPES = { mp4: 'video/mp4', mov: 'video/quicktime' };
+
+// Two spellings of one name on Windows, as in _find_recording_file.
+const sameStem = process.platform === 'win32'
+  ? (a, b) => a.toLowerCase() === b.toLowerCase()
+  : (a, b) => a === b;
 
 function mediaStem(value) {
   validateMeetingStem(value);
@@ -48,7 +50,7 @@ function createSpeakerMediaProtocol({ getRecordingsDir, extensions }) {
     const realDirectory = await fs.realpath(directory);
     const directoryIdentity = { directory, directoryStatus, realDirectory };
     const names = (await fs.readdir(realDirectory))
-      .filter(name => path.parse(name).name === stem
+      .filter(name => sameStem(path.parse(name).name, stem)
         && extensions.includes(path.extname(name).slice(1).toLowerCase()))
       .sort();
     const wav = `${stem}.wav`;
@@ -75,7 +77,7 @@ function createSpeakerMediaProtocol({ getRecordingsDir, extensions }) {
       if (recording) return {
         success: true,
         url: `steno-media://recording/${encodeURIComponent(stem)}`,
-        is_video: ['mp4', 'mov'].includes(recording.extension),
+        is_video: recording.extension in VIDEO_TYPES,
       };
     } catch { /* Do not expose local paths in IPC errors. */ }
     return { success: false, error: 'Recording unavailable.' };
@@ -88,7 +90,7 @@ function createSpeakerMediaProtocol({ getRecordingsDir, extensions }) {
       const match = /^steno-media:\/\/recording\/([^/?#]+)$/.exec(request.url);
       if (!match) return new Response(null, { status: 404 });
       const recording = await resolveRecording(decodeURIComponent(match[1]));
-      if (!recording) return new Response(null, { status: 404 });
+      if (!recording || !(recording.extension in VIDEO_TYPES)) return new Response(null, { status: 404 });
       file = await fs.open(recording.filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
       const status = await file.stat({ bigint: true });
       if (!status.isFile() || status.dev !== recording.status.dev || status.ino !== recording.status.ino
@@ -100,7 +102,7 @@ function createSpeakerMediaProtocol({ getRecordingsDir, extensions }) {
       }
       const headers = {
         'Accept-Ranges': 'bytes',
-        'Content-Type': CONTENT_TYPES[recording.extension],
+        'Content-Type': VIDEO_TYPES[recording.extension],
         'Content-Length': String(status.size),
       };
       const size = Number(status.size);
@@ -115,6 +117,8 @@ function createSpeakerMediaProtocol({ getRecordingsDir, extensions }) {
         headers['Content-Length'] = String(range.end - range.start + 1);
       }
       let body = null;
+      // The player has moved on; nobody would close a stream opened now.
+      if (request.signal?.aborted) return new Response(null, { status: 404 });
       if (request.method !== 'HEAD' && size) {
         body = Readable.toWeb(file.createReadStream(range || {}));
         file = null; // The stream owns the open handle, including on cancellation.

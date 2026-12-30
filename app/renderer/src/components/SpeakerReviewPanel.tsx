@@ -239,6 +239,22 @@ function identificationHint(channel: string, suggestion: SpeakerSuggestion): str
   return parts.join(' · ');
 }
 
+/** The excerpt a collapsed row's video opens at: the one it quotes, else the
+ * longest, since that is the turn the audio clip would play. */
+function rowVideoSample(suggestion: SpeakerSuggestion): VideoSample | undefined {
+  const usable = (suggestion.samples ?? [])
+    .map((sample, index) => ({ ...sample, index }))
+    .filter((sample) => sample.end > sample.start)
+    .sort((a, b) => b.end - b.start - (a.end - a.start));
+  return usable.find((s) => s.text !== null && s.text === suggestion.sample_text) ?? usable[0];
+}
+
+/** An excerpt with its place in the row's `samples`. */
+type VideoSample = SpeakerSample & { index: number };
+
+/** Counts play clicks, so that an answer about an earlier one is dropped. */
+let latestPlay = 0;
+
 interface PlaySampleButtonProps {
   meetingStem: string;
   channel: string;
@@ -249,7 +265,7 @@ interface PlaySampleButtonProps {
   segmentIndex?: number;
   /** The moment a video recording opens at. Omitted (or a collapsed range)
    * plays the audio clip even when the recording is a video. */
-  videoSample?: SpeakerSample;
+  videoSample?: VideoSample;
   disabled?: boolean;
   label?: string;
 }
@@ -265,13 +281,20 @@ function PlaySampleButton({
 }: PlaySampleButtonProps) {
   const getSample = useGetSpeakerSampleAudio();
   const getMedia = useGetRecordingMedia();
-  const [video, setVideo] = React.useState<{ url: string; start: number; end: number } | null>(
-    null,
-  );
+  const [video, setVideo] = React.useState<{ url: string; sample: VideoSample } | null>(null);
+  // Set when a video could not be shown: its clip is then the same moment.
+  const clipIndexRef = React.useRef(segmentIndex);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const playbackKey = segmentIndex === undefined ? 'cluster' : `excerpt-${segmentIndex}`;
   const playback = useBlobAudioPlayback(async () => {
     const result = await getSample.mutateAsync({
-      meetingStem, channel, diarizationSpeakerId, expectedRunId, segmentIndex,
+      meetingStem, channel, diarizationSpeakerId, expectedRunId, segmentIndex: clipIndexRef.current,
     });
     return result.audio_base64;
   });
@@ -280,14 +303,20 @@ function PlaySampleButton({
   // A video recording opens the player at this moment, so the speaker can be
   // SEEN. Anything else -- audio-only, no usable moment, the lookup failing --
   // keeps the inline audio clip exactly as before.
+  const busy = playback.pendingKey !== null || getMedia.isPending;
   const onPlay = async () => {
+    if (busy) return;
+    const play = ++latestPlay;
+    clipIndexRef.current = segmentIndex;
     if (!playing && videoSample && videoSample.end > videoSample.start) {
       const media = await getMedia.mutateAsync(meetingStem).catch(() => null);
+      // Another excerpt was started, or this row is gone.
+      if (play !== latestPlay || !mountedRef.current) return;
       if (media?.success && media.is_video) {
         // Any clip still playing or loading, from this row or another, would
         // talk over the video.
         stopActiveBlobPlayback();
-        setVideo({ url: media.url, start: videoSample.start, end: videoSample.end });
+        setVideo({ url: media.url, sample: videoSample });
         return;
       }
     }
@@ -309,11 +338,14 @@ function PlaySampleButton({
         variant="ghost"
         aria-label={playing ? 'Stop sample' : title}
         title={playing ? 'Stop sample' : title}
-        disabled={disabled || playback.pendingKey !== null || getMedia.isPending}
+        // Not `disabled` while loading: that would drop the keyboard focus, which
+        // the video player hands back to this button when it closes.
+        disabled={disabled}
+        aria-disabled={busy || undefined}
         onClick={() => void onPlay()}
         data-testid={testId}
       >
-        {playback.pendingKey !== null || getMedia.isPending ? (
+        {busy ? (
           <Loader2 className="size-[13px] animate-spin" />
         ) : playing ? (
           <Square className="size-[13px]" />
@@ -328,10 +360,14 @@ function PlaySampleButton({
       )}
       {video && (
         <SpeakerVideoDialog
-          {...video}
+          url={video.url}
+          start={video.sample.start}
+          end={video.sample.end}
+          text={video.sample.text}
           onClose={() => setVideo(null)}
           onError={() => {
             setVideo(null);
+            clipIndexRef.current = video.sample.index;
             void playback.toggle(playbackKey);
           }}
         />
@@ -766,13 +802,7 @@ export function SpeakerReviewPanel({
                     channel={row.channel}
                     diarizationSpeakerId={row.diarizationSpeakerId}
                     expectedRunId={diarizationRunId}
-                    videoSample={
-                      samples.find(
-                        (s) => s.text !== null
-                          && s.text === row.suggestion.sample_text
-                          && s.end > s.start,
-                      ) ?? samples.find((s) => s.end > s.start)
-                    }
+                    videoSample={rowVideoSample(row.suggestion)}
                     disabled={anyConfirmPending}
                   />
                 )}
@@ -1026,7 +1056,7 @@ export function SpeakerReviewPanel({
                           diarizationSpeakerId={row.diarizationSpeakerId}
                           expectedRunId={diarizationRunId}
                           segmentIndex={index}
-                          videoSample={sample}
+                          videoSample={{ ...sample, index }}
                           disabled={anyConfirmPending || sample.end <= sample.start}
                           label={
                             sample.end <= sample.start

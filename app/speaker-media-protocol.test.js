@@ -42,7 +42,8 @@ test('serves the exact whole recording, encodes stems, and prefers the backend W
   assert.equal(await (await request(encodeURIComponent(stem))).text(), 'mov');
   await fs.writeFile(path.join(recordings, `${stem}.wav`), 'pcm');
   assert.equal((await media.getRecordingMedia(stem)).is_video, false);
-  assert.equal(await (await request(encodeURIComponent(stem))).text(), 'pcm');
+  // A recording without a picture is not served: its clips come from the backend.
+  assert.equal((await request(encodeURIComponent(stem))).status, 404);
 });
 
 test('Range returns 206, exact byte slices, MIME, length and Content-Range', async (t) => {
@@ -80,12 +81,12 @@ test('WAV preference follows the filesystem case sensitivity, like the backend',
   await fs.writeFile(path.join(recordings, 'meeting.MP4'), 'video');
   const wavExists = await fs.access(path.join(recordings, 'meeting.wav')).then(() => true, () => false);
   assert.equal((await media.getRecordingMedia('meeting')).is_video, !wavExists);
-  assert.equal(await (await request('meeting')).text(), wavExists ? 'pcm' : 'video');
+  assert.equal((await request('meeting')).status, wavExists ? 404 : 200);
 });
 
 test('empty files and cancelled streams close cleanly', async (t) => {
-  const { recordings, request } = await fixture(t);
-  await fs.writeFile(path.join(recordings, 'empty.wav'), '');
+  const { recordings, media, request } = await fixture(t);
+  await fs.writeFile(path.join(recordings, 'empty.mp4'), '');
   const empty = await request('empty');
   assert.equal(empty.status, 200);
   assert.equal(empty.headers.get('Content-Length'), '0');
@@ -94,6 +95,17 @@ test('empty files and cancelled streams close cleanly', async (t) => {
   await fs.writeFile(path.join(recordings, 'large.mp4'), Buffer.alloc(256 * 1024));
   const response = await request('large');
   await response.body.cancel();
+  const controller = new AbortController();
+  controller.abort();
+  const late = await media.handle(new Request('steno-media://recording/large', { signal: controller.signal }));
+  assert.equal(late.body, null);
+  if (process.platform === 'linux') {
+    // Destroying a read stream closes its descriptor a moment later.
+    const open = async () => (await Promise.all((await fs.readdir('/proc/self/fd'))
+      .map(fd => fs.readlink(`/proc/self/fd/${fd}`).catch(() => '')))).filter(target => target.startsWith(recordings));
+    for (let i = 0; i < 50 && (await open()).length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(await open(), []);
+  }
 });
 
 test('rejects traversal, paths, unknown stems, symlink escapes, directories and non-media', async (t) => {
