@@ -9,7 +9,15 @@ import sys
 # Build tools whose Python code must never end up in the bundle's archive.
 # PyInstaller's modules are GPL-2.0-or-later; only its bootloader carries the
 # exception that allows shipping it with other programs.
-BUILD_TOOL_PACKAGES = ("PyInstaller", "altgraph", "_pyinstaller_hooks_contrib", "macholib", "pefile")
+BUILD_TOOL_PACKAGES = (
+    "PyInstaller",
+    "altgraph",
+    "_pyinstaller_hooks_contrib",
+    "macholib",
+    "pefile",
+    "ordlookup",  # part of pefile
+    "win32ctypes",  # pywin32-ctypes, PyInstaller's helper on Windows
+)
 
 
 def reject_build_tool_modules(pure_toc) -> None:

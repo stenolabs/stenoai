@@ -13,7 +13,7 @@ class BuildToolModuleGuardTests(unittest.TestCase):
         reject_build_tool_modules([("numpy", "/x/numpy/__init__.py", "PYMODULE"), ("pyinstaller_ish", "", "PYMODULE")])
 
     def test_build_tool_module_fails(self):
-        for name in ("PyInstaller.utils.hooks", "altgraph.Graph", "PyInstaller"):
+        for name in ("PyInstaller.utils.hooks", "altgraph.Graph", "PyInstaller", "win32ctypes.pywin32", "pefile"):
             with self.subTest(name=name), self.assertRaises(SystemExit) as ctx:
                 reject_build_tool_modules([("click", "", "PYMODULE"), (name, "", "PYMODULE")])
             self.assertIn(name, str(ctx.exception))
