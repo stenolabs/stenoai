@@ -305,9 +305,42 @@ def _summary_list_items_fixed(lines: list, outside: list) -> list:
             in_list = line.strip() in _LIST_SECTIONS
         elif in_list:
             item = _OTHER_LIST_ITEM.fullmatch(line)
-            # '* * *' is a rule, not an item.
-            if item and not _THEMATIC_BREAK.fullmatch(line):
+            # '* * *' is a rule, not an item, and a line with reasoning in it
+            # is left as the model wrote it.
+            if item and not _THEMATIC_BREAK.fullmatch(line) and not _REASONING_TAG_PATTERN.search(line):
                 fixed[i] = f'- {item.group(1)}'
+    return fixed
+
+
+# A topic written as a list item at the start of the line.
+_TOPIC_LIST_ITEM = re.compile(r'(?:[-*+\u2022]|\d{1,3}[.)])\s+(\S.*)')
+
+
+def _summary_topic_list_fixed(lines: list, outside: list) -> list:
+    """Topics written as a list directly under Key Topics as '### ' topics.
+
+    Small models sometimes list the topics instead of writing a '### ' heading
+    for each, and both parsers read only '### ' topics. Only when Key Topics
+    has no '### ' topic at all: then every item at the start of a line is a
+    topic and the indented lines below it its text. Expects the section
+    headings already fixed.
+    """
+    fixed = list(lines)
+    start = None
+    for i, line in enumerate(lines + ['## end']):
+        if i < len(lines) and not outside[i]:
+            continue
+        if re.match(r'\s*#{1,2}\s', line):
+            if start is not None:
+                block = range(start + 1, i)
+                if not any(outside[j] and lines[j].lstrip().startswith('### ') for j in block):
+                    for j in block:
+                        item = _TOPIC_LIST_ITEM.fullmatch(lines[j]) if outside[j] else None
+                        if item and not _THEMATIC_BREAK.fullmatch(lines[j]) and not _REASONING_TAG_PATTERN.search(lines[j]):
+                            fixed[j] = f'### {item.group(1)}'
+                        elif outside[j] and lines[j][:1] in (' ', '\t'):
+                            fixed[j] = lines[j].strip()
+            start = i if line.strip() == '## Key Topics' else None
     return fixed
 
 
@@ -332,19 +365,31 @@ def _summary_from_model(chunks) -> str:
     # Which lines are outside the model's reasoning (counted as below) and
     # outside a Transcript or User Notes section the model repeated, which is
     # left out below up to the next '## ' heading.
-    outside, depth, reserved = [], 0, False
+    # A section heading at level one ends such a section too, other headings
+    # at level one do not. ``starts`` holds, for each line outside the
+    # reasoning that starts a section, whether that section is left out.
+    outside, starts, depth, reserved = [], [], 0, False
     for line in lines:
-        if depth == 0 and re.match(r'\s*##\s', line):
-            reserved = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+        start = None
+        if depth == 0:
+            section = _SUMMARY_SECTION_HEADING.fullmatch(line)
+            if re.match(r'\s*##\s', line) or (section and len(section.group(1)) == 1):
+                reserved = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+                start = reserved
         outside.append(depth == 0 and not reserved)
+        starts.append(start)
         for slash in _REASONING_TAG_PATTERN.findall(line):
             depth = max(0, depth - 1) if slash else depth + 1
     open_tags = 0
-    for line in _summary_list_items_fixed(_summary_heading_levels_fixed(lines, outside), outside):
+    fixed = _summary_list_items_fixed(_summary_heading_levels_fixed(lines, outside), outside)
+    for i, line in enumerate(_summary_topic_list_fixed(fixed, outside)):
         tags = _REASONING_TAG_PATTERN.findall(line)
-        if re.match(r'\s*##\s', line):
+        # A heading the fix above made a '### ' topic starts no section.
+        start = starts[i] if re.match(r'\s*#{1,2}\s', line) else None
+        if start is not None or re.match(r'\s*##\s', line):
             sections = True
-            skipping = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+            skipping = start if start is not None else (
+                _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None)
         else:
             if skipping and open_tags and '/' in tags:
                 skipping = False  # never drop the tag that closes the reasoning
@@ -2952,6 +2997,30 @@ def set_auto_install_when_idle_cmd(enabled: bool):
     config = get_config()
     if config.set_auto_install_when_idle(enabled):
         print(json.dumps({"success": True, "auto_install_when_idle": enabled}))
+    else:
+        print(json.dumps({"success": False, "error": "Failed to persist setting"}))
+
+
+@cli.command(name='set-keep-running')
+@click.argument('enabled', type=bool)
+def set_keep_running_cmd(enabled: bool):
+    """Set whether Steno keeps running when its window is closed."""
+    from src.config import get_config
+    config = get_config()
+    if config.set_keep_running_enabled(enabled):
+        print(json.dumps({"success": True, "keep_running_enabled": enabled}))
+    else:
+        print(json.dumps({"success": False, "error": "Failed to persist setting"}))
+
+
+@cli.command(name='set-spellcheck')
+@click.argument('enabled', type=bool)
+def set_spellcheck_cmd(enabled: bool):
+    """Set whether spelling is checked while typing."""
+    from src.config import get_config
+    config = get_config()
+    if config.set_spellcheck_enabled(enabled):
+        print(json.dumps({"success": True, "spellcheck_enabled": enabled}))
     else:
         print(json.dumps({"success": False, "error": "Failed to persist setting"}))
 

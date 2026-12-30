@@ -23,7 +23,8 @@ on:
     paths-ignore:
       - 'website/**'
     tags:
-      - 'v*.*.*'
+      # Final versions only: a tag like v1.0.0-rc.1 would be published as a full release.
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: write
@@ -55,6 +56,10 @@ jobs:
         run: |
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Read which platforms this version is released without
+        id: hold
+        run: node app/scripts/release-hold.mjs
 
       - name: Install Python dependencies
         shell: pwsh
@@ -109,6 +114,12 @@ jobs:
         run: |
           pyinstaller stenoai.spec --noconfirm
           Get-ChildItem dist/stenoai | Select-Object Name, Length | Format-Table
+
+      # The licence list of the Python side is written from a build
+      # (scripts/python_licenses.py). A component it does not name fails the
+      # build; other versions only warn, since requirements.txt has ranges.
+      - name: Compare the Python licence list with this build
+        run: python scripts/python_licenses.py dist/stenoai --check
 
       - name: Smoke-test bundled CLI
         shell: pwsh
@@ -230,7 +241,7 @@ jobs:
       # build), then upload latest.yml (the updater manifest), the NSIS .exe
       # it references, the .blockmap (differential updates), and the zip.
       - name: Attach Windows assets to the release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.hold.outputs.windows == 'false'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

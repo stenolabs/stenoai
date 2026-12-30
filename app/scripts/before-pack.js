@@ -4,7 +4,9 @@
 // Steno.mcpb into steno-mcp/dist, which extraResources copies into the app's
 // resources/steno-mcp. Runs for every package.json and CI-config build, so no
 // workflow can package the app without it. Idempotent; runs once per arch.
+// AppImages also leave out the libraries electron-builder would add.
 module.exports = async function beforePack(context) {
+  const { targets, packager, arch } = context;
   if (context?.electronPlatformName === 'win32') {
     const fs = require('fs');
     const path = require('path');
@@ -18,4 +20,8 @@ module.exports = async function beforePack(context) {
   }
   const { buildStenoMcp } = await import('./build-steno-mcp.mjs');
   await buildStenoMcp();
+  if (targets.some((target) => target.name.toLowerCase() === 'appimage')) {
+    const { useAppImageToolsWithoutLibraries } = require('./appimage-tools');
+    await useAppImageToolsWithoutLibraries(packager.config.toolsets?.appimage, arch);
+  }
 };

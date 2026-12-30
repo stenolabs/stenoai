@@ -151,6 +151,7 @@ test('main.js reports a recording as in flight until it is handed over', () => {
       activeQueryProcs: new Map(),
       contextQueries: new Map(),
       activeReprocessJobs: new Map(),
+      meetingTransfer: null,
       powerMonitor: { getSystemIdleTime: () => 700 },
       IDLE_AUTO_INSTALL_THRESHOLD_SECONDS: 600,
       ...state,
@@ -161,6 +162,7 @@ test('main.js reports a recording as in flight until it is handed over', () => {
     { systemAudioRecordingActive: true },
     { pendingCaptureStop: { promise: Promise.resolve() } },
     { sysAudioHandoff: Promise.resolve() },
+    { meetingTransfer: { isWriting: () => true } },
     { systemAudioRecordingActive: undefined }, // unknown is not "no"
     { installAsksForPassword: () => true },
   ]) {
