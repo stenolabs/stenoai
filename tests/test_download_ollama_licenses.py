@@ -110,17 +110,32 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             (work / "licenses" / text).write_text(content)
         path = os.environ["PATH"]
         if hide:
-            # The same tools as on this machine, without the ones in ``hide``.
-            sysbin = tmp / "sysbin"
-            sysbin.mkdir()
-            for d in filter(None, path.split(os.pathsep)):
-                folder = Path(d).resolve()
-                for tool in folder.glob("*") if folder.is_dir() else ():
-                    link = sysbin / tool.name
-                    if tool.name in hide or link.is_symlink() or not tool.is_file() or not os.access(tool, os.X_OK):
+            # The PATH of this machine, with each folder that holds a tool in
+            # ``hide`` replaced by a folder of links to its other tools, in the
+            # same place. Other folders stay as they are: on macOS a PATH folder
+            # can hold entries a user may not read, and a wrapper elsewhere in
+            # it may run a tool by name.
+            kept = []
+            for n, d in enumerate(filter(None, path.split(os.pathsep))):
+                if not any(os.path.isfile(os.path.join(d, name)) for name in hide):
+                    kept.append(d)
+                    continue
+                sysbin = tmp / f"sysbin{n}"
+                sysbin.mkdir()
+                kept.append(str(sysbin))
+                try:
+                    names = sorted(os.listdir(d))
+                except OSError:
+                    continue
+                for name in names:
+                    tool = os.path.join(d, name)
+                    link = sysbin / name
+                    # os.path.isfile and os.access return False where Path.is_file
+                    # would raise on an entry this user may not read.
+                    if name in hide or link.is_symlink() or not os.path.isfile(tool) or not os.access(tool, os.X_OK):
                         continue
-                    link.symlink_to(tool)
-            path = str(sysbin)
+                    link.symlink_to(os.path.realpath(tool))
+            path = os.pathsep.join(kept)
         env = {**os.environ, "PATH": f"{fake}{os.pathsep}{path}", "CURL_LOG": str(tmp / "curl.log")}
         result = subprocess.run(["bash", str(script)], cwd=work, env=env, capture_output=True, text=True)
         log = (tmp / "curl.log").read_text() if (tmp / "curl.log").exists() else ""
