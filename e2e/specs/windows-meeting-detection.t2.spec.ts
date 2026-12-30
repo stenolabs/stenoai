@@ -96,6 +96,26 @@ test('opted-in auto-record survives mute and a native PID handoff; sustained end
   await expect.poll(() => recording(page), { timeout: 20000 }).toBe(false);
 });
 
+for (const route of ['settings', 'config-file']) test(`turning detection off via ${route} still ends the owned recording`, async ({ launchApp, userDataDir }) => {
+  configure(userDataDir, true);
+  const { app, page } = await launchApp({ fakeAudio: true, env });
+  await detect(app, rows('hdxrtcengine.exe'));
+  await expect.poll(() => recording(page)).toBe(true);
+  if (route === 'settings') {
+    expect((await page.evaluate(() => window.stenoai.settings.setAutoDetectMeetings(false))).success).toBe(true);
+  } else {
+    writeUserConfig(userDataDir, { auto_detect_meetings_enabled: false });
+    // Exercise the real watchFile poll rather than another settings IPC write.
+    await page.waitForTimeout(1500);
+  }
+  await detect(app, [...rows('hdxrtcengine.exe').filter(s => s.direction === 'render'), ...rows('zoom.exe', 4343)]);
+  expect(await recording(page)).toBe(true);
+  for (let i = 0; i < 8; ++i) { await send(app, rows('zoom.exe', 4343)); await page.waitForTimeout(100); }
+  await expect.poll(() => recording(page), { timeout: 20000 }).toBe(false);
+  await detect(app, rows('zoom.exe', 4343));
+  expect(await recording(page)).toBe(false);
+});
+
 test('Windows browser duplex prompts only inside a calendar event', async ({ launchApp, userDataDir }) => {
   configure(userDataDir, true);
   const calendar = path.join(userDataDir, 'e2e-calendar.json');

@@ -93,6 +93,17 @@ test('spawn error releases the watchdog and schedules only one recovery', () => 
   assert.equal(h.children.length, 2);
 });
 
+test('restarting an observer for a recording with detection off does not re-enable new starts', () => {
+  const h = supervisor();
+  h.context.micMonitorEndsWithMeeting = true;
+  h.context.startMicMonitor();
+  assert.equal(h.context.windowsMeetings.enabled, false);
+  h.children[0].emit('close', 1, null);
+  h.advance(1000);
+  assert.equal(h.children.length, 2);
+  assert.equal(h.context.windowsMeetings.enabled, false);
+});
+
 test('browser calendar recheck survives a Windows helper outage', () => {
   const h = supervisor(), evaluated = [];
   Object.assign(h.context, {

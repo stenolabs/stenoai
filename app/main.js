@@ -9575,7 +9575,7 @@ function startMicMonitor() {
     stdio: ['ignore', 'pipe', 'pipe'],
     ...(linux && { env: withoutBackendCredentials(process.env) }),
   });
-  windowsMeetings.setEnabled(true);
+  windowsMeetings.setEnabled(!micMonitorEndsWithMeeting);
   micMonitorProc = proc;
   if (linux && !linuxMicTracker) {
     linuxMicTracker = createLinuxMicTracker({
@@ -9855,8 +9855,11 @@ async function handleMicEvent(line, classifiedWindows = false) {
   }
   if (!evt || typeof evt !== 'object') return;
   if (windowsMeetings.isWindows) {
-    if (!windowsMeetings.enabled) return;
+    if (!windowsMeetings.observing) return;
     if (!classifiedWindows) { windowsMeetings.accept(evt); return; }
+    // Disabled detection may observe the owned meeting's end, but cannot
+    // announce or authorize another start.
+    if (!windowsMeetings.enabled && evt.event !== 'stop') return;
   }
   const meetingApp = classifiedWindows || isMeetingApp(evt, { allowDeviceLevelFallback: ALLOW_DEVICE_LEVEL_FALLBACK });
   if (evt.app_id === STENO_BUNDLE_ID) return; // never react to our own recording
@@ -10295,7 +10298,10 @@ function setupDevNotificationTriggers() {
 
 function setupAutoMeetingDetector() {
   windowsMeetings.watchConfig(fs, configJsonPath(), loadAutoDetectMeetingsEnabled, enabled => {
-    if (enabled) setupAutoMeetingDetector(); else stopMicMonitor();
+    if (enabled) {
+      micMonitorEndsWithMeeting = false;
+      setupAutoMeetingDetector();
+    } else disableNewMeetingDetection();
   });
   if (IS_E2E) return;
   // Dev mode still requires the env var so a developer running `npm start`
@@ -12344,6 +12350,20 @@ ipcMain.handle('get-auto-detect-meetings', async () => {
   }
 });
 
+function disableNewMeetingDetection() {
+  // Keep the observer only for the recording already owned by a meeting.
+  offeredDetection?.close();
+  offeredDetection = null;
+  if (ownMeeting()) {
+    micMonitorEndsWithMeeting = true;
+    clearBrowserRechecks();
+    clearTimeout(detectionOffTimer);
+    detectionOffTimer = setTimeout(() => {
+      if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
+    }, MEETING_START_WAIT_MS);
+  } else stopMicMonitor();
+}
+
 ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
   try {
     sendDebugLog(`Setting auto-detect to: ${enabled}`);
@@ -12369,20 +12389,7 @@ ipcMain.handle('set-auto-detect-meetings', async (_event, enabled) => {
           startMicMonitor();
         }
       } else {
-        // Its "Take Notes" would start a recording that nothing ends any more.
-        offeredDetection?.close();
-        offeredDetection = null;
-        if (ownMeeting()) {
-          micMonitorEndsWithMeeting = true;
-          clearBrowserRechecks();
-          // Unless its recording never comes.
-          clearTimeout(detectionOffTimer);
-          detectionOffTimer = setTimeout(() => {
-            if (micMonitorEndsWithMeeting && !autoStartedSession?.recording) stopMicMonitor();
-          }, MEETING_START_WAIT_MS);
-        } else {
-          stopMicMonitor();
-        }
+        disableNewMeetingDetection();
       }
     }
     return parsed;

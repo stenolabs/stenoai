@@ -26,8 +26,25 @@ class WindowsMeetingSession {
     this.stopWatching = () => { fs.unwatchFile(file, listener); this.stopWatching = null; };
   }
   close() { this.stopWatching?.(); }
-  setEnabled(enabled) { this.enabled = enabled; if (!enabled) this.detector.reset(); }
-  accept(evt) { if (this.isWindows && this.enabled) this.detector.accept(evt); }
+  setEnabled(enabled) {
+    this.enabled = enabled;
+    // Retain established evidence while its owned recording ends. Disabling
+    // new detections must not erase the very occurrence that can stop it.
+    if (!enabled) {
+      if (!this.getSession()?.windowsMeeting) this.detector.reset();
+      else {
+        // Only peers already established before consent was disabled may
+        // continue the owned meeting. Unconfirmed starts need fresh consent.
+        for (const [key, group] of this.detector.groups || []) {
+          if (!group.detected) this.detector.groups.delete(key);
+        }
+      }
+    }
+  }
+  get observing() { return this.enabled || Boolean(this.getSession()?.windowsMeeting); }
+  accept(evt) {
+    if (this.isWindows && this.observing) this.detector.accept(evt, { allowNewGroups: this.enabled });
+  }
   active(evt) { return !this.isWindows || (this.enabled && this.activeApps.has(evt.app_id)); }
   requestActive(token) {
     return !this.isWindows || token === undefined ||

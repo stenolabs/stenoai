@@ -288,3 +288,83 @@ test('native PID handoff preserves the owned recording until the replacement als
   assert.deepEqual(requests, ['auto-paused']);
   assert.equal(timers[1].ms, 10000);
 });
+
+test('re-enabling detection freshly confirms a group that became active while disabled', () => {
+  const { snapshot, duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  let at = 0;
+  const events = [];
+  const session = new WindowsMeetingSession({ platform: () => 'win32', now: () => at,
+    getSession: () => ({ windowsMeeting: true }), onEvent: evt => events.push(evt) });
+  function send(time, rows) { at = time; session.accept(snapshot(rows)); }
+  const owned = duplex('hdxrtcengine.exe', 100);
+  send(0, owned); send(4000, owned);
+  // An unconfirmed group also must not finish confirmation while disabled.
+  send(6000, [...owned, ...duplex('zoom.exe', 200)]);
+  session.setEnabled(false);
+  send(10000, [...owned, ...duplex('zoom.exe', 200), ...duplex('hdxrtcengine.exe', 300)]);
+  assert.equal(session.detector.groups.size, 1);
+  assert.deepEqual(events.map(evt => evt.app_name), ['Citrix conferencing']);
+  session.setEnabled(true);
+  send(12000, [...owned, ...duplex('zoom.exe', 200)]);
+  assert.equal(events.length, 1);
+  send(16000, [...owned, ...duplex('zoom.exe', 200)]);
+  assert.deepEqual(events.map(evt => evt.app_name), ['Citrix conferencing', 'Zoom']);
+});
+
+for (const route of ['settings', 'config-file']) test(`${route}: disabled detection keeps only the owned Windows meeting lifecycle`, async () => {
+  const { WindowsMeetingDetector } = require('./windows-meeting-detect');
+  const { snapshot, duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  const h = harness(), timers = [], sent = [], pending = [];
+  let at = 0, enabled = true, watcher, stopped = 0;
+  Object.assign(h, {
+    IS_E2E: true, detectionOffTimer: null, MEETING_END_AUTOSTOP_GRACE_MS: 10000,
+    STENO_BUNDLE_ID: 'steno', callerId: null, lastNotifiedAt: new Map(),
+    sendDebugLog() {}, loadAutoDetectMeetingsEnabled: () => enabled,
+    runPythonScript: async () => JSON.stringify({ success: true }),
+    setTimeout: (fn, ms) => { const timer = { fn, ms }; timers.push(timer); return timer; },
+    setImmediate: fn => fn(),
+    stopMicMonitor: () => { stopped++; h.windowsMeetings.stop(); },
+    mainWindow: { isDestroyed: () => false, webContents: { send: channel => sent.push(channel) } },
+  });
+  h.autoStartedSession = { windowsMeeting: true, recording: true, recordingId: '1',
+    app_id: 'windows:hdxrtcengine.exe:100:1', meetingKey: 'hdxrtcengine.exe:100', pid: 100 };
+  h.systemAudioRecordingActive = true;
+  h.windowsDetector = new WindowsMeetingDetector({ now: () => at,
+    onEvent: evt => pending.push(h.handleMicEvent(JSON.stringify(evt), true)) });
+  h.ipcMain = { handle(_name, handler) { h.setDetection = handler; } };
+  vm.runInContext(section('function disableNewMeetingDetection()', '// Auto-record (#463)') +
+    section('function autoStopEndedMeeting()', '// The detected meeting whose recording'), h);
+  async function send(time, rows) {
+    at = time; await h.handleMicEvent(JSON.stringify(snapshot(rows)));
+    await Promise.all(pending.splice(0));
+  }
+  await send(0, duplex('hdxrtcengine.exe', 100));
+  await send(4000, duplex('hdxrtcengine.exe', 100));
+  enabled = false;
+  if (route === 'settings') assert.equal((await h.setDetection({}, false)).success, true);
+  else {
+    h.windowsMeetings.watchConfig({ watchFile(_file, _options, fn) { watcher = fn; } },
+      'synthetic-config', () => enabled, () => h.disableNewMeetingDetection());
+    watcher();
+  }
+  assert.equal(h.windowsMeetings.enabled, false);
+  assert.equal(h.windowsMeetings.observing, true);
+  assert.equal(h.micMonitorEndsWithMeeting, true);
+  assert.equal(stopped, 0);
+  for (let time = 6000; time <= 10000; time += 2000) {
+    await send(time, [...duplex('hdxrtcengine.exe', 100).slice(1), ...duplex('zoom.exe', 200), ...duplex('hdxrtcengine.exe', 300)]);
+  }
+  assert.equal(h.autoStartedSession.paused, undefined, 'mute cannot end the owned meeting');
+  assert.equal([...h.micActiveApps].some(id => id.includes('zoom.exe')), false, 'new starts are ignored');
+  assert.equal(h.windowsDetector.groups.has('hdxrtcengine.exe:300'), false, 'no post-disable handoff candidate is established');
+  for (let time = 12000; time <= 72000; time += 2000) await send(time, [...duplex('zoom.exe', 200), ...duplex('hdxrtcengine.exe', 300)]);
+  const pause = timers.find(timer => timer.ms === 0);
+  assert.ok(pause, 'healthy absence still confirms the owned end');
+  pause.fn();
+  assert.deepEqual(sent, ['auto-paused']);
+  timers.at(-1).fn();
+  assert.deepEqual(sent, ['auto-paused', 'auto-summarise-requested']);
+  assert.equal(h.autoStartedSession, null);
+  assert.equal(stopped, 1);
+  assert.equal(h.windowsMeetings.observing, false);
+});

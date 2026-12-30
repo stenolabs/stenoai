@@ -76,7 +76,7 @@ function load() {
     constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'), fn('stopMicMonitor'),
     fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
     fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
-    ipc('set-auto-detect-meetings'), ipc('recording-capture-error', 'on'), fn('abandonCaptureForRenderer'),
+    fn('disableNewMeetingDetection'), ipc('set-auto-detect-meetings'), ipc('recording-capture-error', 'on'), fn('abandonCaptureForRenderer'),
   ].join('\n'), sandbox);
   return {
     sandbox, sent, autoStarts, clock,

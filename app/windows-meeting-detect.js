@@ -42,7 +42,7 @@ class WindowsMeetingDetector {
     for (const g of this.groups.values()) { g.since = null; g.missing = null; }
     this.lastAt = null;
   }
-  accept(e) {
+  accept(e, { allowNewGroups = true } = {}) {
     if (!validateSnapshot(e)) return false;
     const at = this.now();
     if (!e.healthy || e.endpoints === 0) { this.suspend(); return true; }
@@ -60,7 +60,7 @@ class WindowsMeetingDetector {
       g[s.direction] = true; evidence.set(key, g);
     }
     for (const [key, signal] of evidence) {
-      if (!this.groups.has(key) && this.groups.size < 512 && signal.capture && signal.render) {
+      if (allowNewGroups && !this.groups.has(key) && this.groups.size < 512 && signal.capture && signal.render) {
         this.groups.set(key, { ...signal, sequence: ++this.sequence, since: at, missing: null, detected: false });
       }
     }
