@@ -1,11 +1,14 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.license_bundle_guard import (
+    REPO_LICENSES,
     REQUIRED_LICENSES,
     reject_gpl_libraries,
     require_licenses,
+    require_repo_licenses,
 )
 
 
@@ -109,6 +112,29 @@ class LicenseBundleGuardTests(unittest.TestCase):
             "libpython3.11.so.1.0", "libtinfo.so.6", "libdbus-1.so.3", "libgomp-cb35b7ff.so.1.0.0",
             "python3.11/lib-dynload/_sqlite3.cpython-311-x86_64-linux-gnu.so", "ollama/lib/ollama/libggml-base.so",
         ])
+
+
+class RepoLicenseGuardTests(unittest.TestCase):
+    def test_the_checked_in_texts_exist(self):
+        require_repo_licenses(Path(__file__).resolve().parent.parent)
+
+    def test_each_missing_or_empty_text_stops_the_build(self):
+        for text, command in REPO_LICENSES.items():
+            with self.subTest(text=text):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                root = Path(tmp.name)
+                for other in REPO_LICENSES:
+                    (root / other).parent.mkdir(parents=True, exist_ok=True)
+                    (root / other).write_text("licence", encoding="utf-8")
+                require_repo_licenses(root)
+
+                (root / text).write_bytes(b"")
+                with self.assertRaisesRegex(SystemExit, re.escape(text)):
+                    require_repo_licenses(root)
+                (root / text).unlink()
+                with self.assertRaisesRegex(SystemExit, re.escape(command)):
+                    require_repo_licenses(root)
 
 
 if __name__ == "__main__":

@@ -45,6 +45,13 @@ _GPL_LIBRARY = re.compile(
 
 _SCRIPT = {"steno-diarize": "scripts/build-diarize-sidecar.sh"}
 
+# Licence texts checked into the repository and bundled on every platform:
+# path below the repository root, and the command that writes it.
+REPO_LICENSES = {
+    # the npm packages electron-builder copies into the app (#695)
+    "licenses/THIRD_PARTY_JS.txt": "npm run licenses:js (in app/)",
+}
+
 
 def _present(path: Path, *, directory: bool) -> bool:
     if directory:
@@ -85,6 +92,13 @@ def reject_gpl_libraries(names: Iterable[str]) -> None:
             "Exclude the Python module that needs it in stenoai.spec, or drop the "
             "library in app/scripts/appimage-tools.js."
         )
+
+
+def require_repo_licenses(repo_root: Path) -> None:
+    """Fail when a licence text that the repository carries is missing or empty."""
+    for text, command in REPO_LICENSES.items():
+        if not _present(repo_root / text, directory=False):
+            raise SystemExit(f"{text} is missing or empty and cannot be bundled. Run {command}.")
 
 
 if __name__ == "__main__":
