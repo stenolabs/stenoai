@@ -346,7 +346,7 @@ pin_from() {  # url, sed expression, pattern the value must match
         exit 1
     }
     # Every match must name the same value; two different ones are ambiguous.
-    value="$(printf '%s\n' "$raw" | sed -n "$2" | tr -d ' \t\r' | sort -u)"
+    value="$(printf '%s\n' "$raw" | sed -n "$2" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sort -u)"
     if [ "$(printf '%s\n' "$value" | wc -l | tr -d '[:space:]')" != 1 ]; then
         echo "Unexpected value in $1: $(printf '%s' "$value" | tr '\n' ' ')" >&2
         exit 1
@@ -450,9 +450,9 @@ if [ "$(uname -s)" = "Darwin" ]; then
 
     # What MLX's CMakeLists.txt builds into libmlx: metal-cpp, fmt, nlohmann/json.
     MLX_CMAKE="https://raw.githubusercontent.com/ml-explore/mlx/${MLX_VERSION}/CMakeLists.txt"
-    FMT_TAG="$(pin_from "$MLX_CMAKE" '/fmtlib\/fmt.git/{n;s|^[[:space:]]*GIT_TAG[[:space:]]*\([^[:space:])]*\).*|\1|p;}' '^[0-9]+\.[0-9]+\.[0-9]+$')"
+    FMT_TAG="$(pin_from "$MLX_CMAKE" '/fmtlib\/fmt.git/{n;s|^[[:space:]]*GIT_TAG[[:space:]]*"\{0,1\}\([^[:space:])"]*\).*|\1|p;}' '^[0-9]+\.[0-9]+\.[0-9]+$')"
     JSON_TAG="$(pin_from "$MLX_CMAKE" 's|.*nlohmann/json/releases/download/\([^/]*\)/json\.tar\.xz.*|\1|p' '^v[0-9]+\.[0-9]+\.[0-9]+$')"
-    METAL_CPP_ZIP="$(pin_from "$MLX_CMAKE" 's|.*/metal/cpp/files/\([^/[:space:])]*\).*|\1|p' '^metal-cpp_[A-Za-z0-9._]+\.zip$')"
+    METAL_CPP_ZIP="$(pin_from "$MLX_CMAKE" 's|.*/metal/cpp/files/\([^/[:space:])"]*\)\([[:space:])"].*\)\{0,1\}$|\1|p' '^metal-cpp_[A-Za-z0-9._]+\.zip$')"
     fetch_license "https://raw.githubusercontent.com/fmtlib/fmt/${FMT_TAG}/LICENSE" fmt/LICENSE "Permission is hereby granted"
     echo "$FMT_TAG" > licenses/fmt/VERSION
     fetch_license "https://raw.githubusercontent.com/nlohmann/json/${JSON_TAG}/LICENSE.MIT" nlohmann-json/LICENSE.MIT "MIT License"

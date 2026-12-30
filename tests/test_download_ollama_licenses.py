@@ -277,6 +277,8 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             ("MINGW64_NT-10.0", "llvm-mingw/20240619/build-llvm.sh", ": ${LLVM_VERSION:=main}\n"),
             ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("GIT_TAG 12.1.0", "GIT_TAG ../x")),
             ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("GIT_TAG 12.1.0", "GIT_TAG 12.1.0-rc1")),
+            ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("metal-cpp_26.zip", "metal-cpp_26.zip/x")),
+            ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("download/v3.11.3/", "download/v3.1 1.3/")),
             ("Linux", "ollama/v9.9.9/Dockerfile", DOCKERFILE + DOCKERFILE.replace("gcc-toolset-11", "gcc-toolset-12")),
         ):
             with self.subTest(system=system):
@@ -294,6 +296,15 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         result, lic, _ = self.run_part("Darwin", self.served(**{"metal/cpp/files/metal-cpp_26.zip": buf.getvalue()}))
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((lic / "metal-cpp/LICENSE.txt").exists())
+
+    def test_quoted_cmake_values_are_read(self):
+        quoted = MLX_CMAKE.replace("GIT_TAG 12.1.0", 'GIT_TAG "12.1.0"').replace(
+            "https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip)",
+            '"https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip")')
+        result, lic, _ = self.run_part("Darwin", self.served(**{"mlx/abc123/CMakeLists.txt": quoted}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "fmt/VERSION").read_text().strip(), "12.1.0")
+        self.assertEqual((lic / "metal-cpp/VERSION").read_text().strip(), "metal-cpp_26.zip")
 
     def test_a_truncated_metal_cpp_licence_stops(self):
         import io
