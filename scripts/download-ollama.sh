@@ -397,16 +397,30 @@ if [ "$(uname -s)" = "Linux" ]; then
     fetch_license "$VULKAN_HEADERS_RAW/LICENSES/MIT.txt" vulkan-hpp/LICENSE-MIT "MIT License"
     echo "$VULKAN_HEADERS_TAG" > licenses/vulkan-hpp/VERSION
 
-    # libgomp, copied into the archive from the gcc-toolset of Ollama's build
-    # image (GPL-3.0-or-later with the GCC Runtime Library Exception).
-    GCC_TOOLSET="$(pin_from "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/Dockerfile" \
-        's|.*/opt/rh/gcc-toolset-\([0-9][0-9]*\)/root/usr/lib64/libgomp.*|\1|p' '^[0-9]+$')"
-    # The toolset ships a later, patched GCC of that series; the licence
-    # texts are the same throughout a series, so its first release has them.
-    GCC_RAW="https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-${GCC_TOOLSET}.1.0"
+    # libgomp (GPL-3.0-or-later with the GCC Runtime Library Exception). Ollama's
+    # Dockerfile copies /usr/lib64/libgomp.so.1 of its AlmaLinux 8 build image;
+    # the gcc-toolset there holds only a linker script. The library's debug link
+    # names the exact package, as in
+    # libgomp.so.1.0.0-8.5.0-28.el8_10.alma.1.x86_64.debug.
+    gomp="$(find . -path ./licenses -prune -o -name 'libgomp.so.1*' -type f -print | sort | awk 'NR == 1')"
+    if [ -z "$gomp" ]; then
+        echo "No libgomp in the Ollama archive" >&2
+        exit 1
+    fi
+    GCC_PACKAGE="$(grep -aoE 'libgomp\.so\.1\.0\.0-[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z_.]+\.debug' "$gomp" | sort -u)" || GCC_PACKAGE=""
+    GCC_PACKAGE="${GCC_PACKAGE#libgomp.so.1.0.0-}"
+    GCC_PACKAGE="${GCC_PACKAGE%.debug}"
+    GCC_PACKAGE="${GCC_PACKAGE%.*}"
+    if ! printf '%s' "$GCC_PACKAGE" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z_.]+$'; then
+        echo "Unexpected value in $gomp: cannot tell its GCC package" >&2
+        exit 1
+    fi
+    # The licence texts of that GCC release; the package's source RPM adds
+    # only the distribution's patches.
+    GCC_RAW="https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-${GCC_PACKAGE%%-*}"
     fetch_license "$GCC_RAW/COPYING3" gcc/COPYING3 "GNU GENERAL PUBLIC LICENSE"
     fetch_license "$GCC_RAW/COPYING.RUNTIME" gcc/COPYING.RUNTIME "GCC RUNTIME LIBRARY EXCEPTION"
-    echo "gcc-toolset-${GCC_TOOLSET}" > licenses/gcc/VERSION
+    echo "gcc-${GCC_PACKAGE} (AlmaLinux 8 source RPM gcc-${GCC_PACKAGE}.src.rpm)" > licenses/gcc/VERSION
 fi
 
 # The runtimes of llvm-mingw, which Ollama's Windows release is built with:
