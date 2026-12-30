@@ -30,8 +30,9 @@ Not listed here: the compiler runtimes in the Ollama archive (GNU
 libgomp on Linux; LLVM libc++, libomp, libunwind and winpthreads on Windows), the
 libraries MLX builds in, and the Python dependencies. The npm packages the desktop app
 ships, with their licence texts, are listed in `THIRD_PARTY_JS.txt` beside this file
-(`licenses/` in the source repository). Not yet listed there: the MCP SDK (`@modelcontextprotocol/server` and
-`@modelcontextprotocol/core`) and zod, which the build bundles into the Steno MCP server.
+(`licenses/` in the source repository). The packages bundled into the Steno MCP server
+(the MCP SDK and zod) have their licence texts in `THIRD_PARTY_LICENSES.txt` beside the
+server and inside `Steno.mcpb`, written by `app/scripts/build-steno-mcp.mjs`.
 
 llama.cpp also builds in stb_image (MIT or public domain), miniaudio (public domain
 or MIT-0) and sheredom's subprocess.h (public domain, Unlicense); their licences sit

@@ -4,7 +4,9 @@
 //   steno-mcp/dist/server/index.mjs   one self-contained ESM file (SDK bundled)
 //   steno-mcp/dist/manifest.json      MCPB manifest (spec 0.3)
 //   steno-mcp/dist/icon.png
-//   steno-mcp/dist/Steno.mcpb         zip of the three above, for Claude Desktop
+//   steno-mcp/dist/THIRD_PARTY_LICENSES.txt  licences of the packages bundled
+//                                     into index.mjs (#695)
+//   steno-mcp/dist/Steno.mcpb         zip of the four above, for Claude Desktop
 //
 // electron-builder copies steno-mcp/dist to resources/steno-mcp (extraResources),
 // so the packaged app ships both the server Steno's own Electron runs with
@@ -63,10 +65,51 @@ export function buildManifest(version) {
   };
 }
 
+const LICENSE_FILE = /^(licen[cs]e|copying)(\.(md|txt))?$/i;
+// Apache-2.0 section 4(d): a NOTICE file travels with the licence.
+const NOTICE_FILE = /^notice(\.(md|txt))?$/i;
+
+// The npm packages Rollup took modules from, read from the build's own module
+// list, so the licence file follows exactly what is in index.mjs.
+export function bundledPackages(moduleIds) {
+  const roots = new Set();
+  for (const id of moduleIds) {
+    const file = id.replace(/\\/g, '/').replace(/^\0/, '').split('?')[0];
+    const at = file.lastIndexOf('/node_modules/');
+    if (at === -1) continue;
+    const rest = file.slice(at + '/node_modules/'.length).split('/');
+    const depth = rest[0].startsWith('@') ? 2 : 1;
+    roots.add(file.slice(0, at + '/node_modules/'.length) + rest.slice(0, depth).join('/'));
+  }
+  return [...roots]
+    .map((root) => {
+      const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+      const licenseFile = fs.readdirSync(root).find((name) => LICENSE_FILE.test(name));
+      if (!licenseFile) {
+        throw new Error(`steno-mcp: ${pkg.name}@${pkg.version} is bundled but ships no licence file`);
+      }
+      const read = (name) => fs.readFileSync(path.join(root, name), 'utf8').replace(/\r\n?/g, '\n').trim();
+      const license = read(licenseFile);
+      if (!license) throw new Error(`steno-mcp: the licence file of ${pkg.name}@${pkg.version} is empty`);
+      const notices = fs.readdirSync(root).filter((name) => NOTICE_FILE.test(name)).map(read).filter(Boolean);
+      const text = [license, ...notices].join('\n\n');
+      return { name: pkg.name, version: pkg.version, license: pkg.license, text };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+}
+
+export function licensesText(packages) {
+  const intro =
+    'The Steno MCP server (server/index.mjs) bundles the following npm packages. ' +
+    'Their licence texts follow, one block per package.';
+  const blocks = packages.map(({ name, version, license, text }) => `${name}@${version} (${license})\n\n${text}`);
+  return `${intro}\n\n-----\n${blocks.join('\n\n-----\n')}\n`;
+}
+
 export async function buildStenoMcp({ outDir = path.join(SRC, 'dist'), quiet = false } = {}) {
   const version = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version;
   fs.rmSync(outDir, { recursive: true, force: true });
-  await build({
+  const result = await build({
     configFile: false,
     root: SRC,
     logLevel: quiet ? 'silent' : 'warn',
@@ -100,14 +143,21 @@ export async function buildStenoMcp({ outDir = path.join(SRC, 'dist'), quiet = f
   const icon = fs.readFileSync(path.join(APP_DIR, 'build', 'icon.png'));
   fs.writeFileSync(path.join(outDir, 'icon.png'), icon);
 
+  const outputs = (Array.isArray(result) ? result : [result]).flatMap((r) => r.output);
+  const packages = bundledPackages(outputs.flatMap((chunk) => chunk.moduleIds ?? []));
+  if (!packages.length) throw new Error('steno-mcp: no bundled packages found; the licence list would be empty');
+  const licenses = Buffer.from(licensesText(packages));
+  fs.writeFileSync(path.join(outDir, 'THIRD_PARTY_LICENSES.txt'), licenses);
+
   const mcpbPath = path.join(outDir, 'Steno.mcpb');
   writeZip(mcpbPath, [
     { name: 'manifest.json', data: Buffer.from(manifest) },
     { name: 'icon.png', data: icon },
     { name: 'server/index.mjs', data: fs.readFileSync(bundlePath) },
+    { name: 'THIRD_PARTY_LICENSES.txt', data: licenses },
   ]);
   if (!quiet) console.log(`steno-mcp: built ${path.relative(APP_DIR, outDir)} (v${version})`);
-  return { outDir, bundlePath, mcpbPath, version };
+  return { outDir, bundlePath, mcpbPath, version, packages };
 }
 
 const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

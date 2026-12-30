@@ -83,7 +83,8 @@ for (const [label, entry] of [
 
 test('the .mcpb holds a valid manifest and the runnable bundle', () => {
   const files = readZip(fs.readFileSync(built.mcpbPath));
-  assert.deepEqual(Object.keys(files).sort(), ['icon.png', 'manifest.json', 'server/index.mjs']);
+  assert.deepEqual(Object.keys(files).sort(), ['THIRD_PARTY_LICENSES.txt', 'icon.png', 'manifest.json', 'server/index.mjs']);
+  assert.deepEqual(files['THIRD_PARTY_LICENSES.txt'], fs.readFileSync(path.join(built.outDir, 'THIRD_PARTY_LICENSES.txt')));
   const manifest = JSON.parse(files['manifest.json'].toString('utf8'));
   assert.equal(manifest.manifest_version, '0.3');
   assert.equal(manifest.version, built.version);
@@ -92,6 +93,20 @@ test('the .mcpb holds a valid manifest and the runnable bundle', () => {
   assert.deepEqual(manifest.server.mcp_config.args, ['${__dirname}/server/index.mjs']);
   assert.deepEqual(files['server/index.mjs'], fs.readFileSync(built.bundlePath));
   assert.ok(!files['server/index.mjs'].toString('utf8').includes('__STENO_VERSION__'));
+});
+
+test('the licences of every bundled package ship beside the server (#695)', () => {
+  const names = built.packages.map((p) => p.name);
+  for (const expected of ['@modelcontextprotocol/server', '@modelcontextprotocol/core', 'zod']) {
+    assert.ok(names.includes(expected), `${expected} missing from ${names.join(', ')}`);
+  }
+  const text = fs.readFileSync(path.join(built.outDir, 'THIRD_PARTY_LICENSES.txt'), 'utf8');
+  for (const { name, version } of built.packages) {
+    const header = `${name}@${version}`;
+    assert.ok(text.includes(`\n${header} (`), `no licence block for ${header}`);
+    const block = text.split(`\n${header} (`)[1].split('\n\n-----\n')[0];
+    assert.match(block, /Permission is hereby granted|Apache License|ISC License|BSD/, `${header} has no licence text`);
+  }
 });
 
 test('diagnostics redact content, cap the log, and keep stderr prefixed', () => {
