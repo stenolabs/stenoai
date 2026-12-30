@@ -92,10 +92,6 @@ class LicenseBundleGuardTests(unittest.TestCase):
         self.assertIn("Silero Team", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PortedCodeLicenseTests(unittest.TestCase):
     """Licences of code taken over from other projects (#695)."""
 
@@ -113,14 +109,16 @@ class PortedCodeLicenseTests(unittest.TestCase):
                 (root / "licenses" / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / "licenses" / rel).write_text("text")
             self.assertEqual(len(ported_code_license_datas(root)), len(PORTED_CODE_LICENSES))
-            first = next(iter(PORTED_CODE_LICENSES))
-            (root / "licenses" / first).write_text("")
-            with self.assertRaises(SystemExit) as ctx:
-                ported_code_license_datas(root)
-            self.assertIn(first, str(ctx.exception))
-            (root / "licenses" / first).unlink()
-            with self.assertRaises(SystemExit):
-                ported_code_license_datas(root)
+            for rel in PORTED_CODE_LICENSES:
+                path = root / "licenses" / rel
+                path.write_text("")
+                with self.assertRaises(SystemExit) as ctx:
+                    ported_code_license_datas(root)
+                self.assertIn(rel, str(ctx.exception))
+                path.unlink()
+                with self.assertRaises(SystemExit):
+                    ported_code_license_datas(root)
+                path.write_text("text")
 
     def test_notices_name_every_text(self):
         repo = Path(__file__).resolve().parent.parent
@@ -130,4 +128,9 @@ class PortedCodeLicenseTests(unittest.TestCase):
 
     def test_spec_bundles_them(self):
         repo = Path(__file__).resolve().parent.parent
-        self.assertIn("ported_code_license_datas(Path(SPECPATH))", (repo / "stenoai.spec").read_text(encoding="utf-8"))
+        lines = (repo / "stenoai.spec").read_text(encoding="utf-8").splitlines()
+        self.assertIn("datas += ported_code_license_datas(Path(SPECPATH))", [line.strip() for line in lines])
+
+
+if __name__ == "__main__":
+    unittest.main()
