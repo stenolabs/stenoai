@@ -431,7 +431,9 @@ jobs:
     - name: Create Release with Assets
       uses: softprops/action-gh-release@v1
       with:
-        name: Steno ${{ github.event.inputs.version || steps.package_version.outputs.version }}
+        name: Steno ${{ github.event.inputs.version || steps.package_version.outputs.version }}${{ steps.hold.outputs.prerelease && ' beta' }}
+        # From the start: installed apps would update to a beta that is marked later.
+        prerelease: ${{ steps.hold.outputs.prerelease }}
         body: |
           ## Steno v${{ github.event.inputs.version || steps.package_version.outputs.version }}
 
@@ -487,7 +489,7 @@ jobs:
         node-version: '20'
 
     - name: Announce release on Discord
-      if: startsWith(github.ref, 'refs/tags/v')
+      if: startsWith(github.ref, 'refs/tags/v') && steps.hold.outputs.prerelease != 'true'
       continue-on-error: true
       env:
         DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
