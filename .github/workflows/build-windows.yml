@@ -102,6 +102,13 @@ jobs:
           pyinstaller stenoai.spec --noconfirm
           Get-ChildItem dist/stenoai | Select-Object Name, Length | Format-Table
 
+      # The licence list of the Python side is written by hand from a build
+      # (scripts/python_licenses.py). requirements.txt has version ranges, so a
+      # build can bundle other versions than the list names: warn, do not block.
+      - name: Compare the Python licence list with this build
+        continue-on-error: true
+        run: python scripts/python_licenses.py dist/stenoai --check
+
       - name: Smoke-test bundled CLI
         shell: pwsh
         run: |

@@ -3,13 +3,16 @@ import unittest
 from pathlib import Path
 
 from scripts.python_licenses import (
+    BUILD_TOOL_DISTRIBUTIONS,
     BUILD_TOOL_PACKAGES,
     OUTPUT,
     PLATFORMS,
+    block_titles,
     bundled_distributions,
     licence_texts,
     python_licence_datas,
     reject_build_tool_modules,
+    stale_titles,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -21,20 +24,30 @@ class BuildToolModuleGuardTests(unittest.TestCase):
     def test_clean_toc_passes(self):
         reject_build_tool_modules([("numpy", "/x/numpy/__init__.py", "PYMODULE"), ("pyinstaller_ish", "", "PYMODULE")])
 
+    # PyInstaller and the packages it brings along; a name dropped from
+    # BUILD_TOOL_PACKAGES fails test_known_tools.
+    TOOLS = ("PyInstaller", "altgraph", "_pyinstaller_hooks_contrib", "macholib", "pefile", "ordlookup", "win32ctypes")
+
     def test_build_tool_module_fails(self):
-        for name in ("PyInstaller.utils.hooks", "altgraph.Graph", "PyInstaller", "win32ctypes.pywin32", "pefile"):
+        for name in ("PyInstaller.utils.hooks", "altgraph.Graph", "win32ctypes.pywin32", *self.TOOLS,
+                     *(f"{tool}.sub" for tool in self.TOOLS)):
             with self.subTest(name=name), self.assertRaises(SystemExit) as ctx:
                 reject_build_tool_modules([("click", "", "PYMODULE"), (name, "", "PYMODULE")])
             self.assertIn(name, str(ctx.exception))
 
     def test_known_tools(self):
-        self.assertIn("PyInstaller", BUILD_TOOL_PACKAGES)
-        self.assertIn("altgraph", BUILD_TOOL_PACKAGES)
+        self.assertEqual(set(BUILD_TOOL_PACKAGES), set(self.TOOLS))
 
     def test_spec_runs_the_guard_and_leaves_numpys_hook_out(self):
         lines = [line.strip() for line in (REPO / "stenoai.spec").read_text(encoding="utf-8").splitlines()]
         self.assertIn("reject_build_tool_modules(a.pure)", lines)
         self.assertNotIn("hiddenimports += collect_submodules('numpy')", lines)
+        # numpy's submodules are still collected, only without numpy._pyinstaller.
+        collect = [line for line in lines if line.startswith("hiddenimports += collect_submodules('numpy'")]
+        self.assertEqual(
+            collect,
+            ["hiddenimports += collect_submodules('numpy', filter=lambda name: not name.startswith('numpy._pyinstaller'))"],
+        )
 
 
 class PythonLicenceFileTests(unittest.TestCase):
@@ -52,7 +65,9 @@ class PythonLicenceFileTests(unittest.TestCase):
                     self.assertIn("\n" + title + "\n", text)
                 for package in ("certifi ", "numpy ", "pydantic_core ", "tqdm "):
                     self.assertIn("\n" + package, text)
-                self.assertNotRegex(text, r"\n(?i:pyinstaller|altgraph|pefile|pywin32-ctypes) [\d.]+ \(")
+                self.assertNotRegex(
+                    text, r"\n(?i:pyinstaller|pyinstaller-hooks-contrib|altgraph|macholib|pefile|pywin32-ctypes) [\d.]+ \("
+                )
 
     def test_missing_file_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,11 +104,16 @@ class BundledDistributionTests(unittest.TestCase):
             _fake_dist(site, "ns-sdk", {"ns/sdk/__init__.py": "", "ns/sdk/data.bin": ""})
             _fake_dist(site, "native", {"native/_ext.so": "", "native.libs/libz.so": ""})
             _fake_dist(site, "unused", {"unused.py": ""})
-            _fake_dist(site, "pefile", {"pefile.py": ""})
+            # Every build tool, even if its modules got into the archive.
+            tools = {"pyinstaller": "PyInstaller", "pyinstaller-hooks-contrib": "_pyinstaller_hooks_contrib",
+                     "altgraph": "altgraph", "macholib": "macholib", "pefile": "pefile", "pywin32-ctypes": "win32ctypes"}
+            self.assertEqual(set(tools), BUILD_TOOL_DISTRIBUTIONS)
+            for dist_name, module in tools.items():
+                _fake_dist(site, dist_name, {f"{module}/__init__.py": ""})
             (internal / "native.libs").mkdir(parents=True)
             (internal / "native.libs" / "libz.so").write_text("")
             (internal / "ns_sdk-1.0.dist-info").mkdir()  # metadata alone is not code
-            found = bundled_distributions({"ns", "ns.api", "pefile"}, internal, [str(site)])
+            found = bundled_distributions({"ns", "ns.api", *tools.values()}, internal, [str(site)])
             self.assertEqual([d.metadata["Name"] for d in found], ["native", "ns-api"])
 
     def test_licence_files_named_in_metadata_count(self):
@@ -116,3 +136,33 @@ class BundledDistributionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaleFileTests(unittest.TestCase):
+    """--check: CI compares a fresh render of the build with the file in the repository."""
+
+    @staticmethod
+    def _text(*titles):
+        sep = "\n\n" + "-" * 72 + "\n"
+        return "head" + sep + sep.join(f"{t}\n\nlicence" for t in titles) + "\n"
+
+    def test_same_packages_pass_whatever_the_cpython_patch(self):
+        old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
+        new = self._text("CPython 3.11.18", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
+        self.assertEqual(stale_titles(new, old), [])
+
+    def test_a_new_version_or_package_is_reported(self):
+        old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
+        new = self._text("CPython 3.11.9", "PyInstaller 6.2 bootloader", "numpy 2.4.7 (BSD)", "tqdm 4.0 (MIT)")
+        self.assertEqual(stale_titles(new, old), [
+            "- PyInstaller 6.1 bootloader", "- numpy 2.4.6 (BSD)",
+            "+ PyInstaller 6.2 bootloader", "+ numpy 2.4.7 (BSD)", "+ tqdm 4.0 (MIT)",
+        ])
+        self.assertTrue(stale_titles(new, ""))
+
+    def test_the_files_in_the_repository_parse(self):
+        for name in ("linux", "windows", "macos"):
+            with self.subTest(platform=name):
+                titles = block_titles((REPO / "licenses/python" / OUTPUT.format(platform=name)).read_text(encoding="utf-8"))
+                self.assertTrue(any(t.startswith("PyInstaller ") for t in titles))
+                self.assertTrue(any(t.startswith("numpy ") for t in titles))
