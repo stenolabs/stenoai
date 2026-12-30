@@ -31,7 +31,7 @@ test('stopping an older capture leaves the newer one running', async ({ launchAp
   const pidFile = path.join(userDataDir, 'pw-record.pids');
   fs.mkdirSync(bin);
   const script = (name: string, body: string) =>
-    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n[ "$1" = "--version" ] && exit 0\n${body}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\ncase "$1" in --version|--help) exit 0;; esac\n${body}\n`, { mode: 0o755 });
   script('pw-dump', `echo '${DUMP}'`);
   script('pw-record', `echo $$ >> '${pidFile}'\nexec sleep 300`);
   const pids = () =>

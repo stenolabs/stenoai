@@ -42,6 +42,7 @@ import { primeDebugLogs } from '@/lib/debugLogs';
 import { useMeetingTransferEvents } from '@/hooks/useMeetingTransfer';
 import { WhatsNewProvider } from '@/components/WhatsNew';
 import { FirstRunTips } from '@/components/FirstRunTips';
+import { StorageUnreachableNotice } from '@/components/StorageUnreachableNotice';
 
 async function hasInstalledTranscriptionModel() {
   return (await checkTranscriptionReadiness()).ready;
@@ -275,6 +276,7 @@ export function App() {
       <AskBarProvider>
         <RouteView route={route} />
         <QuitDialog />
+        <StorageUnreachableNotice hidden={route === '/settings' || route.startsWith('/settings?')} />
         <PrivacyConsentModal open={showPrivacyModal} />
         <ImportDropZone />
         {/* One first-run tip at a time; never during onboarding or a recording. */}

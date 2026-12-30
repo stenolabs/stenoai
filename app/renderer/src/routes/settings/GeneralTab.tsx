@@ -72,6 +72,7 @@ const MAX_LEAD_MINUTES = 30;
 const OPEN_PROVIDERS: AutoOpenProvider[] = ['meet', 'zoom', 'teams'];
 
 export function GeneralTab() {
+  const autoStopDescriptionId = React.useId();
   const { theme, setTheme } = useTheme();
   const notifications = useNotificationsSetting();
   const setNotifications = useSetNotifications();
@@ -90,12 +91,12 @@ export function GeneralTab() {
   })();
   const autoDetect = useAutoDetectMeetingsSetting();
   const setAutoDetect = useSetAutoDetectMeetings();
-  // Mirror main's gate: Windows Core Audio, or per-app monitoring on macOS 14+.
-  // Keep the macOS version fallback permissive while the OS probe loads.
+  // Mirror main: Windows Core Audio, Linux PipeWire, or macOS 14+.
   const autoDetectSupported = (() => {
     const data = systemAudioSupport.data;
-    if (!data) return true; // probe still loading — don't disable prematurely
+    if (!data) return true;
     if (data.platform === 'win32') return true;
+    if (data.platform === 'linux') return data.supported === true;
     if (data.platform !== 'darwin') return false;
     const major = parseInt(String(data.osVersion).split('.')[0], 10);
     if (!Number.isFinite(major)) return true; // permissive on parse failure
@@ -590,11 +591,13 @@ export function GeneralTab() {
         description={
           autoDetectSupported
             ? t('settings.general.autoDetect.description')
-            : systemAudioSupport.data?.osVersion
-              ? t('settings.general.autoDetect.requiresMacosWithVersion', {
-                  osVersion: systemAudioSupport.data.osVersion,
-                })
-              : t('settings.general.autoDetect.requiresMacos')
+            : systemAudioSupport.data?.platform === 'linux'
+              ? t('settings.general.autoDetect.requiresPipewire')
+              : systemAudioSupport.data?.osVersion
+                ? t('settings.general.autoDetect.requiresMacosWithVersion', {
+                    osVersion: systemAudioSupport.data.osVersion,
+                  })
+                : t('settings.general.autoDetect.requiresMacos')
         }
       >
         <Switch
@@ -609,6 +612,7 @@ export function GeneralTab() {
         <AutoRecordRow
           detectionSupported={autoDetectSupported}
           detectionOn={autoDetectSupported && autoDetect.data === true}
+          linux={systemAudioSupport.data?.platform === 'linux'}
         />
         <CallerIdRow />
       </SubSettings>
@@ -691,6 +695,7 @@ export function GeneralTab() {
       <SettingRow
         label={t('settings.general.autoStopSilence')}
         description={t('settings.general.endRecordingStart')}
+        descriptionId={autoStopDescriptionId}
         noBorder
       >
         <div className="flex items-center gap-3">
@@ -701,7 +706,13 @@ export function GeneralTab() {
               silenceAutoStop.data === undefined || silenceAutoStop.data.enabled === false
             }
           >
-            <SelectTrigger className="h-8 w-28 text-sm">
+            {/* Neither control is the row's direct child, so SettingRow
+                cannot name or describe them. */}
+            <SelectTrigger
+              aria-label={t('settings.general.autoStopSilence.duration')}
+              aria-describedby={autoStopDescriptionId}
+              className="h-8 w-28 text-sm"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -713,6 +724,8 @@ export function GeneralTab() {
             </SelectContent>
           </Select>
           <Switch
+            aria-label={t('settings.general.autoStopSilence')}
+            aria-describedby={autoStopDescriptionId}
             checked={silenceAutoStop.data?.enabled ?? true}
             onCheckedChange={(v) => setSilenceAutoStopEnabled.mutate(v)}
             disabled={silenceAutoStop.data === undefined}
@@ -746,12 +759,18 @@ export function GeneralTab() {
 
       <SettingRow
         label={t('settings.general.installUpdatesAutomatically')}
-        description={t('settings.general.whenAppIdle')}
+        description={
+          autoInstallWhenIdle.data?.fromSystem
+            ? t('settings.general.whenAppIdleFromSystem')
+            : autoInstallWhenIdle.data?.supported === false
+              ? t('settings.general.whenAppIdleUnsupported')
+              : t('settings.general.whenAppIdle')
+        }
       >
         <Switch
-          checked={autoInstallWhenIdle.data ?? true}
+          checked={autoInstallWhenIdle.data ? autoInstallWhenIdle.data.enabled && autoInstallWhenIdle.data.supported : true}
           onCheckedChange={(v) => setAutoInstallWhenIdle.mutate(v)}
-          disabled={autoInstallWhenIdle.data === undefined}
+          disabled={!autoInstallWhenIdle.data?.supported}
         />
       </SettingRow>
 

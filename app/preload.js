@@ -133,11 +133,11 @@ const stenoai = {
   },
 
   recording: {
-    start: (name, trigger, appendTo, meetingToken) =>
-      meetingToken === undefined
+    start: (name, trigger, appendTo, meetingId) =>
+      meetingId === undefined
         ? invoke('start-recording-ui', name, trigger, appendTo)
-        : invoke('start-recording-ui', name, trigger, appendTo, meetingToken),
-    stop: () => invoke('stop-recording-ui'),
+        : invoke('start-recording-ui', name, trigger, appendTo, meetingId),
+    stop: (options) => invoke('stop-recording-ui', options),
     pause: () => invoke('pause-recording-ui'),
     resume: () => invoke('resume-recording-ui'),
     reportSystemAudioState: (active, recordingId) => send('system-audio-recording-state', active, recordingId),
@@ -155,6 +155,7 @@ const stenoai = {
     stopLinuxLoopback: (id) => invoke('stop-linux-loopback', id),
     reportCaptureError: (message, name, phase) => send('recording-capture-error', message, name, phase),
     reportLoopbackStatus: (message) => send('recording-loopback-status', message),
+    reportSystemAudioHeard: (recordingId, ms, heard) => send('system-audio-heard', recordingId, ms, heard),
     processSystemAudio: (filePath, name) => invoke('process-system-audio-recording', filePath, name),
     processFile: (filePath, name) => invoke('process-recording', filePath, name),
     pickAudioFile: () => invoke('select-audio-file'),
@@ -231,6 +232,16 @@ const stenoai = {
   chat: {
     save: (data) => invoke('save-chat-sessions', data),
     load: () => invoke('load-chat-sessions'),
+    // Documents attached to a chat (chat-attachments.js). pickAttachments opens
+    // the native file picker; attachFiles takes dropped / pasted File objects
+    // (webUtils resolves their paths here, in the preload, as for audio import),
+    // so the page can only attach files the user handed over. attachPaths takes
+    // any path and exists for the e2e suite alone (main.js passes the switch).
+    pickAttachments: (room) => invoke('chat-attachment-pick', room),
+    attachFiles: (files) => invoke('chat-attachment-add', Array.from(files).map((f) => webUtils.getPathForFile(f))),
+    ...(process.argv.includes('--steno-e2e-paths') ? { attachPaths: (paths) => invoke('chat-attachment-add', paths) } : {}),
+    removeAttachment: (id) => invoke('chat-attachment-remove', id),
+    readAttachment: (id) => invoke('chat-attachment-read', id),
   },
 
   folders: {
@@ -367,6 +378,7 @@ const stenoai = {
     showTranscriptReadyNotification: (payload) => invoke('show-transcript-ready-notification', payload),
     showSystemAudioMicOnlyNotification: (payload) => invoke('show-system-audio-mic-only-notification', payload),
     showSystemAudioOnlyNotification: () => invoke('show-system-audio-only-notification'),
+    showMicrophoneChangedNotification: (payload) => invoke('show-microphone-changed-notification', payload),
     // Design-for-test seam: the production fire path is the main-side scheduler
     // timer; this lets e2e drive the gate + suppression deterministically.
     showPremeetingNotification: (payload) => invoke('show-premeeting-notification', payload),
@@ -377,6 +389,7 @@ const stenoai = {
     getUserName: () => invoke('get-user-name'),
     setUserName: (name) => invoke('set-user-name', name),
     getStoragePath: () => invoke('get-storage-path'),
+    getStorageStatus: () => invoke('get-storage-status'),
     setStoragePath: (p) => invoke('set-storage-path', p),
     pickStorageFolder: () => invoke('select-storage-folder'),
     getObsidianSync: () => invoke('get-obsidian-sync'),
@@ -429,6 +442,8 @@ const stenoai = {
     suggest: (summaryFile, options) => invoke('actions-suggest', summaryFile, options),
     approve: (summaryFile, cardId, args, options) => invoke('actions-approve', summaryFile, cardId, args, options),
     dismiss: (summaryFile, cardId) => invoke('actions-dismiss', summaryFile, cardId),
+    // "Send to" in the Share menu: a Notion page or an email draft from the note.
+    proposeShare: (summaryFile, input) => invoke('actions-propose-share', summaryFile, input),
     recent: (limit) => invoke('actions-recent', limit),
   },
 
@@ -437,13 +452,14 @@ const stenoai = {
     setProvider: (p) => invoke('set-ai-provider', p),
     setRemoteOllamaUrl: (url) => invoke('set-remote-ollama-url', url),
     testRemoteOllama: (url) => invoke('test-remote-ollama', url),
-    setCloudApiUrl: (url) => invoke('set-cloud-api-url', url),
-    setCloudApiKey: (key) => invoke('set-cloud-api-key', key),
+    setCloudApiUrl: (url, provider) => invoke('set-cloud-api-url', url, provider),
+    setCloudApiKey: (key, service) => invoke('set-cloud-api-key', key, service),
     setCloudProvider: (p) => invoke('set-cloud-provider', p),
-    setCloudModel: (m) => invoke('set-cloud-model', m),
+    setCloudModel: (m, provider) => invoke('set-cloud-model', m, provider),
     setBedrockRegion: (region) => invoke('set-bedrock-region', region),
     setBedrockInferenceProfile: (profile) => invoke('set-bedrock-inference-profile', profile),
     testCloudApi: () => invoke('test-cloud-api'),
+    listCloudModels: () => invoke('list-cloud-models'),
   },
 
   calendar: {
@@ -503,8 +519,10 @@ const stenoai = {
   // be flipped at runtime nor exercised in both directions by a test.
   share: {
     canShare: () => invoke('share-capability'),
-    shareFile: (kind, defaultFilename, payload, anchor) =>
-      invoke('share-note-file', kind, defaultFilename, payload, anchor),
+    shareFile: (kind, defaultFilename, payload, anchor, fallbackText) =>
+      invoke('share-note-file', kind, defaultFilename, payload, anchor, fallbackText),
+    // The OS locale with its region, for the PDF's paper size (Letter vs A4).
+    systemLocale: () => invoke('share-system-locale'),
   },
 
   dialog: {
@@ -562,9 +580,9 @@ const stenoai = {
     trayStopRecording: (cb) => subscribe('tray-stop-recording', cb),
     autoRecordRequested: (cb) => subscribe('auto-record-requested', cb),
     openLiveNote: (cb) => subscribe('open-live-note', cb),
-    autoPauseRequested: (cb) => subscribe('auto-pause-requested', cb),
+    autoPaused: (cb) => subscribe('auto-paused', cb),
+    autoResumed: (cb) => subscribe('auto-resumed', cb),
     recordingStopRequested: (cb) => subscribe('recording-stop-requested', cb),
-    autoResumeRequested: (cb) => subscribe('auto-resume-requested', cb),
     autoSummariseRequested: (cb) => subscribe('auto-summarise-requested', cb),
     generateNotesRequested: (cb) => subscribe('generate-notes-requested', cb),
     navigateToMeeting: (cb) => subscribe('navigate-to-meeting', cb),

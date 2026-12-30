@@ -11,7 +11,7 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 - **Electron main (`app/main.js`)** owns the UI window, tray, deep-link protocol, and orchestrates everything via `ipcMain.handle(...)`. Handlers shell out to the bundled backend through `getBackendPath()` → `process.resourcesPath/stenoai/stenoai` (or `dist/stenoai/stenoai` in dev) using `child_process.spawn`.
 - **Renderer (`app/renderer/`)** is a Vite-built React + TypeScript SPA. Runs with `contextIsolation: true` and talks to the main process exclusively through the typed bridge in `app/preload.js` → `ipc()` (`app/renderer/src/lib/ipc.ts`). Built output lives at `app/renderer/dist/index.html` and is what Electron loads at runtime.
 - **Python CLI (`simple_recorder.py`)** is the single entry point bundled by `stenoai.spec`. Sub-modules in `src/` include `transcriber` (pywhispercpp), `summarizer` (Ollama HTTP client), `ollama_manager` (lifecycle of the bundled `ollama serve`), `config` (JSON-backed user settings + model registry), `folders`, `models`, `whisper_models`.
-- **State across CLI invocations** is persisted to small JSON files; there is no daemon. The renderer captures the audio (`app/renderer/src/hooks/useSystemAudioCapture.ts`); on Linux the system audio reaches it from `pw-record`, which the main process runs (`app/linux-loopback.js`). The one backend process that belongs to a running recording is the optional `transcribe-stream` sidecar for the live transcript, which the main process spawns and stops. A `process-streaming` job for an earlier recording can run alongside it.
+- **State across CLI invocations** is persisted to small JSON files; there is no daemon. The renderer captures the audio (`app/renderer/src/hooks/useSystemAudioCapture.ts`); on Linux the system audio reaches it from `pw-record`, which the main process runs (`app/linux-loopback.js`; calls on another output get a recording of their own from `app/linux-loopback-outputs.js`, mixed in by `app/linux-loopback-mixer.js`). The one backend process that belongs to a running recording is the optional `transcribe-stream` sidecar for the live transcript, which the main process spawns and stops. A `process-streaming` job for an earlier recording can run alongside it.
 - **User data lives in `~/Library/Application Support/stenoai/`** (`recordings/`, `transcripts/`, `output/`), resolved via `src.config.get_data_dirs()`. Repo-root `recordings/`/`transcripts/`/`output/` dirs are dev-only scratch.
 - **Bundled binaries (`bin/`)**: Ollama + ffmpeg, downloaded by `scripts/download-ollama.sh`. PyInstaller copies them into `dist/stenoai/ollama/` and `dist/stenoai/ffmpeg`. Electron then re-bundles `dist/stenoai/` as an `extraResource`. `bin/steno-diarize` (macOS only) is a separate Swift/CoreML sidecar built by `scripts/build-diarize-sidecar.sh` — see "Speaker diarization" below.
 - **Steno MCP server (`app/steno-mcp/`)**: a read-only stdio MCP server over the notes on disk (`store.mjs` owns path safety + the `mcp_folder_allowlist` / `mcp_exclude_transcripts` scope from `config.json`). `app/scripts/build-steno-mcp.mjs` (also run by the electron-builder `beforePack` hook, `app/scripts/before-pack.js`) bundles it to `steno-mcp/dist` (+ `Steno.mcpb` for Claude Desktop), shipped as `resources/steno-mcp`. Other assistants run it with Steno's own binary + `ELECTRON_RUN_AS_NODE=1` (`steno-mcp-install.js`). UI: the Connect page.
@@ -48,7 +48,9 @@ The Electron build pulls the bundled backend from `../dist/stenoai` via `extraRe
 
 For setup from a clean checkout, see `CONTRIBUTING.md` and `README.md`.
 
-### Speaker diarization (macOS only)
+### Speaker diarization (macOS and Linux)
+Linux has a sidecar of its own, see the end of this section; the rest is macOS.
+
 Per-channel acoustic speaker diarization (splitting multiple speakers sharing
 one side of a call — e.g. two people around one mic, or multiple remote
 participants on system audio) runs through `bin/steno-diarize`, a Swift/
@@ -79,9 +81,9 @@ pyinstaller stenoai.spec --noconfirm
 there it is required: `scripts/diarize_bundle_guard.py` fails the build when it
 is missing or not executable. The release workflow also checks the bundled
 copy. A failed individual
-diarization run still falls back without failing the meeting. Windows/Linux
-never get acoustic diarization;
-`_resolve_steno_diarize()` returns `None` immediately off-darwin.
+diarization run still falls back without failing the meeting. Windows
+never gets acoustic diarization;
+`_steno_diarize_command()` returns `None` there.
 
 FluidAudio models are prepared explicitly during macOS onboarding with
 `prepare-speaker-models` and checked without writes via `speaker-model-status`.
@@ -94,6 +96,15 @@ sidecar enables FluidAudio's offline-only mode before loading them and falls
 back to channel labels when the cache is unavailable. The cache lives below
 the Steno user-data directory and therefore honors `STENOAI_USER_DATA_DIR` in
 tests; `STENOAI_DIARIZE_MODEL_DIR` is the lower-level sidecar override.
+
+**Linux** (`src/speaker_onnx.py`): the backend starts itself again with the hidden
+`speaker-sidecar` command, which speaks the same contract (subcommands, JSON on
+stdout, exit code 3 without models, progress lines on stderr). It runs an 8-bit ONNX
+export of Nemotron 3 Diarization and WeSpeaker's voiceprint model on the CPU, so
+there is nothing to build. There is one engine: `diarization_engine` is ignored, and
+Settings shows no picker. The model files are pinned to a revision and SHA-256 in
+`MODEL_FILES`, and only `prepare-models` downloads them. Voiceprints are computed only
+while speaker identification is on (`STENOAI_DIARIZE_VOICEPRINTS=0` otherwise).
 
 ### Suggested actions (remote MCP client)
 Connect page -> "Turn meetings into actions", plus the action cards under a note.
@@ -240,8 +251,8 @@ overrides an agent's own test-level defaults.
   diarize-sidecar/** + native-audio-helper/**>`); a hit skips the build and every T2 job
   restores from the cache, falling back to the uploaded artifact only on a miss. Bump
   `BACKEND_CACHE_VERSION` in `e2e.yml` to invalidate. The CI-only Linux bundle is built
-  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which drops Ollama's cuda/vulkan runners (~0.9 GB
-  that a GPU-less runner can never use) and is verified with
+  with `STENOAI_PRUNE_OLLAMA_GPU=1`, which also drops Ollama's Vulkan runner
+  (Linux packages never ship the CUDA runners) and is verified with
   `scripts/verify_ollama_gpu_bundle.py --expect-pruned`; release builds
   (`build-linux.yml`) never set it.
   `.github/workflows/e2e-nightly.yml` (scheduled) and `e2e-release-gate.yml` reuse that
@@ -345,13 +356,13 @@ This app ships as a signed DMG to real users.
 - **No bare `exit()` in Python code**. PyInstaller bundles don't have `exit` as a builtin. Always use `sys.exit()`.
 
 ## Cross-Platform (macOS, Windows, Linux)
-The app ships on **macOS** (primary, signed + notarised DMG), **Windows** (alpha, NSIS installer) **and Linux** (alpha, AppImage and `.deb`). **Any change to shared code must be considered for all three platforms** — a fix for one can silently break or regress another. The macOS build is the stable, signed one; never let a Windows or Linux fix change it.
+The app ships on **macOS** (primary, signed + notarised DMG), **Windows** (alpha, NSIS installer) **and Linux** (alpha, AppImage, `.deb` and `.rpm`). **Any change to shared code must be considered for all three platforms** — a fix for one can silently break or regress another. The macOS build is the stable, signed one; never let a Windows or Linux fix change it.
 
 - **Gate platform-specific code on `process.platform`** (JS) / `sys.platform` (Python). Don't apply a platform-only change globally. Examples of macOS-only things that must be gated: `titleBarStyle: 'hiddenInset'` + traffic-light insets (the 82px `sb-top` / toggle offset, behind `html.is-mac`), the `services`/`hide`/`unhide` menu roles, `forceCoreAudioTap`, `app.dock`/dock-icon APIs, `askForMediaAccess`. Windows-only: `windowsHide` on spawns, `setAppUserModelId`, `taskkill` tree-kill, the explicit `BrowserWindow` icon.
-- **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win`/`linux` blocks, or in the blocks electron-builder expects at the top level (`dmg`, `nsis`, `deb`, `toolsets`).
+- **electron-builder config is per-platform.** `asar: false` lives in the `win` block only — macOS keeps `asar` (its signing/notarisation integrity depends on it). Put platform-specific build options in the `mac`/`win`/`linux` blocks, or in the blocks electron-builder expects at the top level (`dmg`, `nsis`, `deb`, `rpm`, `toolsets`).
 - **Paths must be cross-platform.** Use `os.pathsep` (not `:`), `src.config.get_user_data_dir()` (Python) and `getUserDataDir()` (main.js) — never hardcode `~/Library/Application Support/...`. The `.exe` suffix + `shutil.which` for bundled binaries.
 - **Transcription backend dispatches by platform**: macOS uses `parakeet-mlx` (Apple Silicon GPU); Windows/Linux use `onnx-asr` (ONNX Runtime, CPU) — both behind `src/parakeet.py`. Call sites must not branch on engine. Windows is CPU-only today (slower; DirectML is a tracked follow-up).
-- **PyInstaller spec (`stenoai.spec`) is conditional per `sys.platform`** — MLX hidden-imports/dylibs on darwin, onnx-asr + `copy_metadata('onnx-asr')` + onnxruntime DLLs off-darwin; UPX off and Ollama GPU libs pruned on Windows. Keep new bundling additions gated so they don't bloat or break the other platform's bundle.
+- **PyInstaller spec (`stenoai.spec`) is conditional per `sys.platform`** — MLX hidden-imports/dylibs on darwin, onnx-asr + `copy_metadata('onnx-asr')` + onnxruntime DLLs off-darwin; UPX off and Ollama GPU libs pruned on Windows; Linux ships Ollama's Vulkan runner but not CUDA. Keep new bundling additions gated so they don't bloat or break the other platform's bundle.
 - **Verify all three.** Windows is built + smoke-tested in CI (`.github/workflows/build-windows.yml`, includes `onnx-selftest`), Linux via `build-linux.yml`; macOS via `build-release.yml`. When you can't test another platform locally, at minimum confirm the change is correctly gated.
 
 ## Brand Colors
@@ -457,7 +468,7 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
    git push origin v0.3.0
    ```
    (If using `-m` instead of `-F`, pass `--cleanup=whitespace` anyway — the comment-stripping default applies to both.)
-9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. An AppImage or `.deb` of 2 GiB or more (GitHub's asset limit) fails the build. `build-release.yml`:
+9. The tag push also triggers `build-windows.yml` and `build-linux.yml`, which build the installers for those platforms and upload them to the release once it exists. An AppImage, `.deb` or `.rpm` of 2 GiB or more (GitHub's asset limit) fails the build. `build-linux.yml` also signs the `.rpm` (secret `LINUX_PACKAGE_SIGNING_KEY` of the environment `linux-release`, public key in `website/public/rpm/`) and makes the dnf repository at `stenoai.co/rpm`, which `deploy-website.yml` publishes (`scripts/build-rpm-repo.sh`). `build-release.yml`:
    - Builds the signed + notarized macOS arm64 DMG and ZIP; the release workflow is Apple-Silicon-only
    - Creates a GitHub Release with the tag message in the body (see step 6 for the subject)
    - Uploads the DMG, ZIP, stable download alias, and `latest-mac.yml` update manifest as release assets

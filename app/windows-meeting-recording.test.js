@@ -12,14 +12,22 @@ function harness() {
     process: { platform: 'win32' }, autoStartedSession: { windowsMeeting: true, meetingToken: 'call-a', app_id: 'a', recordingId: '1' },
     recordingRuntimeState: { startedAtMs: 1 }, recordingRequestVersion: 0, pendingRecordingStarts: 0,
     recordingStartCount: 1,
+    micMonitorEndsWithMeeting: false, offeredDetection: null, stoppedMeetingCount: 0,
+    isQuitting: false, backendJobs: { quitting: false },
+    storageGate: { tryEnter: () => () => {} },
     pendingMicStarts: require('./mic-activity').createMicActivity({ isAlive: () => true }),
     micSourceKey: require('./mic-activity').micSourceKey,
     browserRechecks: new Map(), isBrowserApp: require('./meeting-detect').isBrowserApp,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     currentRecordingAppendTarget: null, micActiveApps: new Set(['a']), loadAutoDetectMeetingsEnabled: () => true,
-    autoStarts: { startFailed() {} }, clearTimeout() {}, setTimeout() { throw new Error('An unrelated recording must not be paused'); },
+    autoStarts: { startFailed() {}, pendingId: () => null, startRefused() {} }, clearTimeout() {}, setTimeout() { throw new Error('An unrelated recording must not be paused'); },
     windowsDetector: { replacementFor: () => null, reset() {} },
   };
+  context.ownMeeting = () => context.autoStartedSession;
+  context.waitingMeeting = () => null;
+  context.withdrawDetection = () => { context.offeredDetection = null; };
+  context.markRecordingPaused = () => {};
+  context.resumePausedRecording = () => { context.resumes = (context.resumes || 0) + 1; };
   context.windowsMeetings = new WindowsMeetingSession({
     platform: () => context.process.platform,
     getSession: () => context.autoStartedSession,
@@ -43,7 +51,7 @@ function harness() {
   // ownership gate, stopping before recording side effects.
   const prefix = section("ipcMain.handle('start-recording-ui'", '    const actualSessionName = sessionName');
   context.ipcMain = { handle(_name, callback) { context.start = callback; } };
-  vm.runInContext(prefix + "return { success: true }; } catch (e) { throw e; } });", context);
+  vm.runInContext(prefix + "return { success: true }; } catch (e) { throw e; } finally { pendingRecordingStarts--; leaveStorage?.(); } });", context);
   return context;
 }
 test('a Windows queued request expires while waiting for previous capture to close', async () => {
@@ -55,8 +63,13 @@ test('a Windows queued request expires while waiting for previous capture to clo
 });
 test('a stale token cannot record a later occurrence of the same process', async () => {
   const h = harness(); h.autoStartedSession.meetingToken = 'call-b';
+  h.autoStartedSession.id = 2;
+  const refused = [];
+  h.autoStarts.pendingId = () => 7;
+  h.autoStarts.startRefused = id => { if (id === 7) refused.push(id); };
   assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
   assert.equal(h.autoStartedSession.meetingToken, 'call-b');
+  assert.deepEqual(refused, [], 'a stale occurrence cannot discard the newer start toast');
 });
 
 test('an expired owned Windows start immediately releases pending auto-record state', async () => {
@@ -159,7 +172,8 @@ for (const pid of [42, 43]) test(`Windows resumes during grace with a new occurr
   assert.equal(h.autoStartedSession.paused, false);
   assert.equal(h.autoStartedSession.meetingKey, `ms-teams.exe:${pid}`);
   assert.deepEqual(cancelled, ['pause', 'stop']);
-  assert.deepEqual(sent, ['auto-resume-requested']);
+  assert.equal(h.resumes, 1);
+  assert.deepEqual(sent, []);
 });
 
 for (const process of ['chrome', 'msedge', 'firefox', 'brave']) {
@@ -237,6 +251,6 @@ test('native PID handoff preserves the owned recording until the replacement als
   for (let time = 72000; time <= 132000; time += 2000) await send(time, []);
   assert.equal(timers.length, 1); assert.equal(timers[0].ms, 0);
   timers[0].fn();
-  assert.deepEqual(requests, ['auto-pause-requested']);
+  assert.deepEqual(requests, ['auto-paused']);
   assert.equal(timers[1].ms, 10000);
 });

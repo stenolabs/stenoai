@@ -12,14 +12,17 @@ const DESCRIPTION_ID = 'auto-record-description';
  * Take Notes tap. Off by default, because it records without asking, and turned
  * on only after the user acknowledges that recording a call may need everyone's
  * consent. It acts on what meeting detection detects, so it is unavailable, and
- * shown off, while Auto-detected meetings is off or unsupported on this Mac.
+ * shown off, while Auto-detected meetings is off or unsupported here.
  */
 export function AutoRecordRow({
   detectionSupported,
   detectionOn,
+  linux = false,
 }: {
   detectionSupported: boolean;
   detectionOn: boolean;
+  /** Linux detects meetings through PipeWire rather than macOS 14. */
+  linux?: boolean;
 }) {
   const autoRecord = useAutoRecordMeetingsSetting();
   const setAutoRecord = useSetAutoRecordMeetings();
@@ -27,7 +30,9 @@ export function AutoRecordRow({
 
   const description = t('settings.general.autoRecord.description');
   const reason = !detectionSupported
-    ? t('settings.general.autoRecord.requiresMacos14')
+    ? linux
+      ? t('settings.general.autoRecord.requiresPipewire')
+      : t('settings.general.autoRecord.requiresMacos14')
     : !detectionOn
       ? t('settings.general.autoRecord.needsDetection')
       : null;

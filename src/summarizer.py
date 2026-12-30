@@ -4,6 +4,7 @@ try:
 except ImportError:
     ollama = None
     OLLAMA_AVAILABLE = False
+import copy
 import json
 import logging
 import re
@@ -13,6 +14,7 @@ from typing import Optional, Dict, Any
 from .models import MeetingTranscript, ActionItem, Decision
 from .config import Config, resolve_runtime_tag, BEDROCK_REGION_RE
 from . import ollama_manager
+from .cloud_providers import error_text
 from .ai_errors import ModelNotAvailableError, OllamaNotRunningError
 
 logger = logging.getLogger(__name__)
@@ -221,6 +223,16 @@ class SummaryTruncatedError(RuntimeError):
         )
 
 
+class SummaryCutOffError(SummaryTruncatedError):
+    """The stream ended before the provider said it was done (a dropped
+    connection, a restarted adapter). The text ends mid-way just like at a
+    length limit, so it takes the same path: the transcript is kept and the
+    half summary is not saved as a finished one."""
+
+    def __init__(self, source: str):
+        RuntimeError.__init__(self, f"{source} stream ended before it was done")
+
+
 def _raise_if_truncated(stop_reason) -> None:
     if stop_reason in _LENGTH_STOP_REASONS:
         raise SummaryTruncatedError()
@@ -292,6 +304,8 @@ _MIN_CHARS_PER_TOKEN = 1.6
 # Smallest map chunk we will still halve after a context overflow. Below this the
 # overflow is not about transcript length, so re-raise instead of recursing.
 _MIN_SPLIT_CHUNK_CHARS = 2000
+# Heads the user's own notes where they are extracted like a part of the transcript.
+_NOTES_LABEL = "USER NOTES (typed during the meeting):\n"
 
 
 def _last_whitespace(text: str, start: int, end: int) -> int:
@@ -306,9 +320,37 @@ def _is_context_overflow(exc: Exception) -> bool:
     real diarised transcript (timestamps, speaker tags, repeated lines), under the
     2.0 floor above. Ollama then returns 400 "the prompt is longer than the
     context length ..." (older builds: "input length exceeds the context
-    length"). Both contain "context length".
+    length"). llama-server, which does the counting for models without a
+    renderer in Ollama and for every request sent with ``truncate: false``,
+    says "request (N tokens) exceeds the available context size" instead.
     """
-    return "context length" in str(exc).lower()
+    message = str(exc).lower()
+    return "context length" in message or "context size" in message
+
+
+# The class itself, so a test that replaces ollama.Client does not change it.
+_OllamaClient = ollama.Client if OLLAMA_AVAILABLE else None
+
+
+def _chat_untruncated(client, **kwargs):
+    """``client.chat`` that asks Ollama to reject an oversized prompt.
+
+    By default Ollama cuts the front half off a prompt that exceeds num_ctx
+    and answers as if nothing had happened. Its API has ``truncate: false``
+    for that, but ollama-python's ``chat`` does not offer it, so it is added to
+    the request here. Servers that do not know the field ignore it.
+    """
+    send = getattr(client, "_request", None)
+    if _OllamaClient is None or not isinstance(client, _OllamaClient) or send is None:
+        return client.chat(**kwargs)
+
+    def send_untruncated(cls, *args, **request):
+        return send(cls, *args, **{**request, "json": {**request["json"], "truncate": False}})
+
+    # A copy, so other calls on the same client keep Ollama's default.
+    untruncated = copy.copy(client)
+    untruncated._request = send_untruncated
+    return untruncated.chat(**kwargs)
 
 
 def resolve_num_ctx(model_name: str) -> int:
@@ -386,7 +428,10 @@ class OllamaSummarizer:
             cloud_api_url = config.get_cloud_api_url()
             self.model_name = model_name or config.get_cloud_model()
 
-            if not cloud_api_key:
+            from .cloud_providers import key_required
+            if not cloud_api_key and config.cloud_api_key_withheld():
+                raise ValueError("The cloud service was changed while this request was waiting. Try again.")
+            if not cloud_api_key and key_required(self.cloud_provider):
                 raise ValueError("Cloud API key is not configured. Set it in Settings > AI.")
 
             if self.cloud_provider == "anthropic":
@@ -416,8 +461,9 @@ class OllamaSummarizer:
                     from openai import OpenAI
                 except ImportError:
                     raise ImportError("openai package is required for cloud mode. pip install openai")
-                # openai, custom (user base URL) and openrouter (OpenRouter's
-                # OpenAI-compatible gateway + its attribution headers).
+                # openai, custom (user base URL), openrouter (OpenRouter's
+                # OpenAI-compatible gateway + its attribution headers) and
+                # litellm (an organisation's gateway; the virtual key is optional).
                 from .cloud_providers import openai_client_kwargs
                 self.cloud_client = OpenAI(
                     **openai_client_kwargs(self.cloud_provider, cloud_api_key, cloud_api_url)
@@ -543,7 +589,7 @@ class OllamaSummarizer:
             f"TRANSCRIPT SEGMENT:\n{chunk}"
         )
 
-    def _chat_no_think(self, client, **kwargs):
+    def _chat_no_think(self, client, *, reject_oversized: bool = False, **kwargs):
         """Non-streaming ``client.chat`` with ``think=False``, retrying once
         WITHOUT ``think`` if the call fails.
 
@@ -552,16 +598,20 @@ class OllamaSummarizer:
         reject the ``think`` parameter. On any first-attempt failure we retry
         without it, then re-raise the ORIGINAL error if the retry also fails so a
         genuine failure (OOM, model missing) isn't masked as a ``think`` problem.
+
+        ``reject_oversized``: fail rather than let Ollama cut the prompt, see
+        :func:`_chat_untruncated`.
         """
+        chat = partial(_chat_untruncated, client) if reject_oversized else client.chat
         try:
-            return client.chat(stream=False, think=False, **kwargs)
+            return chat(stream=False, think=False, **kwargs)
         except Exception as original:
             try:
-                return client.chat(stream=False, **kwargs)
+                return chat(stream=False, **kwargs)
             except Exception:
                 raise original
 
-    def _chat_stream_no_think(self, client, **kwargs):
+    def _chat_stream_no_think(self, client, *, reject_oversized: bool = False, **kwargs):
         """Streaming counterpart of :meth:`_chat_no_think`.
 
         A streaming ``chat`` issues its request lazily on first iteration, so a
@@ -569,18 +619,23 @@ class OllamaSummarizer:
         guard the first token and, if it fails, restart the stream without
         ``think`` — done before yielding anything, so no token is duplicated.
         """
+        chat = partial(_chat_untruncated, client) if reject_oversized else client.chat
         try:
-            stream = iter(client.chat(stream=True, think=False, **kwargs))
+            stream = iter(chat(stream=True, think=False, **kwargs))
             first = next(stream)
         except StopIteration:
             return
         except Exception as original:
+            # A prompt too long for num_ctx is no `think` problem; the same
+            # request again would only be rejected again.
+            if reject_oversized and _is_context_overflow(original):
+                raise
             # Retry without `think`. Guard the retry's first token too — it is
             # also issued lazily, so a failure there must re-raise the ORIGINAL
             # error (not the retry's) to honour the fallback contract. Once the
             # retry has yielded a token, later errors propagate as-is.
             try:
-                stream = iter(client.chat(stream=True, **kwargs))
+                stream = iter(chat(stream=True, **kwargs))
                 first = next(stream)
             except StopIteration:
                 return
@@ -623,9 +678,10 @@ class OllamaSummarizer:
                 model=self.model_name,
                 messages=[{"role": "user", "content": prompt}],
                 options=options,
+                reject_oversized=True,
             )
-            too_long = (report_prompt is not None and len(chunk) >= _MIN_SPLIT_CHUNK_CHARS
-                        and self._prompt_was_cut(response))
+            # Only a server that does not know `truncate` still cuts.
+            too_long = len(chunk) >= _MIN_SPLIT_CHUNK_CHARS and self._prompt_was_cut(response)
         except Exception as e:
             if not _is_context_overflow(e) or len(chunk) < _MIN_SPLIT_CHUNK_CHARS:
                 raise
@@ -791,8 +847,9 @@ class OllamaSummarizer:
     def _prompt_was_cut(self, response) -> bool:
         """True if Ollama read only a part of the prompt, judging by its length.
 
-        For most models Ollama does not reject an oversized prompt but silently
-        cuts it to num_ctx / 2 + num_keep / 2 tokens and reports that length. The
+        Unless asked not to (see _chat_untruncated), Ollama silently cuts an
+        oversized prompt for most models to num_ctx / 2 + num_keep / 2 tokens and
+        reports that length; a server too old for the request still does. The
         margin covers a num_keep of up to 256 (default 4); a prompt that has this
         length by chance is only split needlessly.
         """
@@ -824,6 +881,7 @@ class OllamaSummarizer:
                 model=self.model_name,
                 messages=[{"role": "user", "content": prompt}],
                 options={**self._ollama_options(), "num_predict": 1},
+                reject_oversized=True,
             )
         except Exception as e:
             if _is_context_overflow(e):
@@ -887,7 +945,7 @@ class OllamaSummarizer:
         # An extract may use far more than the summary's cap: what it drops is gone,
         # and a template like "Detailed" asks for a lot.
         extract_cap = max(MAP_OUTPUT_MAX_TOKENS, num_ctx // 8)
-        notes_label = "USER NOTES (typed during the meeting):\n"
+        notes_label = _NOTES_LABEL
         report_prompt = partial(self._create_report_map_prompt, template_prompt=template_prompt, language=language)
         scaffold = len(report_prompt("", 1000, 1000, extract_cap))
         budget = (num_ctx - extract_cap) * _CHUNK_SAFETY_CHARS_PER_TOKEN - scaffold - len(notes_label)
@@ -1035,6 +1093,32 @@ class OllamaSummarizer:
         if combined_tokens > num_ctx * 0.7:
             map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback, notes=notes)
 
+        stream = self._reduce_streaming(map_results, language, notes)
+        try:
+            first = next(stream)
+        except Exception as e:
+            # Only a rejection before the first token: starting again after
+            # text went out would repeat it.
+            if not _is_context_overflow(e):
+                raise
+            logger.warning("Extracts exceeded the model context; condensing them further")
+            if len((notes or "").strip()) > num_ctx // 4:
+                # Long notes may be what does not fit: extract them too, as
+                # _report_in_parts does.
+                parts = self._split_into_chunks(f"{_NOTES_LABEL}{notes}")
+                for i, part in enumerate(parts):
+                    if progress_callback:
+                        progress_callback(i + 1, len(parts))
+                    map_results = map_results + [self._summarize_chunk(part, i + 1, len(parts))]
+                notes = None
+            map_results = self._hierarchical_reduce(map_results, depth=1, progress_callback=progress_callback, notes=notes)
+            yield from self._reduce_streaming(map_results, language, notes)
+        else:
+            yield first
+            yield from stream
+
+    def _reduce_streaming(self, map_results: list[str], language: str = "en", notes: str = None):
+        """Stream the summary written from the extracts of all chunks."""
         reduce_prompt = self._create_reduce_prompt(map_results, language, notes)
         if self.ai_provider != "remote":
             self._ensure_ollama_ready()
@@ -1052,6 +1136,7 @@ class OllamaSummarizer:
             model=self.model_name,
             messages=[{"role": "user", "content": reduce_prompt}],
             options=self._ollama_options(),
+            reject_oversized=True,
         )
         streamed_chunks = []
         for chunk in response:
@@ -1291,7 +1376,7 @@ class OllamaSummarizer:
                 return _openai_content_text(response.choices[0].message.content).strip()
 
             except Exception as e:
-                logger.error(f"Cloud API attempt {attempt + 1} failed: {e}")
+                logger.error(f"Cloud API attempt {attempt + 1} failed: {error_text(e)}")
                 if attempt == max_retries - 1:
                     raise
         raise RuntimeError("OpenAI chat failed after all retries")
@@ -1362,6 +1447,8 @@ class OllamaSummarizer:
         error record, an HTTP error, or a transport error) it logs and then
         RAISES so the consumer surfaces the real error via STREAM_ERROR —
         matching the streaming-error contract of the cloud and ollama paths.
+        A stream that ends without its done record was cut off and raises
+        too, so half a note is not saved as a finished one.
         """
         import urllib.request
         import urllib.error
@@ -1380,7 +1467,7 @@ class OllamaSummarizer:
         try:
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-                for raw_line in resp:
+                for raw_line in self._adapter_lines(resp):
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
@@ -1399,6 +1486,7 @@ class OllamaSummarizer:
                         raise RuntimeError(f"Adapter stream error: {record.get('error')}")
                     elif kind == "done":
                         return
+            raise SummaryCutOffError("Adapter")
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 logger.error("Adapter stream rejected: session expired or unauthorized")
@@ -1408,6 +1496,18 @@ class OllamaSummarizer:
         except Exception as e:
             logger.error(f"Adapter streaming failed: {e}")
             raise
+
+    @staticmethod
+    def _adapter_lines(resp):
+        """The lines of an adapter stream. A connection that breaks while they
+        come in (reset, timeout, a short read) cut the text off just like a
+        stream that ends without its done record."""
+        import http.client
+
+        try:
+            yield from resp
+        except (OSError, http.client.HTTPException) as e:
+            raise SummaryCutOffError("Adapter") from e
 
     def _anthropic_chat(self, prompt: str, timeout_seconds: int = 300) -> str:
         """Send a chat request via the Anthropic Messages API."""
@@ -2011,6 +2111,7 @@ TRANSCRIPT:
             model=self.model_name,
             messages=[{'role': 'user', 'content': prompt}],
             options=self._ollama_options(),
+            reject_oversized=True,
         )
         for chunk in response:
             content = chunk.get('message', {}).get('content', '')
@@ -2026,7 +2127,8 @@ TRANSCRIPT:
 
         Raises ``SummaryTruncatedError`` when the provider reports that it
         stopped at a length limit: half a note must not be saved as a finished
-        one. The org adapter does not report why it stopped.
+        one. The org adapter does not report why it stopped, but a stream of
+        its that ends without the done record raises ``SummaryCutOffError``.
         """
         logger.info(f"Starting streaming summary with {self.ai_provider} model: {self.model_name}")
 
@@ -2074,7 +2176,7 @@ TRANSCRIPT:
                             yield content
                         _raise_if_truncated(getattr(chunk.choices[0], "finish_reason", None))
                 except Exception as e:
-                    logger.error(f"OpenAI streaming failed: {e}")
+                    logger.error(f"OpenAI streaming failed: {error_text(e)}")
                     raise
             return
 
@@ -2380,8 +2482,13 @@ ANSWER:"""
 
         yield from self.stream_chat_prompt(prompt)
 
-    def stream_chat_prompt(self, prompt: str):
-        """Stream an already-budgeted chat prompt; propagate provider failures."""
+    def stream_chat_prompt(self, prompt: str, reject_oversized: bool = False):
+        """Stream an already-budgeted chat prompt; propagate provider failures.
+
+        ``reject_oversized``: a local or remote Ollama model rejects a prompt too
+        long for num_ctx instead of cutting its front off, so the caller can
+        retry with less context (src.chat_query.fit_to_context).
+        """
         if self.ai_provider == "adapter":
             # Interactive query — user is waiting at the AskBar. Fail fast on
             # a stalled connection rather than using the summary-grade ceiling.
@@ -2418,7 +2525,8 @@ ANSWER:"""
         else:
             self._ensure_ollama_ready()
             self.client = ollama.Client()
-        stream = self.client.chat(
+        chat = partial(_chat_untruncated, self.client) if reject_oversized else self.client.chat
+        stream = chat(
             model=self.model_name,
             messages=[{"role": "user", "content": prompt}],
             stream=True,
@@ -2451,7 +2559,7 @@ ANSWER:"""
             )
         except Exception as e:
             logger.error(f"Streaming query failed: {e}")
-            yield f"\n[Error: {e}]"
+            yield f"\n[Error: {error_text(e)}]"
 
     def query_transcript(self, transcript: str, question: str, language: str = "en") -> Optional[str]:
         """

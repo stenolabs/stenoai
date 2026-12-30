@@ -2,14 +2,16 @@
 
 /**
  * Frame alignment for the Linux loopback PCM stream. pw-record's stdout splits
- * on pipe boundaries, not frame ones; the renderer floors away any partial
- * frame it receives, which shifts every later sample by a channel and swaps
- * L/R for the rest of the recording. Pure — no PipeWire, no Electron.
+ * on pipe boundaries, not frame ones; other recordings are mixed in frame by
+ * frame, and a cut frame would shift every later sample by a channel and swap
+ * L/R from there on. Pure — no PipeWire, no Electron.
  */
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { createFrameAligner, createSerialQueue } = require('./linux-loopback');
+const { PassThrough } = require('node:stream');
+const { createSerialQueue, loopbackArgs } = require('./linux-loopback');
+const { createFrameAligner } = require('./linux-loopback-mixer');
 
 const FRAME = 4; // stereo s16 = 2 channels * 2 bytes
 
@@ -106,6 +108,64 @@ test('queues are independent', async () => {
   await blocked;
 });
 
+// The real relinking is checked against PipeWire by
+// scripts/linux-loopback-switch-check.js; this guards the arguments it rests on.
+test('the capture follows the default output instead of pinning one device', () => {
+  const args = loopbackArgs({ sampleRate: 48000, channels: 2 });
+  assert.ok(!args.some((a) => a.startsWith('--target')), 'a target would pin the capture');
+  assert.ok(
+    args.includes('--properties={ stream.capture.sink = true, state.restore-props = false, state.restore-target = false, target.object = -1 }'),
+    'captures the output, not the mic, and ignores a remembered device',
+  );
+  assert.ok(args.includes('--media-role=StenoSystemAudio'), 'shares no remembered settings with other recordings');
+  assert.ok(args.includes('--rate=48000') && args.includes('--channels=2'));
+  assert.strictEqual(args.at(-1), '-', 'PCM goes to stdout');
+});
+
+test('a capture of one device does not move to another when that goes away', () => {
+  const [properties] = loopbackArgs({ sampleRate: 48000, channels: 2, output: 'my "headset"' });
+  assert.match(properties, /target\.object = "my \\"headset\\"", node\.dont-reconnect = true, node\.dont-fallback = true \}$/);
+});
+
+// A real capture is checked by the linux-loopback-pipewire job in e2e.yml.
+test('pw-record is told to write raw samples when it knows the option', async (t) => {
+  const childProcess = require('node:child_process');
+  const { EventEmitter } = require('node:events');
+  const { startLoopbackCapture } = require('./linux-loopback');
+  const dump = JSON.stringify([{
+    type: 'PipeWire:Interface:Metadata',
+    props: { 'metadata.name': 'default' },
+    metadata: [{ key: 'default.audio.sink', value: { name: 'sink' } }],
+  }]);
+  let help;
+  let recordArgs;
+  t.mock.method(childProcess, 'spawnSync', (bin, args) => {
+    if (bin === 'pw-dump') return { status: 0, stdout: Buffer.from(dump) };
+    assert.deepStrictEqual([bin, ...args], ['pw-record', '--help']);
+    return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), ...help };
+  });
+  t.mock.method(childProcess, 'spawn', (bin, args) => {
+    if (bin === 'pw-record') recordArgs = args;
+    const proc = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.stdout = new PassThrough();
+    queueMicrotask(() => proc.emit('spawn'));
+    return proc;
+  });
+  const usesRaw = async (output) => {
+    help = output;
+    await startLoopbackCapture();
+    return recordArgs.includes('--raw');
+  };
+  const newer = Buffer.from('  -a, --raw                             RAW mode\n');
+  assert.strictEqual(await usesRaw({ stdout: newer }), true);
+  assert.strictEqual(await usesRaw({ stderr: newer }), true);
+  assert.strictEqual(await usesRaw({ stdout: Buffer.from('  -h, --help   Show this help\n') }), false);
+  // Not knowing must not pass for "no such option": that would record noise.
+  await assert.rejects(async () => usesRaw({ error: new Error('ETIMEDOUT'), status: null }), /ETIMEDOUT/);
+  await assert.rejects(async () => usesRaw({ status: 1 }), /exit 1/);
+});
+
 test('PipeWire helpers run without the backend credentials', async (t) => {
   const childProcess = require('node:child_process');
   const { EventEmitter } = require('node:events');
@@ -145,12 +205,14 @@ test('PipeWire helpers run without the backend credentials', async (t) => {
     envs.push(opts?.env);
     const proc = new EventEmitter();
     proc.stderr = new EventEmitter();
+    proc.stdout = new PassThrough();
     queueMicrotask(() => proc.emit('spawn'));
     return proc;
   });
   assert.strictEqual(loopback.isLinuxLoopbackSupported(), true);
   await loopback.startLoopbackCapture();
-  assert.strictEqual(envs.length, 4); // two --version probes, pw-dump, pw-record
+  // two --version probes, pw-dump, pw-record --help, pw-record, pw-dump --monitor
+  assert.strictEqual(envs.length, 6);
   for (const env of envs) {
     assert.ok(env);
     for (const name of credentials) assert.ok(!(name in env), `${name} must not reach a helper`);

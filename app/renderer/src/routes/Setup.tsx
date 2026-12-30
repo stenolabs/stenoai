@@ -25,6 +25,7 @@ import {
   Loader2,
   Mic,
   MessageSquare,
+  Network,
   Waypoints,
   Zap,
   X,
@@ -65,24 +66,29 @@ import {
   useSetCloudApiUrl,
 } from '@/hooks/useAi';
 import { ipc, type CloudProvider } from '@/lib/ipc';
+import { connectionTarget, isConnectionCurrent, latestOnlyRunner } from '@/lib/setupConnection';
 import { unwrap } from '@/lib/result';
 import {
   cloudErrorKind,
   detectCloudProvider,
-  GUIDED_PROVIDERS,
   isGuidedProvider,
   KEY_PAGE_URL,
   type CloudErrorKind,
   type GuidedProvider,
 } from '@/lib/cloudKeys';
 import { describeModel } from '@/lib/modelNames';
+import { LiteLlmFields } from '@/routes/settings/ai/LiteLlmFields';
 import {
   checkTranscriptionReadiness,
   TranscriptionStatusError,
 } from '@/lib/transcriptionReadiness';
 import { whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
-import { cn, isMac } from '@/lib/utils';
+import { canSeparateSpeakers, cn, isMac, SPEAKER_MODELS_SIZE } from '@/lib/utils';
+
+// One queue for every mount of the setup page: left and opened again while a
+// test runs, the next test still waits for it.
+const runConnectionTest = latestOnlyRunner();
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 type StepId = 'microphone' | 'transcription' | 'speakers' | 'ollama';
@@ -108,30 +114,63 @@ const PROVIDER_NAME: Record<CloudProvider, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
+  litellm: 'LiteLLM',
   bedrock: 'AWS Bedrock',
   custom: 'Custom endpoint',
 };
 
-function ProviderIcon({ provider, size = 16 }: { provider: GuidedProvider; size?: number }) {
-  if (provider === 'openai') return <OpenAiIcon size={size} />;
-  if (provider === 'anthropic') return <AnthropicIcon size={size} />;
-  return <Waypoints style={{ width: size, height: size }} aria-hidden="true" />;
+/** The three provider cards, side by side: OpenRouter, a shared card for an
+ *  Anthropic or OpenAI key (a toggle picks which, and the saved provider id
+ *  is that provider's own), and an organisation's LiteLLM gateway. */
+type SetupCard = 'openrouter' | 'keyed' | 'litellm';
+const SETUP_CARDS: readonly SetupCard[] = ['openrouter', 'keyed', 'litellm'];
+type KeyedProvider = 'anthropic' | 'openai';
+const KEYED_PROVIDERS: readonly KeyedProvider[] = ['anthropic', 'openai'];
+const isKeyedProvider = (p: CloudProvider): p is KeyedProvider => p === 'anthropic' || p === 'openai';
+
+function cardFor(p: CloudProvider): SetupCard | null {
+  if (p === 'openrouter') return 'openrouter';
+  if (isKeyedProvider(p)) return 'keyed';
+  if (p === 'litellm') return 'litellm';
+  return null;
 }
 
-const PROVIDER_GUIDE: Record<GuidedProvider, { tagline: string; steps: string[] }> = {
-  openrouter: {
-    tagline: t('setup.cloud.openrouter.tagline'),
-    steps: [t('setup.cloud.openrouter.step1'), t('setup.cloud.openrouter.step2'), t('setup.cloud.openrouter.step3')],
+function CardIcon({ card }: { card: SetupCard }) {
+  // The shared card's logos sit on its Anthropic | OpenAI toggle instead.
+  if (card === 'keyed') return null;
+  if (card === 'litellm') return <Network style={{ width: 16, height: 16 }} aria-hidden="true" />;
+  return <Waypoints style={{ width: 16, height: 16 }} aria-hidden="true" />;
+}
+
+// The middle card's line follows its toggle: the selected provider's tagline.
+const CARD_TEXT: Record<SetupCard, { title: () => string; subtitle: (side: KeyedProvider) => string }> = {
+  openrouter: { title: () => 'OpenRouter', subtitle: () => t('setup.cloud.openrouter.tagline') },
+  keyed: {
+    title: () => t('setup.cloud.keyed.title'),
+    subtitle: (side) => (side === 'anthropic' ? t('setup.cloud.anthropic.tagline') : t('setup.cloud.openai.tagline')),
   },
-  openai: {
-    tagline: t('setup.cloud.openai.tagline'),
-    steps: [t('setup.cloud.openai.step1'), t('setup.cloud.openai.step2'), t('setup.cloud.openai.step3')],
+  litellm: { title: () => 'LiteLLM', subtitle: () => t('setup.cloud.litellm.tagline') },
+};
+
+/** How to get a key from each key-based provider, shown under the cards. */
+const KEY_GUIDE: Record<GuidedProvider, { steps: () => string[]; open: () => string; openAria?: () => string }> = {
+  openrouter: {
+    steps: () => [t('setup.cloud.openrouter.step1'), t('setup.cloud.openrouter.step2'), t('setup.cloud.openrouter.step3')],
+    open: () => t('setup.cloud.getKey'),
+    openAria: () => t('setup.cloud.getKeyAria', { provider: 'OpenRouter' }),
   },
   anthropic: {
-    tagline: t('setup.cloud.anthropic.tagline'),
-    steps: [t('setup.cloud.anthropic.step1'), t('setup.cloud.anthropic.step2'), t('setup.cloud.anthropic.step3')],
+    steps: () => [t('setup.cloud.anthropic.step1'), t('setup.cloud.anthropic.step2'), t('setup.cloud.anthropic.step3')],
+    open: () => t('setup.cloud.openAnthropic'),
+  },
+  openai: {
+    steps: () => [t('setup.cloud.openai.step1'), t('setup.cloud.openai.step2'), t('setup.cloud.openai.step3')],
+    open: () => t('setup.cloud.openOpenAi'),
   },
 };
+
+/** Bedrock and custom endpoints live under "Other providers". */
+const isOtherProvider = (p: CloudProvider) => p === 'bedrock' || p === 'custom';
 
 function cloudErrorMessage(kind: CloudErrorKind, provider: string, message: string): string {
   if (kind === 'invalid_key') return t('setup.cloud.error.invalidKey', { provider });
@@ -141,12 +180,14 @@ function cloudErrorMessage(kind: CloudErrorKind, provider: string, message: stri
 }
 
 /** Result of the live key test on the "How Steno thinks" screen. A success is
- *  only valid for the exact key + provider it was made with. */
+ *  only valid for the exact key, provider and target (see connectionTarget)
+ *  it was made with. */
+type Tested = { key: string; provider: CloudProvider; url: string; target: string };
 type Connection =
   | { state: 'idle' }
-  | { state: 'testing'; key: string; provider: CloudProvider }
-  | { state: 'ok'; key: string; provider: CloudProvider; model: string; warning?: 'no_credit' }
-  | { state: 'error'; key: string; provider: CloudProvider; message: string };
+  | ({ state: 'testing' } & Tested)
+  | ({ state: 'ok'; model: string; warning?: 'no_credit' } & Tested)
+  | ({ state: 'error'; message: string } & Tested);
 
 /** Real byte-progress bar for the local summarization-model download. Ollama
  *  streams per-blob progress, so `pct` can step back toward 0 as each new layer
@@ -483,14 +524,14 @@ export function Setup() {
     pct: number;
   } | null>(null);
   const [speakerProgress, setSpeakerProgress] = React.useState<SpeakerModelsProgressEvent | null>(null);
-  // Speaker separation is opt-in: its models are an extra ~250 MB most people
+  // Speaker separation is opt-in: its models are an extra download most people
   // can skip, and Settings -> AI offers the same download later.
   const [includeSpeakers, setIncludeSpeakers] = React.useState(false);
   // Models already on disk (e.g. downloaded from Settings): show it on --
   // unless the user has already flipped the switch themselves, since the
   // status check can take a few seconds to answer.
   const speakerStatus = useSpeakerModelsStatus();
-  const speakersInstalled = isMac && speakerStatus.data?.success === true && speakerStatus.data.ready;
+  const speakersInstalled = canSeparateSpeakers && speakerStatus.data?.success === true && speakerStatus.data.ready;
   const speakerSwitchTouched = React.useRef(false);
   React.useEffect(() => {
     if (speakersInstalled && !speakerSwitchTouched.current) setIncludeSpeakers(true);
@@ -625,7 +666,13 @@ export function Setup() {
   // and the third install step only saves the choice.
   type SummaryMode = 'local' | 'cloud';
   const [summaryMode, setSummaryMode] = React.useState<SummaryMode>('local');
-  const [cloudProvider, setCloudProviderChoice] = React.useState<CloudProvider>('openrouter');
+  const [cloudProvider, setCloudProviderState] = React.useState<CloudProvider>('openrouter');
+  // Which side of the "Anthropic or OpenAI" toggle the shared card opens on.
+  const [lastKeyed, setLastKeyed] = React.useState<KeyedProvider>('anthropic');
+  const setCloudProviderChoice = (p: CloudProvider) => {
+    if (isKeyedProvider(p)) setLastKeyed(p);
+    setCloudProviderState(p);
+  };
   const [cloudApiKey, setCloudApiKey] = React.useState('');
   const [otherProvidersOpen, setOtherProvidersOpen] = React.useState(false);
 
@@ -633,6 +680,9 @@ export function Setup() {
   const [bedrockProfile, setBedrockProfileState] = React.useState('');
   const [apiUrl, setApiUrl] = React.useState('');
   const [connection, setConnection] = React.useState<Connection>({ state: 'idle' });
+  // The LiteLLM card runs its own list + test (LiteLlmFields) and reports the
+  // model that answered, or null.
+  const [litellmModel, setLitellmModel] = React.useState<string | null>(null);
 
   const setAiProvider = useSetAiProvider();
   const setCloudProviderMut = useSetCloudProvider();
@@ -645,8 +695,21 @@ export function Setup() {
 
   const trimmedKey = cloudApiKey.trim();
   const connectionCurrent =
-    connection.state !== 'idle' && connection.key === trimmedKey && connection.provider === cloudProvider;
-  const connected = connection.state === 'ok' && connectionCurrent;
+    connection.state !== 'idle' &&
+    isConnectionCurrent(connection, trimmedKey, cloudProvider, { apiUrl, bedrockRegion, bedrockProfile });
+  const keyConnected = connection.state === 'ok' && connectionCurrent;
+  const connected = cloudProvider === 'litellm' ? litellmModel !== null : keyConnected;
+  const setCloudProviderAsync = setCloudProviderMut.mutateAsync;
+  const ensureLitellmProvider = React.useCallback(async (isOpen: () => boolean) => {
+    // From here on the gateway is the configured service, so a key connected
+    // on another card has to be tested again before setup can begin with it.
+    // In the queue of the tests: one still under way there ends first, and no
+    // longer counts. The card may be closed by then: nothing is chosen.
+    setConnection({ state: 'idle' });
+    await runConnectionTest(async () => {
+      if (isOpen()) await setCloudProviderAsync('litellm');
+    });
+  }, [setCloudProviderAsync]);
   const cloudFieldsReady = (() => {
     if (!trimmedKey) return false;
     if (cloudProvider === 'bedrock') return bedrockRegion.trim().length > 0;
@@ -767,7 +830,7 @@ export function Setup() {
   };
 
   const ensureSpeakers = (): Promise<void> => {
-    if (!isMac || !includeSpeakers || statusRef.current.speakers === 'done') return Promise.resolve();
+    if (!canSeparateSpeakers || !includeSpeakers || statusRef.current.speakers === 'done') return Promise.resolve();
     if (!speakersTask.current) {
       speakersTask.current = runSpeakers().finally(() => {
         speakersTask.current = null;
@@ -782,6 +845,19 @@ export function Setup() {
   };
 
   // ---- cloud key ---------------------------------------------------------
+  // Choosing another provider by hand drops a key already typed: it was meant
+  // for the one before. (A key that names its provider moves the choice along,
+  // see onKeyChange.)
+  const chooseProvider = (next: CloudProvider) => {
+    if (next !== cloudProvider) setCloudApiKey('');
+    setCloudProviderChoice(next);
+  };
+
+  const chooseCard = (card: SetupCard) => {
+    chooseProvider(card === 'keyed' ? (isKeyedProvider(cloudProvider) ? cloudProvider : lastKeyed) : card);
+    setOtherProvidersOpen(false);
+  };
+
   const onKeyChange = (value: string) => {
     setCloudApiKey(value);
     // The key format names its provider; follow it, but only between the
@@ -793,6 +869,16 @@ export function Setup() {
     }
   };
 
+  const onApiUrlChange = (value: string) => {
+    // A key already sent to one address is not carried over to another.
+    if (connection.state !== 'idle' && connection.url && connection.url !== value.trim() && connectionCurrent) {
+      setCloudApiKey('');
+    }
+    setApiUrl(value);
+  };
+
+  // One test at a time: each saves the provider settings it tests, and only
+  // the newest may report.
   const connect = async (keyOverride?: string) => {
     const key = (keyOverride ?? cloudApiKey).trim();
     if (!key) return;
@@ -800,39 +886,47 @@ export function Setup() {
     if (isGuidedProvider(provider)) provider = detectCloudProvider(key) ?? provider;
     if (provider === 'bedrock' && !bedrockRegion.trim()) return;
     if (provider === 'custom' && !apiUrl.trim()) return;
-    setConnection({ state: 'testing', key, provider });
-    try {
-      await setCloudProviderMut.mutateAsync(provider);
-      if (provider === 'bedrock') {
-        await setBedrockRegion.mutateAsync(bedrockRegion.trim());
-        await setBedrockProfile.mutateAsync(bedrockProfile.trim());
-      } else if (provider === 'custom') {
-        await setCloudUrl.mutateAsync(apiUrl.trim());
+    const url = provider === 'custom' ? apiUrl.trim() : '';
+    const target = connectionTarget(provider, { apiUrl, bedrockRegion, bedrockProfile });
+    setConnection({ state: 'testing', key, provider, url, target });
+    await runConnectionTest(async (isLatest) => {
+      try {
+        await setCloudProviderMut.mutateAsync(provider);
+        if (provider === 'bedrock') {
+          await setBedrockRegion.mutateAsync(bedrockRegion.trim());
+          await setBedrockProfile.mutateAsync(bedrockProfile.trim());
+        } else if (provider === 'custom') {
+          await setCloudUrl.mutateAsync({ url, provider: 'custom' });
+        }
+        await setCloudKeyMut.mutateAsync({ key, service: { provider, url } });
+        // unwrap throws on { success: false }, so reaching the next line means
+        // the provider accepted the key.
+        const result = await testCloudApi.mutateAsync();
+        const snapshot = unwrap(await ipc().ai.getProvider());
+        let model = snapshot.cloud_model;
+        const offered = result.models ?? [];
+        // OpenRouter's picks are filtered to what it still serves; move off a
+        // remembered model it no longer lists.
+        if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
+          model = offered[0];
+          await setCloudModelMut.mutateAsync({ model, provider });
+        }
+        void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
+        if (!isLatest()) return;
+        setConnection({ state: 'ok', key, provider, url, target, model, warning: result.warning });
+      } catch (err) {
+        if (!isLatest()) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setConnection({
+          state: 'error',
+          key,
+          provider,
+          url,
+          target,
+          message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
+        });
       }
-      await setCloudKeyMut.mutateAsync(key);
-      // unwrap throws on { success: false }, so reaching the next line means
-      // the provider accepted the key.
-      const result = await testCloudApi.mutateAsync();
-      const snapshot = unwrap(await ipc().ai.getProvider());
-      let model = snapshot.cloud_model;
-      const offered = result.models ?? [];
-      // OpenRouter's picks are filtered to what it still serves; move off a
-      // remembered model it no longer lists.
-      if (provider === 'openrouter' && offered.length > 0 && !offered.includes(model)) {
-        model = offered[0];
-        await setCloudModelMut.mutateAsync(model);
-      }
-      void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
-      setConnection({ state: 'ok', key, provider, model, warning: result.warning });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setConnection({
-        state: 'error',
-        key,
-        provider,
-        message: cloudErrorMessage(cloudErrorKind(err), PROVIDER_NAME[provider], message),
-      });
-    }
+    });
   };
 
   // ---- the "Begin setup" run ---------------------------------------------
@@ -989,7 +1083,7 @@ export function Setup() {
     },
   ];
 
-  if (isMac && includeSpeakers) {
+  if (canSeparateSpeakers && includeSpeakers) {
     steps.splice(2, 0, {
       id: 'speakers',
       title: t('settings.ai.speakers.label'),
@@ -1117,12 +1211,12 @@ export function Setup() {
                       className="w-[160px]"
                     />
                   </PrefRow>
-                  {isMac && (
+                  {canSeparateSpeakers && (
                     <>
                       <Divider />
                       <PrefRow
                         title={t('setup.speakers.optInTitle')}
-                        hint={t('setup.speakers.optInDescription')}
+                        hint={t('setup.speakers.optInDescription', { size: SPEAKER_MODELS_SIZE })}
                         data-setup-speakers-opt-in
                       >
                         <Switch
@@ -1224,23 +1318,23 @@ export function Setup() {
                       <div className="mb-3 text-sm font-medium text-foreground">
                         {t('setup.cloud.pickProvider')}
                       </div>
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        {GUIDED_PROVIDERS.map((p) => {
-                          const selected = cloudProvider === p;
-                          const guide = PROVIDER_GUIDE[p];
+                      <div className="grid grid-cols-3 gap-3" data-setup-provider-cards>
+                        {SETUP_CARDS.map((card) => {
+                          const selected = cardFor(cloudProvider) === card && !otherProvidersOpen;
+                          const text = CARD_TEXT[card];
+                          // The half the Anthropic | OpenAI toggle shows: the
+                          // chosen provider, or the one the card will open on.
+                          const keyedSide = isKeyedProvider(cloudProvider) ? cloudProvider : lastKeyed;
                           return (
                             <div
-                              key={p}
-                              data-setup-provider={p}
+                              key={card}
+                              data-setup-provider={card}
                               data-selected={selected ? '' : undefined}
                               // The whole card selects the provider (the header
                               // button stays the keyboard/screen-reader control).
-                              onClick={() => {
-                                setCloudProviderChoice(p);
-                                setOtherProvidersOpen(false);
-                              }}
+                              onClick={() => chooseCard(card)}
                               className={cn(
-                                'flex cursor-pointer select-none flex-col rounded-[14px] border p-4',
+                                'flex min-w-0 cursor-pointer select-none flex-col rounded-[14px] border p-4',
                                 !selected && 'hover:border-[color:var(--border-strong,var(--fg-muted))]',
                                 'motion-safe:transition-[box-shadow,border-color] motion-safe:duration-200',
                                 selected ? 'border-foreground' : 'border-[color:var(--border-subtle)]',
@@ -1253,43 +1347,80 @@ export function Setup() {
                               <button
                                 type="button"
                                 aria-pressed={selected}
-                                onClick={() => {
-                                  setCloudProviderChoice(p);
-                                  setOtherProvidersOpen(false);
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  chooseCard(card);
                                 }}
-                                className="-m-1 mb-2 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="-m-1 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                               >
                                 <span className="flex items-center gap-2 text-[14px] font-medium text-foreground">
-                                  <ProviderIcon provider={p} />
-                                  {PROVIDER_NAME[p]}
+                                  <CardIcon card={card} />
+                                  <span className="min-w-0">{text.title()}</span>
                                 </span>
-                                {p === 'openrouter' && (
+                                {card === 'openrouter' && (
                                   <span className="mt-1.5 inline-flex rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-foreground">
                                     {t('setup.cloud.openrouter.badge')}
                                   </span>
                                 )}
                                 <span className="mt-1.5 block text-[12.5px] leading-snug text-muted-foreground">
-                                  {guide.tagline}
+                                  {text.subtitle(keyedSide)}
                                 </span>
                               </button>
-                              <ol className="mb-3 list-decimal space-y-0.5 pl-4 text-[12px] leading-snug text-muted-foreground">
-                                {guide.steps.map((stepText) => (
-                                  <li key={stepText}>{stepText}</li>
-                                ))}
-                              </ol>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="mt-auto"
-                                onClick={() => {
-                                  setCloudProviderChoice(p);
-                                  void ipc().shell.openExternal(KEY_PAGE_URL[p]);
+                              {card === 'keyed' && (
+                                <div
+                                  role="radiogroup"
+                                  aria-label={t('setup.cloud.keyed.toggleLabel')}
+                                  className="mt-auto grid grid-cols-1 gap-0.5 rounded-[10px] border border-[color:var(--border-subtle)] p-0.5"
+                                  style={{ marginTop: 12 }}
+                                  data-setup-keyed-toggle
+                                  onKeyDown={(e) => {
+                                    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const next: KeyedProvider = keyedSide === 'anthropic' ? 'openai' : 'anthropic';
+                                    chooseProvider(next);
+                                    setOtherProvidersOpen(false);
+                                    e.currentTarget
+                                      .querySelector<HTMLButtonElement>(`[data-keyed="${next}"]`)
+                                      ?.focus();
                                 }}
-                                aria-label={t('setup.cloud.getKeyAria', { provider: PROVIDER_NAME[p] })}
                               >
-                                {t('setup.cloud.getKey')}
-                                <ExternalLink aria-hidden="true" />
-                              </Button>
+                                  {KEYED_PROVIDERS.map((kp) => {
+                                    const on = keyedSide === kp;
+                                    return (
+                                      <button
+                                        key={kp}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={on}
+                                        tabIndex={on ? 0 : -1}
+                                        data-keyed={kp}
+                                        onClick={(e) => {
+                                          // One click selects the card and this
+                                          // provider; the card's own handler
+                                          // must not run as well.
+                                          e.stopPropagation();
+                                          chooseProvider(kp);
+                                          setOtherProvidersOpen(false);
+                                        }}
+                                        className={cn(
+                                          'inline-flex min-w-0 items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-left text-[12px] font-medium',
+                                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                          'border',
+                                          on && selected
+                                            ? 'border-foreground bg-foreground text-background'
+                                            : on
+                                              ? 'border-[color:var(--border-strong,var(--fg-muted))] text-foreground'
+                                              : 'border-transparent text-muted-foreground hover:text-foreground',
+                                        )}
+                                      >
+                                        {kp === 'anthropic' ? <AnthropicIcon size={12} /> : <OpenAiIcon size={12} />}
+                                        <span className="truncate">{PROVIDER_NAME[kp]}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -1300,8 +1431,8 @@ export function Setup() {
                         onClick={() => {
                           const opening = !otherProvidersOpen;
                           setOtherProvidersOpen(opening);
-                          if (opening && isGuidedProvider(cloudProvider)) setCloudProviderChoice('bedrock');
-                          if (!opening && !isGuidedProvider(cloudProvider)) setCloudProviderChoice('openrouter');
+                          if (opening && !isOtherProvider(cloudProvider)) chooseProvider('bedrock');
+                          if (!opening && isOtherProvider(cloudProvider)) chooseProvider('openrouter');
                         }}
                         aria-expanded={otherProvidersOpen}
                         className="mt-3 inline-flex items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground"
@@ -1323,8 +1454,8 @@ export function Setup() {
                               {t('setup.cloud.providerLabel')}
                             </label>
                             <Select
-                              value={isGuidedProvider(cloudProvider) ? undefined : cloudProvider}
-                              onValueChange={(v) => setCloudProviderChoice(v as CloudProvider)}
+                              value={isOtherProvider(cloudProvider) ? cloudProvider : undefined}
+                              onValueChange={(v) => chooseProvider(v as CloudProvider)}
                             >
                               <SelectTrigger id="setup-cloud-provider" className="h-8 text-[13px]">
                                 <SelectValue />
@@ -1383,7 +1514,7 @@ export function Setup() {
                                 id="setup-custom-api"
                                 aria-describedby="setup-custom-api-hint"
                                 value={apiUrl}
-                                onChange={(e) => setApiUrl(e.target.value)}
+                                onChange={(e) => onApiUrlChange(e.target.value)}
                                 placeholder={t('settings.ai.cloud.baseUrlPlaceholder')}
                                 autoComplete="off"
                                 spellCheck={false}
@@ -1396,7 +1527,34 @@ export function Setup() {
                         </Panel>
                       )}
 
+                      {cloudProvider === 'litellm' ? (
+                        <Panel className="mt-4 p-4" data-setup-litellm>
+                          <LiteLlmFields
+                            variant="setup"
+                            ensureProvider={ensureLitellmProvider}
+                            onConnectedChange={setLitellmModel}
+                          />
+                        </Panel>
+                      ) : (
                       <Panel className="mt-4 p-4">
+                        {isGuidedProvider(cloudProvider) && (
+                          <div className="mb-4" data-setup-key-guide={cloudProvider}>
+                            <ol className="mb-3 list-decimal space-y-0.5 pl-4 text-[12.5px] leading-snug text-muted-foreground">
+                              {KEY_GUIDE[cloudProvider].steps().map((stepText) => (
+                                <li key={stepText}>{stepText}</li>
+                              ))}
+                            </ol>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void ipc().shell.openExternal(KEY_PAGE_URL[cloudProvider])}
+                              aria-label={KEY_GUIDE[cloudProvider].openAria?.()}
+                            >
+                              {KEY_GUIDE[cloudProvider].open()}
+                              <ExternalLink aria-hidden="true" />
+                            </Button>
+                          </div>
+                        )}
                         <label
                           className="mb-1.5 block text-[13px] font-medium text-foreground"
                           htmlFor="setup-cloud-key"
@@ -1473,6 +1631,7 @@ export function Setup() {
                         )}
                         <Muted className="mt-2 text-[11.5px]">{t('setup.cloud.keyStorage')}</Muted>
                       </Panel>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1492,7 +1651,11 @@ export function Setup() {
                       {t('setup.begin')}
                     </Button>
                     {!canBegin && (
-                      <Muted className="text-[12px]">{t('setup.cloud.connectToContinue')}</Muted>
+                      <Muted className="text-[12px]">
+                        {cloudProvider === 'litellm'
+                          ? t('setup.cloud.litellm.testToContinue')
+                          : t('setup.cloud.connectToContinue')}
+                      </Muted>
                     )}
                   </div>
                 </div>

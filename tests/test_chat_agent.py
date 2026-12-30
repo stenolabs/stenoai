@@ -73,6 +73,19 @@ class ProviderStepTests(unittest.TestCase):
         self.assertEqual(sent['messages'][2]['tool_calls'][0]['function']['arguments'], json.dumps({'title': 'A'}))
         self.assertEqual(sent['messages'][3], {'role': 'tool', 'tool_call_id': 'c1', 'content': 'Created ABC-1'})
 
+    def test_gpt6_tools_send_reasoning_effort_none(self):
+        # Luna and Terra on Chat Completions reject function tools at the
+        # default reasoning effort and accept them with "none"; Sol and Astra
+        # reject "none", so they must not get it.
+        msg = _fn(content='ok', tool_calls=None)
+        for provider, model, expected in [('openai', 'gpt-6-luna', 'none'), ('openai', 'gpt-6.1-terra', 'none'),
+                                          ('openai', 'gpt-6.2-sol', None), ('openai', 'gpt-6.3-astra', None),
+                                          ('openai', 'gpt-4o-mini', None), ('custom', 'gpt-6-luna', None)]:
+            client = FakeOpenAI(msg)
+            s = _fn(ai_provider='cloud', cloud_provider=provider, model_name=model, cloud_client=client)
+            chat_agent.run_step({'tools': TOOLS, 'turns': []}, s, PARTS)
+            self.assertEqual(client.calls[0].get('reasoning_effort'), expected, msg=(provider, model))
+
     def test_calls_to_tools_not_offered_are_dropped(self):
         msg = _fn(content='ok', tool_calls=[_fn(id='x', function=_fn(name='drop_database', arguments='{}'))])
         s = _fn(ai_provider='cloud', cloud_provider='custom', model_name='m', cloud_client=FakeOpenAI(msg))

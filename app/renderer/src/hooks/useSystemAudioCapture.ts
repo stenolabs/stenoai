@@ -2,9 +2,10 @@ import * as React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ipc, type QueueStatus } from '@/lib/ipc';
 import { appendDebugLog } from '@/lib/debugLogs';
-import { isLinux, isMac } from '@/lib/utils';
+import { isLinux, isMac, isWindows } from '@/lib/utils';
 import {
   acquireLoopback,
+  keepLoopbackAlive,
   describeError,
   isPermissionDenied,
   LOOPBACK_RETRY_DELAYS_MS,
@@ -12,6 +13,7 @@ import {
   type LoopbackResult,
 } from '@/lib/displayLoopback';
 import { startLinuxLoopbackStream, type LinuxLoopbackStream } from '@/lib/linuxLoopbackStream';
+import { isNoInputDevice, keepMicrophoneAlive, openMicrophone } from '@/lib/microphone';
 import { flushNotesThenProcess } from '@/lib/notesFlush';
 import { unwrap } from '@/lib/result';
 import { draftNotesFor } from './liveDraftStore';
@@ -35,6 +37,13 @@ const LOOPBACK_OFF = new Error('loopback off');
  *  exposing this just creates a knob no one tunes correctly. */
 const SILENCE_RMS_THRESHOLD = 0.01;
 const SILENCE_SAMPLE_INTERVAL_MS = 1_000;
+
+/** What counts as a sound. What nothing plays on should be exact zeros. */
+const HEARD_LEVEL = 16 / 32_767;
+const HEARD_INTERVAL_MS = 500;
+
+/** Longer than lib/microphone.ts takes to open a microphone again. */
+const MIC_REOPEN_GRACE_MS = 10_000;
 
 /**
  * Mounts ONCE at App level. This is the ONLY recording path — whenever the
@@ -113,12 +122,13 @@ export function useSystemAudioCapture() {
 
   const recorderRef = React.useRef<MediaRecorder | null>(null);
   const micStreamRef = React.useRef<MediaStream | null>(null);
-  const sysStreamRef = React.useRef<MediaStream | null>(null);
+  const stopMicWatchRef = React.useRef<(() => void) | null>(null);
+  const sysStreamsRef = React.useRef<MediaStream[]>([]);
   const audioCtxRef = React.useRef<AudioContext | null>(null);
   const mixedStreamRef = React.useRef<MediaStream | null>(null);
   // Only set on Linux (see lib/linuxLoopbackStream.ts) — holds the handle
   // that stops the main-side pw-record subprocess and IPC subscription.
-  // sysStreamRef holds the resulting MediaStream either way, same as mac/
+  // sysStreamsRef holds the resulting MediaStream either way, same as mac/
   // Windows; this ref exists only for the extra teardown step Linux needs.
   const linuxLoopbackRef = React.useRef<LinuxLoopbackStream | null>(null);
   const stopLinuxLoopback = () => {
@@ -154,6 +164,7 @@ export function useSystemAudioCapture() {
   // setting and pause state are read via refs so the polling loop sees
   // current values without re-creating the interval.
   const silenceIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+  const heardIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
   const silenceConfigRef = React.useRef<{ enabled: boolean; minutes: number }>({
     enabled: true,
     minutes: 15,
@@ -188,15 +199,19 @@ export function useSystemAudioCapture() {
 
     const teardownStreams = () => {
       teardownSilenceDetector();
+      if (heardIntervalRef.current !== null) clearInterval(heardIntervalRef.current);
+      heardIntervalRef.current = null;
+      stopMicWatchRef.current?.();
+      stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
-      sysStreamRef.current?.getTracks().forEach((t) => t.stop());
+      sysStreamsRef.current.forEach((s) => s.getTracks().forEach((t) => t.stop()));
       mixedStreamRef.current?.getTracks().forEach((t) => t.stop());
       stopLinuxLoopback();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => { /* already closed */ });
       }
       micStreamRef.current = null;
-      sysStreamRef.current = null;
+      sysStreamsRef.current = [];
       mixedStreamRef.current = null;
       audioCtxRef.current = null;
       recorderRef.current = null;
@@ -297,60 +312,31 @@ export function useSystemAudioCapture() {
         // denied permission is something the user can fix, and silently
         // recording without their voice would hide it.
         let noInputDeviceErr: DOMException | null = null;
-        const isNoInputDevice = (e: unknown): e is DOMException =>
-          e instanceof DOMException && e.name === 'NotFoundError';
         // Linux only: lets the pw-record onEnded handler tell "the only source
         // died mid-recording" (stop it) from "died while still starting" (fail
         // the start).
         let recorderStarted = false;
         let onlySourceEndedEarly = false;
         try {
-          micStream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: false,
-              autoGainControl: false,
-              ...(pinnedDeviceId ? { deviceId: { exact: pinnedDeviceId } } : {}),
-            },
-          });
+          micStream = await openMicrophone(pinnedDeviceId);
         } catch (micErr) {
-          // Only fall back to the system default when the pinned device
-          // itself is the problem — genuinely gone (OverconstrainedError: the
-          // exact deviceId constraint couldn't be satisfied) or removed from
-          // the device list entirely (NotFoundError). Anything else — the
-          // mic is busy in another app (NotReadableError), permission was
-          // revoked (NotAllowedError), etc. — must propagate rather than
-          // silently switching to a DIFFERENT physical microphone the user
-          // never chose. That silent swap is exactly the surprise pinning a
-          // device is meant to prevent in the first place.
-          const isMissingDeviceError =
-            micErr instanceof DOMException &&
-            (micErr.name === 'OverconstrainedError' || micErr.name === 'NotFoundError');
-          if (!pinnedDeviceId && isNoInputDevice(micErr)) {
-            noInputDeviceErr = micErr;
-          } else {
-            if (!pinnedDeviceId || !isMissingDeviceError) throw micErr;
-            console.warn('[systemAudioCapture] pinned microphone unavailable, falling back to system default', micErr);
-            try {
-              micStream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                  echoCancellation: true,
-                  noiseSuppression: false,
-                  autoGainControl: false,
-                },
-              });
-            } catch (fallbackErr) {
-              // The pin is gone AND there is no default device either.
-              if (!isNoInputDevice(fallbackErr)) throw fallbackErr;
-              noInputDeviceErr = fallbackErr;
-            }
-          }
+          if (!isNoInputDevice(micErr)) throw micErr;
+          noInputDeviceErr = micErr;
         }
         if (cancelled()) { stopAcquired(); return; }
         micStreamRef.current = micStream;
         if (noInputDeviceErr) {
           appendDebugLog('[sysaudio] no audio input device found; trying system audio only');
         }
+
+        // System audio was the only source, so from here on the recording would
+        // be pure silence, indefinitely if silence auto-stop is off. Stop it the
+        // normal way instead, which keeps and processes what was captured so far.
+        const stopWithoutSource = async (reason: string) => {
+          bridge.recording.reportLoopbackStatus(`only audio source lost, stopping the recording (${reason})`);
+          const stopped = await bridge.recording.stop().then((r) => r.success, () => false);
+          bridge.recording.reportCaptureError(reason, undefined, stopped ? 'sources-lost' : 'stop');
+        };
 
         // The recording goes on without system audio although it was wanted:
         // always say so, because the user otherwise finds out from the
@@ -366,6 +352,22 @@ export function useSystemAudioCapture() {
             permissionDenied: isMac && isPermissionDenied(error),
           });
         };
+
+        const requestLoopback = (
+          { onWillRetry, ...options }: {
+            onWillRetry?: () => void; retryDelaysMs?: readonly number[]; permissionGranted?: boolean;
+          },
+        ) => acquireLoopback({
+          enableLoopback: () => bridge.recording.enableLoopbackAudio(),
+          isCancelled: () => cancelled() || startFailed,
+          onAttemptFailed: (error, attempt, willRetry) => {
+            bridge.recording.reportLoopbackStatus(
+              `system audio attempt ${attempt} failed (${describeError(error)})${willRetry ? ', retrying' : ''}`,
+            );
+            if (willRetry) onWillRetry?.();
+          },
+          ...options,
+        });
 
         // 2. System audio loopback — OPTIONAL + BEST-EFFORT. Skipped entirely
         //    when loopback is disabled (macOS toggle off) or the OS doesn't
@@ -397,7 +399,8 @@ export function useSystemAudioCapture() {
               onEnded: ({ code, signal }) => {
                 appendDebugLog(`[linux-loopback] capture ended (code=${code}, signal=${signal})`);
                 if (cancelled()) return;
-                if (!noInputDeviceErr) {
+                // A microphone may have been connected since the start.
+                if (!noInputDeviceErr || micStreamRef.current) {
                   // Still starting: the start can fail yet, so report it once
                   // the recorder runs.
                   if (!recorderStarted) {
@@ -407,19 +410,15 @@ export function useSystemAudioCapture() {
                   void bridge.settings.showSystemAudioMicOnlyNotification();
                   return;
                 }
-                // System-audio-only: that was the ONLY source, so from here on
-                // the recording would be pure silence, indefinitely if silence
-                // auto-stop is off. Stop it the normal way instead, which keeps
-                // and processes what was captured so far. Before the recorder
-                // is running there is nothing to keep, and a global stop would
-                // race this start; flag it and let the start fail below.
+                // System-audio-only. Before the recorder is running there is
+                // nothing to keep, and a global stop would race this start;
+                // flag it and let the start fail below.
                 if (!activeRef.current) return;
                 if (!recorderStarted) {
                   onlySourceEndedEarly = true;
                   return;
                 }
-                appendDebugLog('[linux-loopback] only audio source lost; stopping the recording');
-                void bridge.recording.stop().catch(() => { /* logged by main */ });
+                void stopWithoutSource('pw-record ended');
               },
             });
             if (cancelled()) { void linuxLoopback.stop(); stopAcquired(); return; }
@@ -433,15 +432,8 @@ export function useSystemAudioCapture() {
             const firstFailure = new Promise<null>((resolve) => {
               firstAttemptFailed = () => resolve(null);
             });
-            const acquire = () => acquireLoopback({
-              enableLoopback: () => bridge.recording.enableLoopbackAudio(),
-              isCancelled: () => cancelled() || startFailed,
-              onAttemptFailed: (error, attempt, willRetry) => {
-                bridge.recording.reportLoopbackStatus(
-                  `system audio attempt ${attempt} failed (${describeError(error)})${willRetry ? ', retrying' : ''}`,
-                );
-                if (willRetry) firstAttemptFailed();
-              },
+            const acquire = () => requestLoopback({
+              onWillRetry: firstAttemptFailed,
               // Without a microphone there is nothing to record meanwhile and
               // the start has to wait, so it asks only once more.
               ...(noInputDeviceErr ? { retryDelaysMs: LOOPBACK_RETRY_DELAYS_MS.slice(0, 1) } : {}),
@@ -458,7 +450,7 @@ export function useSystemAudioCapture() {
                 result.stream.getTracks().forEach((t) => t.stop());
                 return { kind: 'cancelled' } as const;
               }
-              sysStreamRef.current = result.stream;
+              sysStreamsRef.current = [result.stream];
               return result;
             });
             const early = noInputDeviceErr
@@ -479,7 +471,7 @@ export function useSystemAudioCapture() {
               throw early.kind === 'failed' ? early.error : LOOPBACK_OFF;
             }
           }
-          if (!lateLoopback) sysStreamRef.current = sysStream;
+          if (!lateLoopback) sysStreamsRef.current = sysStream ? [sysStream] : [];
         } catch (loopbackErr) {
           // Stopped meanwhile: the refs and main's pw-record may already belong
           // to the next recording, so only this attempt's own streams go.
@@ -492,7 +484,7 @@ export function useSystemAudioCapture() {
           }
           sysStream?.getTracks().forEach((t) => t.stop());
           sysStream = null;
-          sysStreamRef.current = null;
+          sysStreamsRef.current = [];
           // Branch on PLATFORM, not on whether the ref got assigned: main may
           // have a live pw-record even when the failure landed before the ref
           // was set, and disableLoopbackAudio() is a no-op on Linux.
@@ -529,7 +521,7 @@ export function useSystemAudioCapture() {
         // No mic source on a system-audio-only recording: micGain then has no
         // input and feeds silence into L, the mirror image of the mic-only
         // case's silent R. The backend's per-channel energy gate skips it.
-        const micSource = micStream ? ctx.createMediaStreamSource(micStream) : null;
+        let micSource = micStream ? ctx.createMediaStreamSource(micStream) : null;
         const micGain = ctx.createGain();
         micGain.channelCount = 1;
         micGain.channelCountMode = 'explicit';
@@ -547,8 +539,9 @@ export function useSystemAudioCapture() {
         sysGain.channelCountMode = 'explicit';
         sysGain.channelInterpretation = 'speakers';
         sysGain.gain.value = 0.7;
-        const sysSource = sysStream ? ctx.createMediaStreamSource(sysStream) : null;
-        sysSource?.connect(sysGain);
+        const sysSources = new Map<MediaStream, MediaStreamAudioSourceNode>();
+        if (sysStream) sysSources.set(sysStream, ctx.createMediaStreamSource(sysStream));
+        sysSources.forEach((source) => source.connect(sysGain));
 
         const merger = ctx.createChannelMerger(2);
         micGain.connect(merger, 0, 0);  // mic → L
@@ -743,7 +736,7 @@ export function useSystemAudioCapture() {
         const sysAnalyser = ctx.createAnalyser();
         sysAnalyser.fftSize = 512;
         sysAnalyser.smoothingTimeConstant = 0;
-        sysSource?.connect(sysAnalyser);
+        sysSources.forEach((source) => source.connect(sysAnalyser));
 
         const computeRms = (analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number => {
           analyser.getByteTimeDomainData(buf);
@@ -794,7 +787,7 @@ export function useSystemAudioCapture() {
         {
           const armedCfg = silenceConfigRef.current;
           logAutoStop(
-            `armed: enabled=${armedCfg.enabled} minutes=${armedCfg.minutes} systemAudio=${sysSource ? 'true' : lateLoopback ? 'pending' : 'false'}`,
+            `armed: enabled=${armedCfg.enabled} minutes=${armedCfg.minutes} systemAudio=${sysSources.size ? 'true' : lateLoopback ? 'pending' : 'false'}`,
           );
         }
 
@@ -935,23 +928,119 @@ export function useSystemAudioCapture() {
 
         if (micOnlyReason) warnMicOnly(micOnlyReason);
 
+        // A microphone that is unplugged or switched off ends its track and
+        // would leave the user's side silent to the end of the recording. Go
+        // on with the next one, and say so. Without one at the start, take the
+        // first that appears.
+        let micLostAtMs = 0;
+        stopMicWatchRef.current = keepMicrophoneAlive({
+          stream: micStream,
+          open: () => openMicrophone(pinnedDeviceId, { replacing: true }),
+          isActive: () => !cancelled() && activeRef.current,
+          attach: (stream) => {
+            if (!stream && micSource) micLostAtMs = performance.now();
+            micSource?.disconnect();
+            micSource = stream ? ctx.createMediaStreamSource(stream) : null;
+            micSource?.connect(micGain);
+            micSource?.connect(micAnalyser);
+            micStreamRef.current = stream;
+          },
+          onChange: (change) => {
+            const switched = change.kind === 'switched';
+            appendDebugLog(
+              switched
+                ? '[microphone] disconnected; recording continues with another one'
+                : `[microphone] disconnected and none available (${describeError(change.error)})`,
+            );
+            void bridge.settings.showMicrophoneChangedNotification({
+              label: switched ? change.label : null,
+              systemAudio: Boolean(
+                sysStreamsRef.current.some((s) => s.getAudioTracks().some((t) => t.readyState !== 'ended')),
+              ),
+            });
+          },
+        });
+
         // 7. System audio that was not ready at the start joins the running
-        //    recording here: same clock, silence on R until now.
-        if (lateLoopback) {
-          bridge.recording.reportLoopbackStatus('recording started before system audio was ready');
-          void lateLoopback.then(async (result) => {
-            if (cancelled() || startFailed) return;
-            if (result.kind === 'cancelled' || result.kind === 'off') return;
-            if (result.kind === 'failed') {
-              warnMicOnly(result.error);
-              try { await bridge.recording.disableLoopbackAudio(); } catch { /* */ }
+        //    recording here: same clock, silence on R until now. One whose
+        //    capture ends is asked for again (Linux reports that by itself).
+        let loopbacks = 0;
+        const attachLoopback = (stream: MediaStream) => {
+          loopbacks += 1;
+          const source = ctx.createMediaStreamSource(stream);
+          source.connect(sysGain);
+          source.connect(sysAnalyser);
+          sysSources.set(stream, source);
+          sysStreamsRef.current = [...sysSources.keys()];
+          bridge.recording.reportLoopbackStatus('system audio joined the running recording');
+        };
+        const detachLoopback = (stream: MediaStream) => {
+          sysSources.get(stream)?.disconnect();
+          sysSources.delete(stream);
+          sysStreamsRef.current = [...sysSources.keys()];
+        };
+        const isRunning = () => !cancelled() && !startFailed && activeRef.current;
+        const onLoopbackLost = async (error: unknown) => {
+          void bridge.recording.disableLoopbackAudio().catch(() => { /* */ });
+          // Without a microphone, it may just be changing to another one.
+          const lostAtMs = performance.now();
+          const before = loopbacks;
+          while (!micSource) {
+            const waitMs = Math.max(lostAtMs, micLostAtMs) + MIC_REOPEN_GRACE_MS - performance.now();
+            if (waitMs <= 0) {
+              await stopWithoutSource(describeError(error));
               return;
             }
-            const lateSource = ctx.createMediaStreamSource(result.stream);
-            lateSource.connect(sysGain);
-            lateSource.connect(sysAnalyser);
-            bridge.recording.reportLoopbackStatus('system audio joined the running recording');
+            await new Promise((resolve) => { setTimeout(resolve, waitMs); });
+            // System audio can have been back too. Its next loss is another call.
+            if (!isRunning() || loopbacks !== before) return;
+          }
+          warnMicOnly(error);
+        };
+        const keepLoopback = (stream: MediaStream) => keepLoopbackAlive({
+          stream,
+          acquire: () => requestLoopback({ permissionGranted: true }),
+          isActive: isRunning,
+          attach: attachLoopback,
+          detach: detachLoopback,
+          followsOutput: !isWindows,
+          onAcquire: (reason) => bridge.recording.reportLoopbackStatus(
+            reason === 'ended'
+              ? 'system audio ended during the recording'
+              : 'the default output changed during the recording',
+          ),
+          onLost: (error) => { void onLoopbackLost(error); },
+        });
+        if (sysStream && !isLinux) keepLoopback(sysStream);
+        if (lateLoopback) {
+          bridge.recording.reportLoopbackStatus('recording started before system audio was ready');
+          void lateLoopback.then((result) => {
+            if (cancelled() || startFailed) return;
+            if (result.kind === 'failed') {
+              void onLoopbackLost(result.error);
+            } else if (result.kind === 'stream') {
+              attachLoopback(result.stream);
+              keepLoopback(result.stream);
+            }
           });
+        }
+
+        // 8. Tell main whether system audio carries any sound, so that it can
+        //    notice a call nothing is heard of (silent-call.js). macOS only:
+        //    main does not know of calls on Windows, and hears for itself on
+        //    Linux. The window is longer than the interval, so nothing is missed.
+        if (isMac) {
+          const heardAnalyser = ctx.createAnalyser();
+          heardAnalyser.fftSize = 32_768;
+          sysGain.connect(heardAnalyser);
+          const heardBuf = new Float32Array(new ArrayBuffer(heardAnalyser.fftSize * 4));
+          heardIntervalRef.current = setInterval(() => {
+            if (!activeRef.current || sysSources.size === 0) return;
+            heardAnalyser.getFloatTimeDomainData(heardBuf);
+            bridge.recording.reportSystemAudioHeard(
+              captureId, HEARD_INTERVAL_MS, heardBuf.some((v) => Math.abs(v) > HEARD_LEVEL),
+            );
+          }, HEARD_INTERVAL_MS);
         }
       } catch (err) {
         // A stop or unmount can invalidate this attempt while a media promise
@@ -1164,6 +1253,8 @@ export function useSystemAudioCapture() {
         clearInterval(silenceIntervalRef.current);
         silenceIntervalRef.current = null;
       }
+      if (heardIntervalRef.current !== null) clearInterval(heardIntervalRef.current);
+      heardIntervalRef.current = null;
       // Close the incremental-write file so the partial recording is flushed
       // and the main-side stream isn't leaked across unmount. Reading
       // appendChainRef.current must be DEFERRED until after recorder.stop()'s
@@ -1194,15 +1285,17 @@ export function useSystemAudioCapture() {
         // without overwriting its onstop flush+close handoff.
         try { recorder.stop(); } catch { /* already stopping */ }
       }
+      stopMicWatchRef.current?.();
+      stopMicWatchRef.current = null;
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
-      sysStreamRef.current?.getTracks().forEach((t) => t.stop());
+      sysStreamsRef.current.forEach((s) => s.getTracks().forEach((t) => t.stop()));
       mixedStreamRef.current?.getTracks().forEach((t) => t.stop());
       stopLinuxLoopback();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => { /* already closed */ });
       }
       micStreamRef.current = null;
-      sysStreamRef.current = null;
+      sysStreamsRef.current = [];
       mixedStreamRef.current = null;
       audioCtxRef.current = null;
       recorderRef.current = null;

@@ -176,17 +176,7 @@ def _missing_ca_override_error() -> str | None:
     """Return a fixed error message if a CA env var points at a missing/invalid path."""
     from src import tls_bootstrap
 
-    tls_bootstrap.configure()
-    missing = tls_bootstrap.missing_ca_variables()
-    if not missing:
-        return None
-    names = " and ".join(missing)
-    verb = "points" if len(missing) == 1 else "point"
-    return (
-        f"Whisper model download failed because {names} {verb} at a path that "
-        "doesn't exist or is the wrong kind (SSL_CERT_FILE needs a file, "
-        "SSL_CERT_DIR a folder). Fix or remove it, then restart Steno."
-    )
+    return tls_bootstrap.missing_ca_error("Whisper")
 
 
 # A fixed, user-presentable reason for the last failed download (None if it

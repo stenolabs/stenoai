@@ -12,6 +12,8 @@ import {
 import { unwrap } from '@/lib/result';
 import { DEFAULT_RECORD_ACCELERATOR } from '@/lib/accelerator';
 import { isLinux } from '@/lib/utils';
+import { meetingsKeys } from './meetingKeys';
+import { foldersKeys } from './folderKeys';
 
 export const settingsKeys = {
   all: ['settings'] as const,
@@ -34,6 +36,7 @@ export const settingsKeys = {
   language: () => [...settingsKeys.all, 'language'] as const,
   microphone: () => [...settingsKeys.all, 'microphone'] as const,
   storagePath: () => [...settingsKeys.all, 'storagePath'] as const,
+  storageStatus: () => [...settingsKeys.all, 'storageStatus'] as const,
   appVersion: () => [...settingsKeys.all, 'appVersion'] as const,
   userName: () => [...settingsKeys.all, 'userName'] as const,
   // Previously spelled inline at both the query and the mutation. The optimistic
@@ -412,7 +415,13 @@ export function useSetStoragePath() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (path: string) => unwrap(await ipc().settings.setStoragePath(path)),
-    onSuccess: () => qc.invalidateQueries({ queryKey: settingsKeys.storagePath() }),
+    // Notes and folders are read from the new location from now on.
+    onSuccess: () =>
+      Promise.all(
+        [settingsKeys.storagePath(), settingsKeys.storageStatus(), meetingsKeys.all, foldersKeys.all].map((queryKey) =>
+          qc.invalidateQueries({ queryKey }),
+        ),
+      ),
   });
 }
 
@@ -505,8 +514,10 @@ export function useSetKeepRecordings() {
 export function useAutoInstallWhenIdleSetting() {
   return useQuery({
     queryKey: [...settingsKeys.all, 'autoInstallWhenIdle'] as const,
-    queryFn: async () =>
-      unwrap(await ipc().settings.getAutoInstallWhenIdle()).auto_install_when_idle,
+    queryFn: async () => {
+      const res = unwrap(await ipc().settings.getAutoInstallWhenIdle());
+      return { enabled: res.auto_install_when_idle, supported: res.supported, fromSystem: res.from_system };
+    },
   });
 }
 

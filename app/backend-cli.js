@@ -29,6 +29,8 @@ const BACKEND_CREDENTIAL_ENV_NAMES = [
   'STENOAI_OAI_API_ORIGIN',
   'STENOAI_OAI_API_URL',
   'STENOAI_CLOUD_API_KEY',
+  'STENOAI_CLOUD_API_KEY_PROVIDER',
+  'STENOAI_CLOUD_API_KEY_URL',
   'STENOAI_ADAPTER_TOKEN',
 ];
 
@@ -40,6 +42,9 @@ function withoutBackendCredentials(env) {
     ),
   );
 }
+
+// How long a backend process that was killed after its limit may take to go.
+const KILL_WAIT_MS = 2000;
 
 // Wrap spawn so every backend / ollama launch defaults to windowsHide:true
 // AND PYTHONUNBUFFERED:1.
@@ -304,9 +309,16 @@ function createBackendCli({
 
       // Opt-in limit for short reads that something waits for. Most commands
       // may run for as long as they need.
+      let late = null;
       const timer = timeoutMs > 0
         ? setTimeout(() => {
-          reject(new Error(`Python script did not answer within ${timeoutMs} ms`));
+          late = () => {
+            clearTimeout(giveUp);
+            reject(Object.assign(new Error(`Python script did not answer within ${timeoutMs} ms`), { timedOut: true }));
+          };
+          // Only once it is gone (see 'close'), so that it writes nothing after
+          // the caller went on. One that hangs in the system may never go.
+          const giveUp = setTimeout(late, KILL_WAIT_MS);
           // Through the handle, which never signals a reused pid.
           process.kill('SIGKILL');
         }, timeoutMs)
@@ -318,7 +330,10 @@ function createBackendCli({
       process.stdout.on('data', (data) => {
         const output = data.toString();
         stdout += output;
-        console.log('Python stdout:', output);
+        // Stdout carries content (note lists, chat answers, summaries), and a
+        // packaged app's console ends up in system logs (journal, Console).
+        // Only a development build echoes it.
+        if (!app.isPackaged) console.log('Python stdout:', output);
         // Stream stdout to debug panel in real-time (unless silent), but only the
         // structural diagnostic markers — query answers and other content are
         // dropped so they never reach the shareable buffer.
@@ -343,6 +358,10 @@ function createBackendCli({
 
       process.on('close', (code) => {
         clearTimeout(timer);
+        if (late) {
+          late();
+          return;
+        }
         if (!silent) {
           sendDebugLog(`Command completed with exit code: ${code}`);
         }
@@ -361,6 +380,8 @@ function createBackendCli({
       });
 
       process.on('error', (error) => {
+        // The kill failed: the wait for its end goes on (see the timer).
+        if (late) return;
         clearTimeout(timer);
         sendDebugLog(`Command error: ${error.message}`);
         reject(error);

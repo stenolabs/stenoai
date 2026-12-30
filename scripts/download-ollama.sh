@@ -279,27 +279,112 @@ find . -maxdepth 3 -name '*.bak' -delete
 
 echo "Ollama downloaded to $BIN_DIR"
 
-# Ollama's release archives do not include its licence; take it from the same
-# tagged release (#604).
-# Checked under a temporary name, so a failed download leaves no LICENSE that
-# the bundle guard would accept.
-mkdir -p licenses/ollama
-rm -f licenses/ollama/LICENSE
-ollama_license="$(mktemp)"
-curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L \
-    "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" -o "$ollama_license" || {
-    rm -f "$ollama_license"
-    echo "Could not download the Ollama LICENSE" >&2
-    exit 1
+# Ollama's release archives include no licence texts; take each one from the
+# upstream source at the version this Ollama release was built from (#604, #695).
+# Checked under a temporary name, so a failed download leaves no text that the
+# bundle guard would accept.
+fetch_license() {  # url, destination under licenses/, text it must contain
+    local url="$1" dest="licenses/$2" expect="$3" tmp
+    mkdir -p "$(dirname "$dest")"
+    rm -f "$dest"
+    tmp="$(mktemp)"
+    curl --fail --retry 3 --retry-delay 2 --retry-all-errors -L "$url" -o "$tmp" || {
+        rm -f "$tmp"
+        echo "Could not download $url" >&2
+        exit 1
+    }
+    if ! grep -q "$expect" "$tmp"; then
+        rm -f "$tmp"
+        echo "$url does not look like the expected licence ($expect)" >&2
+        exit 1
+    fi
+    cp "$tmp" "$dest"
+    chmod 644 "$dest"  # mktemp files are owner-only
+    rm -f "$tmp"
 }
-if ! grep -q "MIT License" "$ollama_license"; then
-    rm -f "$ollama_license"
-    echo "Downloaded Ollama LICENSE does not look like the MIT licence" >&2
-    exit 1
+
+# A version pin Ollama keeps in its repository at this tag, such as
+# LLAMA_CPP_VERSION. Only a plain tag or commit is accepted, as it goes into a URL.
+ollama_pin() {
+    local raw pin
+    raw="$(curl --fail --retry 3 --retry-delay 2 --retry-all-errors -sSL \
+        "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/$1")" || {
+        echo "Could not read $1 of Ollama ${OLLAMA_VERSION}" >&2
+        exit 1
+    }
+    pin="$(printf '%s' "$raw" | tr -d '[:space:]')"
+    if [[ ! "$pin" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+        echo "Unexpected $1 in Ollama ${OLLAMA_VERSION}: $pin" >&2
+        exit 1
+    fi
+    printf '%s' "$pin"
+}
+
+# The Vulkan SDK version Ollama's Dockerfile builds the Linux release with
+# (ARG VULKANVERSION=1.4.321.1). Only plain numbers are accepted, as it goes into a URL.
+ollama_vulkan_sdk() {
+    local raw version
+    raw="$(curl --fail --retry 3 --retry-delay 2 --retry-all-errors -sSL \
+        "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/Dockerfile")" || {
+        echo "Could not read the Dockerfile of Ollama ${OLLAMA_VERSION} for VULKANVERSION" >&2
+        exit 1
+    }
+    version="$(printf '%s\n' "$raw" | sed -n 's/^ARG VULKANVERSION=//p' | head -n 1 | tr -d '[:space:]')"
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "Unexpected VULKANVERSION in Ollama ${OLLAMA_VERSION}: $version" >&2
+        exit 1
+    fi
+    printf '%s' "$version"
+}
+
+# Texts of an earlier run go first, so a run that stops halfway leaves none the
+# guard would accept for this Ollama.
+rm -rf licenses/ollama licenses/llama.cpp licenses/mlx licenses/mlx-c licenses/vulkan-hpp
+
+fetch_license "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" \
+    ollama/LICENSE "MIT License"
+
+# llama.cpp and ggml (llama-server, libllama*, libggml*, libmtmd), with the
+# licences of the libraries llama.cpp keeps as separate files.
+LLAMA_CPP_VERSION="$(ollama_pin LLAMA_CPP_VERSION)"
+LLAMA_CPP_RAW="https://raw.githubusercontent.com/ggml-org/llama.cpp/${LLAMA_CPP_VERSION}"
+fetch_license "$LLAMA_CPP_RAW/LICENSE" llama.cpp/LICENSE "MIT License"
+fetch_license "$LLAMA_CPP_RAW/licenses/LICENSE-jsonhpp" llama.cpp/LICENSE-jsonhpp "MIT License"
+fetch_license "$LLAMA_CPP_RAW/vendor/cpp-httplib/LICENSE" llama.cpp/LICENSE-cpp-httplib "MIT License"
+echo "$LLAMA_CPP_VERSION" > licenses/llama.cpp/VERSION
+
+# Vulkan-Hpp (Apache-2.0 OR MIT), compiled into libggml-vulkan.so from the
+# Vulkan SDK headers; Vulkan-Headers publishes vulkan.hpp. Only the Linux
+# bundle keeps the Vulkan runner. An SDK update such as 1.4.328.1 has a tag of
+# its own only when its headers changed; otherwise its headers are those of .0.
+if [ "$(uname -s)" = "Linux" ]; then
+    VULKAN_SDK_VERSION="$(ollama_vulkan_sdk)"
+    VULKAN_HEADERS_TAG="vulkan-sdk-${VULKAN_SDK_VERSION}"
+    status="$(curl --retry 3 --retry-delay 2 -sSL -o /dev/null -w '%{http_code}' \
+        "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/${VULKAN_HEADERS_TAG}/LICENSE.md")" || status=""
+    case "$status" in
+        200) ;;
+        404) VULKAN_HEADERS_TAG="vulkan-sdk-${VULKAN_SDK_VERSION%.*}.0" ;;
+        *)
+            echo "Could not check the Vulkan-Headers tag ${VULKAN_HEADERS_TAG} (HTTP ${status:-none})" >&2
+            exit 1
+            ;;
+    esac
+    VULKAN_HEADERS_RAW="https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/${VULKAN_HEADERS_TAG}"
+    fetch_license "$VULKAN_HEADERS_RAW/LICENSE.md" vulkan-hpp/LICENSE.md "The Khronos Group Inc."
+    fetch_license "$VULKAN_HEADERS_RAW/LICENSES/MIT.txt" vulkan-hpp/LICENSE-MIT "MIT License"
+    echo "$VULKAN_HEADERS_TAG" > licenses/vulkan-hpp/VERSION
 fi
-cp "$ollama_license" licenses/ollama/LICENSE
-chmod 644 licenses/ollama/LICENSE  # mktemp files are owner-only
-rm -f "$ollama_license"
+
+# MLX and its C API (mlx_metal_v*/libmlx*.dylib), only in the macOS archive.
+if [ "$(uname -s)" = "Darwin" ]; then
+    MLX_VERSION="$(ollama_pin MLX_VERSION)"
+    MLX_C_VERSION="$(ollama_pin MLX_C_VERSION)"
+    fetch_license "https://raw.githubusercontent.com/ml-explore/mlx/${MLX_VERSION}/LICENSE" mlx/LICENSE "MIT License"
+    fetch_license "https://raw.githubusercontent.com/ml-explore/mlx-c/${MLX_C_VERSION}/LICENSE" mlx-c/LICENSE "MIT License"
+    echo "$MLX_VERSION" > licenses/mlx/VERSION
+    echo "$MLX_C_VERSION" > licenses/mlx-c/VERSION
+fi
 
 # Ollama's darwin tarball is universal (x86_64 + arm64) and additionally carries
 # the x86_64-only llama.cpp CPU runners for Intel Macs. The mac build is arm64-only

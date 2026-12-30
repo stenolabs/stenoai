@@ -14,30 +14,81 @@ class LicenseBundleGuardTests(unittest.TestCase):
             (bin_dir / binary).write_bytes(b"binary")
             for text in texts:
                 path = bin_dir / "licenses" / text
+                if text.endswith("/"):
+                    path = path / "Some-Library.txt"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("licence", encoding="utf-8")
         return bin_dir
 
     def test_each_missing_or_empty_text_stops_the_build(self):
         for platform, binaries in REQUIRED_LICENSES.items():
-            for text in (text for texts in binaries.values() for text in texts):
+            for binary, text in ((b, t) for b, texts in binaries.items() for t in texts):
                 with self.subTest(platform=platform, text=text):
                     bin_dir = self._bin(platform)
                     require_licenses(bin_dir, platform=platform)
 
                     path = bin_dir / "licenses" / text
+                    if text.endswith("/"):
+                        path = path / "Some-Library.txt"
                     path.write_bytes(b"")
                     with self.assertRaisesRegex(SystemExit, text):
                         require_licenses(bin_dir, platform=platform)
 
                     path.unlink()
-                    with self.assertRaisesRegex(SystemExit, "download-ollama.sh"):
+                    script = "build-diarize-sidecar.sh" if binary == "steno-diarize" else "download-ollama.sh"
+                    with self.assertRaisesRegex(SystemExit, script):
                         require_licenses(bin_dir, platform=platform)
 
     def test_a_binary_that_is_not_there_needs_no_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             for platform in REQUIRED_LICENSES:
                 require_licenses(Path(tmp), platform=platform)
+
+    def test_the_native_libraries_need_their_texts(self):
+        for platform in ("darwin", "linux", "win32"):
+            ollama = next(t for b, t in REQUIRED_LICENSES[platform].items() if b.startswith("ollama"))
+            self.assertIn("llama.cpp/LICENSE", ollama)
+        self.assertIn("mlx/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
+        self.assertIn("mlx-c/LICENSE", REQUIRED_LICENSES["darwin"]["ollama"])
+        # Vulkan-Hpp is compiled into libggml-vulkan.so, which only Linux ships.
+        self.assertIn("vulkan-hpp/LICENSE.md", REQUIRED_LICENSES["linux"]["ollama"])
+        self.assertIn("vulkan-hpp/LICENSE-MIT", REQUIRED_LICENSES["linux"]["ollama"])
+        for platform, binary in (("win32", "ollama.exe"), ("darwin", "ollama")):
+            for text in ("vulkan-hpp/LICENSE.md", "vulkan-hpp/LICENSE-MIT"):
+                self.assertNotIn(text, REQUIRED_LICENSES[platform][binary])
+        self.assertEqual(
+            REQUIRED_LICENSES["darwin"]["steno-diarize"],
+            ("fluidaudio/LICENSE", "fluidaudio/ThirdPartyLicenses/"),
+        )
+
+    def test_a_directory_of_texts_needs_a_text_in_it(self):
+        bin_dir = self._bin("darwin")
+        third_party = bin_dir / "licenses/fluidaudio/ThirdPartyLicenses"
+        (third_party / "Some-Library.txt").unlink()
+        (third_party / "sub").mkdir()
+        with self.assertRaisesRegex(SystemExit, "ThirdPartyLicenses"):
+            require_licenses(bin_dir, platform="darwin")
+        (third_party / ".DS_Store").write_bytes(b"finder")
+        with self.assertRaisesRegex(SystemExit, "ThirdPartyLicenses"):
+            require_licenses(bin_dir, platform="darwin")
+        (third_party / "sub/Other.txt").write_text("licence", encoding="utf-8")
+        require_licenses(bin_dir, platform="darwin")
+
+    def test_a_missing_directory_or_a_file_in_its_place_stops_the_build(self):
+        bin_dir = self._bin("darwin")
+        third_party = bin_dir / "licenses/fluidaudio/ThirdPartyLicenses"
+        (third_party / "Some-Library.txt").unlink()
+        third_party.rmdir()
+        with self.assertRaisesRegex(SystemExit, "build-diarize-sidecar.sh"):
+            require_licenses(bin_dir, platform="darwin")
+        third_party.write_text("licence", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "ThirdPartyLicenses"):
+            require_licenses(bin_dir, platform="darwin")
+
+    def test_the_silero_licence_sits_beside_the_weights(self):
+        text = (Path(__file__).resolve().parents[1] / "src/data/silero_vad.LICENSE").read_text()
+        self.assertTrue(text.startswith("MIT License"))
+        self.assertIn("Silero Team", text)
 
 
 if __name__ == "__main__":

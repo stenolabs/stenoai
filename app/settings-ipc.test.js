@@ -27,6 +27,8 @@ function harness(overrides = {}) {
       return overrides.pyResult ?? '{"success": true}';
     },
     sendDebugLog: (msg) => { calls.debug.push(msg); },
+    canInstallUnattended: () => overrides.unattended ?? true,
+    updatesComeFromSystem: () => overrides.fromSystem ?? false,
   };
   registerSettingsIpc(deps);
   return { handlers, calls };
@@ -51,10 +53,10 @@ test('registers exactly the 21 settings-toggle handlers', () => {
 });
 
 // Every spread-getter reads its own subcommand SILENTLY and returns
-// { success:true, ...jsonData }. Covers all nine (privacy-notice-seen differs
+// { success:true, ...jsonData }. Covers eight (privacy-notice-seen differs
 // and has its own test below).
 const SPREAD_GETTERS = [
-  'get-keep-recordings', 'get-auto-summarize', 'get-auto-install-when-idle',
+  'get-keep-recordings', 'get-auto-summarize',
   'get-identity-matching-enabled',
   'get-silence-auto-stop',
   'get-user-name', 'get-system-audio', 'get-language', 'get-microphone',
@@ -68,6 +70,17 @@ test('every spread getter reads its own subcommand silently and spreads the pars
     assert.strictEqual(calls.py[0].script, 'simple_recorder.py', `${ch} targets the CLI`);
     assert.strictEqual(calls.py[0].silent, true, `${ch} must read silently`);
     assert.deepStrictEqual(res, { success: true, value: 1 }, `${ch} spreads result`);
+  }
+});
+
+test('get-auto-install-when-idle says whether this install can do that at all', async () => {
+  for (const [unattended, fromSystem, supported] of [[true, false, true], [false, false, false], [true, true, false]]) {
+    const { handlers, calls } = harness({ pyResult: '{"auto_install_when_idle": true}', unattended, fromSystem });
+    assert.deepStrictEqual(await handlers['get-auto-install-when-idle'](),
+      { success: true, auto_install_when_idle: true, supported, from_system: fromSystem });
+    assert.deepStrictEqual(calls.py[0].args, ['get-auto-install-when-idle']);
+    assert.strictEqual(calls.py[0].script, 'simple_recorder.py');
+    assert.strictEqual(calls.py[0].silent, true);
   }
 });
 

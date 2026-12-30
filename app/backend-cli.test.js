@@ -299,6 +299,25 @@ test('runPythonScript (non-silent) sanitizes the echoed argv and streams output'
   assert.strictEqual(await p, 'one\ntwo');
 });
 
+test('a packaged app keeps backend stdout (note lists, answers) off the console', async (t) => {
+  const resourcesPath = process.resourcesPath;
+  Object.defineProperty(process, 'resourcesPath', { value: '/opt/steno/resources', configurable: true });
+  t.after(() => Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true }));
+  for (const isPackaged of [true, false]) {
+    stubChild = fakeChild();
+    const { run } = recordingDeps({ app: { isPackaged } });
+    const consoleLog = mock.method(console, 'log', () => {});
+    const p = run('simple_recorder.py', ['list-meetings'], false);
+    stubChild.emit('stdout', 'data', Buffer.from('{"meetings":[{"title":"Salary talk"}]}'));
+    stubChild.emit('proc', 'close', 0);
+    await p;
+    const logged = consoleLog.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+    if (isPackaged) assert.doesNotMatch(logged, /Salary talk/);
+    else assert.match(logged, /Salary talk/, 'a development build still echoes it');
+    consoleLog.mock.restore();
+  }
+});
+
 test('runPythonScript (silent) suppresses all debug-panel logging', async () => {
   stubChild = fakeChild();
   const { rec, run } = recordingDeps();
@@ -401,8 +420,25 @@ test('runPythonScript ends a command that does not answer within its limit', asy
   mock.timers.tick(14_999);
   assert.deepStrictEqual(signals, []);
   mock.timers.tick(1);
-  await assert.rejects(result, /did not answer within 15000 ms/);
   assert.deepStrictEqual(signals, ['SIGKILL']);
+  // The caller goes on once the process is gone, not before.
+  let settled = false;
+  result.catch(() => { settled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(settled, false);
+  stubChild.emit('proc', 'close', null);
+  // Marked, so callers can tell a timeout from a failure (connection tests).
+  await assert.rejects(result, (e) => /did not answer within 15000 ms/.test(e.message) && e.timedOut === true);
+});
+
+test('runPythonScript does not wait for ever for a killed command that does not go', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubChild = Object.assign(fakeChild(), { kill() {} });
+  const { run } = recordingDeps();
+  const result = run('x', [], true, {}, null, 15_000);
+  mock.timers.tick(15_000);
+  mock.timers.tick(2_000);
+  await assert.rejects(result, /did not answer within 15000 ms/);
 });
 
 test('runPythonScript leaves a command alone that answered in time', async () => {

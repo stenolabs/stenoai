@@ -1,4 +1,13 @@
-sounddevice>=0.4.6
+# Upper bounds: a fresh build installs the newest version a range allows, so a
+# release would otherwise ship whatever was published that day. The speech
+# engines and onnxruntime stop before the next minor version, the API clients
+# before the next major one (ollama is still 0.x, so its next minor). Raise a
+# bound in its own change, after testing the new version where it is used: a
+# real recording for the engines and onnxruntime, a summary for the API clients.
+
+# Only for `stenoai spike-parakeet`, the microphone check of the macOS bundle
+# before a release. The app itself records in the renderer.
+sounddevice>=0.4.6; sys_platform == 'darwin'
 # parakeet-mlx pulls librosa/scipy which require NumPy 2.x; the previous
 # numpy<2.0 pin was tied to pywhispercpp. Tests pass under NumPy 2.3 so
 # the floor is the only real constraint now.
@@ -6,7 +15,7 @@ numpy>=2.0,<3.0
 # parakeet-mlx is Apple-Silicon-only (its `mlx` transitive dep has no
 # x86_64 wheels). Gated to darwin so Windows / Linux installs don't
 # trip a ResolutionImpossible.
-parakeet-mlx>=0.5.0; sys_platform == 'darwin'
+parakeet-mlx>=0.5.0,<0.9; sys_platform == 'darwin'
 # mlx is PINNED, not floored. parakeet-mlx only asks for `mlx>=0.22.1`, so an
 # unpinned build resolves to whatever PyPI serves that day — and the version
 # decides whether the shipped app works at all. mlx 0.32.x fails inside the
@@ -27,22 +36,22 @@ mlx==0.31.2; sys_platform == 'darwin'
 # weights (int8 quantised, ~670 MB) via ONNX Runtime CPU; pure Python,
 # no PyTorch, no full NeMo toolkit. The [cpu] extra pins onnxruntime,
 # [hub] pulls huggingface_hub so model snapshots download on first use.
-onnx-asr[cpu,hub]>=0.11.0; sys_platform != 'darwin'
+onnx-asr[cpu,hub]>=0.11.0,<0.14; sys_platform != 'darwin'
 # Silero VAD runs via onnxruntime directly (we ship the .onnx file in
 # src/data/). The official silero-vad pip package would pull in torch
 # and torchaudio (~1 GB), which would balloon the DMG — onnxruntime
 # CPU is a few MB and runs the same model. Listed unconditionally
 # because mac needs it independently of onnx-asr's transitive pull.
-onnxruntime>=1.17
+onnxruntime>=1.17,<1.33
 # pywhispercpp is still used by src/transcriber.py for the post-stop
 # batch pipeline AND as the user-selectable engine for languages
 # Parakeet can't speak (Chinese, Japanese, Korean, Arabic, Hindi, …).
 # Cross-platform — Windows wheels are published.
-pywhispercpp>=1.2.0
+pywhispercpp>=1.2.0,<1.6
 # >=0.5.0: the chat() `think` param (used to disable reasoning channels for
 # summarization) was introduced in ollama-python 0.5.0; older versions raise
 # TypeError on it, which the streaming path would swallow into an empty summary.
-ollama>=0.5.0
+ollama>=0.5.0,<0.7
 click>=8.1.0
 # Cross-process file lock guarding config.json's read-modify-write in
 # src/config.py (_save). The app spawns a fresh CLI subprocess per operation,
@@ -53,10 +62,18 @@ click>=8.1.0
 filelock>=3.13
 pydantic>=2.5.0
 python-dateutil>=2.8.0
-openai>=1.0.0
-anthropic>=0.18.0
+openai>=1.30.0,<4
+anthropic>=0.18.0,<3
 # OpenCC (pure-Python reimplementation) converts Chinese Simplified ↔ Traditional
 # for the zh-Hans / zh-Hant language options. Cross-platform, no native deps.
 # PINNED to an exact version — this ships inside the signed/notarised binary, and
 # its dictionary JSON is bundled via collect_data_files('opencc') in stenoai.spec.
 opencc-python-reimplemented==0.1.7
+# pypdf extracts the text of PDFs attached to a chat (src/attachments.py).
+# Pure Python, BSD-3-Clause, no native deps; the same wheel ships on macOS and Windows.
+# Only text extraction is used: no scripts, forms or embedded files are run.
+# >=6: the 6.x line carries the decompression-bomb and infinite-loop fixes
+# (GHSA advisories against 5.x and earlier). Encrypted PDFs are refused rather
+# than pulling in `cryptography` for AES. PINNED: it ships inside the bundle and
+# parses files from strangers.
+pypdf==7.4.2

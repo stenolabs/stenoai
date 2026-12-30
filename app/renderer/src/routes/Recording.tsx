@@ -3,7 +3,6 @@ import {
   Calendar as CalendarIcon,
   ChevronLeft,
   Clock,
-  FolderPlus,
   PencilLine,
 } from 'lucide-react';
 import { MeetingsShell } from '@/components/MeetingsShell';
@@ -13,6 +12,7 @@ import { useLiveMeeting } from '@/hooks/useLiveMeeting';
 import { UI_LOCALE } from '@/lib/locale';
 import { isLiveRowStatus } from '@/lib/liveMeetingRow';
 import { t } from '@/i18n';
+import { Button } from '@/components/ui/button';
 
 export function Recording() {
   const navigate = useNavigate();
@@ -52,6 +52,7 @@ export function Recording() {
   }, [recording.isLoading, hasSession, navigate]);
 
   const startedAt = live.startedAt ?? new Date();
+  const notesErrorId = React.useId();
 
   return (
     <MeetingsShell activeSummaryFile={null} hideToolbar>
@@ -87,9 +88,6 @@ export function Recording() {
                 <Chip icon={<Clock size={11} />}>
                   {t('recording.startedAt', { time: formatTime(startedAt) })}
                 </Chip>
-                <Chip icon={<FolderPlus size={11} />} dashed>
-                  {t('recording.addToFolder')}
-                </Chip>
               </div>
             </header>
 
@@ -105,8 +103,10 @@ export function Recording() {
                 value={live.notes}
                 onChange={(e) => live.setNotes(e.target.value)}
                 placeholder={t('recording.notesPlaceholder')}
+                aria-label={t('recording.myNotes')}
+                aria-describedby={live.notesSaveFailed ? notesErrorId : undefined}
                 spellCheck
-                className="block w-full resize-none border-0 bg-transparent text-[15px] outline-none"
+                className="block w-full resize-none rounded-sm border-0 bg-transparent text-[15px] outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring)]"
                 style={{
                   color: 'var(--fg-1)',
                   fontFamily: 'var(--font-sans)',
@@ -114,6 +114,16 @@ export function Recording() {
                   minHeight: 320,
                 }}
               />
+              {live.notesSaveFailed && (
+                <div className="mt-2 flex flex-col items-start gap-2">
+                  <p id={notesErrorId} role="alert" className="text-sm" style={{ color: 'var(--danger)' }}>
+                    {t('myNotes.saveError')}
+                  </p>
+                  <Button variant="outline" size="sm" onClick={live.retryNotesSave}>
+                    {t('myNotes.retry')}
+                  </Button>
+                </div>
+              )}
             </section>
           </div>
         </div>

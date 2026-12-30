@@ -56,7 +56,11 @@ test('native protocol requires consent by default; browser playback never offers
   expect(await recording(page)).toBe(false);
   const toast = app.windows().find(w => w.url().includes('#/notification'))!;
   await expect(toast.locator('body')).toContainText('Teams VDI');
-  await toast.getByRole('button', { name: 'Take Notes' }).click();
+  await toast.getByRole('button', { name: 'Take Notes' }).click().catch(error => {
+    // The notification now closes as soon as its action is delivered.
+    // Recording state below still proves that the action actually succeeded.
+    if (!toast.isClosed()) throw error;
+  });
   await expect.poll(() => recording(page)).toBe(true);
   await page.evaluate(() => window.stenoai.recording.stop());
 });

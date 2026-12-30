@@ -17,20 +17,23 @@ _GPU_LIBRARY_PREFIXES = {
     "vulkan": "libggml-vulkan.so",
 }
 
-# Ollama runner directories that Steno leaves out of the Linux packages. CUDA 12
-# is 1.2 GB and serves only NVIDIA cards or drivers too old for CUDA 13; Ollama
-# runs those through Vulkan if the driver supports it, otherwise on the CPU.
-_LINUX_OMITTED_RUNNERS = ("cuda_v12",)
+# GPU families that Steno leaves out of the Linux packages. The CUDA runners need
+# NVIDIA's proprietary libraries and add 0.9 GB or more per CUDA version. Ollama
+# runs NVIDIA cards through Vulkan instead, or on the CPU without a driver for it.
+_LINUX_OMITTED_FAMILIES = ("cuda",)
 
-# The backends a Linux package must ship: Vulkan covers what CUDA 13 does not.
-_LINUX_REQUIRED_FAMILIES = ("cuda", "vulkan")
+# File names of CUDA libraries, which no Linux bundle may carry in any folder.
+_CUDA_LIBRARY_PREFIXES = ("libggml-cuda", "libcublas", "libcudart")
+
+# The backend a Linux package must ship. It covers NVIDIA, AMD and Intel cards.
+_LINUX_REQUIRED_FAMILIES = ("vulkan",)
 
 # Bundled files of at least this size must not exist twice.
 _DUPLICATE_MIN_BYTES = 1_000_000
 
 
-def _gpu_runner(relative_path: os.PathLike[str] | str) -> Optional[tuple[str, str]]:
-    """Return (family, runner directory) for a path in an Ollama GPU runner."""
+def ollama_gpu_family(relative_path: os.PathLike[str] | str) -> Optional[str]:
+    """Return the Ollama GPU family represented by a relative payload path."""
     parts = PurePosixPath(str(relative_path).replace("\\", "/").lower()).parts
     for index in range(len(parts) - 2):
         if parts[index : index + 2] != ("lib", "ollama"):
@@ -38,20 +41,13 @@ def _gpu_runner(relative_path: os.PathLike[str] | str) -> Optional[tuple[str, st
         runner_dir = parts[index + 2]
         for family in _GPU_FAMILIES:
             if runner_dir == family or runner_dir.startswith(f"{family}_"):
-                return family, runner_dir
+                return family
     return None
-
-
-def ollama_gpu_family(relative_path: os.PathLike[str] | str) -> Optional[str]:
-    """Return the Ollama GPU family represented by a relative payload path."""
-    runner = _gpu_runner(relative_path)
-    return runner[0] if runner else None
 
 
 def is_omitted_on_linux(relative_path: os.PathLike[str] | str) -> bool:
     """True for a GPU runner that Steno does not ship in its Linux packages."""
-    runner = _gpu_runner(relative_path)
-    return runner is not None and runner[1] in _LINUX_OMITTED_RUNNERS
+    return ollama_gpu_family(relative_path) in _LINUX_OMITTED_FAMILIES
 
 
 def should_prune_ollama_gpu_path(
@@ -60,12 +56,11 @@ def should_prune_ollama_gpu_path(
     platform: str = sys.platform,
     prune_all: bool = False,
 ) -> bool:
-    """Prune all GPU backends on Windows and only CUDA 12 on Linux.
+    """Prune all GPU backends on Windows and only CUDA on Linux.
 
     ``prune_all`` is the CI-only override (``STENOAI_PRUNE_OLLAMA_GPU=1`` in
-    stenoai.spec): GitHub-hosted runners have no GPU, and the Linux Ollama
-    package's cuda_v13/vulkan runners are ~0.9 GB of dead weight that every
-    e2e job would otherwise download. Release builds never set it.
+    stenoai.spec): GitHub-hosted runners have no GPU, so the e2e bundle leaves
+    out the Vulkan runner too. Release builds never set it.
     """
     if ollama_gpu_family(relative_path) is None:
         return False
@@ -201,8 +196,8 @@ def _shipped_gpu_payloads(
 ) -> tuple[list[Path], set[str]]:
     """Validate the download and return the GPU payloads a Linux package ships.
 
-    What is left after _LINUX_OMITTED_RUNNERS must still cover every required
-    family, so a new archive layout cannot silently remove GPU support.
+    Every required family must be in the download, so a new archive layout
+    cannot silently remove GPU support.
     """
     downloaded_payloads, _families = _verify_source_gpu_payloads(
         source_root, required_families=required_families
@@ -216,15 +211,7 @@ def _shipped_gpu_payloads(
         family
         for path in payloads
         if (family := ollama_gpu_family(path.relative_to(source_root))) is not None
-        and path.name.startswith(_GPU_LIBRARY_PREFIXES[family])
     }
-    if missing := sorted(set(required_families) - families):
-        raise FileNotFoundError(
-            "No GPU runner is left for required families after leaving out "
-            + ", ".join(_LINUX_OMITTED_RUNNERS)
-            + ": "
-            + ", ".join(missing)
-        )
     return payloads, families
 
 
@@ -245,6 +232,21 @@ def _reject_stray_gpu_libraries(source_root: Path, bundle_root: Path) -> None:
         raise ValueError(
             "Bundle carries Ollama GPU libraries outside the Ollama tree: " + ", ".join(stray)
         )
+
+
+def _reject_cuda_libraries(bundle_root: Path) -> None:
+    """Reject CUDA libraries by name, wherever they are.
+
+    The runner folders are recognized by their names, so an Ollama release with
+    a new layout could otherwise bring CUDA back unnoticed.
+    """
+    found = sorted(
+        path.relative_to(bundle_root).as_posix()
+        for path in bundle_root.rglob("*")
+        if path.name.lower().startswith(_CUDA_LIBRARY_PREFIXES)
+    )
+    if found:
+        raise ValueError("Bundle carries CUDA libraries: " + ", ".join(found))
 
 
 def _reject_changed_ollama_layout(
@@ -316,6 +318,7 @@ def verify_ollama_gpu_pruned(
         )
 
     _reject_stray_gpu_libraries(source_root, bundle_root)
+    _reject_cuda_libraries(bundle_root)
     _reject_changed_ollama_layout(source_root, target_root, gpu_pruned=True)
     _reject_duplicate_files(bundle_root)
 
@@ -347,7 +350,7 @@ def verify_ollama_gpu_bundle(
     """Require every GPU payload Steno ships on Linux in a PyInstaller bundle.
 
     The bundle must carry exactly the GPU files of the download without the
-    runners in _LINUX_OMITTED_RUNNERS, and those must cover every required family.
+    families in _LINUX_OMITTED_FAMILIES, and those must cover every required family.
     """
     target_root = bundle_root / "_internal" / "ollama"
     if not source_root.is_dir():
@@ -388,6 +391,7 @@ def verify_ollama_gpu_bundle(
         )
 
     _reject_stray_gpu_libraries(source_root, bundle_root)
+    _reject_cuda_libraries(bundle_root)
     _reject_changed_ollama_layout(source_root, target_root)
     _reject_duplicate_files(bundle_root)
 

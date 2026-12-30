@@ -139,7 +139,7 @@ export function useRecordingActions() {
   const qc = useQueryClient();
 
   const startRecording = React.useCallback(
-    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string, meetingToken?: string) => {
+    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string, meetingId?: number | string) => {
       const requestStopVersion = recordingStopVersion;
       const requestStartVersion = ++recordingStartVersion;
       // Optimistic cache write so the UI flips to status='recording'
@@ -201,10 +201,10 @@ export function useRecordingActions() {
       // whatever route the user is on; /recording stays reachable as an
       // optional live-note editor but is never forced.
       try {
-        // Keep the draft, queue and completion keyed by the same trimmed name.
-        const response = await (meetingToken === undefined
+        // Keep the trimmed title and the shared or Windows occurrence identity.
+        const response = await (meetingId === undefined
           ? ipc().recording.start(optimisticName, trigger, appendTo)
-          : ipc().recording.start(optimisticName, trigger, appendTo, meetingToken));
+          : ipc().recording.start(optimisticName, trigger, appendTo, meetingId));
         if (!response.success && response.cancelled) {
           // A Stop cancelled this start before it began, so the draft cleared
           // above still belongs to the previous session. Restore it even when
@@ -258,7 +258,9 @@ export function useRecordingActions() {
     [qc]
   );
 
-  const stopRecording = React.useCallback(async ({ navigateToNote = true }: { navigateToNote?: boolean } = {}) => {
+  const stopRecording = React.useCallback(async (
+    { navigateToNote = true, meetingEnded = false }: { navigateToNote?: boolean; meetingEnded?: boolean } = {},
+  ) => {
     recordingStopVersion++;
     // Optimistic: flip the queue cache to processing so the UI can swap the
     // pill for the processing dock instantly, before the backend SIGTERM
@@ -275,7 +277,7 @@ export function useRecordingActions() {
       sessionName: prev?.sessionName ?? null,
     }));
     try {
-      const data = unwrap(await ipc().recording.stop());
+      const data = unwrap(await ipc().recording.stop({ meetingEnded }));
       // Instant stop: main wrote the note from the live transcript (or it's a
       // continued note) and returns its path — land the user ON it, with the
       // batch transcribe/summarise upgrading it in the background. Whisper/
@@ -434,17 +436,19 @@ export function useRecordingEvents() {
   // Neither the status nor the commands need the full queue object, so the
   // App-level host of these listeners does not re-render on every poll.
   const { status } = useRecordingShellState();
-  const { startRecording, stopRecording, pauseRecording, resumeRecording } = useRecordingActions();
+  const { startRecording, stopRecording } = useRecordingActions();
+  const qc = useQueryClient();
   const statusRef = React.useRef(status);
-  const actionsRef = React.useRef({ startRecording, stopRecording, pauseRecording, resumeRecording });
+  const actionsRef = React.useRef({ startRecording, stopRecording });
 
   React.useLayoutEffect(() => {
     statusRef.current = status;
-    actionsRef.current = { startRecording, stopRecording, pauseRecording, resumeRecording };
+    actionsRef.current = { startRecording, stopRecording };
   });
 
   React.useEffect(() => {
     const bridge = ipc();
+    const refreshQueue = () => void qc.invalidateQueries({ queryKey: queueKey });
     const toggle = () => {
       // 'processing' is the post-stop, pre-summary state. Treat it like
       // idle for start purposes — the previous note keeps summarising in
@@ -471,7 +475,7 @@ export function useRecordingEvents() {
       bridge.on.shortcutStopRecording(() => {
         void actionsRef.current.stopRecording();
       }),
-      bridge.on.autoRecordRequested(({ sessionName, unattended, meetingToken }) => {
+      bridge.on.autoRecordRequested(({ sessionName, unattended, meetingId, meetingToken }) => {
         // Suggested by the mic-monitor auto-detect notification ("Take Notes"),
         // or started without asking when Auto-record detected meetings is on
         // (`unattended`, tracked as its own trigger and what main uses to tie
@@ -486,7 +490,7 @@ export function useRecordingEvents() {
           sessionName ?? undefined,
           unattended ? 'auto_record' : 'notification_click',
           undefined,
-          meetingToken
+          meetingToken ?? meetingId
         );
         // "Take Notes" is an explicit intent to write notes, so open the
         // live-note editor (main already brought the window forward). Mirrors
@@ -500,23 +504,9 @@ export function useRecordingEvents() {
         // The "Recording started" toast was tapped (auto-record).
         navigate('/recording');
       }),
-      bridge.on.autoPauseRequested(() => {
-        // Mic stopped on the meeting app — pause so we don't keep recording
-        // ambient silence while waiting for user to confirm summarise.
-        // No status guard: `status` is polled and can lag the main-side state
-        // machine by up to a poll interval. If pause then resume fire back-to-
-        // back, a stale 'recording' read here would skip the resume on the
-        // companion handler below. Trust main (it already gates on its own
-        // autoStartedSession state) and let pauseRecording's IPC validate.
-        void actionsRef.current.pauseRecording();
-      }),
-      bridge.on.autoResumeRequested(() => {
-        // Meeting came back before user clicked Summarise — keep capturing.
-        // Same stale-status reason as autoPauseRequested above: don't gate
-        // on the polled status, just trust that main only fires this when
-        // its own state says we're paused.
-        void actionsRef.current.resumeRecording();
-      }),
+      // Main has already changed the state; read it, so capture follows at once.
+      bridge.on.autoPaused(refreshQueue),
+      bridge.on.autoResumed(refreshQueue),
       bridge.on.autoSummariseRequested(() => {
         // Auto-stop of an ended auto-detected meeting — stop the (auto-paused)
         // recording so the shared post-stop pipeline runs, exactly like a manual
@@ -532,7 +522,7 @@ export function useRecordingEvents() {
           // navigate — so without this the meeting would silently fail to
           // finalize with no user-visible signal. Route it through the same
           // capture-error notification the start path uses.
-          void actionsRef.current.stopRecording({ navigateToNote: false }).catch((err) => {
+          void actionsRef.current.stopRecording({ navigateToNote: false, meetingEnded: true }).catch((err) => {
             ipc().recording.reportCaptureError(
               err instanceof Error ? err.message : 'Recording could not stop',
               undefined,
@@ -560,7 +550,7 @@ export function useRecordingEvents() {
     ];
     bridge.shortcuts.rendererReady();
     return () => offs.forEach((off) => off());
-  }, []);
+  }, [qc]);
 }
 
 /**
@@ -604,7 +594,7 @@ export function useRecordingProcessingEffects() {
         });
 
         // Fire-and-forget auto-backup. Main does all the gating
-        // (signed-in, toggle on, not-already-attempted), so the renderer
+        // (a new recording, signed-in, toggle on, not-already-attempted), so the renderer
         // just hands it the formatted artifact and forgets. Failures are
         // silent — the manual Share button is the user-visible recovery
         // path. We invalidate the org meetings list on success so the
@@ -631,7 +621,9 @@ export function useRecordingProcessingEffects() {
             })
             .catch(() => {});
         }
-        if (body && !isFailedNote) {
+        // Nor notes that miss a part recorded since: the run that brings them up
+        // to date uploads the note.
+        if (body && !isFailedNote && !newMeeting.session_info.notes_stale) {
           ipc()
             .org.tryAutoBackup({
               summaryFile: newSummaryFile,

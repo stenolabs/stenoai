@@ -170,7 +170,26 @@ export interface ChatRequest {
   folder?: string | null;
   /** The chat conversation asking: a new question declines cards an earlier turn of it still waits on. */
   sessionId?: string;
+  /** Documents attached to this conversation, by id; main resolves them to their stored text. */
+  attachments?: Array<{ id: string; name: string; truncated?: true }>;
 }
+
+/** A document attached to a chat message: its extracted text is stored by main (chat-attachments.js). */
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  kind: 'pdf' | 'docx' | 'text' | 'markdown' | 'csv';
+  /** Characters of extracted text kept. */
+  chars: number;
+  /** The text was cut at the extraction cap. */
+  truncated: boolean;
+}
+
+export type AttachmentsResponse = Result<{
+  cancelled?: boolean;
+  attachments: ChatAttachment[];
+  errors: Array<{ name: string; code: string; error: string }>;
+}>;
 
 /** A read tool a chat-agent turn ran ("Searched Linear…"). */
 export interface ChatToolStep {
@@ -181,6 +200,14 @@ export interface ChatToolStep {
   title: string | null;
   /** context steps: how many notes the answer read. */
   count?: number;
+  /** context steps: how many attached documents the answer read. */
+  documents?: number;
+  /** context steps: how many of those were cut to fit the model. */
+  documentsShortened?: number;
+  /** context steps: attached documents that did not fit at all. */
+  documentsOmitted?: number;
+  /** Attached documents whose stored text is gone. */
+  documentsMissing?: number;
   /** connection reads on a custom URL or local command: the arguments, one bounded line. */
   detail?: string;
 }
@@ -209,6 +236,8 @@ export interface ChatSessionsBlob {
       actions?: ChatActionRecord[];
       /** A failed answer: its stable failure code (lib/aiError.ts). */
       error?: string;
+      /** User turns: the documents attached with this message; they stay in context for the rest of the chat. */
+      attachments?: ChatAttachment[];
     }>;
     createdAt: number;
     updatedAt: number;
@@ -317,6 +346,8 @@ export type OrgTryAutoBackupResponse =
         | 'not-signed-in'
         | 'disabled'
         | 'already-attempted'
+        /** Not a new recording; see org-try-auto-backup in main.js. */
+        | 'not-due'
         | 'missing-summary-file'
         | 'missing-title'
         | 'missing-body'
@@ -384,7 +415,10 @@ export type MicPermissionStatus =
   | 'unknown';
 
 export type AiProvider = 'local' | 'remote' | 'cloud' | 'adapter';
-export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter';
+export type CloudProvider = 'openai' | 'anthropic' | 'bedrock' | 'custom' | 'openrouter' | 'litellm';
+
+/** The service a cloud API key is for; `url` counts for `custom` only. */
+export type CloudKeyService = { provider: CloudProvider; url: string };
 
 // ---------- response envelopes ----------
 export type AppVersionResponse = Result<{ version: string; name: string }>;
@@ -899,7 +933,13 @@ export type GetKeepRecordingsResponse = Result<{ keep_recordings: boolean }>;
 
 export type GetAutoSummarizeResponse = Result<{ auto_summarize_enabled: boolean }>;
 
-export type GetAutoInstallWhenIdleResponse = Result<{ auto_install_when_idle: boolean }>;
+// `supported` is false where an update asks for the administrator password (a
+// Linux .deb or .rpm).
+export type GetAutoInstallWhenIdleResponse = Result<{
+  auto_install_when_idle: boolean;
+  supported: boolean;
+  from_system: boolean;
+}>;
 
 export type GetIdentityMatchingEnabledResponse = Result<{ identity_matching_enabled: boolean }>;
 
@@ -939,6 +979,8 @@ export type StoragePathResponse = Result<{
   custom_path: string | null;
   default_path: string;
 }>;
+/** Whether the chosen storage folder is there (a drive or share may be missing). */
+export type StorageStatusResponse = Result<{ reachable: boolean; path: string | null }>;
 export type PickStorageFolderResponse = Result<{ folderPath: string }>;
 /** Steno MCP server (Connect page). */
 export type ConnectClientId = 'claudeDesktop' | 'claudeCode' | 'codex' | 'cursor';
@@ -1009,6 +1051,8 @@ export interface ActionConnection {
   tools: ActionTool[];
   toolsFetchedAt: number | null;
   blockedByPolicy: boolean;
+  /** Notion only: it offers the tool "Send to Notion" needs. */
+  takesNotes?: boolean;
 }
 export interface ActionConnector {
   id: ActionConnectorId;
@@ -1074,6 +1118,8 @@ export interface ActionCard {
    */
   sendTemplate?: unknown;
   reason: string;
+  /** Filed by the user with "Send to" in the Share menu, not suggested. */
+  share?: boolean;
   /** The note action item this proposal carries out. */
   actionItem?: string;
   validationErrors: ActionValidationError[];
@@ -1113,6 +1159,10 @@ export interface ActionAuditEntry {
   link?: string;
   error?: string;
 }
+/** A "Send to" destination from the note's Share menu, with the fields Steno filled in. */
+export type ShareActionInput =
+  | { target: 'notion'; connectionId: string; arguments: { title: string; content: string } }
+  | { target: 'email'; arguments: { subject: string; body: string } };
 /** Options for approving a card: alwaysAllow also marks the connection "Always allow". */
 export interface ApproveActionOptions {
   alwaysAllow?: boolean;
@@ -1355,6 +1405,9 @@ export interface LiveSegment {
    *  structural fact, not a heuristic. Undefined on a mic-only recording
    *  before the first LIVE_SEG arrives; the UI treats undefined as 'You'. */
   speaker?: 'You' | 'Others';
+  /** Somebody spoke, but the model could not make out what: `text` is empty
+   *  and the panel shows a placeholder. */
+  unclear?: boolean;
 }
 
 export type LiveTranscriptStateResponse = Result<{
@@ -1399,8 +1452,10 @@ export interface UpdateDownloadedEvent {
 }
 export interface UpdateErrorEvent {
   message: string;
-  // The restart failed, so it is not on offer until the update is found again.
+  // The restart failed, so it is not on offer until the update is found again,
+  // unless it can be tried again right away.
   installFailed: boolean;
+  canRetry: boolean;
 }
 export interface ShortcutStartRecordingEvent {
   sessionName: string | null;
@@ -1475,10 +1530,11 @@ export interface StenoaiBridge {
      *  existing note to append this recording's transcript to
      *  (continue-recording) instead of creating a new note. */
     start: RequestFn<
-      [name?: string, trigger?: RecordingTrigger, appendTo?: string, meetingToken?: string],
+      [name?: string, trigger?: RecordingTrigger, appendTo?: string, meetingId?: number | string],
       StartRecordingResponse
     >;
-    stop: RequestFn<[], StopRecordingResponse>;
+    /** meetingEnded: the automatic stop of a detected meeting that ended. */
+    stop: RequestFn<[options?: { meetingEnded: boolean }], StopRecordingResponse>;
     pause: RequestFn<[], PauseRecordingResponse>;
     resume: RequestFn<[], ResumeRecordingResponse>;
     reportSystemAudioState: SendFn<[active: boolean, recordingId?: string]>;
@@ -1512,11 +1568,15 @@ export interface StenoaiBridge {
     /** Report a renderer-side capture failure so main can surface a native
      *  notification (a failed start would otherwise be silent). Fire-and-forget.
      *  'request': start-recording-ui refused or failed the start, so main's
-     *  state is already right; 'start': capture failed after main accepted it. */
-    reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop']>;
+     *  state is already right; 'start': capture failed after main accepted it;
+     *  'sources-lost': the recording was stopped, nothing was left to record. */
+    reportCaptureError: SendFn<[message: string, name?: string, phase?: 'request' | 'start' | 'ongoing' | 'stop' | 'sources-lost']>;
     /** What happened to system audio around a recording's start (failed
      *  attempts, late join). main writes it to processing.log. */
     reportLoopbackStatus: SendFn<[message: string]>;
+    /** Whether the last `ms` of system audio had any sound (macOS), for the
+     *  notice about a call nothing is heard of. */
+    reportSystemAudioHeard: SendFn<[recordingId: string, ms: number, heard: boolean]>;
     processSystemAudio: RequestFn<[filePath: string, name: string], Result<{ message: string }>>;
     // Fire-and-forget: the handler copies the file into recordings/ and queues
     // it (addToProcessingQueue), then resolves immediately with no payload —
@@ -1605,6 +1665,15 @@ export interface StenoaiBridge {
   chat: {
     save: RequestFn<[data: ChatSessionsBlob], Result<Record<string, never>>>;
     load: RequestFn<[], LoadChatSessionsResponse>;
+    /** Native picker for documents to attach (PDF, Word, text, Markdown, CSV). */
+    pickAttachments: RequestFn<[room: number], AttachmentsResponse>;
+    /** Dropped or pasted files; the preload resolves their paths. */
+    attachFiles: RequestFn<[files: File[]], AttachmentsResponse>;
+    /** e2e only: absent from the bridge outside the test harness. */
+    attachPaths?: RequestFn<[paths: string[]], AttachmentsResponse>;
+    removeAttachment: RequestFn<[id: string], Result<{ removed: boolean }>>;
+    /** The stored extracted text, for the preview. */
+    readAttachment: RequestFn<[id: string], Result<{ text: string }>>;
   };
 
   folders: {
@@ -1768,6 +1837,12 @@ export interface StenoaiBridge {
     /** Fired when a recording starts with no audio input device and continues
      *  on system audio alone (#517). */
     showSystemAudioOnlyNotification: RequestFn<[], Result<Record<string, never>>>;
+    /** Fired when the microphone disappears during a recording. `label` names
+     *  the one it goes on with, null when there is none. */
+    showMicrophoneChangedNotification: RequestFn<
+      [payload: { label: string | null; systemAudio: boolean }],
+      Result<Record<string, never>>
+    >;
     showNoteReadyNotification: RequestFn<
       [
         payload: {
@@ -1828,6 +1903,7 @@ export interface StenoaiBridge {
     getUserName: RequestFn<[], GetUserNameResponse>;
     setUserName: RequestFn<[name: string], Result<Record<string, never>>>;
     getStoragePath: RequestFn<[], StoragePathResponse>;
+    getStorageStatus: RequestFn<[], StorageStatusResponse>;
     setStoragePath: RequestFn<[p: string], Result<Record<string, never>>>;
     pickStorageFolder: RequestFn<[], PickStorageFolderResponse>;
     getObsidianSync: RequestFn<[], GetObsidianSyncResponse>;
@@ -1889,6 +1965,11 @@ export interface StenoaiBridge {
       Result<{ card: ActionCard }> | ActionsFailure
     >;
     dismiss: RequestFn<[summaryFile: string, cardId: string], Result<{ cards: ActionCard[] }>>;
+    /** "Send to" from the Share menu. `auto`: the app is "Always allow" and it already ran. */
+    proposeShare: RequestFn<
+      [summaryFile: string, input: ShareActionInput],
+      Result<{ card: ActionCard; auto?: boolean }> | ActionsFailure
+    >;
     recent: RequestFn<[limit?: number], Result<{ entries: ActionAuditEntry[] }>>;
   };
 
@@ -1897,14 +1978,18 @@ export interface StenoaiBridge {
     setProvider: RequestFn<[p: AiProvider], Result<Record<string, never>>>;
     setRemoteOllamaUrl: RequestFn<[url: string], Result<Record<string, never>>>;
     testRemoteOllama: RequestFn<[url: string], Result<{ ok: boolean; message?: string }>>;
-    setCloudApiUrl: RequestFn<[url: string], Result<Record<string, never>>>;
-    setCloudApiKey: RequestFn<[key: string], Result<Record<string, never>>>;
+    /** `provider`: the service the address was typed for; each keeps its own. */
+    setCloudApiUrl: RequestFn<[url: string, provider?: 'custom' | 'litellm'], Result<{ cloud_api_url?: string }>>;
+    /** Refused (`service_changed`) when `service` is no longer the configured one. */
+    setCloudApiKey: RequestFn<[key: string, service: CloudKeyService], Result<Record<string, never>>>;
     setCloudProvider: RequestFn<[p: CloudProvider], Result<Record<string, never>>>;
-    setCloudModel: RequestFn<[m: string], Result<Record<string, never>>>;
+    setCloudModel: RequestFn<[m: string, provider?: 'litellm' | 'openrouter'], Result<Record<string, never>>>;
     setBedrockRegion: RequestFn<[region: string], Result<Record<string, never>>>;
     setBedrockInferenceProfile: RequestFn<[profile: string], Result<Record<string, never>>>;
     /** `warning: 'no_credit'`: the key works but its spending limit is used up (OpenRouter). */
     testCloudApi: RequestFn<[], Result<{ models?: string[]; warning?: 'no_credit' }>>;
+    /** LiteLLM only: the models the configured gateway lists (GET /v1/models). */
+    listCloudModels: RequestFn<[], Result<{ models: string[] }>>;
   };
 
   calendar: {
@@ -1977,11 +2062,13 @@ export interface StenoaiBridge {
     shortcutStopRecording: Subscribe<void>;
     trayStartRecording: Subscribe<void>;
     trayStopRecording: Subscribe<void>;
-    autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean; meetingToken?: string }>;
+    autoRecordRequested: Subscribe<{ sessionName?: string; appName?: string; unattended?: boolean; meetingId?: number; meetingToken?: string }>;
     openLiveNote: Subscribe<void>;
-    autoPauseRequested: Subscribe<void>;
+    /** Main paused or resumed the recording (sleep, the meeting ended or came
+     *  back, Resume in the tray or on a notification). */
+    autoPaused: Subscribe<void>;
+    autoResumed: Subscribe<void>;
     recordingStopRequested: Subscribe<{ recordingId: string }>;
-    autoResumeRequested: Subscribe<void>;
     autoSummariseRequested: Subscribe<void>;
     /** Main asks the renderer to generate notes for a transcript-only note in
      *  the background (from the "Generate notes" action on the transcript-ready
@@ -2044,9 +2131,14 @@ export interface StenoaiBridge {
         defaultFilename: string,
         payload: string,
         anchor: { x: number; y: number },
+        /** kind 'pdf' only: shared as a .txt instead if the PDF render fails. */
+        fallbackText?: string,
       ],
-      Result<Record<string, never>>
+      /** fallback 'text': the PDF render failed and the note was shared as text. */
+      Result<{ fallback?: 'text' }>
     >;
+    /** The OS locale with its region (en-GB, en-US): picks Letter or A4 for PDFs. */
+    systemLocale: RequestFn<[], string>;
   };
 
   dialog: {

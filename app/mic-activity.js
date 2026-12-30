@@ -83,6 +83,14 @@ function createMicActivity({ isAlive = defaultIsAlive } = {}) {
     isOpen(key) {
       return open.has(key);
     },
+    // App ids holding the mic, by whichever of their processes.
+    openAppIds() {
+      return [...open.keys()].map((key) => key.slice(0, key.lastIndexOf('|')));
+    },
+    // App ids whose start still waits on its lookup.
+    pendingAppIds() {
+      return [...pending.keys()].map((key) => key.slice(0, key.lastIndexOf('|')));
+    },
     get pendingCount() {
       return pending.size;
     },

@@ -84,6 +84,24 @@ class GenerateReportCliTests(unittest.TestCase):
             sidecar_p = report_store.sidecar_path(summary)
             self.assertFalse(sidecar_p.exists())
 
+    def test_unreadable_reports_stop_the_run_before_the_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = _write_summary(tmp)
+            cfg = Config(config_path=Path(tmp) / "config.json")
+            # A directory of that name: reading it fails on every platform.
+            report_store.sidecar_path(summary).mkdir()
+            fake_summarizer = mock.MagicMock(model_name="llama3.2:3b")
+            with mock.patch("src.config.get_config", return_value=cfg), \
+                 mock.patch("src.summarizer.OllamaSummarizer", return_value=fake_summarizer) as make_summarizer:
+                res = CliRunner().invoke(
+                    simple_recorder.generate_report,
+                    [str(summary), "standard"],
+                )
+            self.assertEqual(res.exit_code, 1, res.output)
+            self.assertIn("STREAM_ERROR:The report could not be saved", res.output)
+            make_summarizer.assert_not_called()
+            fake_summarizer.summarize_transcript_streaming.assert_not_called()
+
     def test_empty_stream_emits_stream_error_and_nonzero_exit(self):
         with tempfile.TemporaryDirectory() as tmp:
             summary = _write_summary(tmp)

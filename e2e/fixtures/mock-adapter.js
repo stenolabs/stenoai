@@ -20,6 +20,7 @@
 //   POST   /uploads/presign      -> { upload_url: <self>/s3/<key>, s3_key }
 //   PUT    /s3/:key              -> 200 (accepts the uploaded bytes)
 //   POST   /ai/chat              -> { answer } (echoes the question deterministically)
+//   POST   /ai/chat/stream       -> NDJSON chunk + done ("mock-org-stream: reply <n>")
 const http = require('http');
 
 const b64url = (obj) =>
@@ -56,6 +57,7 @@ function startMockAdapter(opts = {}) {
   const meetings = new Map(); // id -> meeting object
   let idSeq = 0;
   let keySeq = 0;
+  let streamSeq = 0;
   let s3PutCount = 0;
   let policyFetchCount = 0;
   let failS3Put = Boolean(opts.failS3Put);
@@ -142,6 +144,12 @@ function startMockAdapter(opts = {}) {
           return json(res, 200, { answer: `mock-org-answer: ${question}` });
         }
 
+        if (method === 'POST' && url === '/ai/chat/stream') {
+          res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+          res.write(`${JSON.stringify({ type: 'chunk', text: `mock-org-stream: reply ${++streamSeq}` })}\n`);
+          return res.end(`${JSON.stringify({ type: 'done' })}\n`);
+        }
+
         // Default: 404 (never 401 — see header comment).
         return json(res, 404, { detail: 'mock: not found' });
       });
@@ -152,7 +160,7 @@ function startMockAdapter(opts = {}) {
       baseUrl = `http://127.0.0.1:${port}`;
       resolve({
         url: baseUrl,
-        close: () => new Promise((r) => server.close(() => r())),
+        close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
         s3Puts: () => s3PutCount,
         policyFetches: () => policyFetchCount,
         setFailS3Put: (v) => {

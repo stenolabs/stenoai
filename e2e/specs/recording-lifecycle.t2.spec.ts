@@ -1,12 +1,15 @@
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { enableDeterministicRecording } from '../fixtures/user-config';
+import { enableDeterministicRecording, readUserConfig } from '../fixtures/user-config';
+import { existsSync } from 'fs';
+import path from 'path';
 
 /**
  * T2 — recording lifecycle state machine (highest release risk). Drives the real
  * backend's recording IPC through the preload bridge and asserts the in-memory
  * state machine via get-queue-status: idle -> recording -> paused -> resumed ->
- * stopped, plus the idempotent/guard edges.
+ * stopped, plus the idempotent/guard edges, one of them being that the storage
+ * location cannot be changed under a running recording.
  *
  * Deterministic + model-free: enableDeterministicRecording() puts the app in the
  * renderer-driven (system-audio) path with the Whisper engine, so start sets the
@@ -37,6 +40,7 @@ type StenoWindow = Window & {
       getQueue: () => Promise<QueueStatus>;
       getSystemAudioSupport: () => Promise<SupportResult>;
     };
+    settings: { setStoragePath: (p: string) => Promise<RecResult & { in_use?: boolean }> };
   };
 };
 
@@ -47,10 +51,11 @@ test('recording state machine: start -> pause -> resume -> stop is reflected in 
   launchApp,
   userDataDir,
 }) => {
+  test.setTimeout(90_000); // the paused toast may have to wait for another one
   const realDirBefore = fileSig(realUserDataDir());
   enableDeterministicRecording(userDataDir);
 
-  const { app, page } = await launchApp();
+  const { app, page } = await launchApp({ fakeAudio: true });
 
   // The deterministic capture path drives real getUserMedia/getDisplayMedia, so
   // it needs OS loopback support (macOS >= 14.4 / Windows >= 10) to exercise the
@@ -95,6 +100,16 @@ test('recording state machine: start -> pause -> resume -> stop is reflected in 
   );
   expect(dup.success).toBe(false);
 
+  // The storage location stays where it is while the recording runs.
+  const elsewhere = path.join(userDataDir, 'elsewhere');
+  const moved = await page.evaluate(
+    (p) => (window as StenoWindow).stenoai.settings.setStoragePath(p),
+    elsewhere,
+  );
+  expect(moved).toMatchObject({ success: false, in_use: true });
+  expect(readUserConfig(userDataDir).storage_path || '').toBe('');
+  expect(existsSync(elsewhere)).toBe(false);
+
   // Pause -> paused.
   const paused = await page.evaluate(() =>
     (window as StenoWindow).stenoai.recording.pause(),
@@ -110,17 +125,29 @@ test('recording state machine: start -> pause -> resume -> stop is reflected in 
   expect(resumed.success).toBe(true);
   await expect.poll(async () => (await queue(page)).isPaused).toBe(false);
 
-  // Pause again, then resume the way the tray's "Resume Recording" item and the
-  // "Recording paused" toast do: main sends auto-resume-requested and the
-  // renderer resumes (#412). The native tray itself is skipped under E2E.
-  await page.evaluate(() => (window as StenoWindow).stenoai.recording.pause());
+  // The computer sleeps and wakes: paused, until Resume on the toast. The tray's
+  // "Resume Recording" does the same (#412); it is skipped under E2E.
+  await app.evaluate(({ powerMonitor }) => void powerMonitor.emit('suspend'));
   await expect.poll(async () => (await queue(page)).isPaused).toBe(true);
-  await app.evaluate(({ BrowserWindow }) => {
-    const main = BrowserWindow.getAllWindows().find(
-      (w) => !w.webContents.getURL().includes('#/notification'),
-    );
-    main?.webContents.send('auto-resume-requested');
-  });
+  await app.evaluate(({ powerMonitor }) => void powerMonitor.emit('resume'));
+  const pausedToast = async () => {
+    for (const w of app.windows()) {
+      if (w.isClosed() || !w.url().includes('#/notification')) continue;
+      if ((await w.locator('body').innerText({ timeout: 2_000 }).catch(() => '')).includes('Recording paused')) return w;
+    }
+    return null;
+  };
+  // Toasts queue: one like "Recording mic-only" can take this one's place for
+  // 15 s, also during the click, and then it comes back.
+  await expect(async () => {
+    const toast = await pausedToast();
+    if (!toast) throw new Error('no "Recording paused" toast');
+    // It closes on the click, on Linux before Playwright has finished it.
+    await toast.getByRole('button', { name: 'Resume' }).click({ timeout: 5_000 }).catch((err) => {
+      if (!toast.isClosed()) throw err;
+    });
+    await expect.poll(async () => (await queue(page)).isPaused, { timeout: 2_000 }).toBe(false);
+  }).toPass({ timeout: 45_000 });
   await expect.poll(async () => (await queue(page)).isPaused).toBe(false);
   expect((await queue(page)).hasRecording).toBe(true);
 

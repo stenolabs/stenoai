@@ -29,7 +29,16 @@ import sys
 import uuid
 
 from src.ai_errors import UNKNOWN, classify_ai_error, configured_provider
-from src.chat_query import MAX_PAYLOAD, build_prompt_parts, emit_step, validate_request
+from src.chat_query import (
+    MAX_PAYLOAD,
+    build_prompt_parts,
+    emit_step,
+    fit_scales,
+    fit_to_context,
+    require_same_provider,
+    user_turn_text,
+    validate_request,
+)
 
 MAX_TOOLS = 64
 MAX_TURNS = 40
@@ -114,6 +123,14 @@ def _json_args(raw):
         return {}
     return args if isinstance(args, dict) else {}
 
+# On Chat Completions, GPT-6 Luna and Terra reject function tools at their
+# default reasoning effort (HTTP 400) and accept them with effort "none".
+# Sol and Astra don't accept "none" at all, so they are left alone.
+_NO_REASONING_FOR_TOOLS = {'gpt-6-luna', 'gpt-6.1-terra'}
+
+def _needs_no_reasoning_for_tools(s):
+    return getattr(s, 'cloud_provider', None) == 'openai' and str(s.model_name).strip() in _NO_REASONING_FOR_TOOLS
+
 def _openai_step(s, system, question, turns, tools, on_text):
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': question}]
     for turn in turns:
@@ -129,6 +146,8 @@ def _openai_step(s, system, question, turns, tools, on_text):
             messages.append({'role': 'tool', 'tool_call_id': turn['id'], 'content': _result_text(turn)})
     kwargs = {'model': s.model_name, 'messages': messages, 'timeout': 180, 'stream': True}
     if tools:
+        if _needs_no_reasoning_for_tools(s):
+            kwargs['reasoning_effort'] = 'none'
         kwargs['tools'] = [{'type': 'function', 'function': {
             'name': t['name'], 'description': t.get('description', ''), 'parameters': t.get('parameters') or {'type': 'object'},
         }} for t in tools]
@@ -314,7 +333,8 @@ def _ollama_step(s, system, question, turns, tools, on_text):
         return o.get(k) if isinstance(o, dict) else getattr(o, k, None)
 
     text, calls = [], []
-    for chunk in s._chat_stream_no_think(client, **kwargs):
+    # reject_oversized: see src.chat_query.fit_to_context.
+    for chunk in s._chat_stream_no_think(client, reject_oversized=True, **kwargs):
         message = get(chunk, 'message') or {}
         piece = get(message, 'content') or ''
         if piece:
@@ -345,7 +365,8 @@ def run_step(data, summarizer, parts, on_text=lambda _text: None):
     """One model call. Returns {text, tool_calls} with calls limited to the offered tools."""
     tools = data.get('tools') or []
     step = provider_step(summarizer)
-    result = step(summarizer, system_prompt(parts, bool(tools)), parts['question'], data.get('turns') or [], tools, on_text)
+    # Attached documents ride in the user's turn (fenced), not the system prompt.
+    result = step(summarizer, system_prompt(parts, bool(tools)), user_turn_text(parts), data.get('turns') or [], tools, on_text)
     offered = {t['name'] for t in tools}
     result['tool_calls'] = [c for c in result.get('tool_calls', []) if c.get('name') in offered][:8]
     return result
@@ -363,13 +384,23 @@ def run_chat_agent_step(load_note, load_corpus, resolve_language=None, make_summ
         if make_summarizer is None:
             from src.summarizer import OllamaSummarizer
             make_summarizer = OllamaSummarizer
-        parts = build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language)
-        if not data.get('turns'):
-            emit_step(parts['step'])
+        require_same_provider(get_config())
+        summarizer = make_summarizer()
+        started = []
+
         def on_text(piece):
+            started.append(True)
             print(f"CHAT_AGENT_DELTA:{base64.b64encode(piece.encode('utf-8')).decode('ascii')}", flush=True)
 
-        result = run_step(data, make_summarizer(), parts, on_text)
+        def step(parts):
+            if not data.get('turns'):
+                emit_step(parts['step'])
+            return run_step(data, summarizer, parts, on_text)
+
+        result = fit_to_context(
+            lambda scale: build_prompt_parts(data, get_config(), load_note, load_corpus, resolve_language,
+                                             budget_scale=scale),
+            step, started=lambda: bool(started), scales=fit_scales(get_config()))
         encoded = base64.b64encode(json.dumps(result).encode('utf-8')).decode('ascii')
         print(f'CHAT_AGENT:{encoded}', flush=True)
     except ToolsUnsupported:

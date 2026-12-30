@@ -23,8 +23,10 @@ import hashlib
 import logging
 import json
 import os
+import queue
 import re
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +51,10 @@ if sys.platform == "win32":
 # machine, so the adapter request in summarizer.py could otherwise fail with
 # CERTIFICATE_VERIFY_FAILED.
 from src import tls_bootstrap  # noqa: F401
+# The local Ollama is always Steno's own server on 127.0.0.1, whatever
+# OLLAMA_HOST or a proxy say (src/local_ollama.py). Before anything imports
+# ollama, which reads OLLAMA_HOST when it is imported.
+from src import local_ollama  # noqa: F401
 
 # Import modules with graceful fallback for missing dependencies
 try:
@@ -61,12 +67,24 @@ try:
 except ImportError:
     OllamaSummarizer = None
 
+from src.cloud_providers import error_text
 from src.language_detect import detect_transcript_language
 from src.frontmatter import join_frontmatter, opens_frontmatter, split_frontmatter
 from src.note_sections import my_notes_text, transcript_line, user_notes_line
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+
+
+class _WithoutCloudKey(logging.Formatter):
+    """Some gateways repeat the key in their error text, tracebacks included."""
+
+    def format(self, record):
+        return error_text(super().format(record))
+
+
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(_WithoutCloudKey('%(asctime)s - %(levelname)s - %(message)s'))
 logger = logging.getLogger(__name__)
 
 def resolve_output_language(
@@ -210,6 +228,89 @@ def _normalize_markdown_for_parsing(md_text: str) -> str:
     return _REASONING_TAG_HEADER_PATTERN.sub(r'\1\n\2', md_text)
 
 
+# The sections the summary prompt asks for. The parsers here and in
+# app/meeting-markdown.js read them at level two, and topics under Key Topics
+# at level three.
+_SUMMARY_SECTIONS = {n.lower(): n for n in ('Summary', 'Key Topics', 'Key Points', 'Action Items')}
+# ASCII only, so that every match is one of the names above.
+_SUMMARY_SECTION_HEADING = re.compile(
+    r'\s*(#{1,6})\s+(' + '|'.join(_SUMMARY_SECTIONS) + r')\s*:?\s*', re.IGNORECASE | re.ASCII)
+_HEADING = re.compile(r'\s*(#{1,6})\s+(\S.*?)\s*')
+# Before Key Topics come the first headings of these names, after it the last:
+# a topic may be named like a later section ('### Action Items'), never the
+# section itself.
+_FIRST_SECTIONS = ('Summary', 'Key Topics')
+
+
+def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
+    """The reply's lines with its section headings at level two.
+
+    Small models sometimes write '### Key Points' or '# Summary:'. Each section
+    is taken once: the first heading of Summary and Key Topics, the last of Key
+    Points and Action Items. When Key Topics itself is at another level, the
+    headings one level below it are its topics and become '### ', up to the
+    next heading at its level or above. Headings in the model's reasoning or
+    in a Transcript or User Notes section it repeated (``outside`` false) are
+    left alone. A reply that leaves out Key Points or
+    Action Items and names a topic exactly like it gets that topic as the
+    section: telling them apart would mean guessing from the text.
+    """
+    found: dict = {}
+    for i, line in enumerate(lines):
+        match = _SUMMARY_SECTION_HEADING.fullmatch(line) if outside[i] else None
+        if match:
+            name = _SUMMARY_SECTIONS[match.group(2).lower()]
+            if name not in _FIRST_SECTIONS or name not in found:
+                found[name] = i
+    at = {i: name for name, i in found.items()}
+    fixed = list(lines)
+    topics_level = None
+    for i, line in enumerate(lines):
+        if i in at:
+            level = len(_SUMMARY_SECTION_HEADING.fullmatch(line).group(1))
+            # Always the plain name: the streamed parser reads '## Key Points:'
+            # and the saved-note parser does not.
+            fixed[i] = f'## {at[i]}'
+            topics_level = level if at[i] == 'Key Topics' and level != 2 else None
+        elif topics_level is not None and outside[i]:
+            heading = _HEADING.fullmatch(line)
+            if heading and len(heading.group(1)) <= topics_level:
+                topics_level = None  # another section: Key Topics ended
+            elif heading and len(heading.group(1)) == topics_level + 1:
+                fixed[i] = f'### {heading.group(2)}'
+    return fixed
+
+
+# A list item written with another marker: '* ', '+ ', '• ', '1. ' or '1) '.
+_OTHER_LIST_ITEM = re.compile(r'\s*(?:[*+\u2022]|\d{1,3}[.)])\s+(\S.*)')
+_THEMATIC_BREAK = re.compile(r'\s*([*_-])(?:\s*\1){2,}\s*')
+# The sections whose items the parsers read as '- ' lines.
+_LIST_SECTIONS = ('## Key Points', '## Action Items')
+
+
+def _summary_list_items_fixed(lines: list, outside: list) -> list:
+    """Items of Key Points and Action Items as '- ' items.
+
+    Small models often write '* item' or '1. item'. The parsers here and in
+    app/meeting-markdown.js read only '- ', so those sections came out empty.
+    Expects the section headings already fixed; other sections and the model's
+    reasoning (``outside`` false) are left alone.
+    """
+    fixed = list(lines)
+    in_list = False
+    for i, line in enumerate(lines):
+        if not outside[i]:
+            continue
+        if re.match(r'\s*##\s', line):
+            in_list = line.strip() in _LIST_SECTIONS
+        elif in_list:
+            item = _OTHER_LIST_ITEM.fullmatch(line)
+            # '* * *' is a rule, not an item.
+            if item and not _THEMATIC_BREAK.fullmatch(line):
+                fixed[i] = f'- {item.group(1)}'
+    return fixed
+
+
 # Steno writes these two sections itself, below the model's markdown.
 _RESERVED_SECTION_PATTERN = re.compile(r'##\s+(?:transcript|user notes)\s*:?', re.IGNORECASE)
 _REASONING_TAG_PATTERN = re.compile(r'<(/?)(?:think|thought|thinking|reasoning)>', re.IGNORECASE)
@@ -227,8 +328,19 @@ def _summary_from_model(chunks) -> str:
     text = (_apply_chinese_variant(''.join(chunks)) or '').replace('\r\n', '\n').replace('\r', '\n')
     kept = []
     sections = skipping = has_text = False
+    lines = _normalize_markdown_for_parsing(text.strip()).split('\n')
+    # Which lines are outside the model's reasoning (counted as below) and
+    # outside a Transcript or User Notes section the model repeated, which is
+    # left out below up to the next '## ' heading.
+    outside, depth, reserved = [], 0, False
+    for line in lines:
+        if depth == 0 and re.match(r'\s*##\s', line):
+            reserved = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+        outside.append(depth == 0 and not reserved)
+        for slash in _REASONING_TAG_PATTERN.findall(line):
+            depth = max(0, depth - 1) if slash else depth + 1
     open_tags = 0
-    for line in _normalize_markdown_for_parsing(text.strip()).split('\n'):
+    for line in _summary_list_items_fixed(_summary_heading_levels_fixed(lines, outside), outside):
         tags = _REASONING_TAG_PATTERN.findall(line)
         if re.match(r'\s*##\s', line):
             sections = True
@@ -838,6 +950,10 @@ Summary output language: {config.get_language_name(output_language)}
                 transcript_result.get("window_coverage")
                 if isinstance(transcript_result, dict) else None
             ),
+            # A cloud provider returned no text for audio that is not silent.
+            "unheard_audio": bool(
+                isinstance(transcript_result, dict) and transcript_result.get("unheard_audio")
+            ),
         }
 
     def _handle_transcription_failure(
@@ -1238,6 +1354,9 @@ def generate_default_template_report(summary_path, transcript, notes, language,
         )
         last_beat = 0.0
         try:
+            # Without a readable sidecar the report could not be saved: skip it
+            # before the model work, not after.
+            _store.check_sidecar_readable(summary_path)
             chunks = []
             for chunk in summarizer.summarize_transcript_streaming(
                 transcript, duration_minutes, report_language, notes,
@@ -1338,10 +1457,14 @@ def _batch_has_gaps(transcript_data: Optional[dict]) -> bool:
     re-transcribe action.
 
     None (a backend that does no windowing of its own) is "unknown", never a
-    gap.
+    gap. ``unheard_audio`` is one, though nobody may have spoken there: the
+    cloud provider returned no text for part of the audio, or for a whole
+    channel, that is not silent.
     """
     if not isinstance(transcript_data, dict):
         return False
+    if transcript_data.get("unheard_audio"):
+        return True
     coverage = transcript_data.get("window_coverage")
     if coverage is None:
         return False
@@ -1477,11 +1600,14 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         # (A .md note without frontmatter shouldn't exist; append-only below.)
 
         # 2. Append to the Transcript section: insert before a trailing
-        #    "## User Notes" section if one follows the transcript, else at
-        #    the end of the file.
+        #    "## User Notes" section, else at the end of the file. A note whose
+        #    transcription failed has no such section yet; without it no reader
+        #    would find the words, and regenerating the note would drop them.
         lines = split.body.split('\n')
         notes_at = user_notes_line(lines)
-        if transcript_line(lines) != -1 and notes_at < len(lines):
+        if transcript_line(lines) == -1:
+            segment = f"\n\n## Transcript{segment}"
+        if notes_at < len(lines):
             content = '\n'.join(lines[:notes_at]) + segment + '\n\n' + '\n'.join(lines[notes_at:])
         else:
             content = split.body.rstrip('\n') + segment + '\n'
@@ -1493,6 +1619,9 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         with open(target, 'r', encoding='utf-8') as f:
             data = json.load(f)
         data['transcript'] = (data.get('transcript') or '').rstrip('\n') + segment
+        if data.get('diarised_text'):
+            # The text the app shows for a note with speakers.
+            data['diarised_text'] = data['diarised_text'].rstrip('\n') + segment
         _add_to_json_notes(data, notes_text)
         si = data.setdefault('session_info', {})
         si['notes_stale'] = True
@@ -1542,13 +1671,16 @@ def _read_note_edits(summary_path: Path) -> dict:
     My notes. A writer that rebuilds the note from its start-of-run snapshot
     would silently undo those, so it re-reads them right before the write.
 
-    Returns ``{}`` when there is no readable .md note at ``summary_path``;
+    Returns ``{}`` when there is no readable note at ``summary_path``;
     otherwise ``{'title', 'folders', 'user_notes'}`` as they are on disk now.
     """
     try:
-        if summary_path.suffix != '.md' or not summary_path.exists():
+        if not summary_path.exists():
             return {}
-        data = _parse_meeting_markdown(summary_path)
+        if summary_path.suffix == '.md':
+            data = _parse_meeting_markdown(summary_path)
+        else:
+            data = json.loads(summary_path.read_text(encoding='utf-8'))
     except Exception as e:
         logger.debug(f"Could not re-read the note's edits: {e}")
         return {}
@@ -1558,6 +1690,71 @@ def _read_note_edits(summary_path: Path) -> dict:
         'folders': [f for f in folders if isinstance(f, str) and f] if isinstance(folders, list) else [],
         'user_notes': data.get('user_notes'),
     }
+
+
+def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
+                                transcript_at_start: str, retranscribed: bool) -> bool:
+    """Bring transcript changes made on disk since a reprocess started into
+    ``existing_data``, right before the note is rewritten from it.
+
+    A continued recording may be appended while the summary streams. Its audio
+    is usually deleted right after, so writing back the start-of-run transcript
+    would lose that part of the meeting for good.
+
+    Returns True when the summary that is about to be written does not cover
+    the words the note then holds (a segment was appended, or another run
+    transcribed the recording again), so the note stays ``notes_stale``. A note
+    that exists but cannot be read raises, so the caller leaves it alone.
+    """
+    if not summary_path.exists():
+        return False
+    if summary_path.suffix == '.md':
+        current = _parse_meeting_markdown(summary_path)
+    else:
+        current = json.loads(summary_path.read_text(encoding='utf-8'))
+    # Read together with the transcript: a continuation adds its typed notes and
+    # its segment in one write, which may come after the edits were read.
+    existing_data['user_notes'] = current.get('user_notes')
+    now = current.get('transcript') or ''
+    separate_diarised = summary_path.suffix != '.md' and not retranscribed
+    if separate_diarised and 'diarised_text' in current:
+        # A .json note keeps its speaker text apart from the plain transcript;
+        # a speaker renamed meanwhile changed only this one.
+        existing_data['diarised_text'] = current['diarised_text']
+        existing_data['is_diarised'] = current.get('is_diarised', False)
+    if now.strip() == transcript_at_start.strip():
+        return False
+
+    known = len(_RESUMED_SEPARATOR_RE.findall(transcript_at_start))
+    separators = list(_RESUMED_SEPARATOR_RE.finditer(now))
+    appended = stale = len(separators) > known
+    if not retranscribed:
+        # Appended to, a speaker was renamed, or the recording was transcribed
+        # again: either way the newer text.
+        existing_data['transcript'] = now
+        existing_data['is_diarised'] = current.get('is_diarised', False)
+        stale = appended or _without_labels(now) != _without_labels(transcript_at_start)
+    elif appended:
+        # The fresh transcript replaces the recordings known at the start; the
+        # new segment was transcribed with the same settings moments ago.
+        existing_data['transcript'] = (
+            f"{existing_data['transcript'].rstrip()}\n\n{now[separators[known].start():]}"
+        )
+    if not separate_diarised:
+        existing_data['diarised_text'] = (
+            existing_data['transcript'] if existing_data.get('is_diarised') else None
+        )
+    if appended:
+        existing_data['continued_recordings'] = current.get('continued_recordings') or []
+        existing_data.setdefault('session_info', {})['duration_seconds'] = (
+            current.get('session_info', {}).get('duration_seconds')
+        )
+    return stale
+
+
+def _without_labels(transcript: str) -> str:
+    """The words of a transcript, without the ``[time] [speaker]`` its lines start with."""
+    return ' '.join(re.sub(r'(?m)^(?:[ \t]*\[[^\]\n]*\]){1,2}', ' ', transcript).split())
 
 
 def _stream_summary_markdown(summarizer, text, duration_minutes, output_language,
@@ -1812,11 +2009,16 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         from src.live_snapshot import parse_live_snapshot
         live_snapshot = None
         live_transcript_text = None
+        live_speech_heard = False
         if live_transcript:
             try:
                 live_snapshot = parse_live_snapshot(
                     Path(live_transcript).read_text(encoding='utf-8')
                 )
+                if live_snapshot:
+                    live_speech_heard = live_snapshot.heard
+                    if not live_snapshot.transcript_text:
+                        live_snapshot = None
                 if live_snapshot:
                     live_transcript_text = live_snapshot.transcript_text
                     logger.info(f"Loaded live transcript fallback ({len(live_transcript_text)} chars)")
@@ -1901,6 +2103,11 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         if batch_has_gaps:
             logger.warning(
                 "Batch transcript is missing part of the audio; keeping the recording"
+            )
+        elif live_speech_heard and batch_text.strip() == _SILENCE_SENTINEL:
+            batch_has_gaps = True
+            logger.warning(
+                "Batch transcript is silent but the live model heard speech; keeping the recording"
             )
         is_live_transcript = False
         if reason and live_transcript_text and live_transcript_text.strip():
@@ -2166,7 +2373,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 # the same "try a smaller model" recommendation it shows for
                 # reprocess — instead of a generic processing failure.
                 logger.error(f"Summarization failed: {_stream_error}")
-                err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+                err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
                 print(f"STREAM_ERROR:{err_msg}", flush=True)
                 sys.exit(1)
 
@@ -2968,9 +3175,12 @@ class _PendingFinalsCoordinator:
         # counterpart already left self._pending can still be caught — see
         # _resolve_against_recent.
         self._recent_emitted = []
+        # The same for unclear entries, which come without text to match but
+        # can end long after the speech they are an echo of.
+        self._recent_for_unclear = []
 
-    def add(self, channel, text, start, end, samples):
-        if not text:
+    def add(self, channel, text, start, end, samples, unclear=False):
+        if not text and not unclear:
             return
         self._pending.append({
             "channel": channel,
@@ -2978,6 +3188,7 @@ class _PendingFinalsCoordinator:
             "start": start,
             "end": end,
             "samples": samples,
+            "unclear": unclear,
             "added_at": time.monotonic(),
         })
 
@@ -3016,6 +3227,8 @@ class _PendingFinalsCoordinator:
             for other in entries:
                 if other is e or other["channel"] == e["channel"]:
                     continue
+                if e["unclear"] or other["unclear"]:
+                    continue
                 if id(e) in drop_ids or id(other) in drop_ids:
                     continue
                 if not self._is_bleed_pair(e, other):
@@ -3028,6 +3241,22 @@ class _PendingFinalsCoordinator:
                 else:
                     drop_ids.add(id(mic_entry))
         return drop_ids
+
+    def _is_echo_of(self, e, other):
+        """True if the unclear entry `e` is probably `other` (opposite
+        channel) heard once more. There is no text to compare, so this goes
+        by time and loudness: `other` covers most of `e` and is no quieter.
+        Between two unclear ones a tie favors mic, as in _resolve_bleed.
+        Text is never dropped for an unclear entry."""
+        if other["channel"] == e["channel"]:
+            return False
+        shared = min(e["end"], other["end"]) - max(e["start"], other["start"])
+        if shared < (e["end"] - e["start"]) / 2:
+            return False
+        own_rms, other_rms = _samples_rms(e["samples"]), _samples_rms(other["samples"])
+        if other["unclear"] and e["channel"] == "You":
+            return other_rms > own_rms
+        return other_rms >= own_rms
 
     def _resolve_against_recent(self, ready_entries):
         """Return the set of `ready_entries` ids to drop because they
@@ -3047,10 +3276,33 @@ class _PendingFinalsCoordinator:
             for other, _emitted_at in self._recent_emitted:
                 if other["channel"] == e["channel"]:
                     continue
+                if e["unclear"] or other["unclear"]:
+                    continue
                 if self._is_bleed_pair(e, other):
                     drop_ids.add(id(e))
                     break
         return drop_ids
+
+    def _resolve_unclear(self, drop_ids):
+        """Return the ids of the pending unclear entries that are an echo of
+        something shown or still to be shown. `drop_ids` are the text entries
+        that will not be."""
+        drop_ids = drop_ids | self._resolve_against_recent(self._pending)
+        shown = [entry for entry, _ in self._recent_for_unclear]
+        candidates = [e for e in [*self._pending, *shown] if id(e) not in drop_ids]
+        unclear = [e for e in self._pending if e["unclear"]]
+        echo_ids = {
+            id(e) for e in unclear
+            if any(not other["unclear"] and self._is_echo_of(e, other) for other in candidates)
+        }
+        # Loudest first, so that an echo cannot take another one with it.
+        for e in sorted(unclear, key=lambda e: -_samples_rms(e["samples"])):
+            if any(
+                other["unclear"] and id(other) not in echo_ids and self._is_echo_of(e, other)
+                for other in candidates
+            ):
+                echo_ids.add(id(e))
+        return echo_ids
 
     def _remember_emitted(self, results, now):
         """Prune self._recent_emitted to the bleed window and record newly
@@ -3062,10 +3314,16 @@ class _PendingFinalsCoordinator:
             if now - t <= PER_SEGMENT_BLEED_WINDOW_S
         ]
         self._recent_emitted.extend((e, now) for e in results)
+        self._recent_for_unclear = [
+            (e, t) for (e, t) in self._recent_for_unclear
+            if now - t <= 2 * _LiveVadPipeline.MAX_UTTERANCE_S
+        ] + [(e, now) for e in results]
 
-    def flush_ready(self, other_idle):
+    def flush_ready(self, other_idle, speech_starts=None):
         """``other_idle``: ``{"You": bool, "Others": bool}`` — True when
-        that channel's VAD is not currently mid-utterance. Returns entries
+        that channel's VAD is not currently mid-utterance.
+        ``speech_starts``: when its current utterance began, in seconds of the
+        recording. Returns entries
         ready to emit (bleed losers already excluded), removing them from
         the pending set."""
         from src.transcriber import PER_SEGMENT_BLEED_WINDOW_S
@@ -3075,10 +3333,16 @@ class _PendingFinalsCoordinator:
         for e in self._pending:
             age = now - e["added_at"]
             other_channel = "Others" if e["channel"] == "You" else "You"
-            released = age >= PER_SEGMENT_BLEED_WINDOW_S or (
-                other_idle.get(other_channel, True) and age >= self.MIN_HOLD_S
-            )
+            released = other_idle.get(other_channel, True) and age >= self.MIN_HOLD_S
+            if not e["unclear"]:
+                released = released or age >= PER_SEGMENT_BLEED_WINDOW_S
+            elif not released and age >= self.MIN_HOLD_S:
+                # A placeholder waits for the end of what the other side is
+                # saying, unless that began too late for it to be an echo.
+                other_start = (speech_starts or {}).get(other_channel, 0)
+                released = other_start > (e["start"] + e["end"]) / 2
             (ready if released else not_ready).append(e)
+        drop_ids |= self._resolve_unclear(drop_ids)
         self._pending = not_ready
         drop_ids |= self._resolve_against_recent(
             [e for e in ready if id(e) not in drop_ids],
@@ -3094,6 +3358,7 @@ class _PendingFinalsCoordinator:
         still reaches the user instead of being silently dropped."""
         now = time.monotonic()
         drop_ids = self._resolve_bleed(self._pending)
+        drop_ids |= self._resolve_unclear(drop_ids)
         drop_ids |= self._resolve_against_recent(
             [e for e in self._pending if id(e) not in drop_ids],
         )
@@ -3117,8 +3382,11 @@ def _samples_rms(samples) -> float:
     return float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
 
 
-def _emit_live_seg(speaker, text, start, end, is_final):
-    if not text:
+def _emit_live_seg(speaker, text, start, end, is_final, unclear=False):
+    """Print one LIVE_SEG line. An ``unclear`` segment has no text: the panel
+    shows a placeholder for it, and everything that reads the live text (chat,
+    early notes, fallback transcript) skips it like any empty segment."""
+    if not text and not unclear:
         return
     print("LIVE_SEG:" + json.dumps({
         "text": text,
@@ -3126,6 +3394,7 @@ def _emit_live_seg(speaker, text, start, end, is_final):
         "end": end,
         "is_final": is_final,
         "speaker": speaker,
+        **({"unclear": True} if unclear else {}),
     }), flush=True)
 
 
@@ -3386,11 +3655,9 @@ class _LiveVadPipeline:
         # lifetime, carried on every emitted LIVE_SEG.
         self.speaker = speaker
         self.pending_finals = pending_finals
-        # Passed through to every transcribe_samples() call. Parakeet is
-        # multilingual + language-agnostic at inference, so "auto" and a
-        # concrete code both produce the same decoding. The hint is
-        # surfaced back to the summariser via detected_language when
-        # concrete.
+        # The language the user picked. Parakeet guesses the language of each
+        # utterance on its own, so transcribe_in_language() checks the text
+        # against this one. "auto" takes whatever the model returns.
         self.language = "auto" if language in (None, "", "auto") else language
         self.partial_interval_samples = int(sr * self.PARTIAL_INTERVAL_S)
         self.partial_window_samples = int(sr * self.PARTIAL_WINDOW_S)
@@ -3409,6 +3676,11 @@ class _LiveVadPipeline:
         # decode can't back-pressure stdin. 0.0 until the first partial has
         # been timed (until then the fast path uses the base interval).
         self._partial_decode_ewma_s = 0.0
+        # Set by the consumer: whether there is time for a second decode
+        # (may_retry in src/live_language.py).
+        self.has_time_for = lambda seconds, pace: True
+        # Set by the consumer: whether decoding has to catch up with the audio.
+        self.is_behind = lambda: False
         self._keep_pace_max_interval_samples = int(sr * self.KEEP_PACE_MAX_INTERVAL_S)
 
     def parse_float32_bytes(self, raw_bytes):
@@ -3484,6 +3756,12 @@ class _LiveVadPipeline:
             is_final=is_final,
         )
 
+    def _transcribe(self, samples, may_retry):
+        from src.live_language import transcribe_in_language
+        return transcribe_in_language(
+            samples, self.language, self.transcribe_samples, self.sr, may_retry=may_retry,
+        )
+
     def _finalise(self):
         if len(self.speech_samples) < self.min_utterance_samples:
             self.speech_samples = self.np.empty((0,), dtype=self.np.float32)
@@ -3491,8 +3769,7 @@ class _LiveVadPipeline:
             self.last_partial_text = ""
             return
         try:
-            result = self.transcribe_samples(self.speech_samples, language=self.language)
-            text = (result.get("text") or "").strip() if result else ""
+            text = self._transcribe(self.speech_samples, may_retry=self.has_time_for)
         except Exception as e:
             print("LIVE_ERROR:" + json.dumps({
                 "stage": "transcribe_final", "error": str(e),
@@ -3508,10 +3785,11 @@ class _LiveVadPipeline:
         # either reaches the user (see _live_stdin_consumer).
         self.pending_finals.add(
             channel=self.speaker,
-            text=text,
+            text=text or "",
             start=self.speech_start_offset / self.sr,
             end=end_sample / self.sr,
             samples=self.speech_samples,
+            unclear=text is None,
         )
         # Advance the offset so a continued utterance (e.g. when
         # MAX_UTTERANCE_S forces a mid-monologue final) doesn't reuse the
@@ -3556,12 +3834,18 @@ class _LiveVadPipeline:
             return
         if len(self.speech_samples) < self.min_utterance_samples:
             return
+        # A preview of old audio helps nobody, and the time it takes is missing
+        # for the finals.
+        if self.is_behind():
+            return
         # Only the trailing window — re-transcribing the full utterance
         # every partial would scale O(n²) with utterance length.
         tail = self.speech_samples[-self.partial_window_samples:]
         decode_started = time.monotonic()
         try:
-            result = self.transcribe_samples(tail, language=self.language)
+            # A preview in the wrong language is not worth a second decode: the
+            # last one stays until the next, or the final.
+            text = self._transcribe(tail, may_retry=lambda seconds, pace: False)
         except Exception as e:
             # Partials are best-effort. Don't tear down the consumer over
             # a transient decode hiccup; the next partial/final retries.
@@ -3577,7 +3861,6 @@ class _LiveVadPipeline:
         # can early-return, so a slow machine widens the next interval even
         # when the text is empty or unchanged.
         self._record_partial_decode_time(time.monotonic() - decode_started)
-        text = (result.get("text") or "").strip() if result else ""
         self.last_partial_count = len(self.speech_samples)
         if text and text != self.last_partial_text:
             self.last_partial_text = text
@@ -3589,6 +3872,98 @@ class _LiveVadPipeline:
                 end_samples=self.speech_start_offset + len(self.speech_samples),
                 is_final=False,
             )
+
+
+class _LiveLanguageSetting:
+    """The picked language, followed while a recording runs: the live panel
+    has a language picker. Reads the file itself, since constructing a Config
+    can write migrations back."""
+
+    def __init__(self, path, language):
+        self._path = path
+        self._language = language
+        self._mtime = None
+
+    def current(self):
+        try:
+            mtime = os.stat(self._path).st_mtime_ns
+            if mtime != self._mtime:
+                with open(self._path, encoding="utf-8") as f:
+                    language = json.load(f).get("language")
+                self._language = language if isinstance(language, str) and language else "auto"
+                self._mtime = mtime
+        except (OSError, ValueError, AttributeError):
+            pass  # missing or half written: keep the last one, look again
+        return self._language
+
+
+class _LiveAudioInput:
+    """Reads the audio on its own thread, so that the consumer knows how much is
+    waiting while it decodes and whether the recording has ended."""
+
+    # main.js gives the live process a few seconds after the recording stops.
+    # What is not transcribed by then is missing from the live text, so extra
+    # work has to fit into this time together with everything that waits.
+    SPARE_S = 2.5
+    # With this much audio waiting, previews are skipped.
+    BEHIND_S = 1.0
+
+    def __init__(self, stream, block_bytes, block_s):
+        # Unbuffered: a thread that blocks in a buffered read would hold its
+        # lock and crash the interpreter on exit.
+        self._stream = getattr(stream, "raw", stream)
+        self._block_bytes = block_bytes
+        self._block_s = block_s
+        # Bounded, so that main.js still notices a machine that is too slow.
+        self._blocks = queue.Queue(maxsize=int(2 * self.SPARE_S / block_s))
+        self._ended_at = None
+        self._error = None
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        block = b""
+        try:
+            while True:
+                data = self._stream.read(self._block_bytes - len(block))
+                if not data:
+                    break
+                block += data
+                if len(block) == self._block_bytes:
+                    self._blocks.put(block)
+                    block = b""
+        except Exception as e:
+            self._error = e  # next_block raises it
+        self._ended_at = time.monotonic()
+        if block:
+            self._blocks.put(block)
+        self._blocks.put(None)
+
+    def next_block(self, stopped):
+        """The next block, or ``None`` at the end or once ``stopped()``."""
+        while not stopped():
+            try:
+                block = self._blocks.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if block is None and self._error:
+                raise self._error
+            return block
+        return None
+
+    def is_behind(self):
+        """Whether the recording has ended or a lot of audio waits."""
+        return (self._ended_at is not None
+                or self._blocks.qsize() * self._block_s > self.BEHIND_S)
+
+    def has_time_for(self, seconds, pace):
+        """Whether ``seconds`` of extra work would not cost any live text, on a
+        machine that needs ``pace`` seconds to decode a second of audio."""
+        if self._blocks.full():
+            return False  # and nobody knows how much more waits in main.js
+        # Twice, because the previews have to be decoded as well.
+        waiting = self._blocks.qsize() * self._block_s * min(1, 2 * pace)
+        since_end = 0.0 if self._ended_at is None else time.monotonic() - self._ended_at
+        return waiting + since_end + seconds <= self.SPARE_S
 
 
 def _live_stdin_consumer():
@@ -3617,6 +3992,8 @@ def _live_stdin_consumer():
     if mic_pipeline is None or sys_pipeline is None:
         return
     coordinator = mic_pipeline.pending_finals  # shared with sys_pipeline
+    from src.config import get_config
+    language_setting = _LiveLanguageSetting(get_config().config_path, mic_pipeline.language)
 
     # Signal handler: SIGTERM from main.js (on stop) should flush + exit
     # cleanly. SIGINT covers terminal Ctrl-C in dev runs.
@@ -3634,10 +4011,15 @@ def _live_stdin_consumer():
             "You": not mic_pipeline.vad.in_speech,
             "Others": not sys_pipeline.vad.in_speech,
         }
-        for e in coordinator.flush_ready(other_idle):
+        speech_starts = {
+            pipe.speaker: pipe.speech_start_offset / pipe.sr
+            for pipe in (mic_pipeline, sys_pipeline)
+        }
+        for e in coordinator.flush_ready(other_idle, speech_starts):
             _emit_live_seg(
                 speaker=e["channel"], text=e["text"],
                 start=e["start"], end=e["end"], is_final=True,
+                unclear=e["unclear"],
             )
 
     # Read stdin in 4 KB blocks (~512 stereo frames per read at 16 kHz).
@@ -3648,11 +4030,14 @@ def _live_stdin_consumer():
     BLOCK_BYTES = 4096
     pending = bytearray()
     try:
-        stdin_buf = sys.stdin.buffer
-        while not stop_flag[0]:
-            block = stdin_buf.read(BLOCK_BYTES)
+        audio = _LiveAudioInput(sys.stdin.buffer, BLOCK_BYTES, BLOCK_BYTES / 8 / mic_pipeline.sr)
+        for pipe in (mic_pipeline, sys_pipeline):
+            pipe.has_time_for = audio.has_time_for
+            pipe.is_behind = audio.is_behind
+        while True:
+            block = audio.next_block(lambda: stop_flag[0])
             if not block:
-                break  # EOF
+                break  # EOF or SIGTERM
             pending.extend(block)
             n_frames = (len(pending) // 4) // 2  # stereo frames (L+R pairs)
             if n_frames == 0:
@@ -3662,6 +4047,7 @@ def _live_stdin_consumer():
             usable_bytes = n_frames * 2 * 4
             usable = bytes(pending[:usable_bytes])
             del pending[:usable_bytes]
+            mic_pipeline.language = sys_pipeline.language = language_setting.current()
             stereo = mic_pipeline.parse_float32_bytes(usable).reshape(-1, 2)
             mic_pipeline.process(mic_pipeline.np.ascontiguousarray(stereo[:, 0]))
             sys_pipeline.process(sys_pipeline.np.ascontiguousarray(stereo[:, 1]))
@@ -3672,6 +4058,7 @@ def _live_stdin_consumer():
             _emit_live_seg(
                 speaker=e["channel"], text=e["text"],
                 start=e["start"], end=e["end"], is_final=True,
+                unclear=e["unclear"],
             )
     except Exception as e:
         print("LIVE_ERROR:" + json.dumps({
@@ -4116,6 +4503,14 @@ def list_meetings():
             essential_meeting['has_audio'] = stem in audio_stems or _has_transfer_audio(
                 summary_file, stem, transfer_receipt
             )
+            # A date edited by hand into null, a number or a list is no date:
+            # new Date(2026) in the app would show 1970. Such a note sorts
+            # last and shows as undated.
+            if not isinstance(sort_key, str):
+                sort_key = ''
+                info = essential_meeting.get('session_info')
+                if isinstance(info, dict) and 'processed_at' in info:
+                    info['processed_at'] = ''
             meetings.append((sort_key, essential_meeting))
         except Exception as e:
             logger.warning(f"Failed to load {summary_file}: {e}")
@@ -4203,6 +4598,19 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         else:
             with open(summary_path, 'r', encoding='utf-8') as f:
                 existing_data = json.load(f)
+        # What the note held as the run started, see _take_over_newer_transcript.
+        transcript_at_start = existing_data.get('transcript') or ''
+
+        # The current summary is kept in the reports sidecar before the note is
+        # rewritten (#249, below). When that file cannot be read there is no
+        # way to keep it: say so now, not after minutes of model work.
+        from src import report_store
+        if report_store.read_meeting(summary_path)["summary_markdown"].strip():
+            try:
+                report_store.check_sidecar_readable(summary_path)
+            except report_store.SidecarUnreadable as e:
+                print(f"STREAM_ERROR:The current summary could not be backed up: {e}", flush=True)
+                sys.exit(1)
 
         # Re-transcribe (#266): re-run ASR on the ORIGINAL recording with the
         # CURRENT global engine/model/language settings, then fall through into
@@ -4449,7 +4857,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # message containing newlines (tracebacks can) would be truncated
             # to its first line. Flatten newlines into spaces so the whole
             # message survives on one line.
-            err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+            err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
             print(f"STREAM_ERROR:{err_msg}", flush=True)
             sys.exit(1)
 
@@ -4488,11 +4896,18 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # Only snapshot an existing file — a brand-new meeting has nothing to
         # back up.
         if summary_path.exists():
-            from src import report_store, reports as _reports
+            from src import reports as _reports
             _backup_md = report_store.read_meeting(summary_path)["summary_markdown"]
             if _backup_md.strip():
                 _stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-                _sidecar = report_store.load_sidecar(summary_path)
+                try:
+                    _sidecar = report_store.load_sidecar(summary_path)
+                except report_store.SidecarUnreadable as e:
+                    # No backup of the current summary can be stored, and a
+                    # blind write would drop the earlier ones: leave the note
+                    # as it is rather than regenerate without a way back.
+                    print(f"STREAM_ERROR:The current summary could not be backed up: {e}", flush=True)
+                    sys.exit(1)
                 _reports.append_report(_sidecar, _reports.make_report(
                     "standard-backup", f"Standard · {_stamp}",
                     existing_data.get("session_info", {}).get("model")
@@ -4507,6 +4922,20 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         listed = _listed_participants(streamed_md) if summary_path.suffix == '.md' else parsed["participants"]
         people = _people_to_restore(summary_path.parent, _summary_stem(summary_path), listed)
 
+        # The note stayed readable while the summary streamed: re-read the
+        # title, folders and My notes right before the write (the same idea as
+        # process_streaming's _refresh_edited_notes) instead of rebuilding them
+        # from the start-of-run snapshot.
+        edits = _read_note_edits(summary_path)
+        if edits:
+            if edits.get('title') and edits['title'] != title_at_start:
+                # Renamed mid-run: the user's name wins over a generated one.
+                existing_data.setdefault('session_info', {})['name'] = edits['title']
+            existing_data['folders'] = edits.get('folders', [])
+        notes_stale = _take_over_newer_transcript(
+            existing_data, summary_path, transcript_at_start, retranscribe)
+        notes_text = existing_data.get('user_notes')
+
         # Save updated summary
         if summary_path.suffix == '.md':
             if people:
@@ -4516,20 +4945,10 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 streamed_md = '\n'.join(
                     _splice_participants(generated.split('\n') + [''], people)).rstrip('\n')
             session_name = existing_data.get('session_info', {}).get('name', 'Reprocessed')
-            # The note stayed readable while the summary streamed: re-read the
-            # title, folders and My notes right before the write (the same
-            # idea as process_streaming's _refresh_edited_notes) instead of
-            # rebuilding them from the start-of-run snapshot.
-            edits = _read_note_edits(summary_path)
-            if edits:
-                if edits.get('title') and edits['title'] != title_at_start:
-                    # Renamed mid-run: the user's name wins over a generated one.
-                    session_name = edits['title']
-                    existing_data['session_info']['name'] = session_name
-                existing_data['folders'] = edits.get('folders', [])
-                notes_text = edits.get('user_notes')
+            transcript = existing_data['transcript']
             md_lines = ['---']
-            # This rebuild intentionally omits notes_generated and notes_stale:
+            # This rebuild intentionally omits notes_generated and, unless the
+            # transcript changed meanwhile, notes_stale:
             # reprocessing generates a current summary, so the rewritten
             # frontmatter naturally flips the meeting out of both "no notes yet"
             # and "notes are stale" states.
@@ -4557,6 +4976,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # re-transcribe; only written for a continued note.
             if existing_data.get('continued_recordings'):
                 md_meta['continued_recordings'] = existing_data['continued_recordings']
+            if notes_stale:
+                md_meta['notes_stale'] = True
             for k, v in md_meta.items():
                 if v is None:
                     md_lines.append(f'{k}: null')
@@ -4595,12 +5016,15 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 "key_points": parsed.get("key_points", []) or [],
                 "action_items": parsed.get("action_items", []) or [],
             })
-            # The regenerated summary now covers the full transcript. Clear both
-            # cues that tell the UI to offer Generate notes; the .md branch does
-            # the same by omitting them from its rebuilt frontmatter.
+            # The regenerated summary covers the full transcript, unless that
+            # changed meanwhile. Clear both cues that tell the UI to
+            # offer Generate notes; the .md branch does the same by omitting
+            # them from its rebuilt frontmatter.
             session_info = existing_data.get("session_info", {})
             session_info.pop("notes_generated", None)
             session_info.pop("notes_stale", None)
+            if notes_stale:
+                session_info["notes_stale"] = True
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
             )
@@ -4938,7 +5362,11 @@ def set_active_report(summary_file, report_id):
     if not Path(summary_file).exists():
         print(json.dumps({"success": False, "error": "Summary file not found"}))
         sys.exit(1)
-    sidecar = report_store.load_sidecar(summary_file)
+    try:
+        sidecar = report_store.load_sidecar(summary_file)
+    except report_store.SidecarUnreadable as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        sys.exit(1)
     ok = _reports.set_active(sidecar, report_id)
     if ok:
         report_store.save_sidecar(summary_file, sidecar)
@@ -4956,7 +5384,11 @@ def delete_report(summary_file, report_id):
     if not Path(summary_file).exists():
         print(json.dumps({"success": False, "error": "Summary file not found"}))
         sys.exit(1)
-    sidecar = report_store.load_sidecar(summary_file)
+    try:
+        sidecar = report_store.load_sidecar(summary_file)
+    except report_store.SidecarUnreadable as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        sys.exit(1)
     ok = _reports.remove_report(sidecar, report_id)
     if ok:
         report_store.save_sidecar(summary_file, sidecar)
@@ -5020,6 +5452,14 @@ def generate_report(summary_file, template_id):
             persisted_info, transcript, config.get_language()
         )
 
+    # The report goes into the sidecar. When that cannot be read it could not
+    # be saved: say so now, not after minutes of model work.
+    try:
+        report_store.check_sidecar_readable(summary_path)
+    except report_store.SidecarUnreadable as e:
+        print(f"STREAM_ERROR:The report could not be saved: {e}", flush=True)
+        sys.exit(1)
+
     if recorder.summarizer is None:
         from src.summarizer import OllamaSummarizer
         recorder.summarizer = OllamaSummarizer()
@@ -5047,7 +5487,7 @@ def generate_report(summary_file, template_id):
 
     if _stream_error is not None:
         logger.error(f"Report generation failed: {_stream_error}")
-        err_msg = str(_stream_error).replace('\n', ' ').replace('\r', ' ')
+        err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
         print(f"STREAM_ERROR:{err_msg}", flush=True)
         sys.exit(1)
 
@@ -5060,7 +5500,12 @@ def generate_report(summary_file, template_id):
 
     # Write the sidecar BEFORE emitting STREAM_COMPLETE so the renderer's
     # refetch (triggered by the completion event) never reads stale data.
-    sidecar = report_store.load_sidecar(summary_path)
+    try:
+        sidecar = report_store.load_sidecar(summary_path)
+    except report_store.SidecarUnreadable as e:
+        # Saving now would replace the reports the file still holds.
+        print(f"STREAM_ERROR:The report could not be saved: {e}", flush=True)
+        sys.exit(1)
     report = _rpts.make_report(
         template_id, tmpl["name"], recorder.summarizer.model_name, streamed_md
     )
@@ -5363,7 +5808,7 @@ def query_streaming(transcript_file, question):
             sys.stdout.flush()
         print("CHAT_STREAM_COMPLETE", flush=True)
     except Exception as e:
-        print(f"CHAT_STREAM_ERROR:{e}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(e)}", flush=True)
 
 
 def _chat_corpus_char_budget(ai_provider: str, model: str) -> int:
@@ -5530,7 +5975,7 @@ def chat_global_streaming(question, folder):
     if not corpus:
         error = ("No notes in this folder yet. Pick another or remove the filter."
                  if folder and folder != 'all' else "No notes found yet. Record a meeting first.")
-        print(f"CHAT_STREAM_ERROR:{error}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(error)}", flush=True)
         return
 
     language = config.get_language()
@@ -5545,7 +5990,7 @@ def chat_global_streaming(question, folder):
             sys.stdout.flush()
         print("CHAT_STREAM_COMPLETE", flush=True)
     except Exception as e:
-        print(f"CHAT_STREAM_ERROR:{e}", flush=True)
+        print(f"CHAT_STREAM_ERROR:{error_text(e)}", flush=True)
 
 
 @cli.command(name='chat-context-streaming')
@@ -5553,6 +5998,18 @@ def chat_context_streaming():
     """Chat over explicit context. Content travels over bounded stdin, never argv."""
     from src.chat_query import run_chat_query
     run_chat_query(_parse_meeting_markdown, _build_chat_corpus, resolve_persisted_output_language)
+
+
+@cli.command(name='extract-attachment')
+@click.argument('file_path', type=click.Path())
+def extract_attachment(file_path):
+    """Extract the text of a document attached to a chat (PDF, .docx, .txt, .md, .csv).
+
+    Prints one JSON object: {success, name, kind, chars, text, truncated}, or
+    {success: false, code, error} with exit 1 for a file that cannot be attached.
+    Reads the file as data only; nothing in it is executed."""
+    from src.attachments import run_extract_attachment
+    run_extract_attachment(file_path)
 
 
 # A concrete, Notion-ready sample note for manually testing Suggested actions
@@ -5760,9 +6217,9 @@ def _run_sidecar_with_progress(args: list, timeout: int, on_progress, env=None):
 def _run_speaker_model_command(
     command: str, timeout: int, engine: Optional[str] = None, on_progress=None
 ) -> dict:
-    """Run a non-audio command on the macOS diarization sidecar.
+    """Run a non-audio command on the diarization sidecar.
 
-    The sidecar is the single authority for its FluidAudio cache layout. Keep
+    The sidecar is the single authority for its model cache layout. Keep
     this wrapper deliberately narrow and return only validated JSON so stderr
     from model loaders never crosses the renderer IPC boundary. With
     ``on_progress``, validated download progress is relayed as it arrives.
@@ -5772,20 +6229,28 @@ def _run_speaker_model_command(
     same engine meeting processing will run.
     """
     import subprocess
-    from src.transcriber import _resolve_steno_diarize, _steno_diarize_env
+    from src.transcriber import _steno_diarize_command, _steno_diarize_env
 
-    binary = _resolve_steno_diarize()
-    if not binary:
+    sidecar = _steno_diarize_command()
+    if not sidecar:
         return {
             "success": False,
             "ready": False,
             "error": "Speaker diarization is unavailable on this system",
         }
+    if command == "prepare-models" and sys.platform == "linux":
+        # Here and not in the sidecar: it inherits an environment without the
+        # variable, so it cannot tell. The macOS one uses the system's certificates.
+        from src import tls_bootstrap
+
+        ca_error = tls_bootstrap.missing_ca_error("Speaker")
+        if ca_error:
+            return {"success": False, "ready": False, "error": ca_error}
     try:
         env = _steno_diarize_env(engine=engine)
         if on_progress is None:
             result = subprocess.run(
-                [binary, command],
+                [*sidecar, command],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -5793,7 +6258,7 @@ def _run_speaker_model_command(
                 env=env,
             )
         else:
-            result = _run_sidecar_with_progress([binary, command], timeout, on_progress, env=env)
+            result = _run_sidecar_with_progress([*sidecar, command], timeout, on_progress, env=env)
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Speaker diarization model command could not complete")
         return {
@@ -5858,7 +6323,7 @@ def speaker_model_status(engine: Optional[str]):
 @cli.command(name="prepare-speaker-models")
 @_DIARIZATION_ENGINE_OPTION
 def prepare_speaker_models(engine: Optional[str]):
-    """Download and compile the macOS speaker-diarization models.
+    """Download the speaker-diarization models (and compile them on macOS).
 
     Prints ``SPEAKER_MODELS_PROGRESS:{"percent": n, "phase": ...}`` lines while
     it runs (main.js relays them to the UI), then the JSON status last.
@@ -5872,6 +6337,20 @@ def prepare_speaker_models(engine: Optional[str]):
     print(json.dumps(payload))
     if not payload.get("success") or not payload.get("ready"):
         sys.exit(1)
+
+
+@cli.command(name="speaker-sidecar", hidden=True)
+@click.argument("command", type=click.Choice(["model-status", "prepare-models", "diarize"]))
+@click.argument("audio_file", required=False)
+def speaker_sidecar(command: str, audio_file: Optional[str]):
+    """Linux: speaker separation in a process of its own (src/speaker_onnx.py).
+
+    Started by src.transcriber._steno_diarize_command in place of the macOS
+    steno-diarize binary.
+    """
+    from src import speaker_onnx
+
+    sys.exit(speaker_onnx.main(command, audio_file))
 
 
 @cli.command()
@@ -5914,10 +6393,10 @@ def setup_check(as_json):
     
     # Check Ollama - use bundled or system Ollama
     try:
-        from src.ollama_manager import get_ollama_binary
+        from src.ollama_manager import get_bundled_ollama_dir, get_ollama_binary
         ollama_path = get_ollama_binary()
         if ollama_path:
-            if 'bin/ollama' in str(ollama_path) or '_internal/ollama' in str(ollama_path):
+            if ollama_path.parent == get_bundled_ollama_dir():
                 checks.append(("✅ Ollama", "bundled"))
             else:
                 checks.append(("✅ Ollama", f"found at {ollama_path}"))
@@ -5972,10 +6451,10 @@ def setup_check(as_json):
     except Exception as e:
         checks.append(("❌ ffmpeg", f"Error: {e}"))
 
-    # Acoustic speaker diarization ships only on macOS. Its model-status
+    # Acoustic speaker diarization is not enabled on Windows. Its model-status
     # command is read-only: a missing cache routes the user through onboarding
     # instead of silently downloading models during their first meeting.
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "linux"):
         speaker_models = _run_speaker_model_command("model-status", timeout=15)
         if speaker_models.get("success") and speaker_models.get("ready"):
             checks.append(("✅ speaker-diarization-model", "ready"))
@@ -5989,37 +6468,11 @@ def setup_check(as_json):
     # The model will be downloaded during setup if needed
     
     # Check Python dependencies
-    # sounddevice loads and initialises PortAudio at import time, so the import
-    # can fail in more ways than a missing package. Each is reported as a check
-    # instead of crashing the whole command: an unhandled error here made the
-    # app's setup screen fail with no checks at all (#603).
-    try:
-        import sounddevice
-        checks.append(("✅ sounddevice", "audio recording"))
-    except ImportError:
-        checks.append(("❌ sounddevice", "pip install sounddevice"))
-    except OSError:
-        # The PortAudio shared library is missing. On Linux it is a system
-        # package (an AppImage without libportaudio2, for example); the macOS
-        # and Windows wheels bundle it, so there it means a broken install.
-        audio_hint = "install libportaudio2" if sys.platform.startswith("linux") else "reinstall the app"
-        checks.append(("❌ sounddevice", f"PortAudio library not found ({audio_hint})"))
-    except Exception as audio_err:
-        # The failed import leaves no sounddevice module to take PortAudioError
-        # from, so match the class name. Only that error means PortAudio is
-        # present but could not start, typically because no audio server is
-        # running (a headless Linux machine). Recording in the app is captured
-        # by the renderer, so this does not block setup. Any other error is a
-        # broken sounddevice and still fails the check.
-        if type(audio_err).__name__ == "PortAudioError":
-            checks.append(("⚠️ sounddevice", "audio system not available (PortAudioError)"))
-        else:
-            checks.append(("❌ sounddevice", f"sounddevice failed to load ({type(audio_err).__name__})"))
-    
     # Check for whisper backend (prefer pywhispercpp, fallback to openai-whisper)
     whisper_found = False
     try:
-        import pywhispercpp
+        # The package alone imports without its native library; the model does not.
+        from pywhispercpp.model import Model  # noqa: F401
         checks.append(("✅ whisper", "pywhispercpp (fast)"))
         whisper_found = True
     except ImportError:
@@ -10780,11 +11233,28 @@ def set_remote_ollama_url(url):
 
 @cli.command()
 @click.argument('url')
-def set_cloud_api_url(url):
-    """Set the cloud API URL"""
+@click.option('--provider', type=click.Choice(['custom', 'litellm']), default=None,
+              help='The service the URL was entered for (default: the selected one)')
+def set_cloud_api_url(url, provider):
+    """Set the cloud API URL (http/https only; empty clears it). For a LiteLLM
+    gateway the URL is stored as its OpenAI-compatible /v1 base."""
     from src.config import get_config
+    from src.cloud_providers import InsecureGatewayUrl, is_http_url, normalize_gateway_url
     config = get_config()
-    success = config.set_cloud_api_url(url)
+    provider = provider or config.get_cloud_provider()
+    url = (url or "").strip()
+    if url:
+        if not is_http_url(url):
+            print(json.dumps({"success": False, "error": "The URL must start with http:// or https://."}))
+            return
+        if provider == "litellm":
+            try:
+                url = normalize_gateway_url(url)
+            except ValueError as e:
+                code = "insecure_url" if isinstance(e, InsecureGatewayUrl) else "invalid_url"
+                print(json.dumps({"success": False, "error": str(e), "error_code": code}))
+                return
+    success = config.set_cloud_api_url(url, provider)
     if success:
         print(json.dumps({"success": True, "cloud_api_url": url}))
     else:
@@ -10794,7 +11264,7 @@ def set_cloud_api_url(url):
 @cli.command()
 @click.argument('provider')
 def set_cloud_provider(provider):
-    """Set the cloud provider type (openai, anthropic, bedrock, custom or openrouter)"""
+    """Set the cloud provider type (openai, anthropic, bedrock, custom, openrouter or litellm)"""
     from src.config import get_config
     config = get_config()
 
@@ -10814,11 +11284,13 @@ def set_cloud_provider(provider):
 
 @cli.command()
 @click.argument('model')
-def set_cloud_model(model):
+@click.option('--provider', type=click.Choice(['litellm', 'openrouter']), default=None,
+              help='The service the model was chosen for (default: the selected one)')
+def set_cloud_model(model, provider):
     """Set the cloud model name"""
     from src.config import get_config
     config = get_config()
-    success = config.set_cloud_model(model)
+    success = config.set_cloud_model(model, provider)
     if success:
         print(json.dumps({"success": True, "cloud_model": model}))
     else:
@@ -10921,6 +11393,16 @@ def test_cloud_api():
     cloud_provider = config.get_cloud_provider()
     cloud_api_url = config.get_cloud_api_url()
 
+    if cloud_provider == "litellm":
+        # The virtual key is optional, so this branch runs before the key
+        # check. A real (tiny) completion proves URL + key + model together.
+        from src.cloud_providers import check_gateway_completion
+        if config.cloud_api_key_withheld():
+            print(json.dumps({"success": False, "error": "The service was changed meanwhile. Try again.", "error_code": "unknown"}))
+            return
+        print(json.dumps(check_gateway_completion(cloud_api_url, cloud_api_key, config.get_cloud_model())))
+        return
+
     if not cloud_api_key:
         print(json.dumps({"success": False, "error": "No API key configured"}))
         return
@@ -11006,6 +11488,29 @@ def test_cloud_api():
             "error": str(e),
             "error_code": classify_cloud_error(str(e)),
         }))
+
+
+@cli.command()
+def list_cloud_models():
+    """List the models the configured LiteLLM gateway offers.
+
+    Calls GET <gateway URL>/models on the configured gateway only. A failure
+    comes back with an error_code so the UI can fall back to typing a name."""
+    from src.config import get_config
+    from src.cloud_providers import list_gateway_models
+    config = get_config()
+    provider = config.get_cloud_provider()
+    if provider != "litellm":
+        print(json.dumps({
+            "success": False,
+            "error": f"Model listing is only for a LiteLLM gateway, not {provider}.",
+            "error_code": "unknown",
+        }))
+        return
+    if config.cloud_api_key_withheld():
+        print(json.dumps({"success": False, "error": "The service was changed meanwhile. Try again.", "error_code": "unknown"}))
+        return
+    print(json.dumps(list_gateway_models(config.get_cloud_api_url(), config.get_cloud_api_key())))
 
 
 def _test_openrouter_key(api_key, urlopen=None):

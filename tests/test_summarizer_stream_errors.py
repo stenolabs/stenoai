@@ -240,6 +240,55 @@ class AdapterStreamErrorTests(unittest.TestCase):
                 list(s._adapter_stream("prompt"))
         self.assertIn("model not found", str(ctx.exception))
 
+    def test_adapter_stream_cut_before_done_raises(self):
+        """A stream that stops without its {"type":"done"} record was cut off
+        (adapter restart, dropped connection): half a summary is no summary."""
+        s = self._adapter_summarizer()
+        lines = [
+            b'{"type": "chunk", "text": "## Summary\\nThe team agreed"}\n',
+            b'{"type": "chunk", "text": " to"}\n',
+        ]
+        from src.summarizer import SummaryCutOffError, SummaryTruncatedError
+
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResp(lines)):
+            # The same path as a length limit: transcript kept, no half note.
+            with self.assertRaises(SummaryCutOffError) as ctx:
+                list(s._adapter_stream("prompt"))
+        self.assertIsInstance(ctx.exception, SummaryTruncatedError)
+        self.assertIn("ended before it was done", str(ctx.exception))
+
+    def test_adapter_connection_reset_mid_stream_is_a_cut_off(self):
+        import http.client
+
+        from src.summarizer import SummaryCutOffError
+
+        s = self._adapter_summarizer()
+        for error in (ConnectionResetError("reset by peer"), TimeoutError("timed out"),
+                      http.client.IncompleteRead(b"")):
+            with self.subTest(error=type(error).__name__):
+                class _Breaks(_FakeResp):
+                    def __iter__(self, error=error):
+                        yield b'{"type": "chunk", "text": "## Summary"}\n'
+                        raise error
+
+                with mock.patch("urllib.request.urlopen", return_value=_Breaks([])):
+                    got = []
+                    with self.assertRaises(SummaryCutOffError) as ctx:
+                        for part in s._adapter_stream("prompt"):
+                            got.append(part)
+                self.assertEqual(got, ["## Summary"])
+                self.assertIs(ctx.exception.__cause__, error)
+
+    def test_adapter_stream_with_done_returns_the_text(self):
+        s = self._adapter_summarizer()
+        lines = [
+            b'{"type": "chunk", "text": "all"}\n',
+            b'{"type": "chunk", "text": " of it"}\n',
+            b'{"type": "done", "model": "m", "input_tokens": 1, "output_tokens": 2}\n',
+        ]
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResp(lines)):
+            self.assertEqual("".join(s._adapter_stream("prompt")), "all of it")
+
     def test_adapter_httperror_raises(self):
         import urllib.error
 

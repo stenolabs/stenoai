@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
+const { createWindowBuilds } = require('./window-builds');
 
 const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const file = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -31,6 +32,7 @@ test('install-update: a quitAndInstall that throws is reported as an updater err
     installingUpdate: false, updateHoldsQueue: false, isQuitting: false,
     mainWindow: { isDestroyed: () => false },
     app: { quit() {} },
+    windowBuilds: createWindowBuilds(),
     sendDebugLog() {},
   };
   vm.runInNewContext(`${installUpdateNow.getText(file)}\n${handler.getText(file)}`, sandbox);

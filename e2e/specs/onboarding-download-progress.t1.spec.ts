@@ -17,7 +17,7 @@ async function beginSetup(page: Page) {
  * progress channels and renders progress on the step cards:
  *   - transcription (Parakeet): a real percent when the backend reports Hub byte
  *     totals, otherwise an INDETERMINATE bar (stages only, no fabricated %).
- *   - speakers (opt-in, macOS): a real percent from speaker-models-progress.
+ *   - speakers (opt-in, macOS and Linux): a real percent from speaker-models-progress.
  *   - summarization (Ollama): a REAL bar + percent from setup-ollama-progress.
  *
  * The mock (app/e2e-mock-ipc.js, gated on STENOAI_E2E_SETUP_PROGRESS) emits the
@@ -242,12 +242,33 @@ test('Settings downloads speaker models on demand with a percent bar', async ({ 
   await expect(row.getByRole('button', { name: 'Download' })).toHaveCount(0);
 });
 
-test('speaker model setup is absent on non-macOS', async ({ launchApp }) => {
+test('onboarding on Linux downloads the speaker models when asked to', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1',
+      STENOAI_E2E_SPEAKER_MODELS_MISSING: '1',
+      STENOAI_E2E_RENDERER_PLATFORM: 'linux',
+    },
+  });
+  await page.evaluate(() => {
+    window.location.hash = '#/setup';
+  });
+  await page.getByRole('switch', { name: 'Separate individual speakers' }).click();
+  await beginSetup(page);
+
+  const speakerStep = page.locator('[data-setup-step="speakers"]');
+  await expect(speakerStep.getByText('37%')).toBeVisible();
+  await app.evaluate(() => (global as { __speakerModels?: { finish: () => void } }).__speakerModels!.finish());
+  await expect(speakerStep).toHaveAttribute('data-setup-status', 'done');
+});
+
+test('speaker model setup is absent on Windows', async ({ launchApp }) => {
   const { page } = await launchApp({
     mockIpc: true,
     env: {
       STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1',
-      STENOAI_E2E_RENDERER_PLATFORM: 'linux',
+      STENOAI_E2E_RENDERER_PLATFORM: 'win32',
     },
   });
 
@@ -272,13 +293,16 @@ test('Settings displays Parakeet file progress next to the pending model selecti
   await page.getByTestId('transcription-model-select').click();
   await page.getByRole('option', { name: /Parakeet TDT v3/ }).click();
   await expect(page.getByTestId('transcription-model-select')).toBeDisabled();
-  await expect(page.getByRole('status')).toContainText('Current file: 120.0 MB available.');
+  // Scoped to the page content: the dock's recording-status live region is
+  // always mounted (empty while idle) and also has the status role.
+  const progress = page.getByRole('main').getByRole('status');
+  await expect(progress).toContainText('Current file: 120.0 MB available.');
   await app.evaluate(({ BrowserWindow }) => {
     const model = process.platform === 'darwin'
       ? 'mlx-community/parakeet-tdt-0.6b-v3' : 'istupakov/parakeet-tdt-0.6b-v3-onnx';
     BrowserWindow.getAllWindows()[0].webContents.send('parakeet-pull-progress', { model, stage: 'loading' });
   });
-  await expect(page.getByRole('status')).toContainText('Download complete. Preparing model…');
+  await expect(progress).toContainText('Download complete. Preparing model…');
 });
 
 for (const [platform, size] of [['darwin', '~2.5 GB'], ['win32', '~670 MB']] as const) {

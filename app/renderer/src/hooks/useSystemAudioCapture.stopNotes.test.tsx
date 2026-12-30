@@ -58,7 +58,7 @@ vi.mock('@/lib/ipc', () => ({
 
 import { useSystemAudioCapture } from './useSystemAudioCapture';
 
-const fakeStream = () => ({ getTracks: () => [{ stop: () => {} }] });
+const fakeStream = () => ({ getTracks: () => [{ stop: () => {} }], getAudioTracks: () => [] });
 const fakeNode = () => ({
   connect: () => {},
   gain: { value: 1 },

@@ -63,6 +63,7 @@ If you're looking for a hosted desktop recording API, consider checking out [Rec
 - **Global record shortcut** — Start or stop recording from anywhere with `⌃⌥R` (`Ctrl+Alt+R` on Windows). The default changed from `⌘⇧R`, which clashed with refresh. Pick your own combination in Settings → Preferences, or turn it off. On macOS, power users can additionally bind any key of their own via the `stenoai://record/start` / `record/stop` deep links (Shortcuts app).
 - **Always-editable notes** — Click any part of a note, including a cookbook report, and type; changes save automatically. Jot your own notes in the **My notes** tab while you record. Regenerating keeps your edited version for recovery.
 - **Ask your meetings** — Ask general questions anytime, including while recording. Attach This meeting, All notes, a space, or Shared notes as optional context, or choose No meeting context. Answers stream in with a trace of the steps chat took, and conversations stay with the note when recording stops.
+- **Attach documents to chat** — Add a PDF, Word, text, Markdown or CSV file from the **+** menu, by drag-and-drop or by pasting, and ask about it. The text is extracted on your device, shown as a card you can open, and stays in context for follow-up questions in that chat. It goes to the AI provider you chose, like your notes do.
 - **Actions in chat** — With a tool-capable model, ask chat to create a Linear issue or a Notion page, and approve each change before it runs. Chat tells you when the selected model can't use your connected apps.
 - **Charts in chat** — Ask for a bar, line, area, pie, donut, scatter, radar or table chart from numbers in your notes. View its data, or copy it as an image or CSV.
 - **Connect** — Give the Claude desktop app, Cursor, Claude Code and Codex read-only access to your meetings through the bundled Steno MCP server or the Steno skill. Limit what they can see in Settings → Connectors. See the [Connect guide](docs/connect/overview.mdx).
@@ -72,7 +73,7 @@ If you're looking for a hosted desktop recording API, consider checking out [Rec
 - **Markdown ownership** — Summaries and transcripts save as clean Markdown you can edit, search, or sync to an Obsidian vault from Connect.
 - **Cookbooks and recipes** — Cookbooks (formerly report templates) set the format of a note; a note can hold several reports, and flat YAML frontmatter appears in a collapsible Properties panel. Recipes are saved chat prompts you run by typing `/` in Chat. Both have built-in options and your own, in the Cookbooks sidebar page.
 - **Share and export** — Use a saved note's Share menu to copy or export notes and transcripts. On macOS, send a note through the system share sheet.
-- **Bring your own cloud model** — Optional OpenRouter, OpenAI, Anthropic, AWS Bedrock (Claude — including application inference profile ARNs for governed AWS environments), or any OpenAI-compatible endpoint — including a [LiteLLM](docs/getting-started/litellm.mdx) proxy or vLLM server your organisation runs — for users who prefer a hosted LLM. Setup guides you through getting an OpenRouter, OpenAI or Anthropic key and tests it before saving.
+- **Bring your own cloud model** — Optional OpenRouter, OpenAI, Anthropic, your organisation's [LiteLLM](docs/getting-started/litellm.mdx) gateway, AWS Bedrock (Claude — including application inference profile ARNs for governed AWS environments), or any other OpenAI-compatible endpoint such as vLLM — for users who prefer a hosted LLM. Setup guides you through getting an OpenRouter, OpenAI or Anthropic key, or connecting a LiteLLM gateway (URL, optional virtual key, a model from its list), and tests the connection.
 - **Optional cloud transcription** — Choose an OpenAI-compatible transcription endpoint in Settings → AI. Enabling it requires confirmation because recording audio is sent to that provider.
 - **Organisation AI** — On managed deployments, sign in to your org's Steno adapter and AI routes through it automatically — no local API key, no per-user setup.
 
@@ -248,7 +249,7 @@ Verified on Ubuntu 26.04 LTS (GNOME/Wayland, PipeWire), including system-audio l
 sudo apt install libfuse2 libportaudio2
 ```
 
-Without `libfuse2`, the v0.9.1 AppImage does not start. Releases after v0.9.1 will not need it. Without `libportaudio2`, the setup check reports `PortAudio library not found`.
+Without `libfuse2`, the v0.9.1 AppImage does not start. Without `libportaudio2`, its setup check reports `PortAudio library not found`. Releases after v0.9.1 will need neither.
 
 Then make the file executable and run it:
 
@@ -307,6 +308,7 @@ Note: Ollama and ffmpeg are bundled - no system installation needed. The setup w
 ### Build
 ```bash
 cd app
+# On Debian/Ubuntu, building the .rpm needs `sudo apt install rpm` first.
 npm run build
 ```
 

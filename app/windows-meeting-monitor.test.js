@@ -16,6 +16,11 @@ function supervisor() {
     micMonitorProc: null, micMonitorRespawnTimer: null, micMonitorRespawnDelay: 1000,
     MIC_MONITOR_BACKOFF_BASE_MS: 1000, MIC_MONITOR_BACKOFF_MAX_MS: 30000, MIC_MONITOR_HEALTHY_RESET_MS: 30000,
     MIC_MONITOR_CLOSE_WAIT_MS: 3000,
+    detectionOffTimer: null, micMonitorEndsWithMeeting: false, offeredDetection: null,
+    linuxMicTracker: null, micMonitorAwaitsRenderer: false,
+    ownMeeting: () => null, withdrawDetection() {},
+    autoStarts: { pendingId: () => null, startRefused() {} },
+    stoppedMeetingCount: 0, detectedMeetingCount: 0,
     pendingMicStarts: require('./mic-activity').createMicActivity({ isAlive: () => true }),
     browserRechecks: new Map(),
     process: { platform: 'win32', pid: 999 }, performance: { now: () => clock },
@@ -96,7 +101,7 @@ test('cancelled quit preserves detection and confirmed quit disposes it', async 
   const normalized = source.replace(/\r\n/g, '\n');
   const beforeQuitStart = normalized.indexOf("  app.on('before-quit', async (event) => {");
   const beforeQuitEnd = normalized.indexOf("  app.on('open-url'", beforeQuitStart);
-  const start = normalized.indexOf("app.on('will-quit', () => {\n  stopMicMonitor();");
+  const start = normalized.indexOf('function stopMeetingDetection() {');
   assert.ok(beforeQuitStart >= 0 && beforeQuitEnd > beforeQuitStart && start >= 0);
   const app = new EventEmitter(); let stopped = 0, closed = 0, confirmed = false, asked = 0, quits = 0;
   app.quit = () => { quits++; app.emit('will-quit'); };
@@ -104,11 +109,15 @@ test('cancelled quit preserves detection and confirmed quit disposes it', async 
     app, stopMicMonitor: () => stopped++, windowsMeetings: { close: () => closed++ },
     premeetingRescheduleTimer: null, clearPreMeetingTimers() {},
     isQuitting: false, quitFlowRunning: false,
+    installingUpdate: false,
+    quitHold: { holdRepeatedQuit: () => false },
+    windowBuilds: { cancelAll() {} },
     workQuitWouldStop: () => true,
     confirmQuit: async () => { asked++; return confirmed; },
   };
   vm.runInNewContext(normalized.slice(beforeQuitStart, beforeQuitEnd) +
-    normalized.slice(start, normalized.indexOf('\n});', start) + 4), context);
+    normalized.slice(start, normalized.indexOf('\n}', start) + 2) +
+    "\napp.on('will-quit', stopMeetingDetection);", context);
   let prevented = 0;
   const event = { preventDefault() { prevented++; } };
   app.emit('before-quit', event);

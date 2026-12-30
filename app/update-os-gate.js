@@ -171,8 +171,18 @@ function isFlatpakManagedInstall({ platform, env, hasFlatpakInfo } = {}) {
   return typeof env?.FLATPAK_ID === 'string' && env.FLATPAK_ID.length > 0;
 }
 
+/**
+ * Whether installing an update asks for the administrator password: a .deb or
+ * .rpm is installed by the system's package manager. electron-builder leaves the
+ * kind of package in resources/package-type, and nothing in an AppImage.
+ */
+function updateNeedsPassword({ platform, packageType } = {}) {
+  return platform === 'linux' && ['deb', 'rpm'].includes(packageType);
+}
+
 module.exports = {
   isOSUpdateEligible,
+  updateNeedsPassword,
   isFlatpakManagedInstall,
   MIN_MACOS_FOR_AUTOUPDATE,
   MACOS_TO_DARWIN_MAJOR,
