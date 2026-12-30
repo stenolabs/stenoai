@@ -211,7 +211,7 @@ test('Cloud API requires consent and its own key, and two cloud services need no
   await next(page).click();
   await expect(consent(page)).toContainText('audio leaves your computer');
   await consent(page).getByRole('button', { name: 'Cancel' }).click();
-  const speechWrites = ['set-openai-asr-config', 'set-openai-asr-key', 'set-transcription-engine'];
+  const speechWrites = ['set-openai-asr-config', 'set-transcription-engine', 'set-openai-asr-key'];
   expect((await calls(app)).filter((c) => speechWrites.includes(c))).toEqual([]);
 
   await next(page).click();
@@ -313,3 +313,31 @@ test('a saved ASR key works on its original endpoint and cannot authorize a diff
   expect((await calls(app)).filter((c) => ['set-openai-asr-key', 'set-openai-asr-config', 'setup-parakeet', 'pull-whisper-model'].includes(c)))
     .toEqual([]);
 });
+
+for (const failure of ['engine', 'key'] as const) {
+  test(`Cloud API restores local settings after a failed ${failure} save`, async ({ launchApp }) => {
+    const { app, page } = await launchApp({
+      mockIpc: true,
+      env: failure === 'key' ? { STENOAI_E2E_OAI_ASR_URL: '' } : { STENOAI_E2E_OAI_ASR_KEY_SET: '1' },
+    });
+    await openSetup(page);
+    await expect(parakeet(page)).toBeChecked();
+    const before = await page.evaluate(() => window.stenoai.openaiAsr.getConfig());
+    await page.getByText('Cloud API', { exact: true }).click();
+    const fields = page.getByTestId('openai-asr-config');
+    const key = randomUUID();
+    await fields.getByLabel('API base URL').fill('https://speech.example/v1');
+    await fields.getByLabel('Model', { exact: true }).fill('speech-test');
+    await fields.getByLabel('API key').fill(key);
+    await setControl(app, { failWrite: failure === 'engine', failCloudKey: failure === 'key' });
+    await next(page).click();
+    await confirmCloud(page);
+    await expect(page.getByRole('alert')).toContainText(failure === 'engine'
+      ? 'Could not save your transcription choice' : 'Could not securely save the API key');
+    await expect(fields.getByLabel('API key')).toHaveValue(key);
+    expect(await page.evaluate(() => window.stenoai.transcriptionEngine.get())).toMatchObject({ engine: 'parakeet' });
+    expect(await page.evaluate(() => window.stenoai.openaiAsr.getConfig())).toEqual(before);
+    if (failure === 'engine') expect(await calls(app)).not.toContain('set-openai-asr-key');
+    expect((await calls(app)).filter((c) => modelPulls.includes(c))).toEqual([]);
+  });
+}

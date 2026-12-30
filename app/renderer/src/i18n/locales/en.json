@@ -757,6 +757,7 @@
   "settings.ai.model.description": "Which speech-to-text model transcribes your recordings.",
   "settings.ai.model.loading": "Loading models…",
   "settings.ai.model.loadError": "Could not load models.",
+  "settings.ai.model.saveError": "Could not save your transcription choice. Try again.",
   "settings.ai.autoSummarize.label": "Generate notes automatically",
   "settings.ai.autoSummarize.description": "Summarise each recording right after transcription. Turn off to stop at a transcript and generate notes on demand.",
   "settings.ai.provider.label": "AI provider",

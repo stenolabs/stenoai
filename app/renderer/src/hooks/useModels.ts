@@ -810,7 +810,7 @@ async function settleParakeetSelect(qc: QueryClient, model: string, success: boo
   }
   // Coercion may have reset the pin to 'auto'; refresh the language query
   // so the Settings dropdown + live dock toggle don't show the stale
-  // pre-coercion code. Mirrors useSetActiveTranscription's onSuccess.
+  // pre-coercion code. Mirrors useSetActiveTranscription's invalidation.
   qc.invalidateQueries({ queryKey: ['settings', 'language'] });
 }
 
@@ -1066,18 +1066,20 @@ export function useSetActiveTranscription() {
       if (engine === 'parakeet') {
         await coerceLanguageForParakeet();
       }
-      unwrap(await ipc().transcriptionEngine.set(engine));
-      if (engine === 'whisper' && whisperModel) {
-        unwrap(await ipc().whisperModels.set(whisperModel));
-      }
+      const { transcriptionEngine } = ipc();
+      const saved =
+        engine === 'whisper' && whisperModel !== undefined
+          ? await transcriptionEngine.set(engine, whisperModel)
+          : await transcriptionEngine.set(engine);
+      unwrap(saved);
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
-      qc.invalidateQueries({ queryKey: whisperKeys.all });
-      qc.invalidateQueries({ queryKey: parakeetKeys.all });
-      // Language might have been coerced; refresh the Settings dropdown
-      // and the live dock toggle, both of which read from the same key.
-      qc.invalidateQueries({ queryKey: ['settings', 'language'] });
+    onSettled: () => {
+      // Re-read even on error: the response can fail after a commit, and
+      // Parakeet's language coercion runs before its engine is saved.
+      void qc.invalidateQueries({ queryKey: whisperKeys.all });
+      void qc.invalidateQueries({ queryKey: parakeetKeys.all });
+      void qc.invalidateQueries({ queryKey: ['settings', 'language'] });
+      return qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
     },
   });
 }

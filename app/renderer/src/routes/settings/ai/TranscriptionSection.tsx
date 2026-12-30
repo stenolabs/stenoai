@@ -310,7 +310,8 @@ function TranscriptionModelList() {
   const current = triggerFor[value];
 
   const onValueChange = (next: string) => {
-    if (setupTranscriptionBusy || next === activeEngine) return;
+    if (setupTranscriptionBusy || setActive.isPending || next === activeEngine) return;
+    setActive.reset();
     if (next === 'openai-asr') {
       // Switching to the cloud engine sends audio off-device - gate it behind
       // an explicit privacy confirmation.
@@ -340,7 +341,11 @@ function TranscriptionModelList() {
         description={t('settings.ai.model.description')}
         noBorder={activeEngine !== 'openai-asr'}
       >
-        <Select value={value} onValueChange={onValueChange} disabled={isDownloading || setupTranscriptionBusy}>
+        <Select
+          value={value}
+          onValueChange={onValueChange}
+          disabled={isDownloading || setActive.isPending || setupTranscriptionBusy}
+        >
           <SelectTrigger
             className={cn(COMPACT_TRIGGER, 'w-[190px]')}
             data-testid="transcription-model-select"
@@ -405,6 +410,11 @@ function TranscriptionModelList() {
         {pullWhisper.isError && (
           <p role="alert" className="mt-2 max-w-[240px] text-xs" style={{ color: 'var(--danger)' }}>
             {String(pullWhisper.error?.message ?? '')}
+          </p>
+        )}
+        {setActive.isError && (
+          <p role="alert" className="mt-2 max-w-[240px] text-xs" style={{ color: 'var(--danger)' }}>
+            {t('settings.ai.model.saveError')}
           </p>
         )}
       </SettingRow>

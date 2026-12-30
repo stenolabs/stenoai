@@ -10,7 +10,7 @@ export type SetupTranscriptionChoice =
 export type CloudAsrConfig = Extract<GetOpenAiAsrConfigResponse, { success: true }>;
 
 export class SetupCloudAsrError extends Error {
-  constructor(readonly kind: 'config' | 'key' | 'missingKey') {
+  constructor(readonly kind: 'config' | 'engine' | 'key' | 'missingKey') {
     super(kind);
   }
 }
@@ -25,17 +25,24 @@ export function sameCloudAsrOrigin(url: string, savedUrl: string): boolean {
 }
 
 /**
- * Save non-secret fields before the key, which main binds to the endpoint
- * origin. All writes use the same IPC validation and storage as Settings.
+ * Replace the credential last, so a failed engine switch leaves the previous
+ * encrypted key intact. Main binds keys to an origin and verifies storage.
  */
 export async function saveSetupCloudAsr(
   saved: CloudAsrConfig,
   { api_url, model, key }: Pick<CloudAsrConfig, 'api_url' | 'model'> & { key: string },
+  activateCloud: () => Promise<void>,
 ): Promise<CloudAsrConfig> {
   if (!key && (!saved.api_key_set || !sameCloudAsrOrigin(api_url, saved.api_url))) {
     throw new SetupCloudAsrError('missingKey');
   }
-  const cloud = ipc().openaiAsr;
+  const { openaiAsr: cloud, transcriptionEngine } = ipc();
+  const previousEngine = await transcriptionEngine.get().then(
+    (result) => result.success ? result.engine : null,
+    () => null,
+  );
+  if (!previousEngine) throw new SetupCloudAsrError('engine');
+
   const configChanged = api_url !== saved.api_url || model !== saved.model;
   let config = saved;
   if (configChanged) {
@@ -47,30 +54,46 @@ export async function saveSetupCloudAsr(
       throw new SetupCloudAsrError('config');
     }
   }
-  if (!sameCloudAsrOrigin(api_url, config.api_url)) throw new SetupCloudAsrError('config');
-  if (key) {
-    try {
-      const { api_key_set } = unwrap(await cloud.setKey(key, api_url));
-      if (!api_key_set) throw new SetupCloudAsrError('key');
-      config = { ...config, api_key_set: true };
-    } catch {
-      if (configChanged) {
-        try {
-          // safeStorage rolls back the credential. Restore its endpoint and
-          // model unless Settings has already changed either value.
-          const current = unwrap(await cloud.getConfig());
-          if (current.api_url === config.api_url && current.model === config.model) {
-            unwrap(await cloud.setConfig({ api_url: saved.api_url, model: saved.model }));
-          }
-        } catch {
-          throw new SetupCloudAsrError('config');
-        }
+  let activationAttempted = false;
+  try {
+    if (!sameCloudAsrOrigin(api_url, config.api_url)) throw new SetupCloudAsrError('config');
+    if (!key && !config.api_key_set) throw new SetupCloudAsrError('missingKey');
+    if (previousEngine !== 'openai-asr') {
+      activationAttempted = true;
+      try {
+        await activateCloud();
+      } catch {
+        throw new SetupCloudAsrError('engine');
       }
-      throw new SetupCloudAsrError('key');
     }
+    if (!key) return config;
+    const stored = await cloud.setKey(key, api_url).catch(() => null);
+    if (!stored?.success || !stored.api_key_set) throw new SetupCloudAsrError('key');
+    return { ...config, api_key_set: true };
+  } catch (error) {
+    let rollbackFailed = false;
+    if (activationAttempted) {
+      try {
+        const { engine } = unwrap(await transcriptionEngine.get());
+        if (engine === 'openai-asr') unwrap(await transcriptionEngine.set(previousEngine));
+      } catch {
+        rollbackFailed = true;
+      }
+    }
+    if (configChanged) {
+      try {
+        // The backend checks both values under its config lock before restoring.
+        unwrap(await cloud.setConfig(
+          { api_url: saved.api_url, model: saved.model },
+          { api_url: config.api_url, model: config.model },
+        ));
+      } catch {
+        rollbackFailed = true;
+      }
+    }
+    if (rollbackFailed) throw new SetupCloudAsrError('config');
+    throw error;
   }
-  if (!config.api_key_set) throw new SetupCloudAsrError('missingKey');
-  return config;
 }
 
 export type SetupTranscriptionStatus =

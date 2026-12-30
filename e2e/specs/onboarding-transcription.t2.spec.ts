@@ -38,3 +38,26 @@ test('onboarding persists Cloud API transcription without putting its key in con
   await expect.poll(() => page.evaluate(() => window.stenoai.openaiAsr.getConfig()))
     .toMatchObject({ success: true, api_key_set: true, api_url: endpoint, model: 'speech-test' });
 });
+
+test('cloud rollback respects newer settings and can restore a disabled endpoint', async ({ launchApp, userDataDir }) => {
+  const { page } = await launchApp();
+  const first = { api_url: 'https://speech.example/v1', model: 'first' };
+  const newer = { ...first, model: 'second' };
+  const disabled = { api_url: '', model: 'whisper-1' };
+  const save = (fields: typeof first, expected?: typeof first) =>
+    page.evaluate(([config, guard]) => window.stenoai.openaiAsr.setConfig(config, guard), [fields, expected] as const);
+
+  expect((await save(first)).success).toBe(true);
+  expect((await save(newer)).success).toBe(true);
+  await save(disabled, first);
+  expect(readUserConfig(userDataDir)).toMatchObject({
+    openai_asr_api_url: newer.api_url, openai_asr_model: newer.model,
+  });
+  expect((await save(disabled, newer)).success).toBe(true);
+  expect(readUserConfig(userDataDir)).toMatchObject({
+    openai_asr_api_url: '', openai_asr_model: disabled.model,
+  });
+  expect(await page.evaluate(() => window.stenoai.openaiAsr.getConfig())).toMatchObject({
+    success: true, api_url: '', api_key_set: false,
+  });
+});

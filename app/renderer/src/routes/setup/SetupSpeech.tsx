@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Muted } from '@/components/ui/typography';
 import {
   openaiAsrKeys,
+  transcriptionEngineKeys,
   useOpenAiAsrConfig,
   useSetActiveTranscription,
   useTranscriptionEngine,
@@ -111,19 +112,24 @@ export function useSetupSpeech() {
           api_url: apiUrl.trim() || DEFAULT_OPENAI_ASR_URL,
           model: model.trim() || DEFAULT_OPENAI_ASR_MODEL,
           key,
-        });
+        }, () => activate.mutateAsync({ engine: 'openai-asr' }));
         qc.setQueryData(openaiAsrKeys.config(), unwrap(result));
       } catch (err) {
         void qc.invalidateQueries({ queryKey: openaiAsrKeys.config() });
-        setSaveError(
-          err instanceof SetupCloudAsrError && err.kind === 'missingKey'
-            ? t('setup.speech.keyRequired')
-            : err instanceof SetupCloudAsrError && err.kind === 'key'
-              ? t('settings.ai.cloudAsr.saveKeyError')
-              : t('setup.speech.cloudSaveError'),
-        );
+        void qc.invalidateQueries({ queryKey: transcriptionEngineKeys.all });
+        const errors = {
+          config: t('setup.speech.cloudSaveError'),
+          engine: t('setup.speech.engineSaveError'),
+          key: t('settings.ai.cloudAsr.saveKeyError'),
+          missingKey: t('setup.speech.keyRequired'),
+        };
+        setSaveError(errors[err instanceof SetupCloudAsrError ? err.kind : 'config']);
         return null;
       }
+      setApiUrlEdit(undefined);
+      setModelEdit(undefined);
+      setApiKey('');
+      return next;
     }
 
     try {
@@ -131,11 +137,6 @@ export function useSetupSpeech() {
     } catch {
       setSaveError(t('setup.speech.engineSaveError'));
       return null;
-    }
-    if (next.engine === 'openai-asr') {
-      setApiUrlEdit(undefined);
-      setModelEdit(undefined);
-      setApiKey('');
     }
     if (next.engine === 'whisper') void whisper.refetch();
     return next;

@@ -21,7 +21,8 @@
  */
 
 const fs = require('fs');
-const { normalizeOpenAiAsrApiUrl } = require('./openai-asr-key-store');
+const { isValidOpenAiAsrApiKey, normalizeOpenAiAsrApiUrl } = require('./openai-asr-key-store');
+const { normalizeOpenAiAsrModel } = require('./openai-asr-ipc');
 const { EXPORT_CANCELED } = require('./ipc-sentinels');
 const { NOTE_WRITE_CHANNELS } = require('./note-write-drain');
 
@@ -550,7 +551,7 @@ function install({ ipcMain, noteWrites }) {
     speakerModelsMissing: new Set(
       process.env.STENOAI_E2E_SPEAKER_MODELS_MISSING === '1' ? ['sortformer', 'nemotron3'] : [],
     ),
-    openAiAsrUrl: 'https://api.openai.com/v1',
+    openAiAsrUrl: process.env.STENOAI_E2E_OAI_ASR_URL ?? 'https://api.openai.com/v1',
     openAiAsrModel: 'whisper-1',
     openAiAsrKeyOrigin: process.env.STENOAI_E2E_OAI_ASR_KEY_SET === '1' ? 'https://api.openai.com' : null,
   };
@@ -565,7 +566,14 @@ function install({ ipcMain, noteWrites }) {
     failCloudKey: false,
     whisperPulls: [],
   };
-  const openAiAsrKeySet = () => state.openAiAsrKeyOrigin === new URL(state.openAiAsrUrl).origin;
+  const openAiAsrKeySet = () => Boolean(state.openAiAsrUrl) && state.openAiAsrKeyOrigin === new URL(state.openAiAsrUrl).origin;
+
+  const asrConfig = () => ({
+    success: true,
+    api_url: state.openAiAsrUrl,
+    api_key_set: openAiAsrKeySet(),
+    model: state.openAiAsrModel,
+  });
 
   // The select step of whisper-pull-registry.js: use large-v3-turbo unless the
   // engine was changed away from what the requester saw.
@@ -1502,11 +1510,21 @@ function install({ ipcMain, noteWrites }) {
     'get-transcription-engine': async () => setupSpeech.blockRead
       ? { success: false, error: 'mock read rejected' }
       : { success: true, engine: state.transcriptionEngine },
-    'set-transcription-engine': async (_event, engine) => {
+    'set-transcription-engine': async (_event, engine, whisperModel) => {
       if (setupSpeech.holdWrite) {
         await new Promise((resolve) => { setupSpeech.releaseWrite = resolve; });
       }
       if (setupSpeech.failWrite) return { success: false, error: 'mock write rejected' };
+      if (!['parakeet', 'whisper', 'openai-asr'].includes(engine)) {
+        return { success: false, error: 'Unknown transcription engine' };
+      }
+      if (whisperModel !== undefined) {
+        const catalog = DEFAULTS['list-whisper-models'].supported_models;
+        if (engine !== 'whisper' || typeof whisperModel !== 'string' || !Object.hasOwn(catalog, whisperModel)) {
+          return { success: false, error: 'Invalid Whisper selection' };
+        }
+        state.whisperCurrentModel = whisperModel;
+      }
       state.transcriptionEngine = engine;
       return { success: true, engine };
     },
@@ -1591,14 +1609,9 @@ function install({ ipcMain, noteWrites }) {
     // set/get round-trip + key storage is covered by cloud-asr-config.t2.
     'get-openai-asr-config': async () => {
       if (global.__cloudAsrConfigRace) global.__cloudAsrConfigRace.reads += 1;
-      return {
-        success: true,
-        api_url: state.openAiAsrUrl,
-        api_key_set: openAiAsrKeySet(),
-        model: state.openAiAsrModel,
-      };
+      return asrConfig();
     },
-    'set-openai-asr-config': async (_event, cfg) => {
+    'set-openai-asr-config': async (_event, cfg, expected) => {
       const race = global.__cloudAsrConfigRace;
       if (race) {
         race.writes += 1;
@@ -1607,28 +1620,35 @@ function install({ ipcMain, noteWrites }) {
       if (process.env.STENOAI_E2E_OAI_ASR_SAVE_FAIL === '1') {
         return { success: false, error: 'mock save rejected' };
       }
-      if (cfg?.api_url !== undefined) {
-        const url = normalizeOpenAiAsrApiUrl(cfg.api_url);
-        if (!url) return { success: false, error: 'Invalid ASR URL' };
-        state.openAiAsrUrl = url;
+      // Validate the entire update before changing either field, as in the real IPC.
+      const url = cfg?.api_url === undefined ? state.openAiAsrUrl
+        : expected && cfg.api_url === '' ? '' : normalizeOpenAiAsrApiUrl(cfg.api_url);
+      const model = cfg?.model === undefined ? state.openAiAsrModel : normalizeOpenAiAsrModel(cfg.model);
+      if (url === null) return { success: false, error: 'OpenAI ASR endpoint is invalid' };
+      if (model === null) return { success: false, error: 'OpenAI ASR model is invalid' };
+      if (expected !== undefined) {
+        const guardUrl = normalizeOpenAiAsrApiUrl(expected?.api_url);
+        const guardModel = normalizeOpenAiAsrModel(expected?.model);
+        if (!guardUrl || !guardModel) return { success: false, error: 'Invalid ASR guard' };
+        if (guardUrl !== state.openAiAsrUrl || guardModel !== state.openAiAsrModel) return asrConfig();
       }
-      if (cfg?.model !== undefined) state.openAiAsrModel = cfg.model;
+      state.openAiAsrUrl = url;
+      state.openAiAsrModel = model;
       // A visible saved-key hint proves React consumed the subsequent refetch.
-      if (race) state.openAiAsrKeyOrigin = new URL(state.openAiAsrUrl).origin;
-      return {
-        success: true,
-        api_url: state.openAiAsrUrl,
-        api_key_set: openAiAsrKeySet(),
-        model: state.openAiAsrModel,
-      };
+      if (race && url) state.openAiAsrKeyOrigin = new URL(url).origin;
+      return asrConfig();
     },
     'set-openai-asr-key': async (_event, key, expectedUrl) => {
+      if (key !== '' && !isValidOpenAiAsrApiKey(key)) {
+        return { success: false, error: 'Invalid ASR key' };
+      }
       if (setupSpeech.failCloudKey || process.env.STENOAI_E2E_OAI_ASR_SAVE_FAIL === '1') {
         return { success: false, error: 'mock save rejected' };
       }
       if (process.env.STENOAI_E2E_OAI_ASR_KEY_RACE === '1' && key) {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
+      if (key && !state.openAiAsrUrl) return { success: false, error: 'ASR endpoint is invalid' };
       if (key && expectedUrl !== undefined) {
         const expected = normalizeOpenAiAsrApiUrl(expectedUrl);
         if (!expected || new URL(expected).origin !== new URL(state.openAiAsrUrl).origin) {

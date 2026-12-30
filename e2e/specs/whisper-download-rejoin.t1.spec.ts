@@ -64,3 +64,29 @@ test('choosing Whisper downloads it and switches the engine in one step', async 
   const engine = await page.evaluate(() => window.stenoai.transcriptionEngine.get());
   expect(engine).toMatchObject({ success: true, engine: 'whisper' });
 });
+
+test('failed installed Whisper selection keeps Parakeet visible and allows retry', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_MOCK_WHISPER_INSTALLED: '1' },
+  });
+  await openAiSettings(page);
+  const select = page.getByTestId('transcription-model-select');
+  const failSave = (value: boolean) => app.evaluate((_, fail) => {
+    (globalThis as typeof globalThis & { __setupSpeech: { failWrite: boolean } }).__setupSpeech.failWrite = fail;
+  }, value);
+  const choose = async () => {
+    await select.click();
+    await page.getByRole('option', { name: /Whisper Large V3 Turbo/ }).click();
+  };
+  await failSave(true);
+  await choose();
+  const error = page.getByRole('alert').filter({ hasText: 'Could not save your transcription choice' });
+  await expect(error).toBeVisible();
+  await expect(select).toContainText('Parakeet');
+  expect(await page.evaluate(() => window.stenoai.transcriptionEngine.get())).toMatchObject({ engine: 'parakeet' });
+  await failSave(false);
+  await choose();
+  await expect(select).toContainText('Whisper Large V3 Turbo');
+  await expect(error).toHaveCount(0);
+});

@@ -11286,15 +11286,25 @@ ipcMain.handle('get-transcription-engine', async () => {
 
 const ALLOWED_TRANSCRIPTION_ENGINES = new Set(['parakeet', 'whisper', 'openai-asr']);
 
-ipcMain.handle('set-transcription-engine', async (event, engine) => {
+ipcMain.handle('set-transcription-engine', async (_event, engine, whisperModel) => {
   if (typeof engine !== 'string' || !ALLOWED_TRANSCRIPTION_ENGINES.has(engine)) {
     return { success: false, error: 'Unknown transcription engine' };
   }
+  const args = ['set-transcription-engine', engine];
+  if (whisperModel !== undefined) {
+    if (engine !== 'whisper' || typeof whisperModel !== 'string' || !whisperModel.trim()) {
+      return { success: false, error: 'Invalid Whisper model selection' };
+    }
+    args.push('--whisper-model', whisperModel);
+  }
   try {
-    const result = await runPythonScript('simple_recorder.py', ['set-transcription-engine', engine]);
+    const result = await runPythonScript('simple_recorder.py', args);
     const jsonData = JSON.parse(result.trim());
     if (jsonData.success) {
       trackEvent('model_changed', { model: engine, kind: 'transcription_engine' });
+      if (whisperModel !== undefined) {
+        trackEvent('model_changed', { model: sanitizeModelForAnalytics(whisperModel), kind: 'transcription' });
+      }
     }
     return { success: true, ...jsonData };
   } catch (e) { return { success: false, error: e.message }; }
