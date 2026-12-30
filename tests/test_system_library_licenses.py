@@ -65,6 +65,12 @@ class SystemLibraryLicensesTests(unittest.TestCase):
             texts = self._collect("/lib/x86_64-linux-gnu/libssl.so.3")
         self.assertEqual(texts["licenses/system/common-licenses/Apache-2.0"].read_text(), "Apache")
 
+    def test_a_missing_common_licence_stops_the_build_in_ci(self):
+        self._copyright("see /usr/share/common-licenses/Apache-2.0.")
+        with mock.patch.object(module, "_COMMON", self.root / "missing"):
+            with self.assertRaisesRegex(SystemExit, "Apache-2.0, which is missing"):
+                self._collect("/lib/x86_64-linux-gnu/libssl.so.3")
+
     def test_a_gap_stops_the_build_in_ci_and_warns_elsewhere(self):
         def no_dpkg():
             return mock.patch.object(module.shutil, "which", return_value=None)

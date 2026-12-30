@@ -37,6 +37,7 @@ MLX_CMAKE = (
     "FetchContent_Declare(\n  json\n  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)\n"
     "  FetchContent_Declare(\n    fmt\n    GIT_REPOSITORY https://github.com/fmtlib/fmt.git\n    GIT_TAG 12.1.0\n"
 )
+GOMP = b"\x7fELF\0\0libgomp.so.1.0.0-8.5.0-28.el8_10.alma.1.x86_64.debug\0\0"
 APACHE = "                                 Apache License\n...\nEND OF TERMS AND CONDITIONS\n"
 
 
@@ -58,7 +59,7 @@ def _licence_part():
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs bash")
 class DownloadOllamaLicensesTests(unittest.TestCase):
-    def run_part(self, system, served, before=None):
+    def run_part(self, system, served, before=None, gomp=GOMP):
         """Run the part in a temp bin/ with curl serving ``served`` (URL suffix -> text)."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
@@ -100,6 +101,10 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         script.write_text('set -e\nOLLAMA_VERSION="v9.9.9"\n' + _licence_part())
         work = tmp / "bin"
         work.mkdir()
+        if gomp is not None:
+            for name, data in (gomp if isinstance(gomp, dict) else {"lib/ollama/libgomp.so.1.0.0": gomp}).items():
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_bytes(data)
         for text, content in (before or {}).items():
             (work / "licenses" / text).parent.mkdir(parents=True, exist_ok=True)
             (work / "licenses" / text).write_text(content)
@@ -122,8 +127,8 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             "ollama/v9.9.9/Dockerfile": DOCKERFILE,
             "Vulkan-Headers/vulkan-sdk-1.4.300.0/LICENSE.md": VULKAN_LICENSE_MD,
             "Vulkan-Headers/vulkan-sdk-1.4.300.0/LICENSES/MIT.txt": VULKAN_MIT,
-            "gcc/releases/gcc-11.1.0/COPYING3": GPL3,
-            "gcc/releases/gcc-11.1.0/COPYING.RUNTIME": RUNTIME,
+            "gcc/releases/gcc-8.5.0/COPYING3": GPL3,
+            "gcc/releases/gcc-8.5.0/COPYING.RUNTIME": RUNTIME,
             "ollama/v9.9.9/.github/workflows/release.yaml": RELEASE_YAML,
             "llvm-mingw/20240619/build-llvm.sh": BUILD_LLVM,
             "llvm-mingw/20240619/build-mingw-w64.sh": BUILD_MINGW,
@@ -242,13 +247,29 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         for text in old:
             self.assertFalse((lic / text).exists(), text)
 
-    def test_linux_takes_gcc_texts_for_libgomp_at_ollamas_toolset(self):
+    def test_linux_takes_gcc_texts_for_the_libgomp_in_the_archive(self):
         result, lic, log = self.run_part("Linux", self.served())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((lic / "gcc/COPYING3").read_text(), GPL3)
         self.assertEqual((lic / "gcc/COPYING.RUNTIME").read_text(), RUNTIME)
-        self.assertEqual((lic / "gcc/VERSION").read_text().strip(), "gcc-toolset-11")
+        self.assertEqual((lic / "gcc/VERSION").read_text().strip(),
+                         "gcc-8.5.0-28.el8_10.alma.1 (source RPM gcc-8.5.0-28.el8_10.alma.1.src.rpm)")
+        self.assertIn("gcc/releases/gcc-8.5.0/COPYING3", log)
         self.assertNotIn("llvm", log)
+        two = {"lib/ollama/libgomp.so.1.0.0": GOMP, "lib/ollama/vulkan/libgomp.so.1": GOMP}
+        result, lic, _ = self.run_part("Linux", self.served(), gomp=two)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_libgomp_without_one_package_name_stops(self):
+        other = b"libgomp.so.1.0.0-8.5.0-31.el8_10.alma.1.x86_64.debug"
+        for gomp in (None, b"\x7fELF stripped", GOMP + other,
+                     {"lib/ollama/libgomp.so.1.0.0": GOMP, "lib/ollama/vulkan/libgomp.so.1": other},
+                     {"lib/ollama/libgomp.so.1.0.0": GOMP, "lib/ollama/vulkan/libgomp.so.1": b"stripped"}):
+            with self.subTest(gomp=gomp):
+                result, lic, _ = self.run_part("Linux", self.served(), gomp=gomp)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("libgomp", result.stderr)
+                self.assertFalse((lic / "gcc/VERSION").exists())
 
     def test_windows_takes_llvm_mingw_runtime_texts(self):
         result, lic, log = self.run_part("MINGW64_NT-10.0", self.served())
@@ -275,13 +296,11 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
 
     def test_build_pins_that_are_not_plain_stop(self):
         for system, key, text in (
-            ("Linux", "ollama/v9.9.9/Dockerfile", DOCKERFILE.replace("gcc-toolset-11", "gcc-toolset-x")),
             ("MINGW64_NT-10.0", "llvm-mingw/20240619/build-llvm.sh", ": ${LLVM_VERSION:=main}\n"),
             ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("GIT_TAG 12.1.0", "GIT_TAG ../x")),
             ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("GIT_TAG 12.1.0", "GIT_TAG 12.1.0-rc1")),
             ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("metal-cpp_26.zip", "metal-cpp_26.zip/x")),
             ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("download/v3.11.3/", "download/v3.1 1.3/")),
-            ("Linux", "ollama/v9.9.9/Dockerfile", DOCKERFILE + DOCKERFILE.replace("gcc-toolset-11", "gcc-toolset-12")),
         ):
             with self.subTest(system=system):
                 result, _, _ = self.run_part(system, self.served(**{key: text}))

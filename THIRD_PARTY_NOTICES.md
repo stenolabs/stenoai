@@ -10,7 +10,7 @@ resources; this file says which component each one covers and where its source c
 | musl libc (statically linked into the Linux FFmpeg) | Linux | MIT | `licenses/musl/COPYRIGHT` | The `musl-dev` package of the build runner |
 | mingw-w64 runtime, and winpthreads where linked (statically linked into the Windows FFmpeg) | Windows | ZPL-2.1, MIT, BSD-3-Clause and public domain | `licenses/mingw-w64/COPYING`, `licenses/mingw-w64/COPYING.winpthreads` when MSYS2 ships it separately | The mingw-w64 toolchain of the build (MSYS2 UCRT64 `mingw-w64-ucrt-x86_64-gcc` in CI) |
 | Ollama | all | MIT | `licenses/ollama/LICENSE` | https://github.com/ollama/ollama at the tag pinned in `scripts/download-ollama.sh` |
-| GNU OpenMP runtime libgomp (in the Ollama archive) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1, which allows distributing it with any program | `licenses/gcc/COPYING3`, `licenses/gcc/COPYING.RUNTIME` | GCC of the `gcc-toolset` in Ollama's `Dockerfile` (written to `licenses/gcc/VERSION`), https://gcc.gnu.org/git/, as packaged for AlmaLinux 8 |
+| GNU OpenMP runtime libgomp (in the Ollama archive) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | `licenses/gcc/COPYING3`, `licenses/gcc/COPYING.RUNTIME` | AlmaLinux 8's own `libgomp` (`/usr/lib64` of Ollama's build image), source RPM `gcc-8.5.0-28.el8_10.alma.1.src.rpm` for Ollama v0.31.1 at https://vault.almalinux.org/8.10/BaseOS/Source/Packages/. The library's debug link names the package; `scripts/download-ollama.sh` reads it and writes it to `licenses/gcc/VERSION` |
 | LLVM libc++ with libc++abi, libunwind, libomp and compiler-rt builtins (in the Ollama archive, also copied beside the backend) | Windows | Apache-2.0 WITH LLVM-exception | `licenses/llvm/*-LICENSE.TXT` | https://github.com/llvm/llvm-project at the LLVM tag of the llvm-mingw release in Ollama's release workflow (written to `licenses/llvm/VERSION`) |
 | winpthreads (`libwinpthread-1.dll` in the Ollama archive) and the mingw-w64 runtime linked into each of its binaries | Windows | winpthreads: MIT and BSD-3-Clause; the runtime: ZPL-2.1, MIT, BSD-3-Clause and public domain, as listed in its licence file | `licenses/llvm-mingw/COPYING.winpthreads`, `licenses/llvm-mingw/COPYING.MinGW-w64-runtime.txt` | https://github.com/mingw-w64/mingw-w64 at the commit of that llvm-mingw release (written to `licenses/llvm-mingw/VERSION`) |
 | metal-cpp (compiled into `libmlx.dylib` in the Ollama archive) | macOS | Apache-2.0 | `licenses/metal-cpp/LICENSE.txt` | https://developer.apple.com/metal/cpp/, the archive MLX's `CMakeLists.txt` names (written to `licenses/metal-cpp/VERSION`) |
@@ -61,15 +61,23 @@ available as named:
 | --- | --- | --- | --- |
 | certifi (CA certificate bundle) | all | MPL-2.0 | https://github.com/certifi/python-certifi, the version in the licence file |
 | tqdm | all | MPL-2.0 and MIT | https://github.com/tqdm/tqdm, the version in the licence file |
-| libgfortran and libquadmath (`numpy.libs`, with OpenBLAS) | Linux | libgfortran: GPL-3.0-or-later with the GCC Runtime Library Exception; libquadmath: LGPL-2.1-or-later | GCC, https://gcc.gnu.org/git/ (folders libgfortran and libquadmath). numpy's wheel copies them unmodified from its manylinux build image |
-| libgomp, GNU OpenMP (`pywhispercpp.libs`) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | GCC, https://gcc.gnu.org/git/ (folder libgomp). pywhispercpp's wheel copies it unmodified from its manylinux build image |
-| PyInstaller bootloader (the program that starts the backend) | all | GPL-2.0-or-later with the bootloader exception, which allows distributing it with any program | https://github.com/pyinstaller/pyinstaller at the version in the licence file |
+| libgfortran and libquadmath (`numpy.libs`, with OpenBLAS) | Linux | libgfortran: GPL-3.0-or-later with the GCC Runtime Library Exception; libquadmath: LGPL-2.1-or-later | CentOS 7 packages of numpy's manylinux2014 build image. For numpy 2.4.6 they are libgfortran5 8.3.1-2.1.1.el7 (source RPM `gcc-libraries-8.3.1-2.1.1.el7.src.rpm`) and libquadmath 4.8.5-44.el7 (source RPM `gcc-4.8.5-44.el7.src.rpm`), both at https://vault.centos.org/7.9.2009/os/Source/SPackages/ |
+| libgomp, GNU OpenMP (`pywhispercpp.libs`) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | AlmaLinux 8 package of pywhispercpp's manylinux_2_28 build image. For pywhispercpp 1.5.3 it is libgomp of gcc 8.5.0-31.el8_10.alma.1, source RPM `gcc-8.5.0-31.el8_10.alma.1.src.rpm` at https://vault.almalinux.org/8.10/BaseOS/Source/Packages/ |
+| PyInstaller bootloader (the program that starts the backend) | all | GPL-2.0-or-later with an exception that allows embedding the compiled bootloader in combinations with other programs and distributing them without restriction coming from it | Folder `bootloader` of https://github.com/pyinstaller/pyinstaller at the tag `v<version>` of the version in the licence file |
 
 PyInstaller's own Python modules are not part of the bundle; `stenoai.spec` fails
 the build if they get in.
 
-Not covered yet: the GCC versions of libgfortran, libquadmath and libgomp, which
-the stripped binaries do not record; hf_xet, jiter and pydantic_core are written in Rust and compile in
+The wheels take these libraries from the build image and change only the names in
+them: auditwheel renames each file and rewrites its SONAME and the references between
+them. The new names carry
+the first eight hex digits of the original file's SHA-256 (`libgomp-cb35b7ff.so.1.0.0`),
+and the packages above are the ones whose library has that prefix. Another numpy or
+pywhispercpp version can carry another build; the match then has to be done again.
+libquadmath is under the LGPL without the runtime exception; its source is linked here,
+not yet attached to the releases.
+
+Not covered yet: hf_xet, jiter and pydantic_core are written in Rust and compile in
 crates whose licences their wheels do not ship; the Windows bundle carries Microsoft
 Visual C++ runtime files (`msvcp140*.dll`, `vcruntime140*.dll`, `vcomp140*.dll`,
 `ucrtbase.dll`, `api-ms-win-*.dll`) from the wheels and the python.org build, which
@@ -82,7 +90,12 @@ The desktop app runs on Electron, which ships Chromium's licences in
 `LICENSES.chromium.html` includes FFmpeg, which Electron carries as `libffmpeg.so`, `ffmpeg.dll` or
 `libffmpeg.dylib` (LGPL-2.1-or-later). Its source is Chromium's FFmpeg,
 https://chromium.googlesource.com/chromium/third_party/ffmpeg, at the revision in the
-`DEPS` of the Chromium version of the Electron release in `app/package-lock.json`.
+`DEPS` of the Chromium version of the Electron release in `app/package-lock.json`, with
+the patches in `patches/ffmpeg` of that Electron release. For Electron 45.8.2 that is
+Chromium 156.0.8078.159 and revision `9db86ce5b5b454dfc96c435f9f0723012980c37f`.
+From the next release on, every GitHub release of Steno carries that source with
+Electron's patches as `steno-electron-<Electron version>-ffmpeg-source.tar.xz`, made by
+`scripts/electron_ffmpeg_source.py`.
 
 ## In the Linux packages only
 

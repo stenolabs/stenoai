@@ -421,6 +421,13 @@ jobs:
     - name: Package FFmpeg corresponding source
       run: bash scripts/package-ffmpeg-source.sh release
 
+    # The same for the FFmpeg inside Electron (libffmpeg, LGPL-2.1-or-later):
+    # Chromium's third_party/ffmpeg at the commit pinned for the Electron
+    # version in app/package-lock.json, with Electron's patches. Runs before the
+    # release is created, so a release never goes out without it.
+    - name: Package Electron FFmpeg corresponding source
+      run: python3 scripts/electron_ffmpeg_source.py release
+
     - name: Create Release with Assets
       uses: softprops/action-gh-release@v1
       with:
@@ -438,6 +445,7 @@ jobs:
 
           The `.zip` and `.yml` assets below are used by the in-app auto-updater - no need to download them manually.
           The `steno-ffmpeg-*-source.tar` asset is the source of the bundled FFmpeg (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
+          The `steno-electron-*-ffmpeg-source.tar.xz` asset is the source of the FFmpeg inside Electron (LGPL-2.1-or-later), see THIRD_PARTY_NOTICES.md.
           If there is a Linux AppImage, `steno-appimage-runtime-*-source.tar` is the source of the program at its start, with libfuse (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
 
           ### First Time Setup
@@ -461,6 +469,8 @@ jobs:
           release/*.yml
           release/*.yaml
           release/steno-ffmpeg-*-source.tar
+          release/steno-electron-*-ffmpeg-source.tar.xz
+          release/steno-electron-*-ffmpeg-source.tar.xz.sha256
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

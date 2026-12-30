@@ -47,7 +47,6 @@ on:
       - 'website/public/rpm/**'
       - 'stenoai.spec'
       - 'THIRD_PARTY_NOTICES.md'
-      - 'licenses/**'
       - 'requirements.txt'
       - 'simple_recorder.py'
       - 'src/**'
