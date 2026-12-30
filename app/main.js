@@ -121,6 +121,7 @@ const {
 } = require('./calendar-now');
 const { createMicActivity, micSourceKey } = require('./mic-activity');
 
+const { setUpSpellcheck } = require('./spellcheck');
 const { readConfigFile, readConfigFileAtLaunch, readConfigFlag, flagFromConfig } = require('./config-flags');
 const {
   loadAutoRecordMeetingsEnabled,
@@ -2524,10 +2525,18 @@ function createWindow(options = {}) {
 
 
 
-  // On macOS, hide to tray instead of destroying (like Slack, Spotify)
+  // On macOS, hide to tray instead of destroying (like Slack, Spotify).
+  // Elsewhere that is a setting, and only for a window somebody can see: a close
+  // that reaches a hidden one comes from the system (an installer, for example)
+  // and means Steno itself.
+  let hiddenAt = -Infinity;
   mainWindow.on('close', (event) => {
-    if (process.platform === 'darwin' && !isQuitting) {
+    // The second half of a double click on the close button is the same person.
+    const present = mainWindow.isVisible() || mainWindow.isMinimized();
+    const shown = present || performance.now() - hiddenAt < 1500;
+    if (!isQuitting && (process.platform === 'darwin' || (shown && !quitFlowRunning && keepsRunning()))) {
       event.preventDefault();
+      if (present) hiddenAt = performance.now();
       mainWindow.hide();
       return;
     }
@@ -2587,9 +2596,9 @@ function createTray() {
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('Steno');
-  // On Linux the desktop decides what a left click does. KDE only passes it on,
-  // so without this nothing would happen there.
-  if (process.platform === 'linux') tray.on('click', showAndFocusWindow);
+  // Windows and KDE only pass a left click on, so without this nothing would
+  // happen there. Other Linux desktops decide for themselves.
+  if (process.platform !== 'darwin') tray.on('click', showAndFocusWindow);
 
   updateTrayMenu();
 }
@@ -2911,6 +2920,13 @@ function quitAgain() {
   app.quit();
 }
 
+let spellcheck = null; // see spellcheck.js
+
+// Linux and Windows: whether closing the window leaves Steno running.
+function keepsRunning() {
+  return readConfigFlag(configJsonPath(), 'keep_running_enabled');
+}
+
 // Linux and Windows: closing the window quits the app (window-all-closed), and
 // once the window is gone there is nowhere left to ask. So while there is
 // something to ask about, or a recording is still being saved, turn the close
@@ -2940,6 +2956,9 @@ if (!gotSingleInstanceLock) {
 
   ipcMain.on('warmup-parakeet-hint', () => rewarmParakeet('renderer-hint'));
   app.on('select-client-certificate', declineClientCertificate);
+  spellcheck = setUpSpellcheck({
+    app, isEnabled: () => readConfigFlag(configJsonPath(), 'spellcheck_enabled'),
+  });
   app.on('second-instance', (event, argv) => {
     if (process.platform === 'darwin') {
       for (const arg of argv.slice(1)) meetingTransfer.openFile(arg);
@@ -3149,7 +3168,8 @@ if (!gotSingleInstanceLock) {
             helpSubmenu
           ]
         : [
-            { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit' }] },
+            // Electron gives this role a shortcut on Linux only.
+            { label: '&File', submenu: [settingsItem, { type: 'separator' }, { role: 'quit', accelerator: 'CommandOrControl+Q' }] },
             { role: 'editMenu' },
             viewItem,
             { role: 'windowMenu' },
@@ -12121,6 +12141,32 @@ ipcMain.handle('set-dock-icon', async (event, hidden) => {
     sendDebugLog(`Error setting dock icon: ${error.message}`);
     return { success: false, error: error.message };
   }
+});
+
+// Two settings of Linux and Windows. main reads both from config.json itself.
+// Saved one after the other: of two quick clicks the second has to win.
+let savingFlags = Promise.resolve();
+function saveFlag(command, enabled) {
+  savingFlags = savingFlags.then(async () => {
+    try {
+      return JSON.parse(await runPythonScript(
+        'simple_recorder.py', [command, String(Boolean(enabled))], false, {}, null, 30000 /* or a hung one would hold up the next */));
+    } catch (error) {
+      sendDebugLog(`Error in ${command}: ${error.message}`);
+      return { success: false, error: error.message };
+    }
+  });
+  return savingFlags;
+}
+ipcMain.handle('get-keep-running', () => ({ success: true, keep_running_enabled: keepsRunning() }));
+ipcMain.handle('set-keep-running', (_event, enabled) => saveFlag('set-keep-running', enabled));
+ipcMain.handle('get-spellcheck', () => (
+  { success: true, spellcheck_enabled: readConfigFlag(configJsonPath(), 'spellcheck_enabled') }
+));
+ipcMain.handle('set-spellcheck', async (_event, enabled) => {
+  const saved = await saveFlag('set-spellcheck', enabled);
+  if (saved.success) spellcheck?.apply();
+  return saved;
 });
 
 ipcMain.handle('get-menu-bar-icon', async () => {

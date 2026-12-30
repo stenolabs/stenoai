@@ -75,17 +75,17 @@ test('macOS keeps the plain icon', () => {
   assert.deepEqual(icons, ['trayIconTemplate']);
 });
 
-// KDE does nothing on a left click unless the app handles it.
-test('on Linux a click on the tray icon shows the window', () => {
-  const { handlers, calls } = trayOn('linux');
-  assert.deepEqual(handlers.map(([event]) => event), ['click']);
-  assert.deepEqual(calls, []);
-  handlers[0][1]();
-  assert.deepEqual(calls, ['restore', 'show', 'focus']);
+// Windows and KDE do nothing on a left click unless the app handles it.
+test('on Linux and Windows a click on the tray icon shows the window', () => {
+  for (const platform of ['linux', 'win32']) {
+    const { handlers, calls } = trayOn(platform);
+    assert.deepEqual(handlers.map(([event]) => event), ['click']);
+    assert.deepEqual(calls, []);
+    handlers[0][1]();
+    assert.deepEqual(calls, ['restore', 'show', 'focus']);
+  }
 });
 
-test('macOS and Windows keep their own click behaviour', () => {
-  for (const platform of ['darwin', 'win32']) {
-    assert.deepEqual(trayOn(platform).handlers, []);
-  }
+test('macOS keeps its own click behaviour', () => {
+  assert.deepEqual(trayOn('darwin').handlers, []);
 });

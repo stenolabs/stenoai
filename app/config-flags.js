@@ -23,6 +23,8 @@ const CONFIG_FLAG_DEFAULTS = Object.freeze({
   show_menu_bar_icon: true,
   auto_record_meetings_enabled: false,
   caller_id_enabled: false,
+  keep_running_enabled: false,
+  spellcheck_enabled: false,
 });
 
 // Non-boolean values main reads straight from config.json, with the default
