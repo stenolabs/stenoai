@@ -10,9 +10,15 @@ resources; this file says which component each one covers and where its source c
 | musl libc (statically linked into the Linux FFmpeg) | Linux | MIT | `licenses/musl/COPYRIGHT` | The `musl-dev` package of the build runner |
 | mingw-w64 runtime, and winpthreads where linked (statically linked into the Windows FFmpeg) | Windows | ZPL-2.1, MIT, BSD-3-Clause and public domain | `licenses/mingw-w64/COPYING`, `licenses/mingw-w64/COPYING.winpthreads` when MSYS2 ships it separately | The mingw-w64 toolchain of the build (MSYS2 UCRT64 `mingw-w64-ucrt-x86_64-gcc` in CI) |
 | Ollama | all | MIT | `licenses/ollama/LICENSE` | https://github.com/ollama/ollama at the tag pinned in `scripts/download-ollama.sh` |
+| GNU OpenMP runtime libgomp (in the Ollama archive) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1, which allows distributing it with any program | `licenses/gcc/COPYING3`, `licenses/gcc/COPYING.RUNTIME` | GCC of the `gcc-toolset` in Ollama's `Dockerfile` (written to `licenses/gcc/VERSION`), https://gcc.gnu.org/git/, as packaged for AlmaLinux 8 |
+| LLVM libc++ with libc++abi, libunwind, libomp and compiler-rt builtins (in the Ollama archive, also copied beside the backend) | Windows | Apache-2.0 WITH LLVM-exception | `licenses/llvm/*-LICENSE.TXT` | https://github.com/llvm/llvm-project at the LLVM tag of the llvm-mingw release in Ollama's release workflow (written to `licenses/llvm/VERSION`) |
+| winpthreads (`libwinpthread-1.dll` in the Ollama archive) and the mingw-w64 runtime linked into each of its binaries | Windows | winpthreads: MIT and BSD-3-Clause; the runtime: ZPL-2.1, MIT, BSD-3-Clause and public domain, as listed in its licence file | `licenses/llvm-mingw/COPYING.winpthreads`, `licenses/llvm-mingw/COPYING.MinGW-w64-runtime.txt` | https://github.com/mingw-w64/mingw-w64 at the commit of that llvm-mingw release (written to `licenses/llvm-mingw/VERSION`) |
+| metal-cpp (compiled into `libmlx.dylib` in the Ollama archive) | macOS | Apache-2.0 | `licenses/metal-cpp/LICENSE.txt` | https://developer.apple.com/metal/cpp/, the archive MLX's `CMakeLists.txt` names (written to `licenses/metal-cpp/VERSION`) |
+| {fmt} (compiled into `libmlx.dylib`) | macOS | MIT | `licenses/fmt/LICENSE` | https://github.com/fmtlib/fmt at the tag in MLX's `CMakeLists.txt` (written to `licenses/fmt/VERSION`) |
+| nlohmann/json (compiled into `libmlx.dylib`) | macOS | MIT | `licenses/nlohmann-json/LICENSE.MIT` | https://github.com/nlohmann/json at the release in MLX's `CMakeLists.txt` (written to `licenses/nlohmann-json/VERSION`) |
 | llama.cpp and ggml, with nlohmann/json and cpp-httplib (`llama-server`, `libllama*`, `libggml*`, `libmtmd` in the Ollama archive) | all | MIT | `licenses/llama.cpp/LICENSE`, `licenses/llama.cpp/LICENSE-jsonhpp`, `licenses/llama.cpp/LICENSE-cpp-httplib` | https://github.com/ggml-org/llama.cpp at the tag in Ollama's `LLAMA_CPP_VERSION` (written to `licenses/llama.cpp/VERSION`) |
 | Vulkan-Hpp (compiled into `libggml-vulkan.so` in the Ollama archive) | Linux | Apache-2.0 or MIT, used under MIT | `licenses/vulkan-hpp/LICENSE.md`, `licenses/vulkan-hpp/LICENSE-MIT` | `vulkan.hpp` from https://github.com/KhronosGroup/Vulkan-Hpp as published in https://github.com/KhronosGroup/Vulkan-Headers, at the `vulkan-sdk-` tag of the Vulkan SDK in Ollama's `Dockerfile` (`VULKANVERSION`, or its `.0` release when that version has no tag of its own; the tag used is written to `licenses/vulkan-hpp/VERSION`) |
-| MLX and MLX C (`mlx_metal_v3/` in the Ollama archive) | macOS | MIT | `licenses/mlx/LICENSE`, `licenses/mlx-c/LICENSE` | https://github.com/ml-explore/mlx and https://github.com/ml-explore/mlx-c at the commits in Ollama's `MLX_VERSION` and `MLX_C_VERSION` (written to `licenses/mlx*/VERSION`) |
+| MLX and MLX C (`mlx_metal_v3/` in the Ollama archive), with the code MLX vendors | macOS | MIT; vendored code as listed in its acknowledgements | `licenses/mlx/LICENSE`, `licenses/mlx-c/LICENSE`, `licenses/mlx/ACKNOWLEDGMENTS.md` | https://github.com/ml-explore/mlx and https://github.com/ml-explore/mlx-c at the commits in Ollama's `MLX_VERSION` and `MLX_C_VERSION` (written to `licenses/mlx*/VERSION`) |
 | FluidAudio (linked into the speaker detection helper `steno-diarize`) | macOS | Apache-2.0; the code it includes from other projects under the licences in its `ThirdPartyLicenses/` | `licenses/fluidaudio/LICENSE`, `licenses/fluidaudio/ThirdPartyLicenses/` | https://github.com/FluidInference/FluidAudio at the version pinned in `diarize-sidecar/Package.resolved` |
 | Silero VAD model weights (`src/data/silero_vad.onnx`, and `src/data/silero_vad_16k.npz` taken from it by `scripts/export_silero_weights.py`) | all | MIT | `licenses/silero-vad/silero_vad.LICENSE` | https://github.com/snakers4/silero-vad, `src/silero_vad/data/silero_vad.onnx` as of v6.2 (unchanged through v6.2.3) |
 | Speech samples `src/data/lead_in_*.wav` (one sentence per language) | all | CC-BY-4.0 | https://creativecommons.org/licenses/by/4.0/ | FLEURS, by Google (Conneau et al., 2022), https://huggingface.co/datasets/google/fleurs; from the `dev` split, trimmed to the speech and scaled in volume: de 10128878214126221959, en 10280794863324544626, es 10027710469591428283, fr 10572150933399515603, it 10055650398672901952, nl 6329212200601542666, pt 10777509745863636963, ru 10479628937192443242 |
@@ -28,13 +34,12 @@ FFmpeg runs as a separate program; Steno does not link against it. To rebuild th
 binary from the same source, run `scripts/build-ffmpeg-minimal.sh` (on Windows in an
 MSYS2 UCRT64 shell, or on Linux with `FFMPEG_TARGET=windows-x86_64`).
 
-Not listed here: the compiler runtimes in the Ollama archive (GNU
-libgomp on Linux; LLVM libc++, libomp, libunwind and winpthreads on Windows), the
-libraries MLX builds in, and the Python dependencies. The npm packages the desktop app
-ships, with their licence texts, are listed in `THIRD_PARTY_JS.txt` beside this file
-(`licenses/` in the source repository). The packages bundled into the Steno MCP server
-(the MCP SDK and zod) have their licence texts in `THIRD_PARTY_LICENSES.txt` beside the
-server and inside `Steno.mcpb`, written by `app/scripts/build-steno-mcp.mjs`.
+Not listed here: the Go modules compiled into the `ollama` binary itself. The Python
+packages are covered under "Python side of the backend" below. The npm packages the
+desktop app ships, with their licence texts, are listed in `THIRD_PARTY_JS.txt` beside
+this file (`licenses/` in the source repository). The packages bundled into the Steno
+MCP server (the MCP SDK and zod) have their licence texts in `THIRD_PARTY_LICENSES.txt`
+beside the server and inside `Steno.mcpb`, written by `app/scripts/build-steno-mcp.mjs`.
 
 llama.cpp also builds in stb_image (MIT or public domain), miniaudio (public domain
 or MIT-0) and sheredom's subprocess.h (public domain, Unlicense); their licences sit
