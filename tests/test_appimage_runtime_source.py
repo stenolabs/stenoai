@@ -62,5 +62,42 @@ class RuntimeSourceArchiveTests(unittest.TestCase):
         self.assertEqual(members[0].mode, 0o755)
         self.assertEqual({m.mode for m in members[1:]}, {0o644})
 
+def _git_clean() -> str:
+    """The script's git_clean function, which the Alpine recipe archive is made with."""
+    source = SCRIPT.read_text()
+    start = source.index("git_clean() {")
+    return source[start:source.index("\n}\n", start) + 3]
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("git"), "needs bash and git")
+class RecipeArchiveTests(unittest.TestCase):
+    def test_git_configuration_does_not_reach_the_archive(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        repo = tmp / "repo"
+        clean = {"PATH": os.environ["PATH"], "HOME": str(tmp), "GIT_CONFIG_NOSYSTEM": "1",
+                 "GIT_CONFIG_GLOBAL": os.devnull}
+        for args in (["init", "-q", str(repo)], ["-C", str(repo), "add", "."],
+                     ["-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                      "commit", "-qm", "recipe"]):
+            if args[0] == "-C" and args[2] == "add":
+                (repo / "main" / "zlib").mkdir(parents=True)
+                (repo / "main" / "zlib" / "APKBUILD").write_text("pkgname=zlib\n")
+            subprocess.run(["git", *args], env=clean, check=True)
+        hostile = tmp / "hostile.gitconfig"
+        hostile.write_text("[tar]\n\tumask = 0077\n")
+        command = _git_clean() + 'git_clean -C "$REPO" archive --format=tar HEAD main/zlib'
+
+        def archive(extra):
+            env = {**clean, "REPO": str(repo), **extra}
+            return subprocess.run(["bash", "-c", command], env=env, check=True, capture_output=True).stdout
+
+        self.assertEqual(
+            archive({}),
+            archive({"GIT_CONFIG_GLOBAL": str(hostile), "GIT_CONFIG_COUNT": "1",
+                     "GIT_CONFIG_KEY_0": "tar.umask", "GIT_CONFIG_VALUE_0": "0077"}),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

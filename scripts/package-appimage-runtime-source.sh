@@ -61,15 +61,19 @@ fetch "https://musl.libc.org/releases/musl-$MUSL_VERSION.tar.gz" \
 
 # Alpine's build recipes for the last four, with its patches. The commit is the checksum.
 # No user or system git configuration (tar.umask, attributes) reaches the archive.
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
-unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
-git init -q --template= "$WORK/aports"
+# The fetch keeps it, for a proxy or a CA the machine needs.
+git_clean() {
+    env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 \
+        git -c tar.umask=0022 -c core.attributesFile=/dev/null "$@"
+}
+git_clean init -q --template= "$WORK/aports"
 for attempt in 1 2 3; do
     git -C "$WORK/aports" fetch -q --depth 1 https://github.com/alpinelinux/aports.git "$ALPINE_APORTS" && break
     [ "$attempt" != 3 ] || exit 1
     sleep 2
 done
-git -C "$WORK/aports" -c tar.umask=0022 -c core.attributesFile=/dev/null archive -o "$PWD/alpine-recipes.tar.gz" "$ALPINE_APORTS" \
+git_clean -C "$WORK/aports" archive -o "$PWD/alpine-recipes.tar.gz" "$ALPINE_APORTS" \
     main/zstd main/zlib community/mimalloc2 main/musl
 
 cat > README.txt <<README
