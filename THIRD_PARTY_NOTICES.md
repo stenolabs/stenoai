@@ -67,8 +67,8 @@ Microsoft allows to redistribute under its Visual Studio licence terms.
 ## Electron
 
 The desktop app runs on Electron, which ships Chromium's licences in
-`LICENSES.chromium.html` and its own in `LICENSE.electron.txt` beside the app. That
-file includes FFmpeg, which Electron carries as `libffmpeg.so`, `ffmpeg.dll` or
+`LICENSES.chromium.html` and its own in `LICENSE.electron.txt` beside the app.
+`LICENSES.chromium.html` includes FFmpeg, which Electron carries as `libffmpeg.so`, `ffmpeg.dll` or
 `libffmpeg.dylib` (LGPL-2.1-or-later). Its source is Chromium's FFmpeg,
 https://chromium.googlesource.com/chromium/third_party/ffmpeg, at the revision in the
 `DEPS` of the Chromium version of the Electron release in `app/package-lock.json`.

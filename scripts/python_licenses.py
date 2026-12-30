@@ -26,6 +26,17 @@ BUILD_TOOL_PACKAGES = (
 )
 
 
+# The same tools by distribution name, for the licence file.
+BUILD_TOOL_DISTRIBUTIONS = {
+    "pyinstaller",
+    "pyinstaller-hooks-contrib",
+    "altgraph",
+    "macholib",
+    "pefile",
+    "pywin32-ctypes",
+}
+
+
 def reject_build_tool_modules(pure_toc) -> None:
     """Fail the build when Analysis put a build tool's module into the archive.
 
@@ -45,7 +56,7 @@ def reject_build_tool_modules(pure_toc) -> None:
 
 # --- The licence file of the bundled Python packages -----------------------
 #
-#   python scripts/python_licenses.py dist/stenoai --out licenses/python/linux.txt
+#   python scripts/python_licenses.py dist/stenoai --platform linux
 #
 # run in the environment the bundle was built from (it needs PyInstaller to
 # read the archive, and the installed packages' metadata). --site points at
@@ -66,6 +77,7 @@ def python_licence_datas(repo_root: Path, *, platform: str = sys.platform) -> li
     return [(str(path), "licenses")]
 
 
+_NOT_TEXT = {".py", ".pyc", ".pyi", ".so", ".pyd", ".dll", ".dylib", ".json", ".png", ".h", ".c", ".js", ".html"}
 _LICENSE_NAME = re.compile(r"(licen[cs]e|copying|notice|thirdpartynotices)", re.IGNORECASE)
 
 
@@ -109,7 +121,7 @@ def bundled_distributions(modules: set, internal: Path, paths=None) -> list:
         name = dist.metadata["Name"]
         if not name:
             continue  # a stray, empty .dist-info folder
-        if name.split(".")[0] in BUILD_TOOL_PACKAGES or name.lower() == "pyinstaller":
+        if re.sub(r"[-_.]+", "-", name).lower() in BUILD_TOOL_DISTRIBUTIONS:
             continue
         for f in dist.files or []:
             parts = f.parts
@@ -127,9 +139,13 @@ def licence_texts(dist) -> list:
     declared = {Path(name).name for name in (dist.metadata.get_all("License-File") or [])}
     texts = []
     for f in sorted(dist.files or [], key=str):
-        if not (_LICENSE_NAME.search(f.name) or f.name in declared) or any(p in ("tests", "test") for p in f.parts):
+        # PEP 639: everything under .dist-info/licenses/ is a licence file.
+        pep639 = len(f.parts) > 2 and f.parts[0].endswith(".dist-info") and f.parts[1] == "licenses"
+        if not (pep639 or _LICENSE_NAME.search(f.name) or f.name in declared):
             continue
-        if f.suffix in (".py", ".pyc", ".pyi", ".so", ".pyd", ".dll", ".dylib"):
+        if any(p in ("tests", "test", "testing", "_tests") for p in f.parts):
+            continue
+        if f.suffix.lower() in _NOT_TEXT:
             continue
         path = Path(dist.locate_file(f))
         if path.is_file():
