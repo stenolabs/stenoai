@@ -1,0 +1,38 @@
+{
+  "inputs": ["./package.json"],
+  "output": "../licenses/THIRD_PARTY_JS.txt",
+  "lineEnding": "lf",
+  "exclude": [
+    "electron",
+    "@electron/get",
+    "@electron-internal/extract-zip",
+    "env-paths",
+    "progress",
+    "sumchecker",
+    "undici",
+    "undici-types",
+    "@types/node",
+    "@types/react",
+    "@types/react-dom",
+    "csstype"
+  ],
+  "replace": {
+    "@radix-ui/number": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-compose-refs": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-context": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-direction": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-id": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-use-callback-ref": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-use-escape-keydown": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-use-layout-effect": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-use-previous": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-use-rect": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/react-use-size": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "@radix-ui/rect": "./overrides/radix-ui-primitives.LICENSE.txt",
+    "electron-audio-loopback": "./overrides/electron-audio-loopback.LICENSE.txt",
+    "lazy-val": "./overrides/lazy-val.LICENSE.txt",
+    "posthog-node": "./overrides/posthog-node.LICENSE.txt",
+    "react-remove-scroll-bar": "./overrides/react-remove-scroll-bar.LICENSE.txt",
+    "victory-vendor": "./overrides/victory-vendor.LICENSE.txt"
+  }
+}
