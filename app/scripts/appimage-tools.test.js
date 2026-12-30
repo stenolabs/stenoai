@@ -19,9 +19,15 @@ function fakeTools(t, { linked = false } = {}) {
   const root = path.join(parent, 'tools');
   const libraries = path.join(parent, 'libraries');
   fs.mkdirSync(path.join(root, 'runtimes'), { recursive: true });
-  fs.mkdirSync(path.join(root, 'lib'));
+  fs.mkdirSync(root, { recursive: true });
+  if (linked) {
+    fs.mkdirSync(path.join(parent, 'lib'));
+    fs.symlinkSync('../lib', path.join(root, 'lib'));
+  }
+  fs.mkdirSync(path.join(root, 'lib/arm64'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'lib/arm64/libindicator3.so.7'), 'library');
   fs.mkdirSync(libraries);
-  for (const file of ['mksquashfs', 'desktop-file-validate', 'runtimes/runtime-x64']) {
+  for (const file of ['mksquashfs', 'desktop-file-validate', 'runtimes/runtime-x64', 'runtimes/runtime-arm64']) {
     fs.writeFileSync(path.join(root, file), file, { mode: 0o755 });
   }
   fs.writeFileSync(path.join(libraries, 'libindicator3.so.7.0.0'), 'library');
@@ -53,3 +59,14 @@ for (const linked of [false, true]) {
     assert.deepEqual(fs.readdirSync(path.join(root, 'lib/x64')).sort(), ['libindicator3.so.7', 'libindicator3.so.7.0.0']);
   });
 }
+
+test('several architectures can be packed in one run', { skip: process.platform === 'win32' }, async (t) => {
+  fakeTools(t);
+  await useAppImageToolsWithoutLibraries('1.0.3', Arch.x64);
+  await useAppImageToolsWithoutLibraries('1.0.3', Arch.arm64);
+
+  for (const arch of [Arch.x64, Arch.arm64]) {
+    const tools = await getAppImageTools('1.0.3', arch);
+    assert.deepEqual(fs.readdirSync(tools.runtimeLibraries), []);
+  }
+});

@@ -608,11 +608,17 @@ jobs:
               if grep -qx latest-linux.yml <<< "$ASSETS"; then
                 gh release delete-asset "$TAG" latest-linux.yml --yes
               fi
+              # Before the AppImage, which must not be offered without this source.
+              # --clobber deletes first, so a second run keeps what is there.
+              SOURCE=$(basename app/dist/steno-appimage-runtime-*-source.tar)
+              PUBLISHED=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded").name')
+              if ! grep -qxF "$SOURCE" <<< "$PUBLISHED"; then
+                gh release upload "$TAG" "app/dist/$SOURCE" --clobber
+              fi
               for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
                 if [ -n "${RPM_IS_PUBLISHED:-}" ] && [ "$f" = "$RPM" ]; then continue; fi
                 gh release upload "$TAG" "$f" --clobber
               done
-              gh release upload "$TAG" app/dist/steno-appimage-runtime-*-source.tar --clobber
               # Last: from here on, installed apps fetch the packages it names, and
               # the website offers the .rpm to dnf.
               gh release upload "$TAG" app/dist/stenoAI-linux-rpm-repodata.tar.gz --clobber

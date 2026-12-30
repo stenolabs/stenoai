@@ -20,10 +20,12 @@ async function useAppImageToolsWithoutLibraries(toolsVersion, arch) {
   process.once('exit', () => fs.rmSync(copy, { recursive: true, force: true }));
   fs.cpSync(fs.realpathSync(original), copy, { recursive: true, verbatimSymlinks: true });
 
-  // A new folder, not an emptied one: it could be a link to the original.
+  // New folders, not emptied ones: they could be links to the original. One for
+  // every architecture, because electron-builder can pack several in one run.
   const libraries = path.join(copy, 'lib');
+  const architectures = fs.readdirSync(path.dirname(runtimeLibraries));
   fs.rmSync(libraries, { recursive: true });
-  fs.mkdirSync(path.join(libraries, path.basename(runtimeLibraries)), { recursive: true });
+  for (const name of architectures) fs.mkdirSync(path.join(libraries, name), { recursive: true });
   process.env.APPIMAGE_TOOLS_PATH = copy;
 }
 

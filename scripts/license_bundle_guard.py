@@ -39,8 +39,8 @@ REQUIRED_LICENSES = {
 # libindicator, GPL-3.0, to an AppImage (app/scripts/appimage-tools.js), and
 # libappindicator, which needs it.
 _GPL_LIBRARY = re.compile(
-    # Python wheels put a checksum into the name: libreadline-1234abcd.so.8
-    r"lib(readline|history|gdbm(_compat)?|db(_cxx)?|(ayatana-)?(app)?indicator3?)(-[\w.]+)?\.so(\.|$)"
+    # Python wheels put checksums into the name: libreadline-1234abcd.so.8
+    r"lib(readline|history|gdbm(_compat)?|db(_cxx)?|(ayatana-)?(app)?indicator3?)(-[\w.]+)*\.so(\.|$)"
 )
 
 _SCRIPT = {"steno-diarize": "scripts/build-diarize-sidecar.sh"}
