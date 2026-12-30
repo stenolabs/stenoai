@@ -176,6 +176,12 @@ jobs:
         echo "Expected arch: ${{ matrix.arch }}"
         echo "Backend built successfully"
 
+    # The licence list of the Python side is written from a build
+    # (scripts/python_licenses.py). A component it does not name fails the
+    # build; other versions only warn, since requirements.txt has ranges.
+    - name: Compare the Python licence list with this build
+      run: python scripts/python_licenses.py dist/stenoai --check
+
     # Blocks the DMG build if the Ollama/pip-mlx libmlx.dylib ABI collision has
     # re-appeared (see scripts/verify_mlx_bundle.py) - a shipped-but-broken MLX
     # summarization path is exactly what this release gate must catch.
