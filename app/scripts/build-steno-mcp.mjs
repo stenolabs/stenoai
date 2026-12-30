@@ -65,37 +65,50 @@ export function buildManifest(version) {
   };
 }
 
-const LICENSE_FILE = /^(licen[cs]e|copying)(\.(md|txt))?$/i;
+// LICENSE, LICENSE.md, LICENSE-MIT, LICENCE.APACHE2, COPYING.LESSER, UNLICENSE ...
+const LICENSE_FILE = /^(un)?licen[cs]e([.-][\w.-]+)?$|^copying([.-][\w.-]+)?$/i;
 // Apache-2.0 section 4(d): a NOTICE file travels with the licence.
-const NOTICE_FILE = /^notice(\.(md|txt))?$/i;
+const NOTICE_FILE = /^notice([.-][\w.-]+)?$/i;
+const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-// The npm packages Rollup took modules from, read from the build's own module
-// list, so the licence file follows exactly what is in index.mjs.
-export function bundledPackages(moduleIds) {
-  const roots = new Set();
-  for (const id of moduleIds) {
-    const file = id.replace(/\\/g, '/').replace(/^\0/, '').split('?')[0];
+// The npm packages Rollup took code from, read from the build's own module
+// list, so the licence file follows exactly what is in index.mjs. `modules`
+// maps module id to { renderedLength }, as in a Rollup output chunk.
+export function bundledPackages(modules) {
+  const roots = new Map();
+  for (const [id, info] of Object.entries(modules)) {
+    if (info && info.renderedLength === 0) continue; // tree-shaken away
+    // Plugins prefix ids with \0 and sometimes a "name:" namespace.
+    const file = id.replace(/\\/g, '/').replace(/^\0[\w-]*:?/, '').split('?')[0];
     const at = file.lastIndexOf('/node_modules/');
     if (at === -1) continue;
     const rest = file.slice(at + '/node_modules/'.length).split('/');
+    if (rest[0].startsWith('.')) continue; // .vite, .cache: no package
     const depth = rest[0].startsWith('@') ? 2 : 1;
-    roots.add(file.slice(0, at + '/node_modules/'.length) + rest.slice(0, depth).join('/'));
+    const root = file.slice(0, at + '/node_modules/'.length) + rest.slice(0, depth).join('/');
+    roots.set(root, true);
   }
-  return [...roots]
-    .map((root) => {
-      const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-      const licenseFile = fs.readdirSync(root).find((name) => LICENSE_FILE.test(name));
-      if (!licenseFile) {
-        throw new Error(`steno-mcp: ${pkg.name}@${pkg.version} is bundled but ships no licence file`);
-      }
-      const read = (name) => fs.readFileSync(path.join(root, name), 'utf8').replace(/\r\n?/g, '\n').trim();
-      const license = read(licenseFile);
-      if (!license) throw new Error(`steno-mcp: the licence file of ${pkg.name}@${pkg.version} is empty`);
-      const notices = fs.readdirSync(root).filter((name) => NOTICE_FILE.test(name)).map(read).filter(Boolean);
-      const text = [license, ...notices].join('\n\n');
-      return { name: pkg.name, version: pkg.version, license: pkg.license, text };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  const packages = new Map();
+  for (const root of roots.keys()) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    const key = `${pkg.name}@${pkg.version}`;
+    if (packages.has(key)) continue;
+    const files = fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name)
+      .sort(byCodePoint);
+    const read = (name) => fs.readFileSync(path.join(root, name), 'utf8').replace(/\r\n?/g, '\n').trim();
+    const licenses = files.filter((name) => LICENSE_FILE.test(name)).map(read).filter(Boolean);
+    if (!licenses.length) throw new Error(`steno-mcp: ${key} is bundled but ships no licence file`);
+    const notices = files.filter((name) => NOTICE_FILE.test(name)).map(read).filter(Boolean);
+    const declared =
+      typeof pkg.license === 'string'
+        ? pkg.license
+        : pkg.license?.type ?? (Array.isArray(pkg.licenses) ? pkg.licenses.map((l) => l.type ?? l).join(' OR ') : 'see below');
+    packages.set(key, { name: pkg.name, version: pkg.version, license: declared, text: [...licenses, ...notices].join('\n\n') });
+  }
+  return [...packages.values()].sort((a, b) => byCodePoint(a.name, b.name) || byCodePoint(a.version, b.version));
 }
 
 export function licensesText(packages) {
@@ -144,7 +157,7 @@ export async function buildStenoMcp({ outDir = path.join(SRC, 'dist'), quiet = f
   fs.writeFileSync(path.join(outDir, 'icon.png'), icon);
 
   const outputs = (Array.isArray(result) ? result : [result]).flatMap((r) => r.output);
-  const packages = bundledPackages(outputs.flatMap((chunk) => chunk.moduleIds ?? []));
+  const packages = bundledPackages(Object.assign({}, ...outputs.map((chunk) => chunk.modules ?? {})));
   if (!packages.length) throw new Error('steno-mcp: no bundled packages found; the licence list would be empty');
   const licenses = Buffer.from(licensesText(packages));
   fs.writeFileSync(path.join(outDir, 'THIRD_PARTY_LICENSES.txt'), licenses);
