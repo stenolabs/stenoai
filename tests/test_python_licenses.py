@@ -1,9 +1,16 @@
+import tempfile
 import unittest
 from pathlib import Path
 
-import tempfile
-
-from scripts.python_licenses import BUILD_TOOL_PACKAGES, OUTPUT, PLATFORMS, python_licence_datas, reject_build_tool_modules
+from scripts.python_licenses import (
+    BUILD_TOOL_PACKAGES,
+    OUTPUT,
+    PLATFORMS,
+    bundled_distributions,
+    licence_texts,
+    python_licence_datas,
+    reject_build_tool_modules,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -60,6 +67,41 @@ class PythonLicenceFileTests(unittest.TestCase):
     def test_spec_bundles_it(self):
         lines = [line.strip() for line in (REPO / "stenoai.spec").read_text(encoding="utf-8").splitlines()]
         self.assertIn("datas += python_licence_datas(Path(SPECPATH))", lines)
+
+
+def _fake_dist(site: Path, name: str, files: dict, licence_files=()) -> None:
+    info = site / f"{name.replace('-', '_')}-1.0.dist-info"
+    info.mkdir(parents=True)
+    meta = ["Metadata-Version: 2.4", f"Name: {name}", "Version: 1.0"] + [f"License-File: {f}" for f in licence_files]
+    (info / "METADATA").write_text("\n".join(meta) + "\n")
+    for rel, body in files.items():
+        (site / rel).parent.mkdir(parents=True, exist_ok=True)
+        (site / rel).write_text(body)
+    record = list(files) + [f"{info.name}/METADATA"]
+    (info / "RECORD").write_text("".join(f"{r},,\n" for r in record))
+
+
+class BundledDistributionTests(unittest.TestCase):
+    def test_matches_whole_modules_and_bundled_files_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            site, internal = Path(tmp, "site"), Path(tmp, "_internal")
+            _fake_dist(site, "ns-api", {"ns/api/__init__.py": "", "ns_api-1.0.dist-info/licenses/LICENSE": "api licence"})
+            _fake_dist(site, "ns-sdk", {"ns/sdk/__init__.py": "", "ns/sdk/data.bin": ""})
+            _fake_dist(site, "native", {"native/_ext.so": "", "native.libs/libz.so": ""})
+            _fake_dist(site, "unused", {"unused.py": ""})
+            _fake_dist(site, "pefile", {"pefile.py": ""})
+            (internal / "native.libs").mkdir(parents=True)
+            (internal / "native.libs" / "libz.so").write_text("")
+            (internal / "ns_sdk-1.0.dist-info").mkdir()  # metadata alone is not code
+            found = bundled_distributions({"ns", "ns.api", "pefile"}, internal, [str(site)])
+            self.assertEqual([d.metadata["Name"] for d in found], ["native", "ns-api"])
+
+    def test_licence_files_named_in_metadata_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp)
+            _fake_dist(site, "odd", {"odd/__init__.py": "", "odd/COPYRIGHT": "odd terms", "odd/tests/LICENSE": "x"}, ["odd/COPYRIGHT"])
+            (dist,) = bundled_distributions({"odd"}, site / "none", [str(site)])
+            self.assertEqual([name for name, _ in licence_texts(dist)], ["odd/COPYRIGHT"])
 
 
 if __name__ == "__main__":

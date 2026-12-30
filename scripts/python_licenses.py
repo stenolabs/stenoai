@@ -69,12 +69,12 @@ def python_licence_datas(repo_root: Path, *, platform: str = sys.platform) -> li
 _LICENSE_NAME = re.compile(r"(licen[cs]e|copying|notice|thirdpartynotices)", re.IGNORECASE)
 
 
-def bundled_top_level_names(dist_dir: Path) -> set:
-    """Top-level module and file names in a onedir bundle: its archive and _internal/."""
+def bundled_names(dist_dir: Path) -> tuple:
+    """The module names in a onedir bundle's archive, and its _internal/ folder."""
     from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
 
     exe = next(p for p in (dist_dir / "stenoai", dist_dir / "stenoai.exe") if p.is_file())
-    names = set()
+    modules = set()
     archive = CArchiveReader(str(exe))
     for name, entry in archive.toc.items():
         if entry[-1] != "z":
@@ -82,30 +82,52 @@ def bundled_top_level_names(dist_dir: Path) -> set:
         with tempfile.TemporaryDirectory() as tmp:
             pyz = Path(tmp) / "pyz"
             pyz.write_bytes(archive.extract(name))
-            names.update(n.split(".")[0] for n in ZlibArchiveReader(str(pyz)).toc)
-    for entry in (dist_dir / "_internal").iterdir():
-        names.add(entry.name.split(".")[0].split("-")[0])
-    return names
+            modules.update(ZlibArchiveReader(str(pyz)).toc)
+    return modules, dist_dir / "_internal"
 
 
-def bundled_distributions(top_level: set, paths=None) -> list:
+def _module_name(parts) -> str:
+    """numpy/linalg/__init__.py -> numpy.linalg; six.py -> six; anything else -> ''."""
+    if not parts or not parts[-1].endswith((".py", ".pyc")):
+        return ""
+    stem = parts[-1].rsplit(".", 1)[0]
+    names = list(parts[:-1]) + ([] if stem == "__init__" else [stem])
+    return ".".join(names)
+
+
+def bundled_distributions(modules: set, internal: Path, paths=None) -> list:
+    """The installed distributions with a module in the archive or a file in _internal/.
+
+    A file counts when it sits under _internal/ at the path it has in
+    site-packages (extension modules, .libs folders, data). Matching on whole
+    module names and paths keeps namespace packages apart: an installed
+    opentelemetry-sdk does not count because opentelemetry-api's modules are
+    bundled.
+    """
     found = {}
     for dist in importlib.metadata.distributions(**({"path": paths} if paths else {})):
-        names = set()
+        name = dist.metadata["Name"]
+        if not name:
+            continue  # a stray, empty .dist-info folder
+        if name.split(".")[0] in BUILD_TOOL_PACKAGES or name.lower() == "pyinstaller":
+            continue
         for f in dist.files or []:
             parts = f.parts
-            if parts and parts[0] not in ("..", "bin") and not parts[0].endswith((".dist-info", ".egg-info")):
-                names.add(parts[0].split(".")[0])
-        name = dist.metadata["Name"]
-        if names & top_level and name.split(".")[0] not in BUILD_TOOL_PACKAGES and name.lower() != "pyinstaller":
-            found.setdefault(name.lower(), dist)
+            if not parts or parts[0] in ("..", "bin") or parts[0].endswith((".dist-info", ".egg-info")):
+                continue
+            module = _module_name(parts)
+            if (module and module in modules) or (not module and internal.joinpath(*parts).is_file()):
+                found.setdefault(name.lower(), dist)
+                break
     return [found[k] for k in sorted(found)]
 
 
 def licence_texts(dist) -> list:
+    """The licence files a distribution ships: those its metadata names, and any LICENSE/COPYING/NOTICE."""
+    declared = {Path(name).name for name in (dist.metadata.get_all("License-File") or [])}
     texts = []
     for f in sorted(dist.files or [], key=str):
-        if not _LICENSE_NAME.search(f.name) or any(p in ("tests", "test") for p in f.parts):
+        if not (_LICENSE_NAME.search(f.name) or f.name in declared) or any(p in ("tests", "test") for p in f.parts):
             continue
         if f.suffix in (".py", ".pyc", ".pyi", ".so", ".pyd", ".dll", ".dylib"):
             continue
@@ -185,22 +207,19 @@ def main(argv=None) -> int:
                         default={"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux"))
     parser.add_argument("--site", action="append", help="site-packages of the bundle's build, if not this one")
     parser.add_argument("--python-version", default=platform_module.python_version())
-    parser.add_argument("--pyinstaller-version", help="when the bundle was built with another PyInstaller")
     args = parser.parse_args(argv)
 
-    dists = bundled_distributions(bundled_top_level_names(args.dist_dir), args.site)
+    modules, internal = bundled_names(args.dist_dir)
+    dists = bundled_distributions(modules, internal, args.site)
     pyi = importlib.metadata.distribution("pyinstaller")
     copying = next(f for f in pyi.files if f.name.upper().startswith("COPYING"))
     bootloader = (
-        args.pyinstaller_version or pyi.version,
+        pyi.version,
         Path(pyi.locate_file(copying)).read_text(encoding="utf-8").replace("\r\n", "\n").strip(),
     )
     out = _LICENCE_DIR / OUTPUT.format(platform=args.platform)
-    out.write_text(
-        render(dists, platform=args.platform, python_version=args.python_version, bootloader=bootloader),
-        encoding="utf-8",
-        newline="\n",
-    )
+    with open(out, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(render(dists, platform=args.platform, python_version=args.python_version, bootloader=bootloader))
     print(f"{out}: CPython {args.python_version}, {len(dists)} packages")
     return 0
 

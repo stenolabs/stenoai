@@ -50,14 +50,15 @@ available as named:
 | --- | --- | --- | --- |
 | certifi (CA certificate bundle) | all | MPL-2.0 | https://github.com/certifi/python-certifi, the version in the licence file |
 | tqdm | all | MPL-2.0 and MIT | https://github.com/tqdm/tqdm, the version in the licence file |
-| libgfortran and libquadmath (`numpy.libs`, with OpenBLAS) | Linux | libgfortran: GPL-3.0-or-later with the GCC Runtime Library Exception; libquadmath: LGPL-2.1-or-later | GCC, https://gcc.gnu.org; the versions numpy's wheel names in its licence file |
-| libgomp, GNU OpenMP (`pywhispercpp.libs`) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | GCC, https://gcc.gnu.org |
+| libgfortran and libquadmath (`numpy.libs`, with OpenBLAS) | Linux | libgfortran: GPL-3.0-or-later with the GCC Runtime Library Exception; libquadmath: LGPL-2.1-or-later | GCC, https://gcc.gnu.org/git/ (folders libgfortran and libquadmath). numpy's wheel copies them unmodified from its manylinux build image |
+| libgomp, GNU OpenMP (`pywhispercpp.libs`) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | GCC, https://gcc.gnu.org/git/ (folder libgomp). pywhispercpp's wheel copies it unmodified from its manylinux build image |
 | PyInstaller bootloader (the program that starts the backend) | all | GPL-2.0-or-later with the bootloader exception, which allows distributing it with any program | https://github.com/pyinstaller/pyinstaller at the version in the licence file |
 
 PyInstaller's own Python modules are not part of the bundle; `stenoai.spec` fails
 the build if they get in.
 
-Not covered yet: hf_xet, jiter and pydantic_core are written in Rust and compile in
+Not covered yet: the GCC versions of libgfortran, libquadmath and libgomp, which
+the stripped binaries do not record; hf_xet, jiter and pydantic_core are written in Rust and compile in
 crates whose licences their wheels do not ship; the Windows bundle carries Microsoft
 Visual C++ runtime files (`msvcp140*.dll`, `vcruntime140*.dll`, `vcomp140*.dll`,
 `ucrtbase.dll`, `api-ms-win-*.dll`) from the wheels and the python.org build, which
