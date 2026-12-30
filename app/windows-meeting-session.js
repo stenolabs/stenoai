@@ -81,6 +81,7 @@ class WindowsMeetingSession {
     if (!this.isWindows) return null;
     const { setInterval, clearInterval } = this.timers;
     let lastLine = this.now();
+    let protocolFailed = false;
     proc.stdin.on('error', () => {});
     const timer = setInterval(() => {
       if (current() && this.now() - lastLine > 15000) {
@@ -89,8 +90,14 @@ class WindowsMeetingSession {
       }
     }, 5000);
     return {
-      current,
-      overflow: length => { if (length <= 128 * 1024) return false; this.detector.suspend(); return true; },
+      current: () => current() && !protocolFailed,
+      overflow: length => {
+        if (length <= 128 * 1024) return false;
+        protocolFailed = true;
+        this.detector.suspend();
+        try { proc.kill(); } catch (_) { /* supervisor/watchdog retries recovery */ }
+        return true;
+      },
       line: line => { try { if (validateSnapshot(JSON.parse(line))) lastLine = this.now(); } catch (_) { /* malformed protocol is not a heartbeat */ } },
       close: () => { clearInterval(timer); if (current()) this.detector.suspend(); },
     };

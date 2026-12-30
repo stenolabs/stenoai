@@ -9,7 +9,7 @@ const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 
 function section(start, end) { return source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))); }
 function harness() {
   const context = {
-    process: { platform: 'win32' }, autoStartedSession: { windowsMeeting: true, meetingToken: 'call-a', app_id: 'a', recordingId: '1' },
+    process: { platform: 'win32' }, autoStartedSession: { windowsMeeting: true, meetingToken: 'call-a', app_id: 'a', recordingId: '1', recording: true, id: 1 },
     recordingRuntimeState: { startedAtMs: 1 }, recordingRequestVersion: 0, pendingRecordingStarts: 0,
     recordingStartCount: 1,
     micMonitorEndsWithMeeting: false, offeredDetection: null, stoppedMeetingCount: 0,
@@ -23,8 +23,7 @@ function harness() {
     autoStarts: { startFailed() {}, pendingId: () => null, startRefused() {} }, clearTimeout() {}, setTimeout() { throw new Error('An unrelated recording must not be paused'); },
     windowsDetector: { replacementFor: () => null, reset() {} },
   };
-  context.ownMeeting = () => context.autoStartedSession;
-  context.waitingMeeting = () => null;
+  context.MEETING_START_WAIT_MS = 10000;
   context.withdrawDetection = () => { context.offeredDetection = null; };
   context.markRecordingPaused = () => {};
   context.resumePausedRecording = () => { context.resumes = (context.resumes || 0) + 1; };
@@ -42,6 +41,7 @@ function harness() {
     set: detector => { context.windowsMeetings.detector = detector; },
   });
   vm.createContext(context);
+  vm.runInContext(section('function waitingMeeting()', 'function clearAutoStartedSession()'), context);
   vm.runInContext(section('function windowsMeetingStillActive(', '\n\n\nfunction humanizeAppName') +
     section('function clearAutoStartedSession()', '// Opt-in dev tool:') +
     section('function clearBrowserRecheck(', '// E2E: a spec plays') +
@@ -64,6 +64,7 @@ test('a Windows queued request expires while waiting for previous capture to clo
 test('a stale token cannot record a later occurrence of the same process', async () => {
   const h = harness(); h.autoStartedSession.meetingToken = 'call-b';
   h.autoStartedSession.id = 2;
+  h.autoStartedSession.recording = false;
   const refused = [];
   h.autoStarts.pendingId = () => 7;
   h.autoStarts.startRefused = id => { if (id === 7) refused.push(id); };
@@ -74,10 +75,43 @@ test('a stale token cannot record a later occurrence of the same process', async
 
 test('an expired owned Windows start immediately releases pending auto-record state', async () => {
   const h = harness(); let failed = 0;
+  h.autoStartedSession.recording = false;
   h.autoStarts.startFailed = () => failed++;
   h.micActiveApps.clear();
   assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
   assert.equal(h.autoStartedSession, null); assert.equal(failed, 1);
+});
+
+test('a refused duplicate start preserves the running Windows meeting and its end handling', async () => {
+  const h = harness(), timers = [];
+  h.sendDebugLog = () => {};
+  h.mainWindow = null;
+  h.MEETING_END_AUTOSTOP_GRACE_MS = 10000;
+  h.systemAudioRecordingActive = true;
+  h.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+  const session = h.autoStartedSession;
+  const answer = await h.start(null, 'Duplicate', 'auto_record', undefined, 'call-a');
+  assert.equal(answer.success, false);
+  assert.equal(answer.error, 'Recording already in progress');
+  assert.equal(h.autoStartedSession, session);
+  h.handleMicStop({ app_id: 'a', windowsMeeting: true });
+  assert.equal(timers.length, 1, 'the preserved meeting still schedules its end');
+  assert.equal(timers[0].ms, 0);
+  timers[0].fn();
+  assert.equal(h.autoStartedSession.paused, true);
+  assert.equal(timers[1].ms, 10000, 'auto-stop remains armed after the pause');
+});
+
+test('an expired non-recording Windows session cannot consume a new same-app detection', async () => {
+  const h = harness(), evaluated = [];
+  h.autoStartedSession = { windowsMeeting: true, app_id: 'a', recording: false,
+    requestedAt: 0, meetingKey: 'ms-teams.exe:42', paused: true };
+  Object.assign(h, { STENO_BUNDLE_ID: 'steno', callerId: null, lastNotifiedAt: new Map(),
+    evaluateMicStart: evt => evaluated.push(evt.app_id) });
+  await h.handleMicEvent(JSON.stringify({ event: 'start', app_id: 'a', windowsMeeting: true,
+    meetingKey: 'ms-teams.exe:42', pid: 42 }), true);
+  assert.deepEqual(evaluated, ['a']);
+  assert.equal(h.resumes, undefined);
 });
 
 test('snapshot handling uses cached detection consent and disabling it expires queued requests', async () => {
@@ -165,7 +199,7 @@ for (const pid of [42, 43]) test(`Windows resumes during grace with a new occurr
   h.lastNotifiedAt = new Map(); h.clearTimeout = timer => cancelled.push(timer);
   h.mainWindow = { isDestroyed: () => false, webContents: { send: channel => sent.push(channel) } };
   h.autoStartedSession = { windowsMeeting: true, app_id: 'old', meetingKey: 'ms-teams.exe:42', recordingId: '1',
-    recordingAtPause: 1, paused: true, pauseTimer: 'pause', autoStopTimer: 'stop' };
+    recording: true, recordingAtPause: 1, paused: true, pauseTimer: 'pause', autoStopTimer: 'stop' };
   if (pid !== 42) h.windowsDetector.replacementFor = () => ({ app_id: 'new' });
   await h.handleMicEvent(JSON.stringify({ event: 'start', windowsMeeting: true, detectionKind: 'native', app_id: 'new', meetingKey: `ms-teams.exe:${pid}`, pid }), true);
   assert.equal(h.autoStartedSession.app_id, 'new');
@@ -202,7 +236,7 @@ test('a new browser tab occurrence cannot resume a paused recording', async () =
     mainWindow: { isDestroyed: () => false, webContents: { send: message => sent.push(message) } },
   });
   h.autoStartedSession = { windowsMeeting: true, app_id: 'windows:chrome.exe:family:1',
-    meetingKey: 'chrome.exe:family', paused: true, recordingAtPause: 1 };
+    meetingKey: 'chrome.exe:family', recording: true, paused: true, recordingAtPause: 1 };
   await h.handleMicEvent(JSON.stringify({ event: 'start', windowsMeeting: true, detectionKind: 'browser',
     app_id: 'windows:chrome.exe:family:2', meetingKey: 'chrome.exe:family', pid: 200 }), true);
   assert.equal(h.autoStartedSession.paused, true);
@@ -239,7 +273,7 @@ test('native PID handoff preserves the owned recording until the replacement als
   h.STENO_BUNDLE_ID = 'steno'; h.callerId = null; h.lastNotifiedAt = new Map(); h.sendDebugLog = () => {};
   h.systemAudioRecordingActive = true;
   h.MEETING_END_AUTOSTOP_GRACE_MS = 10000;
-  h.autoStartedSession = { windowsMeeting: true, app_id: 'windows:ms-teams.exe:100:1', meetingKey: 'ms-teams.exe:100', pid: 100, recordingId: '1' };
+  h.autoStartedSession = { windowsMeeting: true, app_id: 'windows:ms-teams.exe:100:1', meetingKey: 'ms-teams.exe:100', pid: 100, recordingId: '1', recording: true };
   h.mainWindow = { isDestroyed: () => false, webContents: { send: channel => requests.push(channel) } };
   h.setTimeout = (fn, ms) => { const timer = { fn, ms }; timers.push(timer); return timer; };
   h.windowsDetector = new WindowsMeetingDetector({ now: () => at, onEvent: evt => pending.push(h.handleMicEvent(JSON.stringify(evt), true)) });

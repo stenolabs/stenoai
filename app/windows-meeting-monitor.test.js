@@ -6,10 +6,10 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { WindowsMeetingSession } = require('./windows-meeting-session');
-function supervisor() {
+function supervisor(platform = 'win32') {
   const source = fs.readFileSync(require('node:path').join(__dirname, 'main.js'), 'utf8');
   const code = source.slice(source.indexOf('function startMicMonitor() {'), source.indexOf('async function handleMicEvent('));
-  const timers = new Map(), children = [], lines = [];
+  const timers = new Map(), children = [], lines = [], logs = [];
   let clock = 0;
   function timer(fn, ms, repeat) { const id = { unref() {} }; timers.set(id, { fn, ms, repeat, at: clock + ms }); return id; }
   const context = {
@@ -23,10 +23,13 @@ function supervisor() {
     stoppedMeetingCount: 0, detectedMeetingCount: 0,
     pendingMicStarts: require('./mic-activity').createMicActivity({ isAlive: () => true }),
     browserRechecks: new Map(),
-    process: { platform: 'win32', pid: 999 }, performance: { now: () => clock },
+    process: { platform, pid: 999 }, performance: { now: () => clock },
+    PW_DUMP_MONITOR_ARGS: require('./linux-mic-monitor').PW_DUMP_MONITOR_ARGS,
+    createLinuxMicTracker: require('./linux-mic-monitor').createLinuxMicTracker,
+    withoutBackendCredentials: env => env,
     windowsDetector: { suspend() { this.suspended = true; }, reset() {} },
     lastNotifiedAt: new Map(), micActiveApps: new Set(['established']),
-    clearAutoStartedSession() {}, getMicMonitorPath: () => 'monitor.exe', fs: { existsSync: () => true }, sendDebugLog() {},
+    clearAutoStartedSession() {}, getMicMonitorPath: () => 'monitor.exe', fs: { existsSync: () => true }, sendDebugLog: message => logs.push(message),
     handleMicEvent: line => lines.push(line),
     setTimeout: (fn, ms) => timer(fn, ms, false), clearTimeout: id => timers.delete(id),
     setInterval: (fn, ms) => timer(fn, ms, true), clearInterval: id => timers.delete(id),
@@ -43,7 +46,7 @@ function supervisor() {
     timers: context,
   });
   vm.createContext(context); vm.runInContext(code, context);
-  return { context, children, lines, timers, advance(ms) {
+  return { context, children, lines, timers, logs, advance(ms) {
     const until = clock + ms;
     while (true) {
       const pending = [...timers].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
@@ -63,6 +66,20 @@ test('supervisor launches once, frames split lines, and hides the Windows child'
   assert.equal(h.lines.length, 1);
   child.stdout.emit('data', 'x'.repeat(200000));
   assert.equal(h.context.windowsDetector.suspended, true);
+  assert.equal(child.killed, true);
+  child.stdout.emit('data', '{"schemaVersion":1,"type":"snapshot"}\n');
+  assert.equal(h.lines.length, 1, 'an oversized line tail cannot become another message');
+});
+
+for (const platform of ['darwin', 'linux']) test(`${platform}: spawn error only logs and preserves the original spawn path`, () => {
+  const h = supervisor(platform); h.context.startMicMonitor();
+  const child = h.children[0];
+  const binary = platform === 'linux' ? 'pw-dump' : 'monitor.exe';
+  assert.ok(h.logs.includes(`[auto-detect] spawning ${binary}`));
+  child.emit('error', new Error('spawn failed'));
+  assert.equal(h.context.micMonitorProc, child);
+  assert.equal(h.context.micMonitorRespawnTimer, null);
+  h.context.stopMicMonitor();
 });
 
 test('spawn error releases the watchdog and schedules only one recovery', () => {

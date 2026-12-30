@@ -8279,7 +8279,8 @@ ipcMain.handle('start-recording-ui', startRecordingFromUi = async (event, sessio
   // neither the next detection is held back nor a later recording stopped when
   // that meeting ends. Whatever is recording keeps its own.
   const refuse = (answer) => {
-    windowsMeetings.failed(meetingToken);
+    // Refusing a duplicate start must not detach the running meeting.
+    if (!autoStartedSession?.recording) windowsMeetings.failed(meetingToken);
     autoStarts.startRefused(autoStartId);
     if (meeting && meeting === autoStartedSession && !meeting.recording) clearAutoStartedSession();
     return { success: false, ...answer };
@@ -9511,7 +9512,7 @@ function startMicMonitor() {
     sendDebugLog('[auto-detect] mic-monitor missing; auto-detect disabled');
     return;
   }
-  sendDebugLog('[auto-detect] spawning mic-monitor');
+  sendDebugLog(process.platform === 'win32' ? '[auto-detect] spawning mic-monitor' : `[auto-detect] spawning ${binPath}`);
   const native = windowsMeetings.monitorOptions(process.pid);
   const proc = spawn(binPath, native?.args || (linux ? PW_DUMP_MONITOR_ARGS : []), native?.options || {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -9617,7 +9618,7 @@ function startMicMonitor() {
   });
   proc.on('error', (err) => {
     sendDebugLog(windowsMeetings.isWindows ? '[auto-detect] Windows audio monitor could not start' : `[auto-detect] spawn error: ${err.message}`);
-    finish(null, null);
+    if (process.platform === 'win32') finish(null, null);
   });
 }
 
@@ -9825,8 +9826,9 @@ async function handleMicEvent(line, classifiedWindows = false) {
   // Recheck persisted Windows consent at the start/resume decision boundary.
   if (classifiedWindows && !windowsMeetingStillActive(evt)) return;
   pendingMicStarts.start(evt);
-  const windowsResumed = classifiedWindows && windowsMeetings.resume(evt);
-  if ((ownMeeting() || (classifiedWindows && autoStartedSession)) && (evt.app_id === autoStartedSession.app_id || windowsResumed)) {
+  const meeting = ownMeeting();
+  const windowsResumed = classifiedWindows && meeting && windowsMeetings.resume(evt);
+  if (meeting && (evt.app_id === meeting.app_id || windowsResumed)) {
     autoStartedSession.endedBy = null;
     await resumeAutoStartedSession(evt);
     return;
