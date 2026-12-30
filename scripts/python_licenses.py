@@ -229,7 +229,7 @@ _EXTRA_TITLES = {title for config in PLATFORMS.values() for title, _ in config["
 # The fixed titles render() writes, and the head of a package block: "<name> <version> (<licence>)"
 # followed by the first "[<licence file>]".
 _FIXED_TITLE = re.compile(r"CPython \d+\.\d+\.\d+\S*|PyInstaller \S+ bootloader \(starts the bundle\)")
-_PACKAGE_HEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]* v?\d\S* \([^\n]+\)\n\n\[[^\n]+\]\n\n")
+_PACKAGE_HEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]* [vV]?\d\S* \([^\n]+\)\n\n\[[^\n]+\]\n\n")
 
 
 def _is_block(piece: str) -> bool:
