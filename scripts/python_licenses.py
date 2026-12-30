@@ -228,7 +228,7 @@ _SEPARATOR = "\n\n" + "-" * 72 + "\n"
 def block_titles(text: str) -> list:
     """The first line of every block; CPython's without the patch version, which follows the runner."""
     titles = [block.split("\n", 1)[0] for block in text.split(_SEPARATOR)[1:]]
-    return [re.sub(r"^(CPython \d+\.\d+)\.\d+", r"\1", title) for title in titles]
+    return [re.sub(r"^(CPython \d+\.\d+)\.\d+\S*", r"\1", title) for title in titles]
 
 
 def compare_titles(current: str, written: str) -> tuple:
@@ -241,7 +241,8 @@ def compare_titles(current: str, written: str) -> tuple:
     new, old = block_titles(current), block_titles(written)
 
     def name(title):
-        return title.split(" ", 1)[0]
+        # PEP 503: PyYAML and pyyaml, typing_extensions and typing-extensions are one package.
+        return re.sub(r"[-_.]+", "-", title.split(" ", 1)[0]).lower()
 
     listed = {name(t) for t in old}
     missing = [t for t in new if name(t) not in listed]
@@ -287,8 +288,9 @@ def main(argv=None) -> int:
             print("\n".join(missing))
         if other:
             if ci:
-                print(f"::warning::{out.name} names other versions than this build; see this step's log")
-            print(f"{out.name} names other versions than this bundle (- in the file only, + in the bundle only):")
+                print(f"::warning::{out.name} differs from this build; see this step's log")
+            print(f"{out.name} differs from this bundle in versions or packages it no longer has"
+                  " (- in the file only, + in the bundle only):")
             print("\n".join(other))
         if missing or other:
             print("Write it again with scripts/python_licenses.py from this build.")
