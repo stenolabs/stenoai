@@ -39,7 +39,9 @@ from typing import Callable
 REPO = Path(__file__).resolve().parent.parent
 LOCK = REPO / "app" / "package-lock.json"
 
-ELECTRON_RAW = "https://raw.githubusercontent.com/electron/electron/v{electron}/{path}"
+ELECTRON_RAW = "https://raw.githubusercontent.com/electron/electron/{commit}/{path}"
+# A tag can be moved; the files are read at the commit it names now, which the README records.
+ELECTRON_GIT = "https://github.com/electron/electron"
 CHROMIUM_DEPS = "https://chromium.googlesource.com/chromium/src/+/refs/tags/{chromium}/DEPS?format=TEXT"
 FFMPEG_GIT = "https://chromium.googlesource.com/chromium/third_party/ffmpeg"
 
@@ -91,19 +93,42 @@ def fetch(url: str) -> bytes:
     raise AssertionError("unreachable")
 
 
-def pins(lock: dict, get: Callable[[str], bytes] = fetch) -> dict:
+def _ls_remote(remote: str, *refs: str) -> str:
+    return _git("ls-remote", remote, *refs, cwd=Path(tempfile.gettempdir()), tries=4).decode()
+
+
+def electron_commit(electron: str, ls_remote: Callable[..., str] = _ls_remote) -> str:
+    """The commit the tag v<electron> names; for an annotated tag, the commit it points to."""
+    tag = f"refs/tags/v{electron}"
+    refs = {}
+    for line in ls_remote(ELECTRON_GIT, tag, tag + "^{}").splitlines():
+        sha, _, ref = line.partition("\t")
+        refs[ref] = sha
+    commit = refs.get(tag + "^{}") or refs.get(tag, "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise SystemExit(f"{ELECTRON_GIT} has no tag v{electron}")
+    return commit
+
+
+def pins(
+    lock: dict, get: Callable[[str], bytes] = fetch, ls_remote: Callable[..., str] = _ls_remote
+) -> dict:
     """The versions the archive is made from, and Electron's FFmpeg patches."""
     electron = electron_version(lock)
-    deps = get(ELECTRON_RAW.format(electron=electron, path="DEPS")).decode("utf-8")
+    commit = electron_commit(electron, ls_remote)
+    deps = get(ELECTRON_RAW.format(commit=commit, path="DEPS")).decode("utf-8")
     chromium = chromium_version(deps)
     chromium_deps = base64.b64decode(get(CHROMIUM_DEPS.format(chromium=chromium))).decode("utf-8")
     revision = ffmpeg_revision(chromium_deps)
-    order = get(ELECTRON_RAW.format(electron=electron, path="patches/ffmpeg/.patches")).decode("utf-8")
+    order = get(ELECTRON_RAW.format(commit=commit, path="patches/ffmpeg/.patches")).decode("utf-8")
     patches = {
-        name: get(ELECTRON_RAW.format(electron=electron, path=f"patches/ffmpeg/{name}"))
+        name: get(ELECTRON_RAW.format(commit=commit, path=f"patches/ffmpeg/{name}"))
         for name in patch_names(order)
     }
-    return {"electron": electron, "chromium": chromium, "ffmpeg": revision, "order": order, "patches": patches}
+    return {
+        "electron": electron, "electron_commit": commit, "chromium": chromium, "ffmpeg": revision,
+        "order": order, "patches": patches,
+    }
 
 
 # No user or system configuration (tar.umask, attributes, filters) reaches git.
@@ -143,7 +168,8 @@ def _readme(p: dict) -> str:
         f"of {FFMPEG_GIT}; this folder is that tree.\n"
         "Its build files are BUILD.gn, ffmpeg_generated.gni and chromium/config.\n\n"
         "Electron applies the patches in electron-patches/ to this tree, in this order\n"
-        f"(electron-patches/.patches, from patches/ffmpeg of Electron v{p['electron']}),\n"
+        f"(electron-patches/.patches, from patches/ffmpeg of Electron v{p['electron']},\n"
+        f"commit {p['electron_commit']}),\n"
         f"listed with their SHA-256:\n{order}\n"
     )
 
