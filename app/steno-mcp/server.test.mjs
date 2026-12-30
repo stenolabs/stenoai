@@ -102,11 +102,17 @@ test('the licences of every bundled package ship beside the server (#695)', () =
     assert.ok(found.includes(`${name}@${lock[`node_modules/${name}`].version}`), `${name} missing from ${found.join(', ')}`);
   }
   assert.ok(found.some((key) => key.startsWith('zod@')), `zod missing from ${found.join(', ')}`);
+  for (const key of found.filter((k) => k.startsWith('zod@'))) {
+    const version = key.slice('zod@'.length);
+    assert.ok(Object.entries(lock).some(([p, e]) => p.endsWith('node_modules/zod') && e.version === version), `${key} not in package-lock.json`);
+  }
   const text = fs.readFileSync(path.join(built.outDir, 'THIRD_PARTY_LICENSES.txt'), 'utf8');
   for (const { name, version, text: licence } of built.packages) {
     assert.ok(licence.length > 100, `${name}@${version} has no licence text`);
     assert.ok(text.includes(`\n${name}@${version} (`), `no licence block for ${name}@${version}`);
-    assert.ok(text.includes(licence), `licence text of ${name}@${version} not in the file`);
+    const block = text.split('\n-----\n').find((b) => b.startsWith(`${name}@${version} (`));
+    assert.ok(block, `no licence block for ${name}@${version}`);
+    assert.ok(block.includes(licence), `licence text of ${name}@${version} not in its block`);
   }
 });
 
@@ -123,8 +129,10 @@ test('bundledPackages: every licence file, NOTICE, dedup, tree-shaken and missin
   const nm = path.join(root, 'node_modules');
   pkg(path.join(nm, 'dual'), { name: 'dual', version: '1.0.0', license: 'MIT OR Apache-2.0' }, {
     'LICENSE-MIT': 'mit text', 'LICENSE-APACHE': 'apache text', NOTICE: 'notice text', license: null, 'index.js': '',
+    'license.js': 'module.exports = 1',
   });
-  pkg(path.join(nm, '@s', 'a', 'node_modules', 'dual'), { name: 'dual', version: '1.0.0' }, { LICENSE: 'copy' });
+  pkg(path.join(nm, '@s', 'a', 'node_modules', 'dual'), { name: 'dual', version: '1.0.0' }, { LICENSE: 'mit text', NOTICE: 'second notice' });
+  pkg(path.join(nm, 'codeonly'), { name: 'codeonly', version: '1.0.0' }, { 'license.json': '{}' });
   pkg(path.join(nm, 'legacy'), { name: 'legacy', version: '2.0.0', license: { type: 'BSD-2-Clause' } }, { 'LICENSE.md': 'bsd' });
   pkg(path.join(nm, 'shaken'), { name: 'shaken', version: '1.0.0' }, {});
   pkg(path.join(nm, 'bare'), { name: 'bare', version: '1.0.0' }, { 'README.md': 'no licence' });
@@ -141,7 +149,8 @@ test('bundledPackages: every licence file, NOTICE, dedup, tree-shaken and missin
     'dual@1.0.0 MIT OR Apache-2.0',
     'legacy@2.0.0 BSD-2-Clause',
   ]);
-  assert.equal(packages[0].text, 'apache text\n\nmit text\n\nnotice text');
+  assert.equal(packages[0].text, 'apache text\n\nmit text\n\nnotice text\n\nsecond notice');
+  assert.throws(() => bundledPackages({ [id('codeonly', 'x.js')]: { renderedLength: 1 } }), /codeonly@1.0.0 is bundled but ships no licence file/);
   assert.throws(() => bundledPackages({ [id('bare', 'x.js')]: { renderedLength: 1 } }), /bare@1.0.0 is bundled but ships no licence file/);
   fs.rmSync(root, { recursive: true, force: true });
 });

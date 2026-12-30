@@ -67,6 +67,8 @@ export function buildManifest(version) {
 
 // LICENSE, LICENSE.md, LICENSE-MIT, LICENCE.APACHE2, COPYING.LESSER, UNLICENSE ...
 const LICENSE_FILE = /^(un)?licen[cs]e([.-][\w.-]+)?$|^copying([.-][\w.-]+)?$/i;
+// license.js, license.json and the like are code, not licence texts.
+const CODE_FILE = /\.([cm]?[jt]sx?|json|map)$/i;
 // Apache-2.0 section 4(d): a NOTICE file travels with the licence.
 const NOTICE_FILE = /^notice([.-][\w.-]+)?$/i;
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -79,7 +81,8 @@ export function bundledPackages(modules) {
   for (const [id, info] of Object.entries(modules)) {
     if (info && info.renderedLength === 0) continue; // tree-shaken away
     // Plugins prefix ids with \0 and sometimes a "name:" namespace.
-    const file = id.replace(/\\/g, '/').replace(/^\0[\w-]*:?/, '').split('?')[0];
+    // A namespace has two characters at least, so a drive letter (C:) stays.
+    const file = id.replace(/\\/g, '/').replace(/^\0(?:[\w-]{2,}:)?/, '').split('?')[0];
     const at = file.lastIndexOf('/node_modules/');
     if (at === -1) continue;
     const rest = file.slice(at + '/node_modules/'.length).split('/');
@@ -92,11 +95,9 @@ export function bundledPackages(modules) {
   for (const root of roots.keys()) {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     const key = `${pkg.name}@${pkg.version}`;
-    if (packages.has(key)) continue;
     const files = fs
-      .readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name)
+      .readdirSync(root)
+      .filter((name) => !CODE_FILE.test(name) && fs.statSync(path.join(root, name)).isFile())
       .sort(byCodePoint);
     const read = (name) => fs.readFileSync(path.join(root, name), 'utf8').replace(/\r\n?/g, '\n').trim();
     const licenses = files.filter((name) => LICENSE_FILE.test(name)).map(read).filter(Boolean);
@@ -106,9 +107,18 @@ export function bundledPackages(modules) {
       typeof pkg.license === 'string'
         ? pkg.license
         : pkg.license?.type ?? (Array.isArray(pkg.licenses) ? pkg.licenses.map((l) => l.type ?? l).join(' OR ') : 'see below');
-    packages.set(key, { name: pkg.name, version: pkg.version, license: declared, text: [...licenses, ...notices].join('\n\n') });
+    const texts = [...licenses, ...notices];
+    const seen = packages.get(key);
+    if (seen) {
+      // Another copy of the same version: keep whatever text it adds.
+      for (const t of texts) if (!seen.texts.includes(t)) seen.texts.push(t);
+      continue;
+    }
+    packages.set(key, { name: pkg.name, version: pkg.version, license: declared, texts });
   }
-  return [...packages.values()].sort((a, b) => byCodePoint(a.name, b.name) || byCodePoint(a.version, b.version));
+  return [...packages.values()]
+    .map(({ texts, ...rest }) => ({ ...rest, text: texts.join('\n\n') }))
+    .sort((a, b) => byCodePoint(a.name, b.name) || byCodePoint(a.version, b.version));
 }
 
 export function licensesText(packages) {
@@ -157,7 +167,15 @@ export async function buildStenoMcp({ outDir = path.join(SRC, 'dist'), quiet = f
   fs.writeFileSync(path.join(outDir, 'icon.png'), icon);
 
   const outputs = (Array.isArray(result) ? result : [result]).flatMap((r) => r.output);
-  const packages = bundledPackages(Object.assign({}, ...outputs.map((chunk) => chunk.modules ?? {})));
+  // A module counts when any chunk renders it.
+  const modules = {};
+  for (const chunk of outputs) {
+    for (const [id, info] of Object.entries(chunk.modules ?? {})) {
+      const length = Math.max(modules[id]?.renderedLength ?? 0, info?.renderedLength ?? 0);
+      modules[id] = { renderedLength: length };
+    }
+  }
+  const packages = bundledPackages(modules);
   if (!packages.length) throw new Error('steno-mcp: no bundled packages found; the licence list would be empty');
   const licenses = Buffer.from(licensesText(packages));
   fs.writeFileSync(path.join(outDir, 'THIRD_PARTY_LICENSES.txt'), licenses);
