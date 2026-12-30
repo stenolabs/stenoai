@@ -497,7 +497,13 @@ if [ "$(uname -s)" = "Darwin" ]; then
     }
     mkdir -p licenses/metal-cpp
     metal_ok=1
-    unzip -p "$metal_zip" metal-cpp/LICENSE.txt > licenses/metal-cpp/LICENSE.txt.tmp || metal_ok=0
+    # macOS runners have unzip; Python's zipfile covers a machine without it.
+    if command -v unzip > /dev/null 2>&1; then
+        unzip -p "$metal_zip" metal-cpp/LICENSE.txt > licenses/metal-cpp/LICENSE.txt.tmp || metal_ok=0
+    else
+        python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' \
+            "$metal_zip" metal-cpp/LICENSE.txt > licenses/metal-cpp/LICENSE.txt.tmp || metal_ok=0
+    fi
     rm -f "$metal_zip"
     # A truncated archive can print part of the text before unzip fails.
     if [ "$metal_ok" != 1 ] || ! grep -q "Apache License" licenses/metal-cpp/LICENSE.txt.tmp \

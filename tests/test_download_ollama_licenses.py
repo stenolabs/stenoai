@@ -59,7 +59,7 @@ def _licence_part():
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs bash")
 class DownloadOllamaLicensesTests(unittest.TestCase):
-    def run_part(self, system, served, before=None, gomp=GOMP):
+    def run_part(self, system, served, before=None, gomp=GOMP, hide=()):
         """Run the part in a temp bin/ with curl serving ``served`` (URL suffix -> text)."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
@@ -108,7 +108,17 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         for text, content in (before or {}).items():
             (work / "licenses" / text).parent.mkdir(parents=True, exist_ok=True)
             (work / "licenses" / text).write_text(content)
-        env = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "CURL_LOG": str(tmp / "curl.log")}
+        path = os.environ["PATH"]
+        if hide:
+            # The same tools as on this machine, without the ones in ``hide``.
+            sysbin = tmp / "sysbin"
+            sysbin.mkdir()
+            for d in path.split(os.pathsep):
+                for tool in Path(d).glob("*") if Path(d).is_dir() else ():
+                    if tool.name not in hide and not (sysbin / tool.name).exists() and os.access(tool, os.X_OK):
+                        (sysbin / tool.name).symlink_to(tool)
+            path = str(sysbin)
+        env = {**os.environ, "PATH": f"{fake}{os.pathsep}{path}", "CURL_LOG": str(tmp / "curl.log")}
         result = subprocess.run(["bash", str(script)], cwd=work, env=env, capture_output=True, text=True)
         log = (tmp / "curl.log").read_text() if (tmp / "curl.log").exists() else ""
         return result, work / "licenses", log
@@ -306,6 +316,11 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
                 result, _, _ = self.run_part(system, self.served(**{key: text}))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Unexpected value", result.stderr)
+
+    def test_metal_cpp_licence_is_read_without_unzip(self):
+        result, lic, _ = self.run_part("Darwin", self.served(), hide=("unzip",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "metal-cpp/LICENSE.txt").read_text(), APACHE)
 
     def test_a_metal_cpp_zip_without_its_licence_stops(self):
         import io
