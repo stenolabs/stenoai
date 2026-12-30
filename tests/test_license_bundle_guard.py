@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.license_bundle_guard import REQUIRED_LICENSES, require_licenses
+from scripts.license_bundle_guard import REPO_LICENSES, REQUIRED_LICENSES, require_licenses, require_repo_licenses
 
 
 class LicenseBundleGuardTests(unittest.TestCase):
@@ -89,6 +89,29 @@ class LicenseBundleGuardTests(unittest.TestCase):
         text = (Path(__file__).resolve().parents[1] / "src/data/silero_vad.LICENSE").read_text()
         self.assertTrue(text.startswith("MIT License"))
         self.assertIn("Silero Team", text)
+
+
+class RepoLicenseGuardTests(unittest.TestCase):
+    def test_the_checked_in_texts_exist(self):
+        require_repo_licenses(Path(__file__).resolve().parent.parent)
+
+    def test_each_missing_or_empty_text_stops_the_build(self):
+        for text in REPO_LICENSES:
+            with self.subTest(text=text):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                root = Path(tmp.name)
+                for other in REPO_LICENSES:
+                    (root / other).parent.mkdir(parents=True, exist_ok=True)
+                    (root / other).write_text("licence", encoding="utf-8")
+                require_repo_licenses(root)
+
+                (root / text).write_bytes(b"")
+                with self.assertRaisesRegex(SystemExit, text):
+                    require_repo_licenses(root)
+                (root / text).unlink()
+                with self.assertRaisesRegex(SystemExit, "npm run licenses:js"):
+                    require_repo_licenses(root)
 
 
 if __name__ == "__main__":

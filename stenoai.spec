@@ -37,7 +37,7 @@ if SPECPATH not in sys.path:
     sys.path.insert(0, SPECPATH)
 
 from scripts.diarize_bundle_guard import require_diarize_sidecar
-from scripts.license_bundle_guard import require_licenses
+from scripts.license_bundle_guard import require_licenses, require_repo_licenses
 from scripts.verify_ollama_gpu_bundle import should_prune_ollama_gpu_path
 
 # Apple Silicon uses parakeet-mlx for ASR; Windows / Linux use onnx-asr via
@@ -337,6 +337,10 @@ if os.path.exists(ollama_bin_dir):
 # scripts/build-ffmpeg-minimal.sh put beside the bundled binaries, plus the
 # summary that says which component each one covers.
 datas += [(os.path.join(SPECPATH, 'THIRD_PARTY_NOTICES.md'), 'licenses')]
+# The licence texts of the npm packages electron-builder ships (#695), generated
+# by `npm run licenses:js` in app/ and kept in step by a node test.
+require_repo_licenses(Path(SPECPATH))
+datas += [(os.path.join(SPECPATH, 'licenses', 'THIRD_PARTY_JS.txt'), 'licenses')]
 # The fonts are inside the renderer's bundle; their licence travels here.
 datas += [(os.path.join(SPECPATH, 'app', 'renderer', 'src', 'lib', 'pdfFonts.LICENSE.txt'), 'licenses/fonts')]
 # The Silero VAD weights live in src/data/ with their licence beside them (#695).
