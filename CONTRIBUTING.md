@@ -115,8 +115,8 @@ Before submitting a PR, please ensure:
 
 `licenses/THIRD_PARTY_JS.txt` holds the licence texts of the npm packages the app
 ships, and the release bundles it. After a change to `app/package-lock.json`, run
-`npm run licenses:js` in `app/` and commit the new file; a unit test fails while the
-two disagree. A package without a licence file of its own needs a text in
+`npm ci` and then `npm run licenses:js` in `app/` (the generator reads the installed
+packages) and commit the new file; a unit test fails while the two disagree. A package without a licence file of its own needs a text in
 `app/scripts/third-party-js-licenses/overrides/`, listed under `replace` in `glf.json`
 beside it, and a package that the lockfile counts but the app does not ship goes under
 `exclude` there.
