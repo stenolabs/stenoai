@@ -113,10 +113,13 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             # The same tools as on this machine, without the ones in ``hide``.
             sysbin = tmp / "sysbin"
             sysbin.mkdir()
-            for d in path.split(os.pathsep):
-                for tool in Path(d).glob("*") if Path(d).is_dir() else ():
-                    if tool.name not in hide and not (sysbin / tool.name).exists() and os.access(tool, os.X_OK):
-                        (sysbin / tool.name).symlink_to(tool)
+            for d in filter(None, path.split(os.pathsep)):
+                folder = Path(d).resolve()
+                for tool in folder.glob("*") if folder.is_dir() else ():
+                    link = sysbin / tool.name
+                    if tool.name in hide or link.is_symlink() or not tool.is_file() or not os.access(tool, os.X_OK):
+                        continue
+                    link.symlink_to(tool)
             path = str(sysbin)
         env = {**os.environ, "PATH": f"{fake}{os.pathsep}{path}", "CURL_LOG": str(tmp / "curl.log")}
         result = subprocess.run(["bash", str(script)], cwd=work, env=env, capture_output=True, text=True)
