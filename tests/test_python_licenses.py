@@ -167,7 +167,7 @@ class StaleFileTests(unittest.TestCase):
                 + sep + "Third-party notices\n\nmore" + sep + "tqdm 4.0 (MIT)\n\n[LICENCE]\n\nMIT\n")
         self.assertEqual(block_titles(text), ["CPython 3.11", "numpy 2.4.6 (BSD)", "tqdm 4.0 (MIT)"])
         for fake in ("numpy notices\n\n[1] see below", "CPython is used here\n\ntext",
-                     "PyInstaller notes\n\nmore", "numpy 1 (x)\n[LICENSE]\n\nno blank line"):
+                     "PyInstaller notes\n\nmore", "numpy notices (continued)\n\n[1]\n\ntext", "numpy 1 (x)\n[LICENSE]\n\nno blank line"):
             with self.subTest(fake=fake):
                 self.assertEqual(block_titles("head" + sep + fake + sep + "tqdm 4.0 (MIT)\n\n[L]\n\nMIT\n"),
                                  ["tqdm 4.0 (MIT)"])

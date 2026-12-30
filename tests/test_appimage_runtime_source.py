@@ -58,7 +58,7 @@ class RuntimeSourceArchiveTests(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(first)) as tar:
             members = tar.getmembers()
         self.assertEqual([m.name.rsplit("/", 1)[-1] for m in members[1:]], sorted(files))
-        self.assertEqual({(m.mtime, m.uid, m.gid) for m in members}, {(0, 0, 0)})
+        self.assertEqual({(m.mtime, m.uid, m.gid, m.uname, m.gname) for m in members}, {(0, 0, 0, "", "")})
         self.assertEqual(members[0].mode, 0o755)
         self.assertEqual({m.mode for m in members[1:]}, {0o644})
 

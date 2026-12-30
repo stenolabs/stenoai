@@ -62,7 +62,8 @@ fetch "https://musl.libc.org/releases/musl-$MUSL_VERSION.tar.gz" \
 # Alpine's build recipes for the last four, with its patches. The commit is the checksum.
 # No user or system git configuration (tar.umask, attributes) reaches the archive.
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
-git init -q "$WORK/aports"
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+git init -q --template= "$WORK/aports"
 for attempt in 1 2 3; do
     git -C "$WORK/aports" fetch -q --depth 1 https://github.com/alpinelinux/aports.git "$ALPINE_APORTS" && break
     [ "$attempt" != 3 ] || exit 1
