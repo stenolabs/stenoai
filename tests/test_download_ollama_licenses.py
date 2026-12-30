@@ -15,7 +15,40 @@ END = "# Ollama's darwin tarball is universal"
 MIT = "MIT License\n\nCopyright (c) test\n"
 VULKAN_LICENSE_MD = "Copyright 2015-2023 The Khronos Group Inc.\n\n- `Apache-2.0`\n- `MIT`\n"
 VULKAN_MIT = "MIT License\n\nCopyright (c) 2015-2023 The Khronos Group Inc.\n"
-DOCKERFILE = "ARG GOVERSION=1.24\nARG VULKANVERSION=1.4.300.1\nFROM base\n"
+DOCKERFILE = (
+    "ARG GOVERSION=1.24\nARG VULKANVERSION=1.4.300.1\nFROM base\n"
+    "        && for lib in \\\n"
+    "            /usr/lib64/libgomp.so* \\\n"
+    "            /opt/rh/gcc-toolset-11/root/usr/lib64/libgomp.so* \\\n"
+)
+GPL3 = "GNU GENERAL PUBLIC LICENSE\nVersion 3\n"
+RUNTIME = "GCC RUNTIME LIBRARY EXCEPTION\nVersion 3.1\n"
+LLVM = "Apache License v2.0 with LLVM Exceptions\n"
+RELEASE_YAML = (
+    "      - run: |\n"
+    '          Invoke-WebRequest -Uri "https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/'
+    'llvm-mingw-20240619-ucrt-x86_64.zip" -OutFile x.zip\n'
+)
+BUILD_LLVM = "#!/bin/sh\n: ${LLVM_VERSION:=llvmorg-18.1.8}\n"
+BUILD_MINGW = "#!/bin/sh\n: ${MINGW_W64_VERSION:=" + "7c9cfe6708cafc83c14a2654308b2db62b126eae" + "}\n"
+WINPTHREADS = "Copyright (c) 2011 mingw-w64 project\n\nPermission is hereby granted, free of charge\n"
+MLX_CMAKE = (
+    "  set(METAL_CPP_URL\n      https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip)\n"
+    "FetchContent_Declare(\n  json\n  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)\n"
+    "  FetchContent_Declare(\n    fmt\n    GIT_REPOSITORY https://github.com/fmtlib/fmt.git\n    GIT_TAG 12.1.0\n"
+)
+APACHE = "                                 Apache License\n"
+
+
+def _metal_zip():
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("metal-cpp/LICENSE.txt", APACHE)
+        z.writestr("metal-cpp/README.md", "readme")
+    return buf.getvalue()
 
 
 def _licence_part():
@@ -35,7 +68,10 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         files.mkdir()
         table = []
         for i, (suffix, text) in enumerate(served.items()):
-            (files / str(i)).write_text(text)
+            if isinstance(text, bytes):
+                (files / str(i)).write_bytes(text)
+            else:
+                (files / str(i)).write_text(text)
             table.append(f'  *"{suffix}") src="{files / str(i)}" ;;')
         (fake / "curl").write_text(textwrap.dedent("""\
             #!/bin/bash
@@ -86,6 +122,19 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             "ollama/v9.9.9/Dockerfile": DOCKERFILE,
             "Vulkan-Headers/vulkan-sdk-1.4.300.0/LICENSE.md": VULKAN_LICENSE_MD,
             "Vulkan-Headers/vulkan-sdk-1.4.300.0/LICENSES/MIT.txt": VULKAN_MIT,
+            "gcc/releases/gcc-11.1.0/COPYING3": GPL3,
+            "gcc/releases/gcc-11.1.0/COPYING.RUNTIME": RUNTIME,
+            "ollama/v9.9.9/.github/workflows/release.yaml": RELEASE_YAML,
+            "llvm-mingw/20240619/build-llvm.sh": BUILD_LLVM,
+            "llvm-mingw/20240619/build-mingw-w64.sh": BUILD_MINGW,
+            "llvm-project/llvmorg-18.1.8/libcxx/LICENSE.TXT": LLVM,
+            "llvm-project/llvmorg-18.1.8/libunwind/LICENSE.TXT": LLVM,
+            "llvm-project/llvmorg-18.1.8/openmp/LICENSE.TXT": LLVM,
+            "mingw-w64/7c9cfe6708cafc83c14a2654308b2db62b126eae/mingw-w64-libraries/winpthreads/COPYING": WINPTHREADS,
+            "mlx/abc123/CMakeLists.txt": MLX_CMAKE,
+            "fmtlib/fmt/12.1.0/LICENSE": "Permission is hereby granted, free of charge\n",
+            "nlohmann/json/v3.11.3/LICENSE.MIT": MIT,
+            "metal/cpp/files/metal-cpp_26.zip": _metal_zip(),
         }
         base.update(extra)
         return base
@@ -188,6 +237,57 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         for text in old:
             self.assertFalse((lic / text).exists(), text)
+
+    def test_linux_takes_gcc_texts_for_libgomp_at_ollamas_toolset(self):
+        result, lic, log = self.run_part("Linux", self.served())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "gcc/COPYING3").read_text(), GPL3)
+        self.assertEqual((lic / "gcc/COPYING.RUNTIME").read_text(), RUNTIME)
+        self.assertEqual((lic / "gcc/VERSION").read_text().strip(), "gcc-toolset-11")
+        self.assertNotIn("llvm", log)
+
+    def test_windows_takes_llvm_mingw_runtime_texts(self):
+        result, lic, log = self.run_part("MINGW64_NT-10.0", self.served())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for part in ("libcxx", "libunwind", "openmp"):
+            self.assertEqual((lic / f"llvm/{part}-LICENSE.TXT").read_text(), LLVM)
+        self.assertEqual((lic / "llvm/VERSION").read_text().strip(), "llvmorg-18.1.8")
+        self.assertEqual((lic / "llvm-mingw/COPYING.winpthreads").read_text(), WINPTHREADS)
+        self.assertIn("20240619", (lic / "llvm-mingw/VERSION").read_text())
+        self.assertFalse((lic / "gcc").exists())
+        self.assertNotIn("metal", log)
+
+    def test_macos_takes_what_mlx_builds_in(self):
+        result, lic, log = self.run_part("Darwin", self.served())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "metal-cpp/LICENSE.txt").read_text(), APACHE)
+        self.assertEqual((lic / "metal-cpp/VERSION").read_text().strip(), "metal-cpp_26.zip")
+        self.assertEqual((lic / "fmt/VERSION").read_text().strip(), "12.1.0")
+        self.assertEqual((lic / "nlohmann-json/LICENSE.MIT").read_text(), MIT)
+        self.assertIn("fmtlib/fmt/12.1.0/LICENSE", log)
+        self.assertFalse((lic / "gcc").exists())
+
+    def test_build_pins_that_are_not_plain_stop(self):
+        for system, key, text in (
+            ("Linux", "ollama/v9.9.9/Dockerfile", DOCKERFILE.replace("gcc-toolset-11", "gcc-toolset-x")),
+            ("MINGW64_NT-10.0", "llvm-mingw/20240619/build-llvm.sh", ": ${LLVM_VERSION:=main}\n"),
+            ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("GIT_TAG 12.1.0", "GIT_TAG ../x")),
+        ):
+            with self.subTest(system=system):
+                result, _, _ = self.run_part(system, self.served(**{key: text}))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unexpected value", result.stderr)
+
+    def test_a_metal_cpp_zip_without_its_licence_stops(self):
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("metal-cpp/README.md", "readme")
+        result, lic, _ = self.run_part("Darwin", self.served(**{"metal/cpp/files/metal-cpp_26.zip": buf.getvalue()}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((lic / "metal-cpp/LICENSE.txt").exists())
 
     def test_mlx_c_version_is_recorded(self):
         result, lic, _ = self.run_part("Darwin", self.served())
