@@ -4,8 +4,10 @@ import unittest
 from pathlib import Path
 
 from scripts.license_bundle_guard import (
+    PORTED_CODE_LICENSES,
     REPO_LICENSES,
     REQUIRED_LICENSES,
+    ported_code_license_datas,
     reject_gpl_libraries,
     require_licenses,
     require_repo_licenses,
@@ -121,6 +123,46 @@ class LicenseBundleGuardTests(unittest.TestCase):
             "libpython3.11.so.1.0", "libtinfo.so.6", "libdbus-1.so.3", "libgomp-cb35b7ff.so.1.0.0",
             "python3.11/lib-dynload/_sqlite3.cpython-311-x86_64-linux-gnu.so", "ollama/lib/ollama/libggml-base.so",
         ])
+
+
+class PortedCodeLicenseTests(unittest.TestCase):
+    """Licences of code taken over from other projects (#695)."""
+
+    def test_repository_has_every_text(self):
+        repo = Path(__file__).resolve().parent.parent
+        datas = ported_code_license_datas(repo)
+        self.assertEqual(sorted(dest for _src, dest in datas), sorted(
+            str(Path("licenses", rel).parent) for rel in PORTED_CODE_LICENSES
+        ))
+
+    def test_missing_or_empty_text_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in PORTED_CODE_LICENSES:
+                (root / "licenses" / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / "licenses" / rel).write_text("text")
+            self.assertEqual(len(ported_code_license_datas(root)), len(PORTED_CODE_LICENSES))
+            for rel in PORTED_CODE_LICENSES:
+                path = root / "licenses" / rel
+                path.write_text("")
+                with self.assertRaises(SystemExit) as ctx:
+                    ported_code_license_datas(root)
+                self.assertIn(rel, str(ctx.exception))
+                path.unlink()
+                with self.assertRaises(SystemExit):
+                    ported_code_license_datas(root)
+                path.write_text("text")
+
+    def test_notices_name_every_text(self):
+        repo = Path(__file__).resolve().parent.parent
+        notices = (repo / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        for rel in PORTED_CODE_LICENSES:
+            self.assertIn(f"`licenses/{rel}`", notices)
+
+    def test_spec_bundles_them(self):
+        repo = Path(__file__).resolve().parent.parent
+        lines = (repo / "stenoai.spec").read_text(encoding="utf-8").splitlines()
+        self.assertIn("datas += ported_code_license_datas(Path(SPECPATH))", [line.strip() for line in lines])
 
 
 class RepoLicenseGuardTests(unittest.TestCase):

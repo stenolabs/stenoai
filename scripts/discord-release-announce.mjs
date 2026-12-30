@@ -14,6 +14,7 @@
 //   VERSION              e.g. "0.6.0" (no leading v)
 //   RELEASE_URL          canonical release page URL
 //   RELEASE_NOTES        the annotated-tag body (the notes we authored)
+//   AVAILABILITY_NOTE    names the platforms this version is released without, or empty
 //
 // Notes format it parses (see the release notes we write on the tag):
 //   <one-line summary>
@@ -27,6 +28,7 @@ const webhook = process.env.DISCORD_WEBHOOK_URL?.trim();
 const version = process.env.VERSION?.trim() || '';
 const releaseUrl = process.env.RELEASE_URL?.trim() || '';
 const notes = process.env.RELEASE_NOTES ?? '';
+const availabilityNote = process.env.AVAILABILITY_NOTE?.trim() || '';
 
 if (!webhook) {
   console.log('DISCORD_WEBHOOK_URL not set — skipping Discord announcement.');
@@ -118,6 +120,7 @@ const greeting = `🚀 Hey @here — **Steno v${version}** is out!`;
 // thanks, and a link to the full notes.
 const parts = [];
 if (summary) parts.push(truncate(summary, 300));
+if (availabilityNote) parts.push(availabilityNote);
 if (features.length) parts.push(`**A bunch of great features:**\n${features.join('\n')}`);
 if (contributors) parts.push(contributors);
 parts.push(`[Full release notes →](${releaseUrl})`);

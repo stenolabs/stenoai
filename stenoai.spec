@@ -356,6 +356,10 @@ datas += [(os.path.join(SPECPATH, 'src', 'data', 'silero_vad.LICENSE'), 'license
 if sys.platform == 'linux':
     # The program at the start of the AppImage file, which electron-builder adds.
     datas += [(os.path.join(SPECPATH, 'licenses', 'appimage-runtime'), 'licenses/appimage-runtime')]
+# Code taken over from other projects into Steno's sources (#695): their
+# licences, checked in under licenses/.
+from scripts.license_bundle_guard import ported_code_license_datas
+datas += ported_code_license_datas(Path(SPECPATH))
 _license_dir = os.path.join(ollama_bin_dir, 'licenses')
 require_licenses(Path(ollama_bin_dir))
 if os.path.isdir(_license_dir):

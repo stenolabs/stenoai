@@ -20,7 +20,8 @@ on:
     paths-ignore:
       - 'website/**'
     tags:
-      - 'v*.*.*'
+      # Final versions only: a tag like v1.0.0-rc.1 would be published as a full release.
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   # A PR that changes how the Linux bundle is built gets built before it
   # merges (#603). Without this the first real build of such a change ran on
   # main. Limited to the build inputs so ordinary PRs do not pay for a full
@@ -68,6 +69,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.package_version.outputs.version }}
+      held: ${{ steps.hold.outputs.linux }}
 
     steps:
       - name: Checkout code
@@ -94,6 +96,10 @@ jobs:
         id: package_version
         working-directory: app
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Read which platforms this version is released without
+        id: hold
+        run: node app/scripts/release-hold.mjs
 
       - name: Install ffmpeg build deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools binutils build-essential ffmpeg
@@ -499,7 +505,7 @@ jobs:
 
   release-linux:
     needs: [build-linux, check-rpm-repo]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-linux.outputs.held == 'false'
     runs-on: ubuntu-latest
     environment: linux-release # has the signing key, for v* tags only
     # Two runs for a tag would mix their packages and checksums.
