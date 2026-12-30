@@ -357,6 +357,11 @@ jobs:
               command -v pw-dump
               BACKEND=/opt/Steno/resources/stenoai/stenoai
               test -x "$(dirname "$BACKEND")/_internal/ollama/ollama"
+              # The licence texts the backend carries, as for the .deb above.
+              LICENSES="$(dirname "$BACKEND")/_internal/licenses"
+              test -s "$LICENSES"/THIRD_PARTY_NOTICES.md
+              test -s "$LICENSES"/THIRD_PARTY_PYTHON-linux.txt
+              test -s "$LICENSES"/system/SOURCES.txt
               "$BACKEND" --help > /dev/null
               "$BACKEND" onnx-selftest | grep ONNX_SELFTEST_OK
               # Non-zero without a downloaded model, as for the .deb above.
