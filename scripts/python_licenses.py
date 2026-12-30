@@ -226,21 +226,22 @@ _SEPARATOR = "\n\n" + "-" * 72 + "\n"
 
 
 _EXTRA_TITLES = {title for config in PLATFORMS.values() for title, _ in config["extra"]}
+# The fixed titles render() writes, and the head of a package block: "<name> <version> (<licence>)"
+# followed by the first "[<licence file>]".
+_FIXED_TITLE = re.compile(r"CPython \d+\.\d+\.\d+\S*|PyInstaller \S+ bootloader \(starts the bundle\)")
+_PACKAGE_HEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]* \S+ \([^\n]*\)\n\n\[[^\]\n]+\]\n\n")
 
 
 def _is_block(piece: str) -> bool:
     """Whether text after a separator starts a block that render() wrote.
 
-    A licence text can contain the separator itself; what follows it there is
-    neither a package block, whose licence files start with "[name]", nor one
-    of the fixed blocks.
+    A licence text can contain the separator itself; what follows it there does
+    not have the exact head of a block.
     """
-    title, _, rest = piece.partition("\n\n")
-    return (
-        title.startswith(("CPython ", "PyInstaller "))
-        or title in _EXTRA_TITLES
-        or ("\n" not in title and rest.startswith("["))
-    )
+    title = piece.split("\n", 1)[0]
+    if not piece.startswith(title + "\n\n"):
+        return False
+    return bool(_FIXED_TITLE.fullmatch(title)) or title in _EXTRA_TITLES or bool(_PACKAGE_HEAD.match(piece))
 
 
 def block_titles(text: str) -> list:
