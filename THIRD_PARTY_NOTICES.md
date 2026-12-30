@@ -38,25 +38,27 @@ in the headers rather than in separate files.
 
 **System libraries.** The app's backend contains the libraries that Python needs from
 the Ubuntu 24.04 machine that builds the packages, among them OpenSSL, SQLite, XZ
-Utils, zlib, bzip2, libffi, Expat, ncurses, libuuid and GCC's libstdc++ and libgcc. The
-build copies the copyright file of each one to `licenses/system/<package>/copyright` and
-the licence texts these files refer to into `licenses/system/common-licenses/`. A
-copyright file covers the whole source package, so it can name the GPL for tools that
-are not in Steno. Ubuntu publishes the source of each package at
-https://packages.ubuntu.com/source/noble/.
+Utils, zlib, bzip2, libffi, ncurses, libuuid and GCC's libstdc++ and libgcc
+(GPL-3.0-or-later with the GCC Runtime Library Exception). The build copies the
+copyright file of each one to `licenses/system/<package>/copyright` and the licence
+texts these files refer to into `licenses/system/common-licenses/`. A copyright file
+covers the whole source package, so it can name the GPL for tools that are not in
+Steno. `licenses/system/SOURCES.txt` names the source package and version of each
+library and where Ubuntu publishes it.
 
-**AppImage.** Only the AppImage contains these parts, which electron-builder adds from
-its AppImage tools (`appimage@1.0.3` of
-https://github.com/electron-userland/electron-builder-binaries), unmodified:
+**AppImage.** The AppImage starts with a small program, the AppImage type 2 runtime. It
+comes from electron-builder's AppImage tools (`appimage@1.0.3` of
+https://github.com/electron-userland/electron-builder-binaries) and has the other parts
+linked in statically. Every GitHub release carries the source of the runtime, libfuse
+and squashfuse, with the build scripts, as `steno-appimage-runtime-dd6cebe-source.tar`.
 
 | Component | Licence | Bundled licence text | Source |
 | --- | --- | --- | --- |
-| AppImage type 2 runtime, the program at the start of the file | MIT | `licenses/appimage-runtime/type2-runtime.LICENSE` | https://github.com/AppImage/type2-runtime at commit `dd6cebe`, with the scripts that build it |
-| libfuse 3.15.0 (statically linked into the runtime) | LGPL-2.1 | `licenses/ffmpeg/COPYING.LGPLv2.1` | https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0, with the patch in the runtime's `patches/libfuse/` |
-| squashfuse 0.5.2 (same) | BSD-2-Clause | `licenses/appimage-runtime/squashfuse.LICENSE` | https://github.com/vasi/squashfuse |
-| Zstandard, zlib and mimalloc (same) | BSD-3-Clause, zlib, MIT | `licenses/appimage-runtime/zstd.LICENSE`, `licenses/appimage-runtime/zlib.LICENSE`, `licenses/appimage-runtime/mimalloc.LICENSE` | The packages of Alpine Linux 3.21 |
-| musl libc (same) | MIT | `licenses/musl/COPYRIGHT` | The packages of Alpine Linux 3.21 |
-| libnotify (`usr/lib/libnotify.so.4`) | LGPL-2.1-or-later | `licenses/ffmpeg/COPYING.LGPLv2.1` | https://gitlab.gnome.org/GNOME/libnotify. Steno loads it as a shared library, so another build can take its place |
+| AppImage type 2 runtime (Copyright (c) 2004-24 Simon Peter, portions Copyright (c) 2007 Alexander Larsson) | MIT | `licenses/appimage-runtime/type2-runtime.LICENSE` | https://github.com/AppImage/type2-runtime at commit `dd6cebe` |
+| libfuse 3.15.0, with the runtime's patch `patches/libfuse/mount.c.diff` | LGPL-2.1-only | `licenses/ffmpeg/COPYING.LGPLv2.1` | https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0 |
+| squashfuse 0.5.2 | BSD-2-Clause | `licenses/appimage-runtime/squashfuse.LICENSE` | https://github.com/vasi/squashfuse |
+| Zstandard, zlib and mimalloc | BSD-3-Clause, zlib, MIT | `licenses/appimage-runtime/zstd.LICENSE`, `licenses/appimage-runtime/zlib.LICENSE`, `licenses/appimage-runtime/mimalloc.LICENSE` | The packages of Alpine Linux 3.21 |
+| musl libc | MIT | `licenses/musl/COPYRIGHT` | The packages of Alpine Linux 3.21 |
 
 ## Speaker models on Linux
 

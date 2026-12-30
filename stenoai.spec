@@ -419,7 +419,9 @@ if sys.platform == 'linux':
     reject_gpl_libraries(name for name, _path, _type in a.binaries + ollama_datas)
     a.datas += [
         (dest, source, 'DATA')
-        for source, dest in system_library_licenses(path for _name, path, _type in a.binaries)
+        for source, dest in system_library_licenses(
+            (path for _name, path, _type in a.binaries), Path(workpath)
+        )
     ]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)

@@ -98,6 +98,7 @@ class LicenseBundleGuardTests(unittest.TestCase):
         for name in (
             "libreadline.so.8", "libhistory.so.8.2", "libgdbm.so.6", "libgdbm_compat.so.4",
             "libdb-5.3.so", "some.libs/libreadline.so", "usr/lib/libindicator3.so.7", "libappindicator3.so.1",
+            "libayatana-indicator3.so.7", "libdb_cxx-5.3.so", "some.libs/libreadline-1234abcd.so.8.2",
         ):
             with self.subTest(name=name), self.assertRaisesRegex(SystemExit, name):
                 reject_gpl_libraries(["libz.so.1", name])

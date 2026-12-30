@@ -247,7 +247,7 @@ overrides an agent's own test-level defaults.
   The PyInstaller backend bundles are **cached per OS** (`actions/cache`, key =
   `backend-bundle-<version>-<os>-<arch>-py311[-gpupruned]-img<runner image>-<hash of
   simple_recorder.py, src/**, stenoai.spec, THIRD_PARTY_NOTICES.md,
-  requirements.txt, scripts/**, and on macOS
+  requirements.txt, scripts/**, off macOS licenses/**, and on macOS
   diarize-sidecar/** + native-audio-helper/**>`); a hit skips the build and every T2 job
   restores from the cache, falling back to the uploaded artifact only on a miss. Bump
   `BACKEND_CACHE_VERSION` in `e2e.yml` to invalidate. The CI-only Linux bundle is built

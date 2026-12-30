@@ -36,6 +36,7 @@ on:
       - 'scripts/diarize_bundle_guard.py'
       - 'scripts/license_bundle_guard.py'
       - 'scripts/system_library_licenses.py'
+      - 'scripts/package-appimage-runtime-source.sh'
       - 'licenses/**'
       - 'scripts/check-linux-setup-output.js'
       - 'scripts/check-linux-update-feed.js'
@@ -405,10 +406,16 @@ jobs:
           LICENSES=$(dirname "$(find squashfs-root/resources/stenoai -path '*/licenses/THIRD_PARTY_NOTICES.md')")
           test -s "$LICENSES"/system/libssl3t64/copyright
           test -s "$LICENSES"/system/common-licenses/Apache-2.0
-          # licenses/appimage-runtime/ and THIRD_PARTY_NOTICES.md describe this
-          # version of the runtime. After an update, check what it is built from.
+          test -s "$LICENSES"/system/SOURCES.txt
+          diff -r licenses/appimage-runtime "$LICENSES"/appimage-runtime
+          # The licence texts and the source archive belong to this version of the
+          # runtime. After an update, check what it is built from
+          # (scripts/package-appimage-runtime-source.sh).
           "$APPIMAGE" --appimage-version 2>&1 | grep -q 'type2-runtime/commit/dd6cebe'
           rm -rf squashfs-root
+
+      - name: Package the source of the AppImage runtime (LGPL)
+        run: scripts/package-appimage-runtime-source.sh app/dist
 
       - name: Check the update feed against the packages
         run: node scripts/check-linux-update-feed.js app/dist
@@ -454,11 +461,13 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - name: Upload the update feed
+      - name: Upload the update feed and the runtime's source
         uses: actions/upload-artifact@v4
         with:
           name: stenoai-linux-${{ steps.package_version.outputs.version }}-feed
-          path: app/dist/latest-linux.yml
+          path: |
+            app/dist/latest-linux.yml
+            app/dist/steno-appimage-runtime-*-source.tar
           retention-days: 14
           if-no-files-found: error
 
@@ -511,7 +520,7 @@ jobs:
           name: stenoai-linux-${{ needs.build-linux.outputs.version }}-rpm
           path: app/dist
 
-      - name: Download the update feed
+      - name: Download the update feed and the runtime's source
         uses: actions/download-artifact@v4
         with:
           name: stenoai-linux-${{ needs.build-linux.outputs.version }}-feed
@@ -603,6 +612,7 @@ jobs:
                 if [ -n "${RPM_IS_PUBLISHED:-}" ] && [ "$f" = "$RPM" ]; then continue; fi
                 gh release upload "$TAG" "$f" --clobber
               done
+              gh release upload "$TAG" app/dist/steno-appimage-runtime-*-source.tar --clobber
               # Last: from here on, installed apps fetch the packages it names, and
               # the website offers the .rpm to dnf.
               gh release upload "$TAG" app/dist/stenoAI-linux-rpm-repodata.tar.gz --clobber
