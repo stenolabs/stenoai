@@ -225,9 +225,27 @@ def render(dists, *, platform: str, python_version: str, bootloader: tuple) -> s
 _SEPARATOR = "\n\n" + "-" * 72 + "\n"
 
 
+_EXTRA_TITLES = {title for config in PLATFORMS.values() for title, _ in config["extra"]}
+
+
+def _is_block(piece: str) -> bool:
+    """Whether text after a separator starts a block that render() wrote.
+
+    A licence text can contain the separator itself; what follows it there is
+    neither a package block, whose licence files start with "[name]", nor one
+    of the fixed blocks.
+    """
+    title, _, rest = piece.partition("\n\n")
+    return (
+        title.startswith(("CPython ", "PyInstaller "))
+        or title in _EXTRA_TITLES
+        or ("\n" not in title and rest.startswith("["))
+    )
+
+
 def block_titles(text: str) -> list:
     """The first line of every block; CPython's without the patch version, which follows the runner."""
-    titles = [block.split("\n", 1)[0] for block in text.split(_SEPARATOR)[1:]]
+    titles = [block.split("\n", 1)[0] for block in text.split(_SEPARATOR)[1:] if _is_block(block)]
     return [re.sub(r"^(CPython \d+\.\d+)\.\d+\S*", r"\1", title) for title in titles]
 
 

@@ -140,7 +140,7 @@ class StaleFileTests(unittest.TestCase):
     @staticmethod
     def _text(*titles):
         sep = "\n\n" + "-" * 72 + "\n"
-        return "head" + sep + sep.join(f"{t}\n\nlicence" for t in titles) + "\n"
+        return "head" + sep + sep.join(f"{t}\n\n[LICENSE]\n\nlicence" for t in titles) + "\n"
 
     def test_same_packages_pass_whatever_the_cpython_patch(self):
         old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
@@ -160,6 +160,12 @@ class StaleFileTests(unittest.TestCase):
         # Spelling of the name and a CPython pre-release do not count as new.
         renamed = self._text("CPython 3.11.0rc1", "PyInstaller 6.1 bootloader", "NumPy 2.4.6 (BSD)")
         self.assertEqual(compare_titles(renamed, old), ([], ["- numpy 2.4.6 (BSD)", "+ NumPy 2.4.6 (BSD)"]))
+
+    def test_a_separator_inside_a_licence_text_is_no_block(self):
+        sep = "\n\n" + "-" * 72 + "\n"
+        text = ("head" + sep + "CPython 3.11.9\n\nlicence" + sep + "numpy 2.4.6 (BSD)\n\n[LICENSE.txt]\n\nfirst part"
+                + sep + "Third-party notices\n\nmore" + sep + "tqdm 4.0 (MIT)\n\n[LICENCE]\n\nMIT\n")
+        self.assertEqual(block_titles(text), ["CPython 3.11", "numpy 2.4.6 (BSD)", "tqdm 4.0 (MIT)"])
 
     def test_the_files_in_the_repository_parse(self):
         for name in ("linux", "windows", "macos"):
