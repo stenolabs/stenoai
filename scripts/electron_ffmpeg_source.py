@@ -10,8 +10,10 @@ generated configuration under chromium/config) are part of that tree.
     python scripts/electron_ffmpeg_source.py OUT_DIR    write the archive and its .sha256
     python scripts/electron_ffmpeg_source.py --print    print the pinned versions only
 
-The archive is a tar.xz whose bytes depend only on those versions: git checks
-the FFmpeg commit, and every file gets the commit's time and no owner.
+git checks the FFmpeg commit, and the tar inside the archive depends only on
+those versions and the patches' bytes (their SHA-256 is in its STENO-SOURCE.txt):
+members in name order, the commit's time, no owner, modes 755 or 644. The xz
+around it is the same with the same liblzma; the .sha256 is of the tar.xz.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ import hashlib
 import io
 import json
 import lzma
+import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -54,7 +58,7 @@ def _one(pattern: re.Pattern, text: str, what: str, valid: str) -> str:
 
 def electron_version(lock: dict) -> str:
     version = lock.get("packages", {}).get("node_modules/electron", {}).get("version", "")
-    if not _VERSION.match(version):
+    if not _VERSION.fullmatch(version):
         raise SystemExit(f"Unexpected Electron version in package-lock.json: {version!r}")
     return version
 
@@ -69,9 +73,9 @@ def ffmpeg_revision(chromium_deps: str) -> str:
 
 def patch_names(dot_patches: str) -> list:
     names = [line.strip() for line in dot_patches.splitlines() if line.strip()]
-    bad = [name for name in names if not _PATCH.match(name)]
-    if bad:
-        raise SystemExit(f"Unexpected patch names in patches/ffmpeg/.patches: {bad}")
+    bad = [name for name in names if not _PATCH.fullmatch(name)]
+    if bad or len(set(names)) != len(names):
+        raise SystemExit(f"Unexpected patch names in patches/ffmpeg/.patches: {bad or names}")
     return names
 
 
@@ -102,14 +106,27 @@ def pins(lock: dict, get: Callable[[str], bytes] = fetch) -> dict:
     return {"electron": electron, "chromium": chromium, "ffmpeg": revision, "order": order, "patches": patches}
 
 
-def _git(*args: str, cwd: Path) -> bytes:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True).stdout
+# No user or system configuration (tar.umask, attributes, filters) reaches git.
+_GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
 
 
-def ffmpeg_tree(revision: str, work: Path, remote: str = FFMPEG_GIT) -> bytes:
+def _git(*args: str, cwd: Path, tries: int = 1) -> bytes:
+    for attempt in range(tries):
+        result = subprocess.run(
+            ["git", "-c", "core.attributesFile=" + os.devnull, *args],
+            cwd=cwd, capture_output=True, env={**os.environ, **_GIT_ENV},
+        )
+        if result.returncode == 0:
+            return result.stdout
+        if attempt + 1 < tries:
+            time.sleep(5 * (attempt + 1))
+    raise SystemExit(f"git {' '.join(args)} failed: {result.stderr.decode(errors='replace').strip()}")
+
+
+def ffmpeg_tree(revision: str, work: Path, remote: str = FFMPEG_GIT, tries: int = 4) -> bytes:
     """git archive of that commit, fetched and checked by git itself."""
     _git("init", "-q", str(work), cwd=work.parent)
-    _git("fetch", "-q", "--depth", "1", remote, revision, cwd=work)
+    _git("fetch", "-q", "--depth", "1", remote, revision, cwd=work, tries=tries)
     fetched = _git("rev-parse", "FETCH_HEAD", cwd=work).decode().strip()
     if fetched != revision:
         raise SystemExit(f"{remote} gave {fetched} for {revision}")
@@ -117,7 +134,7 @@ def ffmpeg_tree(revision: str, work: Path, remote: str = FFMPEG_GIT) -> bytes:
 
 
 def _readme(p: dict) -> str:
-    order = "\n".join(f"  {name}" for name in p["patches"])
+    order = "\n".join(f"  {name}  {hashlib.sha256(body).hexdigest()}" for name, body in p["patches"].items())
     return (
         f"Source of the FFmpeg library in Electron {p['electron']} (libffmpeg.so, ffmpeg.dll,\n"
         "libffmpeg.dylib), which Steno ships unmodified. Licence: LGPL-2.1-or-later, see\n"
@@ -126,7 +143,8 @@ def _readme(p: dict) -> str:
         f"of {FFMPEG_GIT}; this folder is that tree.\n"
         "Its build files are BUILD.gn, ffmpeg_generated.gni and chromium/config.\n\n"
         "Electron applies the patches in electron-patches/ to this tree, in this order\n"
-        f"(electron-patches/.patches, from patches/ffmpeg of Electron v{p['electron']}):\n{order}\n"
+        f"(electron-patches/.patches, from patches/ffmpeg of Electron v{p['electron']}),\n"
+        f"listed with their SHA-256:\n{order}\n"
     )
 
 
@@ -134,7 +152,20 @@ def build_archive(p: dict, tree: bytes) -> bytes:
     """One tar.xz: the FFmpeg tree, Electron's patches and a README, all with fixed metadata."""
     prefix = f"electron-{p['electron']}-ffmpeg-{p['ffmpeg'][:12]}"
     source = tarfile.open(fileobj=io.BytesIO(tree))
-    members = [m for m in source.getmembers() if m.isfile() or m.isdir() or m.issym()]
+    members = []
+    for member in source.getmembers():
+        if member.type == tarfile.XGLTYPE or member.name == "pax_global_header":
+            continue
+        name = member.name.rstrip("/")
+        if not (member.isfile() or member.isdir() or member.issym()):
+            raise SystemExit(f"Unexpected entry in the FFmpeg tree: {member.name}")
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
+        if (name.startswith("/") or ".." in name.split("/") or name in ("", ".")
+                or name.split("/")[0] in ("STENO-SOURCE.txt", "electron-patches")
+                or (member.issym() and (member.linkname.startswith("/") or target.split("/")[0] == ".."))):
+            raise SystemExit(f"Unexpected path in the FFmpeg tree: {member.name} {member.linkname}")
+        members.append(member)
+    members.sort(key=lambda m: m.name.rstrip("/"))
     mtime = max((m.mtime for m in members), default=0)
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as tar:
@@ -152,7 +183,8 @@ def build_archive(p: dict, tree: bytes) -> bytes:
         for member in members:
             data = source.extractfile(member).read() if member.isfile() else None
             info = tarfile.TarInfo(f"{prefix}/{member.name}".rstrip("/"))
-            info.type, info.mode, info.linkname = member.type, member.mode, member.linkname
+            info.type, info.linkname = member.type, member.linkname
+            info.mode = 0o755 if member.isdir() or member.mode & 0o111 else 0o644
             info.size = len(data) if data is not None else 0
             add(info, data)
         extra = {"STENO-SOURCE.txt": _readme(p).encode(), "electron-patches/.patches": p["order"].encode()}

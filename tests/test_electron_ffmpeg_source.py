@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import lzma
+import os
 import shutil
 import subprocess
 import tarfile
@@ -71,6 +72,8 @@ class PinTests(unittest.TestCase):
         for bad in ("../x.patch", "a/b.patch", "x.diff", ".hidden.patch"):
             with self.subTest(name=bad), self.assertRaises(SystemExit):
                 patch_names(f"ok.patch\n{bad}\n")
+        with self.assertRaises(SystemExit):
+            patch_names("a.patch\na.patch\n")
         self.assertEqual(patch_names("\nb.patch\n\na.patch\n"), ["b.patch", "a.patch"])
 
 
@@ -86,8 +89,8 @@ class ArchiveTests(unittest.TestCase):
             return subprocess.run(
                 ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
                 cwd=upstream, check=True, capture_output=True, text=True,
-                env={"GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
-                     "PATH": "/usr/bin:/bin"},
+                env={**os.environ, "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+                     "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z"},
             ).stdout.strip()
 
         git("init", "-q")
@@ -125,11 +128,35 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual({(m.uid, m.gid, m.uname, m.gname) for m in tar.getmembers()}, {(0, 0, "", "")})
         self.assertEqual(archive_name(p), "steno-electron-45.8.2-ffmpeg-source.tar.xz")
 
+    def test_paths_that_leave_the_folder_or_hit_ours_stop(self):
+        p = {"electron": "45.8.2", "chromium": "156.0.8078.159", "ffmpeg": REVISION, "order": "", "patches": {}}
+        for name, link in (("../x", ""), ("/x", ""), ("STENO-SOURCE.txt", ""), ("l", "/etc/passwd"), ("d/l", "../../x")):
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w") as tar:
+                info = tarfile.TarInfo(name)
+                if link:
+                    info.type, info.linkname = tarfile.SYMTYPE, link
+                tar.addfile(info, io.BytesIO(b""))
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                build_archive(p, out.getvalue())
+
+    def test_modes_do_not_depend_on_git_or_umask(self):
+        p = {"electron": "45.8.2", "chromium": "156.0.8078.159", "ffmpeg": REVISION, "order": "", "patches": {}}
+        archives = []
+        for mode in (0o664, 0o600, 0o644):
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w") as tar:
+                info = tarfile.TarInfo("f")
+                info.mode = mode
+                tar.addfile(info, io.BytesIO(b""))
+            archives.append(build_archive(p, out.getvalue()))
+        self.assertEqual(len(set(archives)), 1)
+
     def test_a_commit_the_remote_does_not_have_stops(self):
         work = self.tmp / "c"
         work.mkdir()
-        with self.assertRaises(subprocess.CalledProcessError):
-            ffmpeg_tree("0" * 40, work, remote=str(self.upstream))
+        with self.assertRaises(SystemExit):
+            ffmpeg_tree("0" * 40, work, remote=str(self.upstream), tries=1)
 
 
 if __name__ == "__main__":

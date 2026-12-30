@@ -428,7 +428,7 @@ jobs:
 
           The `.zip` and `.yml` assets below are used by the in-app auto-updater - no need to download them manually.
           The `steno-ffmpeg-*-source.tar` asset is the source of the bundled FFmpeg (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
-          The `steno-electron-*-ffmpeg-source.tar.xz` asset is the source of the FFmpeg inside Electron (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
+          The `steno-electron-*-ffmpeg-source.tar.xz` asset is the source of the FFmpeg inside Electron (LGPL-2.1-or-later), see THIRD_PARTY_NOTICES.md.
           If there is a Linux AppImage, `steno-appimage-runtime-*-source.tar` is the source of the program at its start, with libfuse (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
 
           ### First Time Setup

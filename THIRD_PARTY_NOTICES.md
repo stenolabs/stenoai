@@ -59,17 +59,20 @@ available as named:
 | --- | --- | --- | --- |
 | certifi (CA certificate bundle) | all | MPL-2.0 | https://github.com/certifi/python-certifi, the version in the licence file |
 | tqdm | all | MPL-2.0 and MIT | https://github.com/tqdm/tqdm, the version in the licence file |
-| libgfortran and libquadmath (`numpy.libs`, with OpenBLAS) | Linux | libgfortran: GPL-3.0-or-later with the GCC Runtime Library Exception; libquadmath: LGPL-2.1-or-later | CentOS 7 packages of numpy's manylinux2014 build image, which the wheel copies unmodified. For numpy 2.4.6 their SHA-256 matches libgfortran5 8.3.1-2.1.1.el7 (source RPM `gcc-libraries-8.3.1-2.1.1.el7.src.rpm`) and libquadmath 4.8.5-44.el7 (source RPM `gcc-4.8.5-44.el7.src.rpm`), both at https://vault.centos.org/7.9.2009/os/Source/SPackages/ |
-| libgomp, GNU OpenMP (`pywhispercpp.libs`) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | AlmaLinux 8 package of pywhispercpp's manylinux_2_28 build image, which the wheel copies unmodified. For pywhispercpp 1.5.3 its SHA-256 matches libgomp of gcc 8.5.0-31.el8_10.alma.1, source RPM `gcc-8.5.0-31.el8_10.alma.1.src.rpm` at https://vault.almalinux.org/8.10/BaseOS/Source/Packages/ |
+| libgfortran and libquadmath (`numpy.libs`, with OpenBLAS) | Linux | libgfortran: GPL-3.0-or-later with the GCC Runtime Library Exception; libquadmath: LGPL-2.1-or-later | CentOS 7 packages of numpy's manylinux2014 build image. For numpy 2.4.6 they are libgfortran5 8.3.1-2.1.1.el7 (source RPM `gcc-libraries-8.3.1-2.1.1.el7.src.rpm`) and libquadmath 4.8.5-44.el7 (source RPM `gcc-4.8.5-44.el7.src.rpm`), both at https://vault.centos.org/7.9.2009/os/Source/SPackages/ |
+| libgomp, GNU OpenMP (`pywhispercpp.libs`) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | AlmaLinux 8 package of pywhispercpp's manylinux_2_28 build image. For pywhispercpp 1.5.3 it is libgomp of gcc 8.5.0-31.el8_10.alma.1, source RPM `gcc-8.5.0-31.el8_10.alma.1.src.rpm` at https://vault.almalinux.org/8.10/BaseOS/Source/Packages/ |
 | PyInstaller bootloader (the program that starts the backend) | all | GPL-2.0-or-later with the bootloader exception, which allows distributing it with any program | Folder `bootloader` of https://github.com/pyinstaller/pyinstaller at the tag `v<version>` of the version in the licence file |
 
 PyInstaller's own Python modules are not part of the bundle; `stenoai.spec` fails
 the build if they get in.
 
-The libraries' file names carry the first eight hex digits of their SHA-256
-(`libgomp-cb35b7ff.so.1.0.0`), which is how the packages above were matched. Another
-numpy or pywhispercpp version can carry another build; the match then has to be done
-again.
+The wheels take these libraries from the build image and change only their names
+(auditwheel rewrites the SONAME and the references between them). The new names carry
+the first eight hex digits of the original file's SHA-256 (`libgomp-cb35b7ff.so.1.0.0`),
+and the packages above are the ones whose library has that prefix. Another numpy or
+pywhispercpp version can carry another build; the match then has to be done again.
+libquadmath is under the LGPL without the runtime exception; its source is linked here,
+not yet attached to the releases.
 
 Not covered yet: hf_xet, jiter and pydantic_core are written in Rust and compile in
 crates whose licences their wheels do not ship; the Windows bundle carries Microsoft
@@ -87,8 +90,8 @@ https://chromium.googlesource.com/chromium/third_party/ffmpeg, at the revision i
 `DEPS` of the Chromium version of the Electron release in `app/package-lock.json`, with
 the patches in `patches/ffmpeg` of that Electron release. For Electron 45.8.2 that is
 Chromium 156.0.8078.159 and revision `9db86ce5b5b454dfc96c435f9f0723012980c37f`.
-Every GitHub release of Steno carries that source with Electron's patches as
-`steno-electron-<version>-ffmpeg-source.tar.xz`, made by
+From the next release on, every GitHub release of Steno carries that source with
+Electron's patches as `steno-electron-<Electron version>-ffmpeg-source.tar.xz`, made by
 `scripts/electron_ffmpeg_source.py`.
 
 ## In the Linux packages only

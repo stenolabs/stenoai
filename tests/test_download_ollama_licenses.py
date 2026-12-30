@@ -102,8 +102,9 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         work = tmp / "bin"
         work.mkdir()
         if gomp is not None:
-            (work / "lib/ollama").mkdir(parents=True)
-            (work / "lib/ollama/libgomp.so.1.0.0").write_bytes(gomp)
+            for name, data in (gomp if isinstance(gomp, dict) else {"lib/ollama/libgomp.so.1.0.0": gomp}).items():
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_bytes(data)
         for text, content in (before or {}).items():
             (work / "licenses" / text).parent.mkdir(parents=True, exist_ok=True)
             (work / "licenses" / text).write_text(content)
@@ -252,15 +253,21 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         self.assertEqual((lic / "gcc/COPYING3").read_text(), GPL3)
         self.assertEqual((lic / "gcc/COPYING.RUNTIME").read_text(), RUNTIME)
         self.assertEqual((lic / "gcc/VERSION").read_text().strip(),
-                         "gcc-8.5.0-28.el8_10.alma.1 (AlmaLinux 8 source RPM gcc-8.5.0-28.el8_10.alma.1.src.rpm)")
+                         "gcc-8.5.0-28.el8_10.alma.1 (source RPM gcc-8.5.0-28.el8_10.alma.1.src.rpm)")
         self.assertIn("gcc/releases/gcc-8.5.0/COPYING3", log)
         self.assertNotIn("llvm", log)
+        two = {"lib/ollama/libgomp.so.1.0.0": GOMP, "lib/ollama/vulkan/libgomp.so.1": GOMP}
+        result, lic, _ = self.run_part("Linux", self.served(), gomp=two)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_a_libgomp_without_a_package_name_stops(self):
-        for gomp in (None, b"\x7fELF stripped", b"libgomp.so.1.0.0-8.5.0-28.el8.x86_64.debug libgomp.so.1.0.0-11.2.1-1.el8.x86_64.debug"):
+    def test_a_libgomp_without_one_package_name_stops(self):
+        other = b"libgomp.so.1.0.0-8.5.0-31.el8_10.alma.1.x86_64.debug"
+        for gomp in (None, b"\x7fELF stripped", GOMP + other,
+                     {"lib/ollama/libgomp.so.1.0.0": GOMP, "lib/ollama/vulkan/libgomp.so.1": other}):
             with self.subTest(gomp=gomp):
                 result, lic, _ = self.run_part("Linux", self.served(), gomp=gomp)
                 self.assertNotEqual(result.returncode, 0)
+                self.assertIn("libgomp", result.stderr)
                 self.assertFalse((lic / "gcc/VERSION").exists())
 
     def test_windows_takes_llvm_mingw_runtime_texts(self):
