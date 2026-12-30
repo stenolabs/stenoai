@@ -12,7 +12,7 @@ from scripts.python_licenses import (
     licence_texts,
     python_licence_datas,
     reject_build_tool_modules,
-    stale_titles,
+    compare_titles,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -134,10 +134,6 @@ class BundledDistributionTests(unittest.TestCase):
             self.assertEqual([name for name, _ in licence_texts(dist)], ["disk-1.0.dist-info/licenses/AUTHORS"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class StaleFileTests(unittest.TestCase):
     """--check: CI compares a fresh render of the build with the file in the repository."""
 
@@ -149,20 +145,27 @@ class StaleFileTests(unittest.TestCase):
     def test_same_packages_pass_whatever_the_cpython_patch(self):
         old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
         new = self._text("CPython 3.11.18", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
-        self.assertEqual(stale_titles(new, old), [])
+        self.assertEqual(compare_titles(new, old), ([], []))
 
-    def test_a_new_version_or_package_is_reported(self):
+    def test_other_versions_warn_and_new_components_fail(self):
         old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
-        new = self._text("CPython 3.11.9", "PyInstaller 6.2 bootloader", "numpy 2.4.7 (BSD)", "tqdm 4.0 (MIT)")
-        self.assertEqual(stale_titles(new, old), [
-            "- PyInstaller 6.1 bootloader", "- numpy 2.4.6 (BSD)",
-            "+ PyInstaller 6.2 bootloader", "+ numpy 2.4.7 (BSD)", "+ tqdm 4.0 (MIT)",
+        new = self._text("CPython 3.12.1", "PyInstaller 6.2 bootloader", "numpy 2.4.7 (BSD)", "tqdm 4.0 (MIT)")
+        missing, other = compare_titles(new, old)
+        self.assertEqual(missing, ["tqdm 4.0 (MIT)"])
+        self.assertEqual(other, [
+            "- CPython 3.11", "- PyInstaller 6.1 bootloader", "- numpy 2.4.6 (BSD)",
+            "+ CPython 3.12", "+ PyInstaller 6.2 bootloader", "+ numpy 2.4.7 (BSD)",
         ])
-        self.assertTrue(stale_titles(new, ""))
+        self.assertEqual(len(compare_titles(new, "")[0]), 4)
 
     def test_the_files_in_the_repository_parse(self):
         for name in ("linux", "windows", "macos"):
             with self.subTest(platform=name):
                 titles = block_titles((REPO / "licenses/python" / OUTPUT.format(platform=name)).read_text(encoding="utf-8"))
+                self.assertIn("CPython 3.11", titles)
                 self.assertTrue(any(t.startswith("PyInstaller ") for t in titles))
                 self.assertTrue(any(t.startswith("numpy ") for t in titles))
+
+
+if __name__ == "__main__":
+    unittest.main()

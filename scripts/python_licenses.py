@@ -226,15 +226,27 @@ _SEPARATOR = "\n\n" + "-" * 72 + "\n"
 
 
 def block_titles(text: str) -> list:
-    """The first line of every block but CPython's, whose patch version follows the runner."""
+    """The first line of every block; CPython's without the patch version, which follows the runner."""
     titles = [block.split("\n", 1)[0] for block in text.split(_SEPARATOR)[1:]]
-    return [title for title in titles if not title.startswith("CPython ")]
+    return [re.sub(r"^(CPython \d+\.\d+)\.\d+", r"\1", title) for title in titles]
 
 
-def stale_titles(current: str, written: str) -> list:
-    """Lines for the blocks that differ between a fresh render and the file in the repository."""
+def compare_titles(current: str, written: str) -> tuple:
+    """(blocks of the build that the file lacks entirely, lines for every other difference).
+
+    A component the file does not name at all has no licence text in the release, so
+    the check fails on it. Another version of a listed component only warns, since
+    requirements.txt has version ranges and the licence rarely changes with them.
+    """
     new, old = block_titles(current), block_titles(written)
-    return [f"- {t}" for t in old if t not in new] + [f"+ {t}" for t in new if t not in old]
+
+    def name(title):
+        return title.split(" ", 1)[0]
+
+    listed = {name(t) for t in old}
+    missing = [t for t in new if name(t) not in listed]
+    other = [f"- {t}" for t in old if t not in new] + [f"+ {t}" for t in new if t not in old and t not in missing]
+    return missing, other
 
 
 def main(argv=None) -> int:
@@ -251,8 +263,12 @@ def main(argv=None) -> int:
     modules, internal = bundled_names(args.dist_dir)
     dists = bundled_distributions(modules, internal, args.site)
     # The bootloader belongs to the PyInstaller of the bundle's build.
-    pyi = next(iter(importlib.metadata.distributions(name="pyinstaller", path=args.site)), None) if args.site else None
-    pyi = pyi or importlib.metadata.distribution("pyinstaller")
+    if args.site:
+        pyi = next(iter(importlib.metadata.distributions(name="pyinstaller", path=args.site)), None)
+        if pyi is None:
+            raise SystemExit(f"No PyInstaller in {args.site}: its bootloader is part of the bundle")
+    else:
+        pyi = importlib.metadata.distribution("pyinstaller")
     copying = next(f for f in pyi.files if f.name.upper().startswith("COPYING"))
     bootloader = (
         pyi.version,
@@ -262,14 +278,21 @@ def main(argv=None) -> int:
     # Render first: a package without a licence stops before the old file is touched.
     text = render(dists, platform=args.platform, python_version=args.python_version, bootloader=bootloader)
     if args.check:
-        stale = stale_titles(text, out.read_text(encoding="utf-8") if out.is_file() else "")
-        if stale:
-            if os.environ.get("GITHUB_ACTIONS"):
-                print(f"::warning::{out.name} does not match this build; see this step's log")
-            print(f"{out.name} does not match this bundle (- in the file only, + in the bundle only):")
-            print("\n".join(stale))
+        missing, other = compare_titles(text, out.read_text(encoding="utf-8") if out.is_file() else "")
+        ci = bool(os.environ.get("GITHUB_ACTIONS"))
+        if missing:
+            if ci:
+                print(f"::error::{out.name} lacks components this build bundles; see this step's log")
+            print(f"{out.name} has no licence for these components of the bundle:")
+            print("\n".join(missing))
+        if other:
+            if ci:
+                print(f"::warning::{out.name} names other versions than this build; see this step's log")
+            print(f"{out.name} names other versions than this bundle (- in the file only, + in the bundle only):")
+            print("\n".join(other))
+        if missing or other:
             print("Write it again with scripts/python_licenses.py from this build.")
-            return 1
+            return 1 if missing else 0
         print(f"{out.name} matches this bundle: {len(dists)} packages")
         return 0
     with open(out, "w", encoding="utf-8", newline="\n") as handle:
