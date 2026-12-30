@@ -38,6 +38,36 @@ llama.cpp also builds in stb_image (MIT or public domain), miniaudio (public dom
 or MIT-0) and sheredom's subprocess.h (public domain, Unlicense); their licences sit
 in the headers rather than in separate files.
 
+## In the Linux packages only
+
+**System libraries.** The app's backend contains the libraries that Python needs from
+the Ubuntu 24.04 machine that builds the packages, among them OpenSSL, SQLite, XZ
+Utils, zlib, bzip2, libffi, ncurses, libuuid and GCC's libstdc++ and libgcc
+(GPL-3.0-or-later with the GCC Runtime Library Exception). The build copies the
+copyright file of each one to `licenses/system/<package>/copyright` and the licence
+texts these files refer to into `licenses/system/common-licenses/`. A copyright file
+covers the whole source package, so it can name the GPL for tools that are not in
+Steno. `licenses/system/SOURCES.txt` names the source package and version of each
+library and where Ubuntu publishes it.
+
+**AppImage.** The AppImage starts with a small program, the AppImage type 2 runtime. It
+comes from electron-builder's AppImage tools (`appimage@1.0.3` of
+https://github.com/electron-userland/electron-builder-binaries) and has the other parts
+linked in statically. Every GitHub release with an AppImage carries the source of all of
+them, with the build scripts, as `steno-appimage-runtime-dd6cebe-source.tar`. The last
+four come from the packages of Alpine Linux 3.21; the archive's `README.txt` names the
+package versions.
+
+| Component | Licence | Bundled licence text | Source |
+| --- | --- | --- | --- |
+| AppImage type 2 runtime (Copyright (c) 2004-24 Simon Peter, portions Copyright (c) 2007 Alexander Larsson) | MIT | `licenses/appimage-runtime/type2-runtime.LICENSE` | https://github.com/AppImage/type2-runtime at commit `dd6cebe` |
+| libfuse 3.15.0, with the runtime's patch `patches/libfuse/mount.c.diff` | LGPL-2.1-only | `licenses/ffmpeg/COPYING.LGPLv2.1` | https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0 |
+| squashfuse 0.5.2 | BSD-2-Clause | `licenses/appimage-runtime/squashfuse.LICENSE` | https://github.com/vasi/squashfuse |
+| Zstandard 1.5.6 | BSD-3-Clause or GPL-2.0, used under BSD-3-Clause | `licenses/appimage-runtime/zstd.LICENSE` | https://github.com/facebook/zstd |
+| zlib 1.3.1 | zlib | `licenses/appimage-runtime/zlib.LICENSE` | https://zlib.net |
+| mimalloc 2.1.7 | MIT | `licenses/appimage-runtime/mimalloc.LICENSE` | https://github.com/microsoft/mimalloc |
+| musl libc 1.2.5 | MIT | `licenses/appimage-runtime/musl.COPYRIGHT` | https://musl.libc.org |
+
 ## Speaker models on Linux
 
 Not bundled: Steno downloads them only when asked to, during setup or in Settings.

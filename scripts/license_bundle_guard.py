@@ -1,6 +1,8 @@
 """Build-time guard for the licence texts of the bundled native binaries (#604)."""
 
+import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 # What scripts/build-ffmpeg-minimal.sh, scripts/download-ollama.sh and
@@ -30,6 +32,16 @@ REQUIRED_LICENSES = {
     # build-ffmpeg-minimal.sh checks when it is needed.
     "win32": {"ffmpeg.exe": (*_FFMPEG_SOURCE_BUILD, "mingw-w64/COPYING"), "ollama.exe": _OLLAMA},
 }
+
+# System libraries that Steno cannot ship. Python's standard modules (readline,
+# dbm) can bring along GNU Readline and GDBM, both GPL-3.0-or-later, and Berkeley
+# DB, which is AGPL or Sleepycat, depending on the version. electron-builder adds
+# libindicator, GPL-3.0, to an AppImage (app/scripts/appimage-tools.js), and
+# libappindicator, which needs it.
+_GPL_LIBRARY = re.compile(
+    # Python wheels put checksums into the name: libreadline-1234abcd.so.8
+    r"lib(readline|history|gdbm(_compat)?|db(_cxx)?|(ayatana-)?(app)?indicator3?)(-[\w.]+)*\.so(\.|$)"
+)
 
 _SCRIPT = {"steno-diarize": "scripts/build-diarize-sidecar.sh"}
 
@@ -67,8 +79,33 @@ def require_licenses(bin_dir: Path, *, platform: str = sys.platform) -> None:
                 )
 
 
+def reject_gpl_libraries(names: Iterable[str]) -> None:
+    """Fail when a library under the GPL is about to be bundled.
+
+    PyInstaller adds the system libraries of every Python module it finds, and
+    electron-builder adds some of its own to an AppImage.
+    """
+    found = sorted({name for name in names if _GPL_LIBRARY.match(Path(name).name)})
+    if found:
+        raise SystemExit(
+            f"{', '.join(found)} cannot be bundled: the licence does not fit Steno's. "
+            "Exclude the Python module that needs it in stenoai.spec, or drop the "
+            "library in app/scripts/appimage-tools.js."
+        )
+
+
 def require_repo_licenses(repo_root: Path) -> None:
     """Fail when a licence text that the repository carries is missing or empty."""
     for text, command in REPO_LICENSES.items():
         if not _present(repo_root / text, directory=False):
             raise SystemExit(f"{text} is missing or empty and cannot be bundled. Run {command}.")
+
+
+if __name__ == "__main__":
+    # The unpacked package to check.
+    root = Path(sys.argv[1])
+    files = [str(path.relative_to(root)) for path in root.rglob("*")]
+    if not files:
+        raise SystemExit(f"{root} is empty or missing.")
+    reject_gpl_libraries(files)
+    print(f"No GPL library among {len(files)} files.")

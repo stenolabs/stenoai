@@ -37,7 +37,8 @@ if SPECPATH not in sys.path:
     sys.path.insert(0, SPECPATH)
 
 from scripts.diarize_bundle_guard import require_diarize_sidecar
-from scripts.license_bundle_guard import require_licenses, require_repo_licenses
+from scripts.license_bundle_guard import reject_gpl_libraries, require_licenses, require_repo_licenses
+from scripts.system_library_licenses import system_library_licenses
 from scripts.verify_ollama_gpu_bundle import should_prune_ollama_gpu_path
 
 # Apple Silicon uses parakeet-mlx for ASR; Windows / Linux use onnx-asr via
@@ -345,6 +346,9 @@ datas += [(os.path.join(SPECPATH, 'licenses', 'THIRD_PARTY_JS.txt'), 'licenses')
 datas += [(os.path.join(SPECPATH, 'app', 'renderer', 'src', 'lib', 'pdfFonts.LICENSE.txt'), 'licenses/fonts')]
 # The Silero VAD weights live in src/data/ with their licence beside them (#695).
 datas += [(os.path.join(SPECPATH, 'src', 'data', 'silero_vad.LICENSE'), 'licenses/silero-vad')]
+if sys.platform == 'linux':
+    # The program at the start of the AppImage file, which electron-builder adds.
+    datas += [(os.path.join(SPECPATH, 'licenses', 'appimage-runtime'), 'licenses/appimage-runtime')]
 _license_dir = os.path.join(ollama_bin_dir, 'licenses')
 require_licenses(Path(ollama_bin_dir))
 if os.path.isdir(_license_dir):
@@ -366,7 +370,11 @@ a = Analysis(
     runtime_hooks=[],
     # macOS runs Silero VAD in numpy; keep onnxruntime (~60 MB) out even if
     # something imports it transitively.
-    excludes=(['onnxruntime', 'onnx_asr'] if _IS_DARWIN else []) + [
+    excludes=(['onnxruntime', 'onnx_asr'] if _IS_DARWIN else []) + (
+        # Only for typing at a Python prompt, and on Linux it brings GNU
+        # Readline (GPL-3.0-or-later) into the bundle.
+        ['readline'] if sys.platform == 'linux' else []
+    ) + [
         # Exclude PyTorch and related heavy packages (not needed with whisper.cpp)
         'torch',
         'torchvision',
@@ -410,6 +418,15 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+
+if sys.platform == 'linux':
+    reject_gpl_libraries(name for name, _path, _type in a.binaries + ollama_datas)
+    a.datas += [
+        (dest, source, 'DATA')
+        for source, dest in system_library_licenses(
+            (path for _name, path, _type in a.binaries), Path(workpath)
+        )
+    ]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
