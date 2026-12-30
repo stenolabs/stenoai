@@ -345,7 +345,12 @@ pin_from() {  # url, sed expression, pattern the value must match
         echo "Could not read $1" >&2
         exit 1
     }
-    value="$(printf '%s\n' "$raw" | sed -n "$2" | head -n 1 | tr -d '[:space:]')"
+    # Every match must name the same value; two different ones are ambiguous.
+    value="$(printf '%s\n' "$raw" | sed -n "$2" | tr -d ' \t\r' | sort -u)"
+    if [ "$(printf '%s\n' "$value" | wc -l | tr -d '[:space:]')" != 1 ]; then
+        echo "Unexpected value in $1: $(printf '%s' "$value" | tr '\n' ' ')" >&2
+        exit 1
+    fi
     if [[ ! "$value" =~ $3 ]]; then
         echo "Unexpected value in $1: $value" >&2
         exit 1
@@ -396,6 +401,8 @@ if [ "$(uname -s)" = "Linux" ]; then
     # image (GPL-3.0-or-later with the GCC Runtime Library Exception).
     GCC_TOOLSET="$(pin_from "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/Dockerfile" \
         's|.*/opt/rh/gcc-toolset-\([0-9][0-9]*\)/root/usr/lib64/libgomp.*|\1|p' '^[0-9]+$')"
+    # The toolset ships a later, patched GCC of that series; the licence
+    # texts are the same throughout a series, so its first release has them.
     GCC_RAW="https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-${GCC_TOOLSET}.1.0"
     fetch_license "$GCC_RAW/COPYING3" gcc/COPYING3 "GNU GENERAL PUBLIC LICENSE"
     fetch_license "$GCC_RAW/COPYING.RUNTIME" gcc/COPYING.RUNTIME "GCC RUNTIME LIBRARY EXCEPTION"
@@ -414,12 +421,17 @@ case "$(uname -s)" in
         MINGW_W64_COMMIT="$(pin_from "$LLVM_MINGW_RAW/build-mingw-w64.sh" \
             's|^: ${MINGW_W64_VERSION:=\([0-9a-f]*\)}.*|\1|p' '^[0-9a-f]{40}$')"
         LLVM_RAW="https://raw.githubusercontent.com/llvm/llvm-project/${LLVM_TAG}"
-        for part in libcxx libunwind openmp; do
+        # libc++abi is linked into libc++.dll and compiler-rt's builtins into
+        # every binary; they carry the same licence as the three runtimes.
+        for part in libcxx libcxxabi libunwind openmp compiler-rt; do
             fetch_license "$LLVM_RAW/$part/LICENSE.TXT" "llvm/$part-LICENSE.TXT" "LLVM Exceptions"
         done
         echo "$LLVM_TAG" > licenses/llvm/VERSION
         fetch_license "https://raw.githubusercontent.com/mingw-w64/mingw-w64/${MINGW_W64_COMMIT}/mingw-w64-libraries/winpthreads/COPYING" \
             llvm-mingw/COPYING.winpthreads "Permission is hereby granted"
+        # Every binary links the mingw-w64 runtime (CRT) statically.
+        fetch_license "https://raw.githubusercontent.com/mingw-w64/mingw-w64/${MINGW_W64_COMMIT}/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt" \
+            llvm-mingw/COPYING.MinGW-w64-runtime.txt "MinGW-w64 runtime licensing"
         printf 'llvm-mingw %s, mingw-w64 %s\n' "$LLVM_MINGW_TAG" "$MINGW_W64_COMMIT" > licenses/llvm-mingw/VERSION
         ;;
 esac
@@ -432,12 +444,15 @@ if [ "$(uname -s)" = "Darwin" ]; then
     fetch_license "https://raw.githubusercontent.com/ml-explore/mlx-c/${MLX_C_VERSION}/LICENSE" mlx-c/LICENSE "MIT License"
     echo "$MLX_VERSION" > licenses/mlx/VERSION
     echo "$MLX_C_VERSION" > licenses/mlx-c/VERSION
+    # The licences of what MLX vendors in its sources (PocketFFT and others).
+    fetch_license "https://raw.githubusercontent.com/ml-explore/mlx/${MLX_VERSION}/ACKNOWLEDGMENTS.md" \
+        mlx/ACKNOWLEDGMENTS.md "Third-Party Software"
 
     # What MLX's CMakeLists.txt builds into libmlx: metal-cpp, fmt, nlohmann/json.
     MLX_CMAKE="https://raw.githubusercontent.com/ml-explore/mlx/${MLX_VERSION}/CMakeLists.txt"
-    FMT_TAG="$(pin_from "$MLX_CMAKE" '/fmtlib\/fmt.git/{n;s|.*GIT_TAG *\([0-9.]*\).*|\1|p;}' '^[0-9]+\.[0-9]+\.[0-9]+$')"
-    JSON_TAG="$(pin_from "$MLX_CMAKE" 's|.*nlohmann/json/releases/download/\(v[0-9.]*\)/json\.tar\.xz.*|\1|p' '^v[0-9]+\.[0-9]+\.[0-9]+$')"
-    METAL_CPP_ZIP="$(pin_from "$MLX_CMAKE" 's|.*/metal/cpp/files/\(metal-cpp_[0-9.]*\.zip\).*|\1|p' '^metal-cpp_[0-9.]+\.zip$')"
+    FMT_TAG="$(pin_from "$MLX_CMAKE" '/fmtlib\/fmt.git/{n;s|^[[:space:]]*GIT_TAG[[:space:]]*\([^[:space:])]*\).*|\1|p;}' '^[0-9]+\.[0-9]+\.[0-9]+$')"
+    JSON_TAG="$(pin_from "$MLX_CMAKE" 's|.*nlohmann/json/releases/download/\([^/]*\)/json\.tar\.xz.*|\1|p' '^v[0-9]+\.[0-9]+\.[0-9]+$')"
+    METAL_CPP_ZIP="$(pin_from "$MLX_CMAKE" 's|.*/metal/cpp/files/\([^/[:space:])]*\).*|\1|p' '^metal-cpp_[A-Za-z0-9._]+\.zip$')"
     fetch_license "https://raw.githubusercontent.com/fmtlib/fmt/${FMT_TAG}/LICENSE" fmt/LICENSE "Permission is hereby granted"
     echo "$FMT_TAG" > licenses/fmt/VERSION
     fetch_license "https://raw.githubusercontent.com/nlohmann/json/${JSON_TAG}/LICENSE.MIT" nlohmann-json/LICENSE.MIT "MIT License"
@@ -451,9 +466,12 @@ if [ "$(uname -s)" = "Darwin" ]; then
         exit 1
     }
     mkdir -p licenses/metal-cpp
-    unzip -p "$metal_zip" metal-cpp/LICENSE.txt > licenses/metal-cpp/LICENSE.txt.tmp || true
+    metal_ok=1
+    unzip -p "$metal_zip" metal-cpp/LICENSE.txt > licenses/metal-cpp/LICENSE.txt.tmp || metal_ok=0
     rm -f "$metal_zip"
-    if ! grep -q "Apache License" licenses/metal-cpp/LICENSE.txt.tmp; then
+    # A truncated archive can print part of the text before unzip fails.
+    if [ "$metal_ok" != 1 ] || ! grep -q "Apache License" licenses/metal-cpp/LICENSE.txt.tmp \
+        || ! grep -q "END OF TERMS AND CONDITIONS" licenses/metal-cpp/LICENSE.txt.tmp; then
         rm -f licenses/metal-cpp/LICENSE.txt.tmp
         echo "${METAL_CPP_ZIP} has no Apache licence in metal-cpp/LICENSE.txt" >&2
         exit 1

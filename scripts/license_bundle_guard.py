@@ -18,6 +18,7 @@ _OLLAMA_MAC = (
     *_OLLAMA,
     "mlx/LICENSE",
     "mlx-c/LICENSE",
+    "mlx/ACKNOWLEDGMENTS.md",
     "metal-cpp/LICENSE.txt",
     "fmt/LICENSE",
     "nlohmann-json/LICENSE.MIT",
@@ -36,9 +37,12 @@ _OLLAMA_LINUX = (
 _OLLAMA_WINDOWS = (
     *_OLLAMA,
     "llvm/libcxx-LICENSE.TXT",
+    "llvm/libcxxabi-LICENSE.TXT",
     "llvm/libunwind-LICENSE.TXT",
     "llvm/openmp-LICENSE.TXT",
+    "llvm/compiler-rt-LICENSE.TXT",
     "llvm-mingw/COPYING.winpthreads",
+    "llvm-mingw/COPYING.MinGW-w64-runtime.txt",
 )
 _FFMPEG_SOURCE_BUILD = ("ffmpeg/COPYING.LGPLv2.1", "ffmpeg/LICENSE.md")
 REQUIRED_LICENSES = {

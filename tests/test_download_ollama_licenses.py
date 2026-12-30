@@ -37,7 +37,7 @@ MLX_CMAKE = (
     "FetchContent_Declare(\n  json\n  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)\n"
     "  FetchContent_Declare(\n    fmt\n    GIT_REPOSITORY https://github.com/fmtlib/fmt.git\n    GIT_TAG 12.1.0\n"
 )
-APACHE = "                                 Apache License\n"
+APACHE = "                                 Apache License\n...\nEND OF TERMS AND CONDITIONS\n"
 
 
 def _metal_zip():
@@ -130,6 +130,10 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             "llvm-project/llvmorg-18.1.8/libcxx/LICENSE.TXT": LLVM,
             "llvm-project/llvmorg-18.1.8/libunwind/LICENSE.TXT": LLVM,
             "llvm-project/llvmorg-18.1.8/openmp/LICENSE.TXT": LLVM,
+            "llvm-project/llvmorg-18.1.8/libcxxabi/LICENSE.TXT": LLVM,
+            "llvm-project/llvmorg-18.1.8/compiler-rt/LICENSE.TXT": LLVM,
+            "COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt": "MinGW-w64 runtime licensing\n",
+            "mlx/abc123/ACKNOWLEDGMENTS.md": "# Third-Party Software\n\n## PocketFFT\n",
             "mingw-w64/7c9cfe6708cafc83c14a2654308b2db62b126eae/mingw-w64-libraries/winpthreads/COPYING": WINPTHREADS,
             "mlx/abc123/CMakeLists.txt": MLX_CMAKE,
             "fmtlib/fmt/12.1.0/LICENSE": "Permission is hereby granted, free of charge\n",
@@ -249,7 +253,7 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
     def test_windows_takes_llvm_mingw_runtime_texts(self):
         result, lic, log = self.run_part("MINGW64_NT-10.0", self.served())
         self.assertEqual(result.returncode, 0, result.stderr)
-        for part in ("libcxx", "libunwind", "openmp"):
+        for part in ("libcxx", "libcxxabi", "libunwind", "openmp", "compiler-rt"):
             self.assertEqual((lic / f"llvm/{part}-LICENSE.TXT").read_text(), LLVM)
         self.assertEqual((lic / "llvm/VERSION").read_text().strip(), "llvmorg-18.1.8")
         self.assertEqual((lic / "llvm-mingw/COPYING.winpthreads").read_text(), WINPTHREADS)
@@ -272,6 +276,8 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             ("Linux", "ollama/v9.9.9/Dockerfile", DOCKERFILE.replace("gcc-toolset-11", "gcc-toolset-x")),
             ("MINGW64_NT-10.0", "llvm-mingw/20240619/build-llvm.sh", ": ${LLVM_VERSION:=main}\n"),
             ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("GIT_TAG 12.1.0", "GIT_TAG ../x")),
+            ("Darwin", "mlx/abc123/CMakeLists.txt", MLX_CMAKE.replace("GIT_TAG 12.1.0", "GIT_TAG 12.1.0-rc1")),
+            ("Linux", "ollama/v9.9.9/Dockerfile", DOCKERFILE + DOCKERFILE.replace("gcc-toolset-11", "gcc-toolset-12")),
         ):
             with self.subTest(system=system):
                 result, _, _ = self.run_part(system, self.served(**{key: text}))
@@ -288,6 +294,28 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         result, lic, _ = self.run_part("Darwin", self.served(**{"metal/cpp/files/metal-cpp_26.zip": buf.getvalue()}))
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((lic / "metal-cpp/LICENSE.txt").exists())
+
+    def test_a_truncated_metal_cpp_licence_stops(self):
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("metal-cpp/LICENSE.txt", "                                 Apache License\n(cut)")
+        result, lic, _ = self.run_part("Darwin", self.served(**{"metal/cpp/files/metal-cpp_26.zip": buf.getvalue()}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((lic / "metal-cpp/LICENSE.txt").exists())
+
+    def test_every_text_the_bundle_guard_requires_is_written(self):
+        from scripts.license_bundle_guard import REQUIRED_LICENSES
+
+        for system, platform, binary in (("Linux", "linux", "ollama"), ("MINGW64_NT-10.0", "win32", "ollama.exe"),
+                                         ("Darwin", "darwin", "ollama")):
+            with self.subTest(platform=platform):
+                result, lic, _ = self.run_part(system, self.served())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for text in REQUIRED_LICENSES[platform][binary]:
+                    self.assertTrue((lic / text).is_file() and (lic / text).stat().st_size, text)
 
     def test_mlx_c_version_is_recorded(self):
         result, lic, _ = self.run_part("Darwin", self.served())

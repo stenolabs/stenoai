@@ -69,16 +69,6 @@ class LicenseBundleGuardTests(unittest.TestCase):
             ("fluidaudio/LICENSE", "fluidaudio/ThirdPartyLicenses/"),
         )
 
-    def test_download_script_writes_every_ollama_text(self):
-        script = (Path(__file__).resolve().parent.parent / "scripts" / "download-ollama.sh").read_text(encoding="utf-8")
-        for platform in ("darwin", "linux", "win32"):
-            ollama = next(t for b, t in REQUIRED_LICENSES[platform].items() if b.startswith("ollama"))
-            for text in ollama:
-                with self.subTest(text=text):
-                    folder, name = text.split("/", 1)
-                    self.assertIn(folder + "/", script)
-                    self.assertIn(name.replace("libcxx-", "").replace("libunwind-", "").replace("openmp-", ""), script)
-
     def test_a_directory_of_texts_needs_a_text_in_it(self):
         bin_dir = self._bin("darwin")
         third_party = bin_dir / "licenses/fluidaudio/ThirdPartyLicenses"
