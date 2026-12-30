@@ -157,12 +157,15 @@ class StaleFileTests(unittest.TestCase):
             "+ CPython 3.12", "+ PyInstaller 6.2 bootloader", "+ numpy 2.4.7 (BSD)",
         ])
         self.assertEqual(len(compare_titles(new, "")[0]), 4)
+        # Spelling of the name and a CPython pre-release do not count as new.
+        renamed = self._text("CPython 3.11.0rc1", "PyInstaller 6.1 bootloader", "NumPy 2.4.6 (BSD)")
+        self.assertEqual(compare_titles(renamed, old), ([], ["- numpy 2.4.6 (BSD)", "+ NumPy 2.4.6 (BSD)"]))
 
     def test_the_files_in_the_repository_parse(self):
         for name in ("linux", "windows", "macos"):
             with self.subTest(platform=name):
                 titles = block_titles((REPO / "licenses/python" / OUTPUT.format(platform=name)).read_text(encoding="utf-8"))
-                self.assertIn("CPython 3.11", titles)
+                self.assertTrue(any(t.startswith("CPython 3.") for t in titles))
                 self.assertTrue(any(t.startswith("PyInstaller ") for t in titles))
                 self.assertTrue(any(t.startswith("numpy ") for t in titles))
 
