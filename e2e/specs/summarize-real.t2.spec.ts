@@ -22,9 +22,11 @@ import { existsSync, readFileSync } from 'fs';
  *     e2e-nightly.yml `summarize-real-windows` job.
  *   - It asserts ONLY WEAK INVARIANTS. A 1B model does not reliably emit an
  *     exact section set, so there is NO section-list / exact-heading assertion
- *     and NO content-quality check — only: a summary was written and is
+ *     and NO content-quality check that fails the test — only: a summary was written and is
  *     non-empty, the response-parse structured it (didn't leak raw markdown),
  *     its length clears a sane floor, and at least one known section was parsed.
+ *     A copied line of the prompt template, or a note that names nothing from
+ *     the transcript, is reported as an annotation and a warning, not failed.
  *
  * The model must be pre-pulled (the nightly job does this + verifies it); the
  * spec skips LOUDLY otherwise rather than triggering the summarizer's mid-test
@@ -71,6 +73,7 @@ type SummaryDoc = {
   summary?: unknown;
   key_points?: unknown;
   action_items?: unknown;
+  discussion_areas?: unknown;
 };
 
 const readSummary = (file: string): SummaryDoc =>
@@ -194,6 +197,36 @@ test('@summarize-real a real summary model produces a non-empty, parsed summary 
     withoutReasoning = withoutReasoning.replace(innermost, ' ');
   }
   expect(withoutReasoning).not.toMatch(/(^|\s)#{1,6}\s+(Summary|Key Points|Action Items|Key Topics)\b/i);
+
+  // (4) Reported, not asserted: whether the model wrote about this meeting
+  // rather than copying the prompt. llama3.2:1b, the model of the nightly job,
+  // often copies a line of the prompt's template ("Brief analysis of what was
+  // discussed") into a topic, so failing on that would make the nightly red
+  // for the model and not for Steno. The test still fails on the checks above.
+  // A note on the test and in the log shows a placeholder from the template,
+  // or a note that names none of a short list of words from the transcript (a
+  // speaker, the app, the date or one of the tasks); a paraphrase can miss it.
+  const strings = (v: unknown): string[] =>
+    typeof v === 'string' ? [v] : Array.isArray(v) ? v.flatMap(strings) : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : [];
+  const noteText = [updated.summary, updated.key_points, updated.action_items, updated.discussion_areas]
+    .flatMap(strings)
+    .join('\n');
+  const notes: string[] = [];
+  const placeholder = noteText.match(
+    /\[(Topic title|Key point \d|Action item \d)\]|A 1-3 sentence overview|Brief analysis of what was discussed|Repeat for each major topic/i,
+  );
+  if (placeholder) notes.push(`the note contains "${placeholder[0]}" from the prompt template`);
+  if (
+    !/\b(Alice|Bob|Carol|launch\w*|release\w*|ship(s|ped|ping)?|mobile|app|Friday|Thursday|14th|QA|quality|engineering|marketing|landing|press|payment\w*|review\w*)\b/i.test(
+      noteText,
+    )
+  ) {
+    notes.push('the note names none of the expected words from the transcript');
+  }
+  for (const description of notes) {
+    test.info().annotations.push({ type: 'summary quality', description: `${E2E_SUMMARY_MODEL}: ${description}` });
+    console.warn(`[summarize-real] ${E2E_SUMMARY_MODEL}: ${description}`);
+  }
 
   // Keystone: the real user-data dir is byte-for-byte untouched.
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
