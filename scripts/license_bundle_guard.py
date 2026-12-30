@@ -13,9 +13,33 @@ _OLLAMA = (
     "llama.cpp/LICENSE-jsonhpp",
     "llama.cpp/LICENSE-cpp-httplib",
 )
-_OLLAMA_MAC = (*_OLLAMA, "mlx/LICENSE", "mlx-c/LICENSE")
-# Vulkan-Hpp inside libggml-vulkan.so, which only the Linux bundle keeps
-_OLLAMA_LINUX = (*_OLLAMA, "vulkan-hpp/LICENSE.md", "vulkan-hpp/LICENSE-MIT")
+# MLX builds metal-cpp, fmt and nlohmann/json into libmlx.dylib.
+_OLLAMA_MAC = (
+    *_OLLAMA,
+    "mlx/LICENSE",
+    "mlx-c/LICENSE",
+    "metal-cpp/LICENSE.txt",
+    "fmt/LICENSE",
+    "nlohmann-json/LICENSE.MIT",
+)
+# Vulkan-Hpp inside libggml-vulkan.so, which only the Linux bundle keeps, and
+# GCC's libgomp, which the archive carries.
+_OLLAMA_LINUX = (
+    *_OLLAMA,
+    "vulkan-hpp/LICENSE.md",
+    "vulkan-hpp/LICENSE-MIT",
+    "gcc/COPYING3",
+    "gcc/COPYING.RUNTIME",
+)
+# The llvm-mingw runtimes the Windows archive carries: libc++, libunwind,
+# libomp and winpthreads.
+_OLLAMA_WINDOWS = (
+    *_OLLAMA,
+    "llvm/libcxx-LICENSE.TXT",
+    "llvm/libunwind-LICENSE.TXT",
+    "llvm/openmp-LICENSE.TXT",
+    "llvm-mingw/COPYING.winpthreads",
+)
 _FFMPEG_SOURCE_BUILD = ("ffmpeg/COPYING.LGPLv2.1", "ffmpeg/LICENSE.md")
 REQUIRED_LICENSES = {
     "darwin": {
@@ -28,7 +52,7 @@ REQUIRED_LICENSES = {
     "linux": {"ffmpeg": (*_FFMPEG_SOURCE_BUILD, "musl/COPYRIGHT"), "ollama": _OLLAMA_LINUX},
     # COPYING.winpthreads only exists with some toolchains;
     # build-ffmpeg-minimal.sh checks when it is needed.
-    "win32": {"ffmpeg.exe": (*_FFMPEG_SOURCE_BUILD, "mingw-w64/COPYING"), "ollama.exe": _OLLAMA},
+    "win32": {"ffmpeg.exe": (*_FFMPEG_SOURCE_BUILD, "mingw-w64/COPYING"), "ollama.exe": _OLLAMA_WINDOWS},
 }
 
 _SCRIPT = {"steno-diarize": "scripts/build-diarize-sidecar.sh"}

@@ -56,10 +56,28 @@ class LicenseBundleGuardTests(unittest.TestCase):
         for platform, binary in (("win32", "ollama.exe"), ("darwin", "ollama")):
             for text in ("vulkan-hpp/LICENSE.md", "vulkan-hpp/LICENSE-MIT"):
                 self.assertNotIn(text, REQUIRED_LICENSES[platform][binary])
+        # Compiler runtimes and built-in libraries of the Ollama archive (#695).
+        self.assertIn("gcc/COPYING3", REQUIRED_LICENSES["linux"]["ollama"])
+        self.assertIn("gcc/COPYING.RUNTIME", REQUIRED_LICENSES["linux"]["ollama"])
+        for text in ("llvm/libcxx-LICENSE.TXT", "llvm/libunwind-LICENSE.TXT", "llvm/openmp-LICENSE.TXT",
+                     "llvm-mingw/COPYING.winpthreads"):
+            self.assertIn(text, REQUIRED_LICENSES["win32"]["ollama.exe"])
+        for text in ("metal-cpp/LICENSE.txt", "fmt/LICENSE", "nlohmann-json/LICENSE.MIT"):
+            self.assertIn(text, REQUIRED_LICENSES["darwin"]["ollama"])
         self.assertEqual(
             REQUIRED_LICENSES["darwin"]["steno-diarize"],
             ("fluidaudio/LICENSE", "fluidaudio/ThirdPartyLicenses/"),
         )
+
+    def test_download_script_writes_every_ollama_text(self):
+        script = (Path(__file__).resolve().parent.parent / "scripts" / "download-ollama.sh").read_text(encoding="utf-8")
+        for platform in ("darwin", "linux", "win32"):
+            ollama = next(t for b, t in REQUIRED_LICENSES[platform].items() if b.startswith("ollama"))
+            for text in ollama:
+                with self.subTest(text=text):
+                    folder, name = text.split("/", 1)
+                    self.assertIn(folder + "/", script)
+                    self.assertIn(name.replace("libcxx-", "").replace("libunwind-", "").replace("openmp-", ""), script)
 
     def test_a_directory_of_texts_needs_a_text_in_it(self):
         bin_dir = self._bin("darwin")
