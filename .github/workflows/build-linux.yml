@@ -147,11 +147,10 @@ jobs:
           pyinstaller stenoai.spec --noconfirm
           ls -lh dist/stenoai
 
-      # The licence list of the Python side is written by hand from a build
-      # (scripts/python_licenses.py). requirements.txt has version ranges, so a
-      # build can bundle other versions than the list names: warn, do not block.
+      # The licence list of the Python side is written from a build
+      # (scripts/python_licenses.py). A component it does not name fails the
+      # build; other versions only warn, since requirements.txt has ranges.
       - name: Compare the Python licence list with this build
-        continue-on-error: true
         run: python scripts/python_licenses.py dist/stenoai --check
 
       # Saved only after every check and the PyInstaller licence guard passed.
