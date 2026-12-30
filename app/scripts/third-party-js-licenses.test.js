@@ -40,7 +40,9 @@ function shippedPackages(lock) {
     // generate-license-file reads the installed node_modules, which hold only
     // the host's platform packages, so such a package would make the file
     // depend on where it was generated.
-    assert.ok(!info.os && !info.cpu, `${key} is limited to some platforms, which this file cannot list yet`);
+    if (key) {
+      assert.ok(!info.os && !info.cpu && !info.libc, `${key} is limited to some platforms, which this file cannot list yet`);
+    }
     for (const field of ['dependencies', 'optionalDependencies']) {
       for (const name of Object.keys(info[field] || {})) {
         const found = resolve(key, name);
@@ -69,7 +71,7 @@ const BLOCK_START = /\n(?=The following npm packages? may be included)/;
 // gives the text. Only the list counts, so a line in a licence text that
 // looks like a list entry is not taken for a package.
 function blocks(text) {
-  return text.split(BLOCK_START).slice(1).map((block) => {
+  return `\n${text}`.split(BLOCK_START).slice(1).map((block) => {
     const at = block.search(/following license:\n/);
     return at < 0
       ? { header: block, licence: '' }
