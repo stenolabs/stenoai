@@ -85,19 +85,29 @@ class RecipeArchiveTests(unittest.TestCase):
                 (repo / "main" / "zlib" / "APKBUILD").write_text("pkgname=zlib\n")
             subprocess.run(["git", *args], env=clean, check=True)
         hostile = tmp / "hostile.gitconfig"
-        hostile.write_text("[tar]\n\tumask = 0077\n")
+        # core.autocrlf changes the bytes of a text file; tar.umask its mode.
+        hostile.write_text("[core]\n\tautocrlf = true\n[tar]\n\tumask = 0077\n")
         command = _git_clean() + 'git_clean -C "$REPO" archive --format=tar HEAD main/zlib'
 
-        def archive(extra):
+        def archive(extra, drop=()):
             env = {**clean, "REPO": str(repo), **extra}
+            for name in drop:
+                env.pop(name)
             return subprocess.run(["bash", "-c", command], env=env, check=True, capture_output=True).stdout
 
-        self.assertEqual(
-            archive({}),
-            archive({"GIT_CONFIG_GLOBAL": str(hostile), "GIT_CONFIG_COUNT": "1",
-                     "GIT_CONFIG_KEY_0": "tar.umask", "GIT_CONFIG_VALUE_0": "0077"}),
-        )
-
+        expected = archive({})
+        with tarfile.open(fileobj=io.BytesIO(expected)) as tar:
+            member = tar.getmember("main/zlib/APKBUILD")
+            self.assertEqual((member.mode, tar.extractfile(member).read()), (0o644, b"pkgname=zlib\n"))
+        for source, extra, drop in (
+            ("system", {"GIT_CONFIG_SYSTEM": str(hostile)}, ("GIT_CONFIG_NOSYSTEM",)),
+            ("global", {"GIT_CONFIG_GLOBAL": str(hostile)}, ()),
+            ("count", {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "tar.umask", "GIT_CONFIG_VALUE_0": "0077",
+                       "GIT_CONFIG_KEY_1": "core.autocrlf", "GIT_CONFIG_VALUE_1": "true"}, ()),
+            ("parameters", {"GIT_CONFIG_PARAMETERS": "'core.autocrlf'='true'"}, ()),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(archive(extra, drop), expected)
 
 if __name__ == "__main__":
     unittest.main()
