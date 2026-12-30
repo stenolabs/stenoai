@@ -278,6 +278,7 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
             self.assertEqual((lic / f"llvm/{part}-LICENSE.TXT").read_text(), LLVM)
         self.assertEqual((lic / "llvm/VERSION").read_text().strip(), "llvmorg-18.1.8")
         self.assertEqual((lic / "llvm-mingw/COPYING.winpthreads").read_text(), WINPTHREADS)
+        self.assertEqual((lic / "llvm-mingw/COPYING.MinGW-w64-runtime.txt").read_text(), "MinGW-w64 runtime licensing\n")
         self.assertIn("20240619", (lic / "llvm-mingw/VERSION").read_text())
         self.assertFalse((lic / "gcc").exists())
         self.assertNotIn("metal", log)
@@ -289,6 +290,7 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         self.assertEqual((lic / "metal-cpp/VERSION").read_text().strip(), "metal-cpp_26.zip")
         self.assertEqual((lic / "fmt/VERSION").read_text().strip(), "12.1.0")
         self.assertEqual((lic / "nlohmann-json/LICENSE.MIT").read_text(), MIT)
+        self.assertEqual((lic / "mlx/ACKNOWLEDGMENTS.md").read_text(), "# Third-Party Software\n\n## PocketFFT\n")
         self.assertIn("fmtlib/fmt/12.1.0/LICENSE", log)
         self.assertFalse((lic / "gcc").exists())
 

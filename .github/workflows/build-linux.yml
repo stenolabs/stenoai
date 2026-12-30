@@ -45,7 +45,7 @@ on:
       - 'website/public/rpm/**'
       - 'stenoai.spec'
       - 'THIRD_PARTY_NOTICES.md'
-      - 'licenses/**'
+      - 'scripts/python_licenses.py'
       - 'requirements.txt'
       - 'simple_recorder.py'
       - 'src/**'
@@ -145,6 +145,13 @@ jobs:
         run: |
           pyinstaller stenoai.spec --noconfirm
           ls -lh dist/stenoai
+
+      # The licence list of the Python side is written by hand from a build
+      # (scripts/python_licenses.py). requirements.txt has version ranges, so a
+      # build can bundle other versions than the list names: warn, do not block.
+      - name: Compare the Python licence list with this build
+        continue-on-error: true
+        run: python scripts/python_licenses.py dist/stenoai --check
 
       # Saved only after every check and the PyInstaller licence guard passed.
       - name: Save ffmpeg build to cache
@@ -285,6 +292,11 @@ jobs:
           test -x "$BACKEND"
           python scripts/verify_ollama_gpu_bundle.py bin "$(dirname "$BACKEND")"
           python scripts/license_bundle_guard.py "$(dirname "$BACKEND")"
+          # The licence texts the backend carries.
+          LICENSES="$(dirname "$BACKEND")/_internal/licenses"
+          test -s "$LICENSES"/THIRD_PARTY_NOTICES.md
+          test -s "$LICENSES"/THIRD_PARTY_PYTHON-linux.txt
+          test -s "$LICENSES"/system/SOURCES.txt
           "$BACKEND" --help > /dev/null
           # setup-check exits non-zero with no model downloaded, which is
           # expected on a fresh runner; we only require that it runs to
@@ -408,6 +420,7 @@ jobs:
           test -s "$LICENSES"/system/libssl3t64/copyright
           test -s "$LICENSES"/system/common-licenses/Apache-2.0
           test -s "$LICENSES"/system/SOURCES.txt
+          test -s "$LICENSES"/THIRD_PARTY_PYTHON-linux.txt
           diff -r licenses/appimage-runtime "$LICENSES"/appimage-runtime
           # The licence texts and the source archive belong to this version of the
           # runtime. After an update, check what it is built from
