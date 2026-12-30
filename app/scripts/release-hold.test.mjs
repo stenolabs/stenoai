@@ -27,7 +27,9 @@ test('a typo, macOS, an empty list or another version is an error', () => {
   }
   assert.throws(() => heldPlatforms(pkg(['windows'], '1.1.0')), /for version 1\.1\.0/);
   assert.throws(() => heldPlatforms({ version: '1.2.0', releaseHold: null }), /releaseHold/);
-  assert.throws(() => heldPlatforms({ version: '1.2.0', releasehold: {} }), /spelled releaseHold/);
+  for (const key of ['releasehold', 'release_hold', 'releaseHolds']) {
+    assert.throws(() => heldPlatforms({ version: '1.2.0', [key]: {} }), /spelled releaseHold/);
+  }
 });
 
 test('a tag must match the version', () => {

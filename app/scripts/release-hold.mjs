@@ -10,7 +10,7 @@ const NAMES = { windows: 'Windows', linux: 'Linux' };
 
 export function heldPlatforms(pkg) {
   const { version, releaseHold } = pkg;
-  const misspelled = Object.keys(pkg).find((key) => key !== 'releaseHold' && key.toLowerCase() === 'releasehold');
+  const misspelled = Object.keys(pkg).find((key) => key !== 'releaseHold' && /hold/i.test(key));
   if (misspelled) throw new Error(`"${misspelled}" in package.json must be spelled releaseHold.`);
   if (releaseHold === undefined) return [];
   const platforms = releaseHold?.platforms;
