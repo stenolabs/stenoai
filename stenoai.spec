@@ -141,7 +141,9 @@ else:
 # load). collect_submodules is the safe sledgehammer.
 hiddenimports += collect_submodules('pydantic')
 hiddenimports += collect_submodules('pypdf')
-hiddenimports += collect_submodules('numpy')
+# numpy._pyinstaller is numpy's build-time hook; it imports PyInstaller, whose
+# GPL-licensed modules would then ship in the archive (#695).
+hiddenimports += collect_submodules('numpy', filter=lambda name: not name.startswith('numpy._pyinstaller'))
 hiddenimports += collect_submodules('huggingface_hub')
 
 if _IS_DARWIN:
@@ -334,6 +336,11 @@ if os.path.exists(ollama_bin_dir):
                 dest = 'ollama' if not rel_dir else os.path.join('ollama', rel_dir)
                 binaries.append((filepath, dest))
 
+# The licences of CPython and the bundled Python packages, written per
+# platform by scripts/python_licenses.py (#695).
+from scripts.python_licenses import python_licence_datas
+datas += python_licence_datas(Path(SPECPATH))
+
 # Third-party notices (#604): the licences scripts/download-ollama.sh and
 # scripts/build-ffmpeg-minimal.sh put beside the bundled binaries, plus the
 # summary that says which component each one covers.
@@ -462,3 +469,8 @@ coll = COLLECT(
     upx_exclude=[],
     name='stenoai',
 )
+
+# No build tool's Python code in the archive (#695): PyInstaller's own modules
+# are GPL-2.0-or-later, only its bootloader may ship with other programs.
+from scripts.python_licenses import reject_build_tool_modules
+reject_build_tool_modules(a.pure)

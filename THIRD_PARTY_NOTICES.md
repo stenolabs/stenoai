@@ -43,6 +43,45 @@ llama.cpp also builds in stb_image (MIT or public domain), miniaudio (public dom
 or MIT-0) and sheredom's subprocess.h (public domain, Unlicense); their licences sit
 in the headers rather than in separate files.
 
+## Python side of the backend
+
+The backend is a PyInstaller bundle of CPython and Python packages. Their licence
+texts are in `THIRD_PARTY_PYTHON-<platform>.txt` beside this file (`licenses/python/`
+in the source repository), written by `scripts/python_licenses.py` from a built bundle:
+CPython 3.11 with the software it incorporates (on Windows also the libraries of the
+python.org build and Microsoft's distributable code), the PyInstaller bootloader, and
+every bundled package with the licence files it ships.
+
+Some of them are under copyleft licences. They are used unmodified; their source is
+available as named:
+
+| Component | Platforms | Licence | Source |
+| --- | --- | --- | --- |
+| certifi (CA certificate bundle) | all | MPL-2.0 | https://github.com/certifi/python-certifi, the version in the licence file |
+| tqdm | all | MPL-2.0 and MIT | https://github.com/tqdm/tqdm, the version in the licence file |
+| libgfortran and libquadmath (`numpy.libs`, with OpenBLAS) | Linux | libgfortran: GPL-3.0-or-later with the GCC Runtime Library Exception; libquadmath: LGPL-2.1-or-later | GCC, https://gcc.gnu.org/git/ (folders libgfortran and libquadmath). numpy's wheel copies them unmodified from its manylinux build image |
+| libgomp, GNU OpenMP (`pywhispercpp.libs`) | Linux | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1 | GCC, https://gcc.gnu.org/git/ (folder libgomp). pywhispercpp's wheel copies it unmodified from its manylinux build image |
+| PyInstaller bootloader (the program that starts the backend) | all | GPL-2.0-or-later with the bootloader exception, which allows distributing it with any program | https://github.com/pyinstaller/pyinstaller at the version in the licence file |
+
+PyInstaller's own Python modules are not part of the bundle; `stenoai.spec` fails
+the build if they get in.
+
+Not covered yet: the GCC versions of libgfortran, libquadmath and libgomp, which
+the stripped binaries do not record; hf_xet, jiter and pydantic_core are written in Rust and compile in
+crates whose licences their wheels do not ship; the Windows bundle carries Microsoft
+Visual C++ runtime files (`msvcp140*.dll`, `vcruntime140*.dll`, `vcomp140*.dll`,
+`ucrtbase.dll`, `api-ms-win-*.dll`) from the wheels and the python.org build, which
+Microsoft allows to redistribute under its Visual Studio licence terms.
+
+## Electron
+
+The desktop app runs on Electron, which ships Chromium's licences in
+`LICENSES.chromium.html` and its own in `LICENSE.electron.txt` beside the app.
+`LICENSES.chromium.html` includes FFmpeg, which Electron carries as `libffmpeg.so`, `ffmpeg.dll` or
+`libffmpeg.dylib` (LGPL-2.1-or-later). Its source is Chromium's FFmpeg,
+https://chromium.googlesource.com/chromium/third_party/ffmpeg, at the revision in the
+`DEPS` of the Chromium version of the Electron release in `app/package-lock.json`.
+
 ## In the Linux packages only
 
 **System libraries.** The app's backend contains the libraries that Python needs from

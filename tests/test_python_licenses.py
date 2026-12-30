@@ -1,0 +1,118 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.python_licenses import (
+    BUILD_TOOL_PACKAGES,
+    OUTPUT,
+    PLATFORMS,
+    bundled_distributions,
+    licence_texts,
+    python_licence_datas,
+    reject_build_tool_modules,
+)
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+class BuildToolModuleGuardTests(unittest.TestCase):
+    """PyInstaller's own Python code is GPL-2.0-or-later and must not ship (#695)."""
+
+    def test_clean_toc_passes(self):
+        reject_build_tool_modules([("numpy", "/x/numpy/__init__.py", "PYMODULE"), ("pyinstaller_ish", "", "PYMODULE")])
+
+    def test_build_tool_module_fails(self):
+        for name in ("PyInstaller.utils.hooks", "altgraph.Graph", "PyInstaller", "win32ctypes.pywin32", "pefile"):
+            with self.subTest(name=name), self.assertRaises(SystemExit) as ctx:
+                reject_build_tool_modules([("click", "", "PYMODULE"), (name, "", "PYMODULE")])
+            self.assertIn(name, str(ctx.exception))
+
+    def test_known_tools(self):
+        self.assertIn("PyInstaller", BUILD_TOOL_PACKAGES)
+        self.assertIn("altgraph", BUILD_TOOL_PACKAGES)
+
+    def test_spec_runs_the_guard_and_leaves_numpys_hook_out(self):
+        lines = [line.strip() for line in (REPO / "stenoai.spec").read_text(encoding="utf-8").splitlines()]
+        self.assertIn("reject_build_tool_modules(a.pure)", lines)
+        self.assertNotIn("hiddenimports += collect_submodules('numpy')", lines)
+
+
+class PythonLicenceFileTests(unittest.TestCase):
+    def test_every_platform_has_its_file(self):
+        for sys_platform, name in (("linux", "linux"), ("win32", "windows"), ("darwin", "macos")):
+            with self.subTest(platform=name):
+                (src, dest), = python_licence_datas(REPO, platform=sys_platform)
+                self.assertEqual(Path(src).name, OUTPUT.format(platform=name))
+                self.assertEqual(dest, "licenses")
+                text = Path(src).read_text(encoding="utf-8")
+                self.assertIn("\nCPython 3.11.", text)
+                self.assertIn("bootloader", text)
+                self.assertIn("PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2", text)
+                for title, _files in PLATFORMS[name]["extra"]:
+                    self.assertIn("\n" + title + "\n", text)
+                for package in ("certifi ", "numpy ", "pydantic_core ", "tqdm "):
+                    self.assertIn("\n" + package, text)
+                self.assertNotRegex(text, r"\n(?i:pyinstaller|altgraph|pefile|pywin32-ctypes) [\d.]+ \(")
+
+    def test_missing_file_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                python_licence_datas(Path(tmp), platform="linux")
+            path = Path(tmp, "licenses", "python", OUTPUT.format(platform="linux"))
+            path.parent.mkdir(parents=True)
+            path.write_text("")
+            with self.assertRaises(SystemExit):
+                python_licence_datas(Path(tmp), platform="linux")
+
+    def test_spec_bundles_it(self):
+        lines = [line.strip() for line in (REPO / "stenoai.spec").read_text(encoding="utf-8").splitlines()]
+        self.assertIn("datas += python_licence_datas(Path(SPECPATH))", lines)
+
+
+def _fake_dist(site: Path, name: str, files: dict, licence_files=()) -> None:
+    info = site / f"{name.replace('-', '_')}-1.0.dist-info"
+    info.mkdir(parents=True)
+    meta = ["Metadata-Version: 2.4", f"Name: {name}", "Version: 1.0"] + [f"License-File: {f}" for f in licence_files]
+    (info / "METADATA").write_text("\n".join(meta) + "\n")
+    for rel, body in files.items():
+        (site / rel).parent.mkdir(parents=True, exist_ok=True)
+        (site / rel).write_text(body)
+    record = list(files) + [f"{info.name}/METADATA"]
+    (info / "RECORD").write_text("".join(f"{r},,\n" for r in record))
+
+
+class BundledDistributionTests(unittest.TestCase):
+    def test_matches_whole_modules_and_bundled_files_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            site, internal = Path(tmp, "site"), Path(tmp, "_internal")
+            _fake_dist(site, "ns-api", {"ns/api/__init__.py": "", "ns_api-1.0.dist-info/licenses/LICENSE": "api licence"})
+            _fake_dist(site, "ns-sdk", {"ns/sdk/__init__.py": "", "ns/sdk/data.bin": ""})
+            _fake_dist(site, "native", {"native/_ext.so": "", "native.libs/libz.so": ""})
+            _fake_dist(site, "unused", {"unused.py": ""})
+            _fake_dist(site, "pefile", {"pefile.py": ""})
+            (internal / "native.libs").mkdir(parents=True)
+            (internal / "native.libs" / "libz.so").write_text("")
+            (internal / "ns_sdk-1.0.dist-info").mkdir()  # metadata alone is not code
+            found = bundled_distributions({"ns", "ns.api", "pefile"}, internal, [str(site)])
+            self.assertEqual([d.metadata["Name"] for d in found], ["native", "ns-api"])
+
+    def test_licence_files_named_in_metadata_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp)
+            _fake_dist(site, "odd", {"odd/__init__.py": "", "odd/COPYRIGHT": "odd terms", "odd/tests/LICENSE": "x"}, ["odd/COPYRIGHT"])
+            (dist,) = bundled_distributions({"odd"}, site / "none", [str(site)])
+            self.assertEqual([name for name, _ in licence_texts(dist)], ["odd/COPYRIGHT"])
+
+    def test_pep639_licence_folder_and_on_disk_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            site, internal = Path(tmp, "site"), Path(tmp, "_internal")
+            _fake_dist(site, "disk", {"disk/__init__.py": "", "disk-1.0.dist-info/licenses/AUTHORS": "authors",
+                                      "disk/data/AUTHORS": "not a licence"}, licence_files=["AUTHORS"])
+            (internal / "disk").mkdir(parents=True)
+            (internal / "disk" / "__init__.py").write_text("")
+            (dist,) = bundled_distributions(set(), internal, [str(site)])
+            self.assertEqual([name for name, _ in licence_texts(dist)], ["disk-1.0.dist-info/licenses/AUTHORS"])
+
+
+if __name__ == "__main__":
+    unittest.main()
