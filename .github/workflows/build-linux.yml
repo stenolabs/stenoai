@@ -302,6 +302,7 @@ jobs:
           test -s "$LICENSES"/THIRD_PARTY_NOTICES.md
           test -s "$LICENSES"/THIRD_PARTY_PYTHON-linux.txt
           test -s "$LICENSES"/system/SOURCES.txt
+          test -s "$LICENSES"/system/libssl3t64/copyright
           "$BACKEND" --help > /dev/null
           # setup-check exits non-zero with no model downloaded, which is
           # expected on a fresh runner; we only require that it runs to
@@ -362,6 +363,7 @@ jobs:
               test -s "$LICENSES"/THIRD_PARTY_NOTICES.md
               test -s "$LICENSES"/THIRD_PARTY_PYTHON-linux.txt
               test -s "$LICENSES"/system/SOURCES.txt
+              test -s "$LICENSES"/system/libssl3t64/copyright
               "$BACKEND" --help > /dev/null
               "$BACKEND" onnx-selftest | grep ONNX_SELFTEST_OK
               # Non-zero without a downloaded model, as for the .deb above.
