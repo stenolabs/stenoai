@@ -91,7 +91,7 @@ The desktop app runs on Electron, which ships Chromium's licences in
 `libffmpeg.dylib` (LGPL-2.1-or-later). Its source is Chromium's FFmpeg,
 https://chromium.googlesource.com/chromium/third_party/ffmpeg, at the revision in the
 `DEPS` of the Chromium version of the Electron release in `app/package-lock.json`, with
-the patches in `patches/ffmpeg` of that Electron release. For Electron 45.8.2 that is
+the patches in `patches/ffmpeg` of that Electron release. For Electron 45.8.3 that is
 Chromium 156.0.8078.159 and revision `9db86ce5b5b454dfc96c435f9f0723012980c37f`.
 From the next release on, every GitHub release of Steno carries that source with
 Electron's patches as `steno-electron-<Electron version>-ffmpeg-source.tar.xz`, made by
