@@ -292,6 +292,42 @@ describe('My notes autosave', () => {
     });
   });
 
+  test('keeps a text that could not be saved across a tab change, and writes it then', async () => {
+    h.userNotesSave.mockRejectedValue(new Error('Synthetic disk failure'));
+    renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value: 'Typed' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-summary')); });
+    expect(screen.queryByTestId('my-notes-input')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-notes')); });
+    expect((screen.getByTestId('my-notes-input') as HTMLTextAreaElement).value).toBe('Typed');
+    expect(screen.getByRole('alert').textContent).toContain('could not be saved');
+    h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
+    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: SUMMARY_FILE, userNotes: 'Typed', baseNotes: 'Original' });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('a save still under way when the editor returns is not sent twice', async () => {
+    let release!: () => void;
+    h.userNotesSave.mockImplementationOnce(() => new Promise<string>((resolve) => { release = () => resolve('Typed'); }));
+    renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value: 'Typed' } });
+    fireEvent.click(screen.getByTestId('tab-summary'));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    const input = screen.getByTestId('my-notes-input') as HTMLTextAreaElement;
+    expect(input.value).toBe('Typed');
+    fireEvent.change(input, { target: { value: 'Typed more' } });
+    fireEvent.blur(input);
+    expect(h.userNotesSave).toHaveBeenCalledTimes(1);
+    await act(async () => release());
+    expect(h.userNotesSave.mock.calls.slice(1)).toEqual([
+      [{ summaryFile: SUMMARY_FILE, userNotes: 'Typed more', baseNotes: 'Typed' }],
+    ]);
+    expect(input.value).toBe('Typed more');
+  });
+
   test('shows the added notes after a save failed and the edit was taken back', async () => {
     let fail!: () => void;
     h.userNotesSave.mockImplementationOnce(() => new Promise<string>((_, reject) => { fail = () => reject(new Error('EIO')); }));

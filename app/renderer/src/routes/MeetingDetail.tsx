@@ -1195,6 +1195,7 @@ function DetailContent({
 
   // Which send is in flight, and what the last one did: ran ('sent', the app
   // is "Always allow") or is waiting for approval as a card under the note.
+  const myNotesRef = React.useRef<MyNotesHandle | null>(null);
   const myNotesUnsaved = React.useRef(false);
   const onMyNotesUnsaved = React.useCallback((unsaved: boolean) => {
     myNotesUnsaved.current = unsaved;
@@ -1319,14 +1320,25 @@ function DetailContent({
     () =>
       setNavigationGuard((target) => {
         const editor = editorRef.current;
-        if (!editor || !editor.hasUnsaved()) return true;
-        void editor.flush().then((ok) => {
-          if (ok) navigate(target, { force: true });
-          else setPendingRoute(target);
+        const notesUnsaved = unsavedNotes.has(routeSummaryFile);
+        const editorUnsaved = Boolean(editor?.hasUnsaved());
+        if (!editorUnsaved && !notesUnsaved) return true;
+        const notes = myNotesRef.current;
+        void Promise.all([
+          editor && editorUnsaved ? editor.flush() : true,
+          !notesUnsaved || (notes ? notes.flush() : notesSettled(routeSummaryFile)),
+        ]).then(([editorOk, notesOk]) => {
+          if (editorOk && notesOk) {
+            navigate(target, { force: true });
+            return;
+          }
+          // Show the text that is at stake behind the question.
+          if (!notesOk) setTab('notes');
+          setPendingRoute(target);
         });
         return false;
       }),
-    []
+    [routeSummaryFile]
   );
   const leaveDetail = () => navigate('/');
   const participants = asStringArray(meeting.participants);
@@ -2386,6 +2398,7 @@ function DetailContent({
           summaryFile={routeSummaryFile}
           initialNotes={meeting.user_notes ?? ''}
           onUnsaved={onMyNotesUnsaved}
+          handleRef={myNotesRef}
         />
       )}
 
@@ -2491,6 +2504,8 @@ function DetailContent({
           const target = pendingRoute ?? '/';
           setPendingRoute(null);
           editorRef.current?.discard();
+          if (myNotesRef.current) myNotesRef.current.discard();
+          else unsavedNotes.delete(routeSummaryFile);
           navigate(target, { force: true });
         }}
       />
@@ -2742,6 +2757,33 @@ function ViewMenuItem({
   );
 }
 
+interface MyNotesHandle {
+  /** Write what is unsaved. False when it could not be written. */
+  flush: () => Promise<boolean>;
+  discard: () => void;
+}
+
+/**
+ * My notes typed but not on disk yet, per note. The editor goes with its tab
+ * and its note, so a text whose save fails would otherwise be gone without a
+ * word. `saving` is the write under way: what the note holds afterwards, and
+ * the text it was last saved with.
+ */
+const unsavedNotes = new Map<
+  string,
+  { text: string; base: string; saving: Promise<{ saved: string; stored: string }> | null }
+>();
+
+/** Wait for a running save of My notes. False when text is still unsaved. */
+async function notesSettled(summaryFile: string): Promise<boolean> {
+  let saving = unsavedNotes.get(summaryFile)?.saving;
+  while (saving) {
+    await saving;
+    saving = unsavedNotes.get(summaryFile)?.saving;
+  }
+  return !unsavedNotes.has(summaryFile);
+}
+
 /**
  * My notes editor — an always-editable notes layer for the meeting, decoupled
  * from the AI summary (borrowed from meetily's separate meeting_notes store).
@@ -2753,20 +2795,24 @@ function MyNotesEditor({
   summaryFile,
   initialNotes,
   onUnsaved,
+  handleRef,
 }: {
   summaryFile: string;
   initialNotes: string;
+  handleRef: React.Ref<MyNotesHandle>;
   /** True while something typed is not saved, so it exists only here. */
   onUnsaved: (unsaved: boolean) => void;
 }) {
-  const [value, setValue] = React.useState(initialNotes);
+  // Text an earlier editor of this note could not save (or is still saving).
+  const [kept] = React.useState(() => unsavedNotes.get(summaryFile));
+  const [value, setValue] = React.useState(kept?.text ?? initialNotes);
   const [saveFailed, setSaveFailed] = React.useState(false);
   // mutateAsync is stable; the mutation wrapper changes on every render.
   React.useEffect(() => () => onUnsaved(false), [onUnsaved]);
   const { mutateAsync: save } = useUpdateUserNotes();
   const timerRef = React.useRef<number | null>(null);
-  const savedRef = React.useRef(initialNotes);
-  const valueRef = React.useRef(initialNotes);
+  const savedRef = React.useRef(kept?.base ?? initialNotes);
+  const valueRef = React.useRef(kept?.text ?? initialNotes);
   const pendingRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const errorId = React.useId();
@@ -2794,6 +2840,19 @@ function MyNotesEditor({
     showStored();
   }, [initialNotes, showStored]);
 
+  /** Keep `unsavedNotes` in step with what this editor holds. */
+  const rememberDraft = React.useCallback(() => {
+    if (!pendingRef.current && valueRef.current === savedRef.current) {
+      unsavedNotes.delete(summaryFile);
+      return;
+    }
+    unsavedNotes.set(summaryFile, {
+      text: valueRef.current,
+      base: savedRef.current,
+      saving: pendingRef.current ? (unsavedNotes.get(summaryFile)?.saving ?? null) : null,
+    });
+  }, [summaryFile]);
+
   const flush = React.useCallback(function flush() {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
@@ -2802,7 +2861,7 @@ function MyNotesEditor({
     const next = valueRef.current;
     if (pendingRef.current || next === savedRef.current) return;
     pendingRef.current = true;
-    void (async () => {
+    const saving = (async () => {
       try {
         storedRef.current = await save({ summaryFile, userNotes: next, baseNotes: savedRef.current });
         savedRef.current = next;
@@ -2813,14 +2872,60 @@ function MyNotesEditor({
         if (mountedRef.current && valueRef.current === next) setSaveFailed(true);
       } finally {
         pendingRef.current = false;
+        rememberDraft();
         // A later draft must follow the in-flight write, even when it returns
         // to the previously saved value. Never retry the same failed value
         // automatically; blur or the explicit retry action can try it again.
         if (valueRef.current !== next) flush();
         if (mountedRef.current) showStored();
       }
+      return { saved: savedRef.current, stored: storedRef.current };
     })();
-  }, [onUnsaved, save, showStored, summaryFile]);
+    unsavedNotes.set(summaryFile, { text: next, base: savedRef.current, saving });
+  }, [onUnsaved, rememberDraft, save, showStored, summaryFile]);
+
+  // Take over what an earlier editor of this note left unsaved: wait for a save
+  // still under way, then write the rest. If that fails, the error shows here.
+  React.useEffect(() => {
+    if (!kept) return;
+    onUnsaved(true);
+    if (!unsavedNotes.get(summaryFile)?.saving) {
+      flush();
+      return;
+    }
+    pendingRef.current = true;
+    void (async () => {
+      let saving = unsavedNotes.get(summaryFile)?.saving;
+      while (saving) {
+        const result = await saving;
+        savedRef.current = result.saved;
+        storedRef.current = result.stored;
+        saving = unsavedNotes.get(summaryFile)?.saving;
+      }
+      pendingRef.current = false;
+      rememberDraft();
+      if (valueRef.current !== savedRef.current) flush();
+      else if (mountedRef.current) {
+        onUnsaved(false);
+        showStored();
+      }
+    })();
+  }, [flush, kept, onUnsaved, rememberDraft, showStored, summaryFile]);
+
+  React.useImperativeHandle(
+    handleRef,
+    () => ({
+      flush: () => {
+        flush();
+        return notesSettled(summaryFile);
+      },
+      discard: () => {
+        valueRef.current = savedRef.current;
+        unsavedNotes.delete(summaryFile);
+      },
+    }),
+    [flush, summaryFile]
+  );
 
   // Flush any pending edit on unmount (tab switch / navigation).
   React.useEffect(() => {
@@ -2833,6 +2938,7 @@ function MyNotesEditor({
 
   const onChange = (next: string) => {
     valueRef.current = next;
+    rememberDraft();
     onUnsaved(next !== savedRef.current || pendingRef.current);
     setValue(next);
     setSaveFailed(false);
