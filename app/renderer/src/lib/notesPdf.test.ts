@@ -328,6 +328,10 @@ describe('tables in a report PDF', () => {
     expect(mm[0]).toBe(35);
   });
 
+  test('a header is measured in the capitals it is set in', () => {
+    expect(minimums([['Größe'], ['7']]).mm).toEqual(minimums([['GRÖSSE'], ['7']]).mm);
+  });
+
   test("keeps a column's alignment", () => {
     const { html } = minimums([['No'], ['7']], ' style="text-align:right"');
     expect(html).toMatch(/<th style="text-align: ?right; min-width: /);

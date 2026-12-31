@@ -145,8 +145,10 @@ const COLUMN_MINIMUM_MAX_MM = 35;
 function longestWordMm(cell: Element, dense: boolean): number {
   const isHeader = cell.tagName === 'TH';
   const wide = cell.querySelector('code, strong') ? 1.1 : 1;
+  const text = cell.textContent ?? '';
   let longest = 0;
-  for (const word of (cell.textContent ?? '').split(/[ \t\n]+|(?<=-)/)) {
+  // Headers are set in capitals, which makes "ß" two letters wide.
+  for (const word of (isHeader ? text.toUpperCase() : text).split(/[ \t\n]+|(?<=-)/)) {
     let width = 0;
     // Glyph widths of Inter, as multiples of a lower-case letter.
     for (const char of word) {
