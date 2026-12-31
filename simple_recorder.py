@@ -1043,6 +1043,18 @@ Summary output language: {config.get_language_name(output_language)}
             'audio_file': str(audio_path),
             'error': short_error,
         }
+        # The note already at this path (instant stop) is readable while the
+        # transcription runs: keep the space it was moved into and the short
+        # live transcript it shows.
+        on_disk = _read_note_edits(summary_path)
+        if on_disk.get('folders'):
+            md_meta['folders'] = on_disk['folders']
+        kept_transcript = (on_disk.get('transcript') or '').strip()
+        if kept_transcript == _SILENCE_SENTINEL:
+            kept_transcript = ''
+        if kept_transcript:
+            md_meta['is_live_transcript'] = True
+            md_meta['is_diarised'] = on_disk.get('is_diarised', False)
         md_lines = _render_frontmatter(md_meta)
         md_lines.append('')
         # Write the message under a `## Summary` heading so it survives
@@ -1056,6 +1068,8 @@ Summary output language: {config.get_language_name(output_language)}
             'Transcription failed, so no notes were generated for this recording. '
             'Your audio was preserved (not deleted), so nothing was lost.'
         )
+        if kept_transcript:
+            md_lines += ['', '## Transcript', '', kept_transcript]
         if notes_text:
             md_lines.append('')
             md_lines.append('## User Notes')
@@ -1717,7 +1731,8 @@ def _read_note_edits(summary_path: Path) -> dict:
     would silently undo those, so it re-reads them right before the write.
 
     Returns ``{}`` when there is no readable note at ``summary_path``;
-    otherwise ``{'title', 'folders', 'user_notes'}`` as they are on disk now.
+    otherwise ``{'title', 'folders', 'user_notes', 'transcript', 'is_diarised'}``
+    as they are on disk now.
     """
     try:
         if not summary_path.exists():
@@ -1753,6 +1768,8 @@ def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
     """
     if not summary_path.exists():
         return False
+        'transcript': data.get('transcript'),
+        'is_diarised': bool(data.get('is_diarised')),
     if summary_path.suffix == '.md':
         current = _parse_meeting_markdown(summary_path)
     else:
@@ -1942,6 +1959,11 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
 class ReprocessTranscriptionFailed(Exception):
     """Raised by process-streaming in keep-existing-note mode (full-reprocess)
     when the transcription failed: the meeting being re-run is left as it was."""
+    # A space the user already moved the placeholder into lives only in its
+    # frontmatter, so carry it over.
+    carried_folders = _read_note_edits(summary_path).get('folders')
+    if carried_folders:
+        md_meta['folders'] = carried_folders
 
 
 @cli.command(name='process-streaming')
@@ -2229,7 +2251,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 print(f"TRANSCRIPTION_FAILED:{error}", flush=True)
                 raise ReprocessTranscriptionFailed(error)
             recorder._handle_transcription_failure(
-                Path(audio_file), _refresh_edited_title(name), transcript_data, notes_text,
+                Path(audio_file), _refresh_edited_title(name), transcript_data,
+                _refresh_edited_notes(notes_text),
             )
             return
 
@@ -2257,7 +2280,13 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # only gets the notes typed meanwhile. CONTINUATION_SILENT tells
             # the app this run is done with the recording (nothing to recover
             # at the next launch), so it comes after that write.
-            if not segment_text.strip() or segment_text.strip() == _SILENCE_SENTINEL:
+            # A recording that is too small or empty is the same case: its
+            # "text" is the transcriber's message.
+            if (
+                transcript_data.get("audio_too_small")
+                or not segment_text.strip()
+                or segment_text.strip() == _SILENCE_SENTINEL
+            ):
                 print(
                     "No speech detected in continuation; nothing appended "
                     f"to {append_to}",

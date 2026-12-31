@@ -439,6 +439,68 @@ class TooSmallNewRecordingTests(unittest.TestCase):
             self.assertNotIn("TRANSCRIPTION_FAILED", result.output)
 
 
+class PlaceholderEditsTests(unittest.TestCase):
+    """The note main writes at Stop can be edited while its recording is
+    transcribed: moved into a space, and My notes changed."""
+
+    PLACEHOLDER = (
+        "---\ntitle: \"New meeting\"\ndate: \"2026-07-17T10:00:00\"\nis_diarised: false\n"
+        "is_live_transcript: true\nprocessing: true\nnotes_generated: false\n---\n\n"
+        "## Transcript\n\nshort live words\n\n## User Notes\n\nold\n"
+    )
+
+    def _run(self, tmp, transcriber, *args):
+        from src.folders import FoldersManager
+
+        meeting = _Meeting(tmp)
+        for path in list(meeting.files):
+            path.unlink()
+        note = meeting.output / "mtg001_summary.md"
+        note.write_text(self.PLACEHOLDER, encoding="utf-8")
+
+        def edit():
+            FoldersManager(meeting.tmp).add_meeting_to_folder(note, "space1")
+            note.write_text(note.read_text().replace("\nold\n", "\nold and new\n"))
+
+        result = meeting.run(
+            simple_recorder.process_streaming,
+            [str(meeting.recordings / "mtg001.wav"), "--name", "New meeting", *args],
+            transcriber(edit), _working_summarizer(),
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        return result, simple_recorder._parse_meeting_markdown(note)
+
+    def test_a_failed_transcription_keeps_them_and_the_live_text(self):
+        class Failing(FakeTranscriber):
+            def __init__(self, edit):
+                super().__init__(failing={"mtg001"})
+                self.edit = edit
+
+            def transcribe_diarised(self, *args, **kwargs):
+                self.edit()
+                return super().transcribe_diarised(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result, note = self._run(tmp, Failing)
+        self.assertIn("TRANSCRIPTION_FAILED:", result.output)
+        self.assertTrue(note["session_info"]["transcription_failed"])
+        self.assertEqual(note["folders"], ["space1"])
+        self.assertEqual(note["user_notes"], "old and new")
+        self.assertEqual(note["transcript"], "short live words")
+
+    def test_the_early_note_keeps_the_space(self):
+        def moved_before(edit):
+            edit()
+            return FakeTranscriber()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Path(tmp) / "live.txt"
+            live.write_text("We agreed to ship on Friday.", encoding="utf-8")
+            result, note = self._run(tmp, moved_before, "--live-transcript", str(live), "--early-summary")
+        self.assertIn("EARLY_SAVED:", result.output)
+        self.assertEqual(note["folders"], ["space1"])
+
+
 class BackupCleanupTests(unittest.TestCase):
     def test_a_stem_containing_bak_is_matched_to_its_own_original(self):
         with tempfile.TemporaryDirectory() as tmp:
