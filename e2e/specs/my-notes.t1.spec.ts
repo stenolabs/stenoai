@@ -47,3 +47,56 @@ test('My notes tab: switch, edit, autosave, and persistence across reload', asyn
     'Follow up with Dana about the migration.',
   );
 });
+
+test('My notes keeps a text whose save failed and asks before leaving the note', async ({
+  launchApp,
+}) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_SEED_MEETING: '1', STENOAI_E2E_DEFER_NOTE_SAVE: '1' },
+  });
+  // Ends the pending save; waits for it first.
+  const endSave = async (success: boolean) => {
+    const pending = () =>
+      app.evaluate(() => typeof (global as any).__stenoaiE2eReleaseNoteSave === 'function');
+    await expect.poll(pending).toBe(true);
+    await app.evaluate((_electron, ok) => (global as any).__stenoaiE2eReleaseNoteSave(ok), success);
+  };
+  const text = 'Budget is approved until March.';
+  const input = page.getByTestId('my-notes-input');
+  const home = page.getByRole('button', { name: 'Home', exact: true });
+  await page.evaluate(() => {
+    window.location.hash = '#/meetings/epsilon_summary.json';
+  });
+  await page.getByTestId('tab-notes').click();
+  await input.fill(text);
+  await input.blur();
+  await endSave(false);
+
+  // The editor goes with its tab. Back on it, the text is still there and is
+  // saved again.
+  await page.getByTestId('tab-summary').click();
+  await expect(input).toHaveCount(0);
+  await page.getByTestId('tab-notes').click();
+  await expect(input).toHaveValue(text);
+  await endSave(false);
+
+  // Leaving tries once more, then asks, with the text in view.
+  await page.getByTestId('tab-summary').click();
+  await home.click();
+  await endSave(false);
+  await expect(page.getByRole('dialog')).toContainText('Discard your note edits?');
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(input).toHaveValue(text);
+  await endSave(true);
+
+  // Saved now, so leaving no longer asks and the text comes back from the note.
+  await home.click();
+  await expect(input).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.evaluate(() => {
+    window.location.hash = '#/meetings/epsilon_summary.json';
+  });
+  await page.getByTestId('tab-notes').click();
+  await expect(input).toHaveValue(text);
+});
