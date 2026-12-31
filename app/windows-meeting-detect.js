@@ -11,6 +11,10 @@ const APPS = Object.freeze(Object.fromEntries(require('./windows-meeting-apps.js
   .filter(app => app.kind !== 'reported')
   .map(app => [app.process, [app.name, app.kind]])));
 const TIMING = Object.freeze({ start: 4000, end: 60000, gap: 10000 });
+// How long a held call app must keep the microphone closed before it is let go
+// (hold()). Longer than Linux's 3 s, as Windows sees it only through
+// snapshots; short enough that the next call is not held.
+const HOLD_RELEASE_MS = 10000;
 
 function validateSnapshot(e) {
   return e && e.schemaVersion === 1 && e.type === 'snapshot'
@@ -25,13 +29,28 @@ class WindowsMeetingDetector {
   constructor({ now = () => performance.now(), onEvent = () => {}, timing = TIMING } = {}) {
     this.now = now; this.onEvent = onEvent; this.timing = timing;
     this.groups = new Map(); this.lastAt = null; this.sequence = 0;
+    // Call apps (not browsers) with an active capture session in the last snapshot.
+    this.capturing = new Set();
+    // process -> since when it has had the microphone closed (null: open or
+    // unknown). A held process starts no meeting; see hold().
+    this.held = new Map();
   }
-  reset() { this.groups.clear(); this.lastAt = null; }
+  reset() { this.groups.clear(); this.lastAt = null; this.capturing.clear(); this.held.clear(); }
   suspend() {
     // An outage is not evidence of meeting end. Restart confirmation on recovery.
     for (const g of this.groups.values()) { g.since = null; g.missing = null; }
+    for (const process of this.held.keys()) this.held.set(process, null);
     this.lastAt = null;
   }
+  // The person stopped a recording. The calls that go on must not start
+  // another one, also when their app moves the call to a new audio process
+  // (a new PID is a new group). As on Linux, the apps that have the
+  // microphone open are held until they have closed it for HOLD_RELEASE_MS.
+  // Browsers are left out: one browser is one group whatever its PIDs, so its
+  // call already starts nothing new.
+  hold() { for (const process of this.capturing) this.held.set(process, null); }
+  unhold() { this.held.clear(); }
+  isHeld(meetingKey) { return typeof meetingKey === 'string' && this.held.has(meetingKey.split(':')[0]); }
   accept(e, { allowNewGroups = true } = {}) {
     if (!validateSnapshot(e)) return false;
     const at = this.now();
@@ -39,10 +58,12 @@ class WindowsMeetingDetector {
     if (this.lastAt !== null && at - this.lastAt > this.timing.gap) this.suspend();
     this.lastAt = at;
     const evidence = new Map();
+    this.capturing.clear();
     for (const s of e.sessions) {
       const process = s.process.toLowerCase();
       const app = Object.hasOwn(APPS, process) ? APPS[process] : null;
       if (!app || !s.active) continue;
+      if (s.direction === 'capture' && app[1] !== 'browser') this.capturing.add(process);
       // Browser audio services may split capture/render over different PIDs.
       // That correlation is ambiguous and can NEVER authorize automatic recording.
       const key = `${process}:${app[1] === 'browser' ? 'family' : s.pid}`;
@@ -53,6 +74,11 @@ class WindowsMeetingDetector {
       if (allowNewGroups && !this.groups.has(key) && this.groups.size < 512 && signal.capture && signal.render) {
         this.groups.set(key, { ...signal, sequence: ++this.sequence, since: at, missing: null, detected: false });
       }
+    }
+    for (const [process, missing] of this.held) {
+      if (this.capturing.has(process)) this.held.set(process, null);
+      else if (missing === null) this.held.set(process, at);
+      else if (at - missing >= (this.timing.release ?? HOLD_RELEASE_MS)) this.held.delete(process);
     }
     const changes = [];
     for (const [key, g] of this.groups) {
@@ -96,12 +122,13 @@ class WindowsMeetingDetector {
     }
     return replacement;
   }
-  emit(key, g, event) {
+  event(key, g, event) {
     const confidence = ['native', 'vdi'].includes(g.kind) ? 'high' : 'medium';
-    const evt = { event, app_id: `windows:${key}:${g.sequence}`, app_name: g.name, pid: g.pid,
+    return { event, app_id: `windows:${key}:${g.sequence}`, app_name: g.name, pid: g.pid,
       windowsMeeting: true, meetingKey: key, confidence, detectionKind: g.kind,
-      reason: confidence === 'high' ? 'sustained-conferencing-duplex' : 'ambiguous-duplex-confirmation-required' };
-    this.onEvent(evt);
+      reason: confidence === 'high' ? 'sustained-conferencing-duplex' : 'ambiguous-duplex-confirmation-required',
+      ...(event === 'start' && this.isHeld(key) && { held: true }) };
   }
+  emit(key, g, event) { this.onEvent(this.event(key, g, event)); }
 }
 module.exports = { APPS, TIMING, validateSnapshot, WindowsMeetingDetector };

@@ -425,3 +425,39 @@ for (const route of ['settings', 'config-file']) test(`${route}: disabled detect
   assert.equal(stopped, 1);
   assert.equal(h.windowsMeetings.observing, false);
 });
+
+// Real detector and handlers from main.js; evaluateMicStart stands for what
+// follows a start (a notification or an unattended recording).
+function liveDetection(h) {
+  const { WindowsMeetingDetector } = require('./windows-meeting-detect');
+  const { snapshot } = require('../dev/windows-meeting/windows-meeting-simulator');
+  const pending = [], evaluated = []; let at = 0;
+  Object.assign(h, { STENO_BUNDLE_ID: 'steno', callerId: null, lastNotifiedAt: new Map(),
+    sendDebugLog() {}, humanizeAppName: evt => evt.app_name, closeSilentCallNotice() {}, linuxMicTracker: null, detectedMeetingCount: 0 });
+  h.realEvaluateMicStart = h.evaluateMicStart;
+  h.evaluateMicStart = evt => { evaluated.push(evt.app_id); };
+  h.windowsDetector = new WindowsMeetingDetector({ now: () => at, onEvent: evt => pending.push(h.handleMicEvent(JSON.stringify(evt), true)) });
+  // The first steps of the Stop button's path, up to where the stop itself begins.
+  vm.runInContext(`async function stopRecordingHead(sender, { meetingEnded = false } = {}) {${
+    section('async function stopRecordingUi(', '  // Also cancels a start waiting').split('\n').slice(1).join('\n')}}`, h);
+  // Snapshots go through main.js like the helper's lines.
+  async function send(time, rows) { at = time; await h.handleMicEvent(JSON.stringify(snapshot(rows))); await Promise.all(pending.splice(0)); }
+  return { send, evaluated };
+}
+
+test('after a stop by hand, the same call does not start again when its audio process changes', async () => {
+  const { duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  const h = harness(); h.autoStartedSession = null;
+  const { send, evaluated } = liveDetection(h);
+  await send(0, duplex('zoom.exe', 100)); await send(4000, duplex('zoom.exe', 100));
+  assert.deepEqual(evaluated, ['windows:zoom.exe:100:1']);
+  await h.stopRecordingHead(null);
+  // The call goes on with a new audio process.
+  for (let time = 6000; time <= 20000; time += 2000) await send(time, duplex('zoom.exe', 200));
+  assert.deepEqual(evaluated, ['windows:zoom.exe:100:1'], 'the call that was stopped by hand stays held');
+  // Once Zoom has closed the microphone for a while, a new call is a new meeting.
+  for (let time = 22000; time <= 84000; time += 2000) await send(time, []);
+  await send(86000, duplex('zoom.exe', 300)); await send(90000, duplex('zoom.exe', 300));
+  assert.deepEqual(evaluated, ['windows:zoom.exe:100:1', 'windows:zoom.exe:300:3']);
+});
+

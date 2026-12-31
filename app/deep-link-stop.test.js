@@ -24,7 +24,7 @@ function load({ closing = false } = {}) {
   const seen = { told: [], sent: [], validated: 0 };
   const t = { seen };
   const sandbox = {
-    windowsMeetings: { failed() {}, starting() {}, bind() {} },
+    windowsMeetings: { failed() {}, starting() {}, bind() {}, hold() {} },
     windowsRecordingRequestActive: () => true,
     clearWindowsMeetingRecording() {},
     detected: null,

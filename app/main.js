@@ -8702,6 +8702,7 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Not once the meeting has ended: another call may have begun since.
   if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
+    windowsMeetings.hold();
     // An automatic start that has not become a recording yet ends here. The
     // renderer may drop it without a word, and it would hold back the next one.
     autoStarts.startRefused(autoStarts.pendingId());
@@ -9950,6 +9951,8 @@ async function evaluateMicStart(evt) {
   const freshLookup = browser && loadAutoRecordMeetingsEnabled(configJsonPath());
   const calEvent = await getCalendarEventForNow({ fresh: freshLookup });
   if (classifiedWindows && !windowsMeetingStillActive(evt)) return;
+  // Its call was stopped by hand during the lookup.
+  if (classifiedWindows && windowsMeetings.isHeld(evt)) return;
   pendingMicStarts.prune();
   // Windows occurrences are validated above by detector identity, rather than
   // a raw PID that can disappear during a media-process handoff or outage.

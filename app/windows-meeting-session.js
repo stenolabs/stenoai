@@ -29,6 +29,8 @@ class WindowsMeetingSession {
   close() { this.stopWatching?.(); }
   setEnabled(enabled) {
     this.enabled = enabled;
+    // Turning detection off ends what a stop by hand held.
+    if (!enabled) this.detector.unhold?.();
     // Retain established evidence while its owned recording ends. Disabling
     // new detections must not erase the very occurrence that can stop it.
     if (!enabled) {
@@ -47,6 +49,7 @@ class WindowsMeetingSession {
     if (this.isWindows && this.observing) this.detector.accept(evt, { allowNewGroups: this.enabled });
   }
   active(evt) { return !this.isWindows || (this.enabled && this.activeApps.has(evt.app_id)); }
+  isHeld(evt) { return this.isWindows && Boolean(this.detector.isHeld?.(evt?.meetingKey)); }
   requestActive(token) {
     return !this.isWindows || token === undefined ||
       (typeof token === 'string' && this.getSession()?.meetingToken === token && this.active(this.getSession()));
@@ -105,6 +108,12 @@ class WindowsMeetingSession {
     if (!this.isWindows) return false;
     monitorProtocol.stop(proc, this.timers);
     return true;
+  }
+  // A stop by hand: the calls that are on start nothing more (main.js ignores a
+  // held start, as for Linux).
+  hold() {
+    if (!this.isWindows) return;
+    this.detector.hold();
   }
   stop() { if (this.isWindows) { this.enabled = false; this.detector.reset(); } }
 }
