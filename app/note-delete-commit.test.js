@@ -192,3 +192,27 @@ test('a hidden file that was replaced is put back, not removed, once its place i
   assert.equal(fs.readFileSync(entry.originalSummaryPath, 'utf8'), 'another file');
   for (const p of entry.ancillaryPaths) assert.equal(fs.existsSync(p), true);
 });
+
+test('a note on a drive that is gone is kept, and its cards stay, until the drive is back', async (t) => {
+  const { entry, commit, seen, at } = setup(t);
+  // The external drive is unplugged during the Undo window: the whole note
+  // folder is out of reach, the note itself is still on the drive.
+  const unplugged = at('..', `${path.basename(at())}-unplugged`);
+  fs.renameSync(at(), unplugged);
+  t.after(() => fs.rmSync(unplugged, { recursive: true, force: true }));
+  assert.equal(await commit(entry), 'kept');
+  assert.equal(seen.gone, 0, 'the cards of a note that is still on the drive stay');
+  assert.equal(seen.done, 0);
+  assert.equal(seen.retries.length, 1, 'it is tried again later');
+  // Plugged in again, the next try finishes the delete.
+  fs.renameSync(unplugged, at());
+  assert.equal(await commit(entry), 'done');
+  assert.equal(seen.gone, 1);
+});
+
+test('a hidden note file removed by hand, with its folder in reach, ends the delete', async (t) => {
+  const { entry, commit, seen } = setup(t);
+  fs.rmSync(entry.hiddenSummaryPath);
+  assert.equal(await commit(entry), 'done');
+  assert.equal(seen.gone, 1);
+});

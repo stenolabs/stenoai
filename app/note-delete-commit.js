@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('path');
+
 // Finishes the delete of a note once its Undo window is over. `entry` is the
 // pending delete main.js keeps: its note file is hidden in .pending-delete/,
 // everything else that belongs to the note is still where it was.
@@ -23,6 +25,13 @@ function createDeleteCommit({
   // 'kept'    nothing changed: the note file is still hidden, try again later
   // 'visible' the note could not be removed and is back in place
   async function run(entry) {
+    // A folder of the note that is not there at all is a drive that is out of
+    // reach (unplugged, unmounted), not a note that is gone: the note file is
+    // still on it and comes back with it, and so must its cards.
+    if (!pathIsOccupied(path.dirname(entry.originalSummaryPath))) {
+      log('delete: the note folder is out of reach, trying again later');
+      return 'kept';
+    }
     for (const marker of entry.markerPaths) {
       if (!remover.unlinkBestEffort(marker)) return 'kept';
     }
