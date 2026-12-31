@@ -13,13 +13,15 @@ settings wipe (the "org user silently reset to local llama" bug):
 import json
 import multiprocessing
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 import filelock
 
-from src.config import Config
+from src.config import Config, TranscriptionEngineChangedError, _atomic_write_json
 
 
 def _worker_set_key(path_str: str, key: str, value, barrier) -> None:
@@ -61,6 +63,108 @@ class AtomicSaveTests(unittest.TestCase):
             self.assertEqual(json.loads(before)["ai_provider"], "cloud")
 
 
+class TranscriptionSelectionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "config.json"
+        self.old_model = "previous-model"
+        self.new_model = "large-v3-turbo"
+        supported_models = patch.object(Config, "SUPPORTED_WHISPER_MODELS", [self.old_model, self.new_model])
+        supported_models.start()
+        self.addCleanup(supported_models.stop)
+        self.config = Config(config_path=self.path)
+        self.assertTrue(self.config.set_transcription_engine("parakeet"))
+        self.assertTrue(self.config.set_whisper_model(self.old_model))
+
+    def assert_selection(self, engine: str, model: str):
+        self.assertEqual(self.config.get_transcription_engine(), engine)
+        self.assertEqual(self.config.get_whisper_model(), model)
+        on_disk = json.loads(self.path.read_text())
+        self.assertEqual(on_disk["transcription_engine"], engine)
+        self.assertEqual(on_disk["whisper_model"], model)
+
+    def test_invalid_whisper_model_preserves_both_settings(self):
+        self.assertFalse(self.config.set_transcription_engine("whisper", whisper_model="unknown"))
+        self.assert_selection("parakeet", self.old_model)
+
+    def test_failed_whisper_selection_preserves_both_settings(self):
+        with patch("src.config.json.dump", side_effect=OSError("disk full")):
+            self.assertFalse(self.config.set_transcription_engine("whisper", whisper_model=self.new_model))
+        self.assert_selection("parakeet", self.old_model)
+        with patch("src.config._atomic_write_json", wraps=_atomic_write_json) as write:
+            self.assertTrue(self.config.set_transcription_engine("whisper", whisper_model=self.new_model))
+        write.assert_called_once()
+        self.assert_selection("whisper", self.new_model)
+
+    def test_repeating_the_saved_whisper_selection_skips_the_write(self):
+        self.assertTrue(self.config.set_transcription_engine("whisper", whisper_model=self.new_model))
+        with patch("src.config._atomic_write_json") as write:
+            self.assertTrue(self.config.set_transcription_engine("whisper", whisper_model=self.new_model))
+        write.assert_not_called()
+        self.assert_selection("whisper", self.new_model)
+
+    def test_paired_selection_uses_the_locked_config_instead_of_a_stale_snapshot(self):
+        self.assertTrue(self.config.set_transcription_engine("whisper", whisper_model=self.new_model))
+        other = Config(config_path=self.path)
+        self.assertTrue(other.set_transcription_engine("parakeet"))
+        self.assertTrue(other.set_whisper_model(self.old_model))
+        self.assertTrue(other.set("language", "fr"))
+
+        self.assertTrue(self.config.set_transcription_engine("whisper", whisper_model=self.new_model))
+
+        self.assert_selection("whisper", self.new_model)
+        self.assertEqual(json.loads(self.path.read_text())["language"], "fr")
+
+    def test_guard_rejects_an_engine_change_by_another_instance(self):
+        other = Config(config_path=self.path)
+        self.assertTrue(other.set_transcription_engine("whisper", whisper_model=self.new_model))
+        before = self.path.read_bytes()
+
+        with patch("src.config._atomic_write_json") as write:
+            with self.assertRaises(TranscriptionEngineChangedError):
+                self.config.set_transcription_engine("openai-asr", expected_engine="parakeet")
+            write.assert_not_called()
+
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assert_selection("whisper", self.new_model)
+        self.assertTrue(self.config.set_transcription_engine("openai-asr", expected_engine="whisper"))
+        self.assert_selection("openai-asr", self.new_model)
+
+    def test_concurrent_guarded_engine_changes_have_one_winner(self):
+        configs = [Config(config_path=self.path), Config(config_path=self.path)]
+        barrier = threading.Barrier(2, timeout=10)
+
+        def select(config, engine):
+            barrier.wait()
+            try:
+                return config.set_transcription_engine(engine, expected_engine="parakeet")
+            except TranscriptionEngineChangedError as error:
+                return error
+
+        engines = ("whisper", "openai-asr")
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(select, config, engine) for config, engine in zip(configs, engines)]
+            results = [future.result(timeout=20) for future in futures]
+
+        self.assertEqual(sum(result is True for result in results), 1)
+        self.assertEqual(sum(isinstance(result, TranscriptionEngineChangedError) for result in results), 1)
+        winner = engines[results.index(True)]
+        self.assertEqual(json.loads(self.path.read_text())["transcription_engine"], winner)
+
+    def test_stale_guard_rejects_a_paired_model_write(self):
+        with self.assertRaises(TranscriptionEngineChangedError):
+            self.config.set_transcription_engine(
+                "whisper", whisper_model=self.new_model, expected_engine="openai-asr"
+            )
+        self.assert_selection("parakeet", self.old_model)
+
+        self.assertTrue(self.config.set_transcription_engine(
+            "whisper", whisper_model=self.new_model, expected_engine="parakeet"
+        ))
+        self.assert_selection("whisper", self.new_model)
+
+
 class CorruptConfigTests(unittest.TestCase):
     def _write_corrupt(self, tmp_dir: str) -> Path:
         path = Path(tmp_dir) / "config.json"
@@ -83,6 +187,18 @@ class CorruptConfigTests(unittest.TestCase):
             self.assertEqual(backup.read_bytes(), corrupt_bytes)
             # In-memory we run on defaults.
             self.assertEqual(config.get_ai_provider(), "local")
+
+    def test_unreadable_config_blocks_transcription_changes(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = self._write_corrupt(tmp_dir)
+            corrupt_bytes = path.read_bytes()
+            with patch("src.config.time.sleep"):
+                config = Config(config_path=path)
+
+            self.assertTrue(config.load_failed)
+            self.assertFalse(config.set_transcription_engine("openai-asr"))
+            self.assertFalse(config.set_whisper_model("large-v3-turbo"))
+            self.assertEqual(path.read_bytes(), corrupt_bytes)
 
     def test_non_dict_json_takes_corrupt_path(self):
         # `null` and `[]` parse as valid JSON but would crash every config

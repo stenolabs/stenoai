@@ -317,7 +317,8 @@ const stenoai = {
 
   transcriptionEngine: {
     get: () => invoke('get-transcription-engine'),
-    set: (engine) => invoke('set-transcription-engine', engine),
+    set: (engine, whisperModel, expectedEngine) =>
+      invoke('set-transcription-engine', engine, whisperModel, expectedEngine),
   },
 
   diarizationEngine: {
@@ -329,9 +330,10 @@ const stenoai = {
     getConfig: () => invoke('get-openai-asr-config'),
     // cfg may include any subset of { api_url, model } - the key is NOT set
     // here; use setKey (safeStorage-backed) for the credential.
-    setConfig: (cfg) => invoke('set-openai-asr-config', cfg),
-    // Pass an empty string to clear the stored key.
-    setKey: (key) => invoke('set-openai-asr-key', key),
+    setConfig: (cfg, expected) => invoke('set-openai-asr-config', cfg, expected),
+    // Pass an empty string to clear the stored key. An expected URL binds a
+    // replacement to the origin the caller presented to the user.
+    setKey: (key, expectedUrl) => invoke('set-openai-asr-key', key, expectedUrl),
   },
 
   settings: {

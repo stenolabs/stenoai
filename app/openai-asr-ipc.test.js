@@ -92,6 +92,22 @@ test('OpenAI ASR endpoint argv uses a safe canonical URL and retains /v1 paths',
   }
 });
 
+test('only a guarded restore can pass an empty OpenAI ASR endpoint to the config writer', async () => {
+  const { handlers, calls } = harness();
+  const setConfig = handlers['set-openai-asr-config'];
+  const saved = { api_url: '', model: 'whisper-1' };
+  assert.strictEqual((await setConfig({}, saved)).success, false);
+  assert.strictEqual((await setConfig({}, saved, { api_url: 'invalid', model: 'speech' })).success, false);
+  assert.deepStrictEqual(calls.python, []);
+
+  const expected = { api_url: 'https://speech.example/v1', model: 'speech' };
+  assert.strictEqual((await setConfig({}, saved, expected)).success, true);
+  assert.deepStrictEqual(calls.python[0].args, [
+    'set-openai-asr-config', '--if-api-url', expected.api_url, '--if-model', expected.model,
+    '--api-url', '', '--model', saved.model,
+  ]);
+});
+
 test('failed legacy cleanup blocks an endpoint change before config writer spawn', async () => {
   const { handlers, calls } = harness({ migrationResult: false });
   const result = await handlers['set-openai-asr-config']({}, {
