@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { buildStenoMcp } from '../scripts/build-steno-mcp.mjs';
+import { buildStenoMcp, bundledPackages } from '../scripts/build-steno-mcp.mjs';
 import { readZip } from '../scripts/zip-store.mjs';
 import { makeTempDir, seedStore, writeConfig } from './test-fixtures.mjs';
 import { createDiagnostics, LOG_MAX_BYTES, redact } from './diagnostics.mjs';
@@ -83,7 +83,8 @@ for (const [label, entry] of [
 
 test('the .mcpb holds a valid manifest and the runnable bundle', () => {
   const files = readZip(fs.readFileSync(built.mcpbPath));
-  assert.deepEqual(Object.keys(files).sort(), ['icon.png', 'manifest.json', 'server/index.mjs']);
+  assert.deepEqual(Object.keys(files).sort(), ['THIRD_PARTY_LICENSES.txt', 'icon.png', 'manifest.json', 'server/index.mjs']);
+  assert.deepEqual(files['THIRD_PARTY_LICENSES.txt'], fs.readFileSync(path.join(built.outDir, 'THIRD_PARTY_LICENSES.txt')));
   const manifest = JSON.parse(files['manifest.json'].toString('utf8'));
   assert.equal(manifest.manifest_version, '0.3');
   assert.equal(manifest.version, built.version);
@@ -92,6 +93,67 @@ test('the .mcpb holds a valid manifest and the runnable bundle', () => {
   assert.deepEqual(manifest.server.mcp_config.args, ['${__dirname}/server/index.mjs']);
   assert.deepEqual(files['server/index.mjs'], fs.readFileSync(built.bundlePath));
   assert.ok(!files['server/index.mjs'].toString('utf8').includes('__STENO_VERSION__'));
+});
+
+test('the licences of every bundled package ship beside the server (#695)', () => {
+  const found = built.packages.map((p) => `${p.name}@${p.version}`);
+  const lock = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package-lock.json'), 'utf8')).packages;
+  for (const name of ['@modelcontextprotocol/server', '@modelcontextprotocol/core']) {
+    assert.ok(found.includes(`${name}@${lock[`node_modules/${name}`].version}`), `${name} missing from ${found.join(', ')}`);
+  }
+  assert.ok(found.some((key) => key.startsWith('zod@')), `zod missing from ${found.join(', ')}`);
+  for (const key of found.filter((k) => k.startsWith('zod@'))) {
+    const version = key.slice('zod@'.length);
+    assert.ok(Object.entries(lock).some(([p, e]) => p.endsWith('node_modules/zod') && e.version === version), `${key} not in package-lock.json`);
+  }
+  const text = fs.readFileSync(path.join(built.outDir, 'THIRD_PARTY_LICENSES.txt'), 'utf8');
+  for (const { name, version, text: licence } of built.packages) {
+    assert.ok(licence.length > 100, `${name}@${version} has no licence text`);
+    assert.ok(text.includes(`\n${name}@${version} (`), `no licence block for ${name}@${version}`);
+    const block = text.split('\n-----\n').find((b) => b.startsWith(`${name}@${version} (`));
+    assert.ok(block, `no licence block for ${name}@${version}`);
+    assert.ok(block.includes(licence), `licence text of ${name}@${version} not in its block`);
+  }
+});
+
+test('bundledPackages: every licence file, NOTICE, dedup, tree-shaken and missing licences', () => {
+  const root = makeTempDir('steno-mcp-licences-');
+  const pkg = (dir, json, files) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(json));
+    for (const [name, body] of Object.entries(files)) {
+      if (body === null) fs.mkdirSync(path.join(dir, name));
+      else fs.writeFileSync(path.join(dir, name), body);
+    }
+  };
+  const nm = path.join(root, 'node_modules');
+  pkg(path.join(nm, 'dual'), { name: 'dual', version: '1.0.0', license: 'MIT OR Apache-2.0' }, {
+    'LICENSE-MIT': 'mit text', 'LICENSE-APACHE': 'apache text', NOTICE: 'notice text', license: null, 'index.js': '',
+    'license.js': 'module.exports = 1',
+  });
+  pkg(path.join(nm, '@s', 'a', 'node_modules', 'dual'), { name: 'dual', version: '1.0.0' }, { LICENSE: 'mit text', NOTICE: 'second notice' });
+  pkg(path.join(nm, 'codeonly'), { name: 'codeonly', version: '1.0.0' }, { 'license.json': '{}' });
+  pkg(path.join(nm, 'legacy'), { name: 'legacy', version: '2.0.0', license: { type: 'BSD-2-Clause' } }, { 'LICENSE.md': 'bsd' });
+  pkg(path.join(nm, 'shaken'), { name: 'shaken', version: '1.0.0' }, {});
+  pkg(path.join(nm, 'bare'), { name: 'bare', version: '1.0.0' }, { 'README.md': 'no licence' });
+  const id = (...p) => path.join(nm, ...p);
+  const packages = bundledPackages({
+    [id('dual', 'index.js')]: { renderedLength: 10 },
+    [id('@s', 'a', 'node_modules', 'dual', 'index.js')]: { renderedLength: 10 },
+    [`\0commonjs-proxy:${id('legacy', 'x.js')}?commonjs-es-import`]: { renderedLength: 5 },
+    [id('shaken', 'x.js')]: { renderedLength: 0 },
+    [id('.vite', 'deps', 'x.js')]: { renderedLength: 5 },
+    [path.join(root, 'src', 'own.js')]: { renderedLength: 5 },
+  });
+  assert.deepEqual(packages.map((p) => `${p.name}@${p.version} ${p.license}`), [
+    'dual@1.0.0 MIT OR Apache-2.0',
+    'legacy@2.0.0 BSD-2-Clause',
+  ]);
+  // Copies are visited in path order: the nested one sorts first.
+  assert.equal(packages[0].text, 'mit text\n\nsecond notice\n\napache text\n\nnotice text');
+  assert.throws(() => bundledPackages({ [id('codeonly', 'x.js')]: { renderedLength: 1 } }), /codeonly@1.0.0 is bundled but ships no licence file/);
+  assert.throws(() => bundledPackages({ [id('bare', 'x.js')]: { renderedLength: 1 } }), /bare@1.0.0 is bundled but ships no licence file/);
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('diagnostics redact content, cap the log, and keep stderr prefixed', () => {

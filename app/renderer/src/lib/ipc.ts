@@ -971,6 +971,7 @@ export interface AutoOpenMeetingsPatch {
 export type SetSilenceAutoStopEnabledResponse = Result<{ silence_auto_stop_enabled: boolean }>;
 export type SetSilenceAutoStopMinutesResponse = Result<{ silence_auto_stop_minutes: number }>;
 export type GetLanguageResponse = Result<{ language: string }>;
+/** No id is the system default, on Linux Auto detect (see lib/microphone.ts). */
 export type GetMicrophoneResponse = Result<{
   device_id: string | null;
   label: string | null;
@@ -1567,6 +1568,9 @@ export interface StenoaiBridge {
     startLinuxLoopback: RequestFn<[], Result<{ id: number; sampleRate: number; channels: number }>>;
     /** With an id, stops only that capture and leaves a newer one running. */
     stopLinuxLoopback: RequestFn<[id?: number], Result<Record<string, never>>>;
+    /** Linux-only: the label of the microphone the call that is on uses, or null
+     *  (see app/linux-call-microphone.js). */
+    getCallMicrophone: RequestFn<[], Result<{ label: string | null }>>;
     /** Report a renderer-side capture failure so main can surface a native
      *  notification (a failed start would otherwise be silent). Fire-and-forget.
      *  'request': start-recording-ui refused or failed the start, so main's
@@ -2060,6 +2064,9 @@ export interface StenoaiBridge {
     /** pw-record died on its own (crash, PipeWire restart) — no more chunks
      *  are coming. Not emitted on a normal stopLinuxLoopback(). */
     linuxLoopbackEnded: Subscribe<{ code: number | null; signal: string | null }>;
+    /** Linux, during a recording: a call uses the microphone with this label, or
+     *  is over (null). */
+    callMicrophone: Subscribe<string | null>;
     updateAvailable: Subscribe<UpdateAvailableEvent>;
     updateDownloadProgress: Subscribe<UpdateProgressEvent>;
     updateDownloaded: Subscribe<UpdateDownloadedEvent>;

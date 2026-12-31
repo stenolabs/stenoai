@@ -90,7 +90,6 @@ async function main() {
     await play('steno_call', HEADSET); // the default changing had moved it as well
     await expect('after the default changed back', { audio: true, streams: 2 });
     unload(HEADSET); // the sound server moves the call to the default output
-    await play('steno_call', defaultSink);
     await expect('after the output was unplugged', { audio: true, streams: 1 });
 
     load(VIRTUAL, 'module-null-sink', `sink_name=${VIRTUAL}`);

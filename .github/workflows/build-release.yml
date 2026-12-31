@@ -3,7 +3,8 @@ name: Build and Release DMG
 on:
   push:
     tags:
-      - 'v*.*.*'
+      # Final versions only: a tag like v1.0.0-rc.1 would be published as a full release.
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       version:
@@ -35,6 +36,10 @@ jobs:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: app/package-lock.json
+
+      # Stops the release if releaseHold is invalid or the tag is not this version.
+      - name: Read which platforms this version is released without
+        run: node app/scripts/release-hold.mjs
 
       - name: Install Electron dependencies
         working-directory: app
@@ -170,6 +175,12 @@ jobs:
         file dist/stenoai/_internal/steno-diarize | grep -q "arm64"
         echo "Expected arch: ${{ matrix.arch }}"
         echo "Backend built successfully"
+
+    # The licence list of the Python side is written from a build
+    # (scripts/python_licenses.py). A component it does not name fails the
+    # build; other versions only warn, since requirements.txt has ranges.
+    - name: Compare the Python licence list with this build
+      run: python scripts/python_licenses.py dist/stenoai --check
 
     # Blocks the DMG build if the Ollama/pip-mlx libmlx.dylib ABI collision has
     # re-appeared (see scripts/verify_mlx_bundle.py) - a shipped-but-broken MLX
@@ -326,6 +337,10 @@ jobs:
       working-directory: app
       run: echo "version=$(node -p "require('./package.json').version")" >> $GITHUB_OUTPUT
 
+    - name: Read which platforms this version is released without
+      id: hold
+      run: node app/scripts/release-hold.mjs
+
     - name: Extract annotated tag message
       id: tag_body
       if: startsWith(github.ref, 'refs/tags/v')
@@ -406,12 +421,23 @@ jobs:
     - name: Package FFmpeg corresponding source
       run: bash scripts/package-ffmpeg-source.sh release
 
+    # The same for the FFmpeg inside Electron (libffmpeg, LGPL-2.1-or-later):
+    # Chromium's third_party/ffmpeg at the commit pinned for the Electron
+    # version in app/package-lock.json, with Electron's patches. Runs before the
+    # release is created, so a release never goes out without it.
+    - name: Package Electron FFmpeg corresponding source
+      run: python3 scripts/electron_ffmpeg_source.py release
+
     - name: Create Release with Assets
       uses: softprops/action-gh-release@v1
       with:
-        name: Steno ${{ github.event.inputs.version || steps.package_version.outputs.version }}
+        name: Steno ${{ github.event.inputs.version || steps.package_version.outputs.version }}${{ steps.hold.outputs.prerelease && ' beta' }}
+        # From the start: installed apps would update to a beta that is marked later.
+        prerelease: ${{ steps.hold.outputs.prerelease }}
         body: |
           ## Steno v${{ github.event.inputs.version || steps.package_version.outputs.version }}
+
+          ${{ steps.hold.outputs.note }}
 
           ${{ steps.tag_body.outputs.text }}
 
@@ -421,6 +447,8 @@ jobs:
 
           The `.zip` and `.yml` assets below are used by the in-app auto-updater - no need to download them manually.
           The `steno-ffmpeg-*-source.tar` asset is the source of the bundled FFmpeg (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
+          The `steno-electron-*-ffmpeg-source.tar.xz` asset is the source of the FFmpeg inside Electron (LGPL-2.1-or-later), see THIRD_PARTY_NOTICES.md.
+          If there is a Linux AppImage, `steno-appimage-runtime-*-source.tar` is the source of the program at its start, with libfuse (LGPL-2.1), see THIRD_PARTY_NOTICES.md.
 
           ### First Time Setup
           1. Download the DMG
@@ -443,6 +471,8 @@ jobs:
           release/*.yml
           release/*.yaml
           release/steno-ffmpeg-*-source.tar
+          release/steno-electron-*-ffmpeg-source.tar.xz
+          release/steno-electron-*-ffmpeg-source.tar.xz.sha256
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -459,11 +489,12 @@ jobs:
         node-version: '20'
 
     - name: Announce release on Discord
-      if: startsWith(github.ref, 'refs/tags/v')
+      if: startsWith(github.ref, 'refs/tags/v') && steps.hold.outputs.prerelease != 'true'
       continue-on-error: true
       env:
         DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         VERSION: ${{ github.event.inputs.version || steps.package_version.outputs.version }}
         RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/v${{ github.event.inputs.version || steps.package_version.outputs.version }}
         RELEASE_NOTES: ${{ steps.tag_body.outputs.text_full }}
+        AVAILABILITY_NOTE: ${{ steps.hold.outputs.note }}
       run: node scripts/discord-release-announce.mjs

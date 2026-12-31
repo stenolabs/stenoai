@@ -317,6 +317,8 @@ func loadSamplesViaFfmpeg(path: String) async throws -> [Float] {
 // github.com/pasrom/meeting-transcriber's FluidDiarizer+SortformerEmbeddings.swift
 // and the buildOverlapExcludedMasks/resampleMask/aggregateCentroids helpers
 // in their FluidDiarizer.swift, verified via GitHub's raw content API).
+// Copyright (c) 2025 pasrom, MIT License; see licenses/meeting-transcriber/LICENSE
+// (meeting-transcriber commit 76e942d696d94d36397dea7081ad237d071015ce).
 
 /// Build per-speaker activity masks (1.0/0.0) with overlap-exclusion: any
 /// frame where >=2 speakers exceed `threshold` is zeroed across ALL

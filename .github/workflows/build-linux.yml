@@ -20,7 +20,8 @@ on:
     paths-ignore:
       - 'website/**'
     tags:
-      - 'v*.*.*'
+      # Final versions only: a tag like v1.0.0-rc.1 would be published as a full release.
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   # A PR that changes how the Linux bundle is built gets built before it
   # merges (#603). Without this the first real build of such a change ran on
   # main. Limited to the build inputs so ordinary PRs do not pay for a full
@@ -35,6 +36,10 @@ on:
       - 'scripts/thin-macos-bin.sh'
       - 'scripts/diarize_bundle_guard.py'
       - 'scripts/license_bundle_guard.py'
+      - 'scripts/system_library_licenses.py'
+      - 'scripts/python_licenses.py'
+      - 'scripts/package-appimage-runtime-source.sh'
+      - 'licenses/**'
       - 'scripts/check-linux-setup-output.js'
       - 'scripts/check-linux-update-feed.js'
       - 'scripts/build-rpm-repo.sh'
@@ -64,6 +69,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.package_version.outputs.version }}
+      held: ${{ steps.hold.outputs.linux }}
 
     steps:
       - name: Checkout code
@@ -90,6 +96,10 @@ jobs:
         id: package_version
         working-directory: app
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Read which platforms this version is released without
+        id: hold
+        run: node app/scripts/release-hold.mjs
 
       - name: Install ffmpeg build deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools binutils build-essential ffmpeg
@@ -141,6 +151,12 @@ jobs:
         run: |
           pyinstaller stenoai.spec --noconfirm
           ls -lh dist/stenoai
+
+      # The licence list of the Python side is written from a build
+      # (scripts/python_licenses.py). A component it does not name fails the
+      # build; other versions only warn, since requirements.txt has ranges.
+      - name: Compare the Python licence list with this build
+        run: python scripts/python_licenses.py dist/stenoai --check
 
       # Saved only after every check and the PyInstaller licence guard passed.
       - name: Save ffmpeg build to cache
@@ -280,6 +296,13 @@ jobs:
           BACKEND=/opt/Steno/resources/stenoai/stenoai
           test -x "$BACKEND"
           python scripts/verify_ollama_gpu_bundle.py bin "$(dirname "$BACKEND")"
+          python scripts/license_bundle_guard.py "$(dirname "$BACKEND")"
+          # The licence texts the backend carries.
+          LICENSES="$(dirname "$BACKEND")/_internal/licenses"
+          test -s "$LICENSES"/THIRD_PARTY_NOTICES.md
+          test -s "$LICENSES"/THIRD_PARTY_PYTHON-linux.txt
+          test -s "$LICENSES"/system/SOURCES.txt
+          test -s "$LICENSES"/system/libssl3t64/copyright
           "$BACKEND" --help > /dev/null
           # setup-check exits non-zero with no model downloaded, which is
           # expected on a fresh runner; we only require that it runs to
@@ -335,6 +358,12 @@ jobs:
               command -v pw-dump
               BACKEND=/opt/Steno/resources/stenoai/stenoai
               test -x "$(dirname "$BACKEND")/_internal/ollama/ollama"
+              # The licence texts the backend carries, as for the .deb above.
+              LICENSES="$(dirname "$BACKEND")/_internal/licenses"
+              test -s "$LICENSES"/THIRD_PARTY_NOTICES.md
+              test -s "$LICENSES"/THIRD_PARTY_PYTHON-linux.txt
+              test -s "$LICENSES"/system/SOURCES.txt
+              test -s "$LICENSES"/system/libssl3t64/copyright
               "$BACKEND" --help > /dev/null
               "$BACKEND" onnx-selftest | grep ONNX_SELFTEST_OK
               # Non-zero without a downloaded model, as for the .deb above.
@@ -398,7 +427,21 @@ jobs:
           test ! -e squashfs-root/resources/package-type
           test -f squashfs-root/resources/app-update.yml
           python scripts/verify_ollama_gpu_bundle.py bin squashfs-root/resources/stenoai
+          python scripts/license_bundle_guard.py squashfs-root
+          LICENSES=$(dirname "$(find squashfs-root/resources/stenoai -path '*/licenses/THIRD_PARTY_NOTICES.md')")
+          test -s "$LICENSES"/system/libssl3t64/copyright
+          test -s "$LICENSES"/system/common-licenses/Apache-2.0
+          test -s "$LICENSES"/system/SOURCES.txt
+          test -s "$LICENSES"/THIRD_PARTY_PYTHON-linux.txt
+          diff -r licenses/appimage-runtime "$LICENSES"/appimage-runtime
+          # The licence texts and the source archive belong to this version of the
+          # runtime. After an update, check what it is built from
+          # (scripts/package-appimage-runtime-source.sh).
+          "$APPIMAGE" --appimage-version 2>&1 | grep -q 'type2-runtime/commit/dd6cebe'
           rm -rf squashfs-root
+
+      - name: Package the source of the AppImage runtime (LGPL)
+        run: scripts/package-appimage-runtime-source.sh app/dist
 
       - name: Check the update feed against the packages
         run: node scripts/check-linux-update-feed.js app/dist
@@ -444,11 +487,13 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - name: Upload the update feed
+      - name: Upload the update feed and the runtime's source
         uses: actions/upload-artifact@v4
         with:
           name: stenoai-linux-${{ steps.package_version.outputs.version }}-feed
-          path: app/dist/latest-linux.yml
+          path: |
+            app/dist/latest-linux.yml
+            app/dist/steno-appimage-runtime-*-source.tar
           retention-days: 14
           if-no-files-found: error
 
@@ -467,7 +512,7 @@ jobs:
 
   release-linux:
     needs: [build-linux, check-rpm-repo]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-linux.outputs.held == 'false'
     runs-on: ubuntu-latest
     environment: linux-release # has the signing key, for v* tags only
     # Two runs for a tag would mix their packages and checksums.
@@ -501,7 +546,7 @@ jobs:
           name: stenoai-linux-${{ needs.build-linux.outputs.version }}-rpm
           path: app/dist
 
-      - name: Download the update feed
+      - name: Download the update feed and the runtime's source
         uses: actions/download-artifact@v4
         with:
           name: stenoai-linux-${{ needs.build-linux.outputs.version }}-feed
@@ -588,6 +633,13 @@ jobs:
               ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
               if grep -qx latest-linux.yml <<< "$ASSETS"; then
                 gh release delete-asset "$TAG" latest-linux.yml --yes
+              fi
+              # Before the AppImage, which must not be offered without this source.
+              # --clobber deletes first, so a second run keeps what is there.
+              SOURCE=$(basename app/dist/steno-appimage-runtime-*-source.tar)
+              PUBLISHED=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded").name')
+              if ! grep -qxF "$SOURCE" <<< "$PUBLISHED"; then
+                gh release upload "$TAG" "app/dist/$SOURCE" --clobber
               fi
               for f in app/dist/*.AppImage app/dist/*.deb app/dist/*.rpm; do
                 if [ -n "${RPM_IS_PUBLISHED:-}" ] && [ "$f" = "$RPM" ]; then continue; fi

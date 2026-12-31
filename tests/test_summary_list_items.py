@@ -61,6 +61,10 @@ class SummaryListItemTests(unittest.TestCase):
         # '+' makes no rule in Markdown: '+ ++' is an item.
         self.assertIn("- ++", _summary_from_model(["## Summary\nS\n## Key Points\n+ ++"]))
 
+    def test_an_item_with_inline_reasoning_is_left_alone(self):
+        reply = "## Summary\nS\n## Key Points\n* <think>draft</think> Launch\n- P"
+        self.assertEqual(_summary_from_model([reply]), reply)
+
     def test_items_in_the_reasoning_are_left_alone(self):
         reply = "## Summary\nS\n## Key Points\n<think>\n* draft\n</think>\n- P"
         self.assertEqual(_summary_from_model([reply]), reply)

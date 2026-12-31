@@ -150,6 +150,11 @@ def get_ollama_env() -> dict:
         else:
             # Linux: LD_LIBRARY_PATH for .so resolution
             existing = env.get('LD_LIBRARY_PATH', '')
+            if getattr(sys, "frozen", False):
+                # PyInstaller put the bundle's own libraries there. The system's
+                # Vulkan drivers must not load those: a driver that needs a newer
+                # libstdc++ would fail, and Ollama would fall back to the CPU.
+                existing = env.pop('LD_LIBRARY_PATH_ORIG', '')
             env['LD_LIBRARY_PATH'] = (
                 f"{ollama_dir_str}{os.pathsep}{existing}" if existing else ollama_dir_str
             )

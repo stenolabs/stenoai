@@ -132,6 +132,7 @@ const {
 const { buildTrayRecordingTitle, buildTrayTooltip } = require('./tray-indicator');
 const { normalizeAutoOpenSettings, decideMeetingOpen, planPremeetingTimers, isOverlapping, isMicGuardAvailable, isMonitorListening, openReservationEndMs, MAX_LEAD_MINUTES } = require('./meeting-open');
 const { isLinuxLoopbackSupported, startLoopbackCapture, createSerialQueue } = require('./linux-loopback');
+const { getCallMicrophone } = require('./linux-call-microphone');
 const { sweepOrphanedLiveSnapshots } = require('./live-snapshot-sweep');
 const { callbackErrorHtml, safeAuthorizeUrl } = require('./sso-callback');
 const { withPdfRenderCsp } = require('./pdf-render-csp');
@@ -13550,11 +13551,17 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       activeLinuxLoopback = null;
       sendDebugLog('[linux-loopback] abandoning unstopped prior capture');
       prior.stdout.removeAllListeners('data');
+      closeSilentCallNotice();
       await prior.stop();
     }
+    const recordingId = recordingRuntimeState.startedAtMs;
+    const isRecording = () => systemAudioRecordingActive && recordingRuntimeState.startedAtMs === recordingId;
     const capture = await startLoopbackCapture({
       onError: (err) => sendDebugLog(`[linux-loopback] capture error: ${err.message}`),
       onLog: (text) => sendDebugLog(`[linux-loopback] ${text}`),
+      onCallMicrophone: (label) => mainWindow?.webContents.send('call-microphone', label),
+      onSilentCall: () => showSilentCallNotice(isRecording),
+      isPaused: () => !isRecording() || recordingRuntimeState.isPaused,
       isOwn: isOwnLinuxAudioStream,
     });
     // Chunks of any size: the renderer cuts them into equal blocks.
@@ -13566,6 +13573,7 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       if (activeLinuxLoopback?.proc === capture.proc) {
         sendDebugLog(`[linux-loopback] pw-record exited unexpectedly (code=${code}, signal=${signal})`);
         activeLinuxLoopback = null;
+        closeSilentCallNotice();
         mainWindow?.webContents.send('linux-loopback-ended', { code, signal });
       }
     });
@@ -13589,6 +13597,7 @@ function stopActiveLinuxLoopback(id) {
     activeLinuxLoopback = null;
     if (!capture) return { success: true };
     capture.stdout.removeAllListeners('data');
+    closeSilentCallNotice();
     await capture.stop();
     sendDebugLog('[linux-loopback] stopped');
     return { success: true };
@@ -13596,6 +13605,15 @@ function stopActiveLinuxLoopback(id) {
 }
 
 ipcMain.handle('stop-linux-loopback', (_event, id) => stopActiveLinuxLoopback(id));
+
+ipcMain.handle('get-call-microphone', async () => {
+  try {
+    return { success: true, label: await getCallMicrophone(isOwnLinuxAudioStream) };
+  } catch (error) {
+    sendDebugLog(`[microphone] could not look for the call's microphone: ${error.message}`);
+    return { success: false, error: error.message };
+  }
+});
 
 // A failed renderer-side capture (mic permission denied, no audio device)
 // would otherwise be silent — the optimistic "recording" pill is dropped via
@@ -13611,11 +13629,13 @@ const SOURCES_LOST_NOTICE = ['System audio lost, no microphone', 'Recording stop
 function showRecordingFailedNotification(body, title = 'Steno') {
   try {
     if (!Notification.isSupported()) return;
-    new Notification({
+    const notif = new Notification({
       title,
       body: body || "Recording couldn't start.",
       iconType: 'alert',
-    }).show();
+    });
+    notif.on('click', () => exposeMainWindow());
+    notif.show();
   } catch (error) {
     console.error('Failed to show recording-failed notification:', error.message);
   }

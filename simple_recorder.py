@@ -242,6 +242,18 @@ _HEADING = re.compile(r'\s*(#{1,6})\s+(\S.*?)\s*')
 _FIRST_SECTIONS = ('Summary', 'Key Topics')
 
 
+def _summary_section_choice(lines: list, outside: list) -> dict:
+    """Line index -> section name of the one heading taken for each section."""
+    found: dict = {}
+    for i, line in enumerate(lines):
+        match = _SUMMARY_SECTION_HEADING.fullmatch(line) if outside[i] else None
+        if match:
+            name = _SUMMARY_SECTIONS[match.group(2).lower()]
+            if name not in _FIRST_SECTIONS or name not in found:
+                found[name] = i
+    return {i: name for name, i in found.items()}
+
+
 def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
     """The reply's lines with its section headings at level two.
 
@@ -255,14 +267,7 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
     Action Items and names a topic exactly like it gets that topic as the
     section: telling them apart would mean guessing from the text.
     """
-    found: dict = {}
-    for i, line in enumerate(lines):
-        match = _SUMMARY_SECTION_HEADING.fullmatch(line) if outside[i] else None
-        if match:
-            name = _SUMMARY_SECTIONS[match.group(2).lower()]
-            if name not in _FIRST_SECTIONS or name not in found:
-                found[name] = i
-    at = {i: name for name, i in found.items()}
+    at = _summary_section_choice(lines, outside)
     fixed = list(lines)
     topics_level = None
     for i, line in enumerate(lines):
@@ -279,6 +284,109 @@ def _summary_heading_levels_fixed(lines: list, outside: list) -> list:
             elif heading and len(heading.group(1)) == topics_level + 1:
                 fixed[i] = f'### {heading.group(2)}'
     return fixed
+
+
+def _summary_sections_joined(lines: list, fixed: list, outside: list, starts: list) -> tuple:
+    """Each section once, with the text of every copy the model wrote of it.
+
+    ``lines`` is the reply, ``fixed`` the same lines with the headings fixed.
+    A heading of a section at level one or two that was not taken is a copy.
+    The text below the heading taken and below each copy, up to the next
+    '## ' heading, then stands below the heading taken, in the order of the
+    reply. The streamed parser read every copy and the saved note only the
+    last; now both read all of it. A section is left as the model wrote it
+    when the text of one of its headings holds reasoning, or when Key Topics
+    is written at another level, and the whole reply when it repeats a
+    Transcript or User Notes section: moving lines there could split the
+    reasoning or move a section into or out of the part that is left out.
+    Returns the new lines, ``outside`` and ``starts``.
+    """
+    if any(starts):
+        return fixed, outside, starts
+    at = _summary_section_choice(lines, outside)
+    copy_of = {}
+    for i, line in enumerate(fixed):
+        match = _SUMMARY_SECTION_HEADING.fullmatch(line) if outside[i] and i not in at else None
+        if match and len(match.group(1)) <= 2:
+            copy_of[i] = _SUMMARY_SECTIONS[match.group(2).lower()]
+    heads = {**at, **copy_of}
+    # The text of each heading: the lines up to the next '## ' heading.
+    span: dict = {}
+    owner = None
+    for i, line in enumerate(fixed):
+        if i in heads:
+            owner = i
+            span[i] = []
+        elif outside[i] and re.match(r'\s*##\s', line):
+            owner = None
+        elif owner is not None:
+            span[owner].append(i)
+    joined = {}
+    for i, name in at.items():
+        mine = sorted(j for j, n in heads.items() if n == name)
+        if len(mine) < 2:
+            continue
+        if any(not outside[k] or _REASONING_TAG_PATTERN.search(fixed[k]) for j in mine for k in span[j]):
+            continue
+        if name == 'Key Topics' and any(len(_SUMMARY_SECTION_HEADING.fullmatch(lines[j]).group(1)) != 2 for j in mine):
+            continue
+        joined[i] = mine
+    if not joined:
+        return fixed, outside, starts
+    moved = set()
+    for mine in joined.values():
+        for j in mine:
+            moved.update(span[j])
+            moved.add(j)
+    order = []
+    for i in range(len(fixed)):
+        if i in joined:
+            order.append(i)
+            for j in joined[i]:
+                order.extend(span[j])
+        elif i not in moved:
+            order.append(i)
+    return ([fixed[i] for i in order], [outside[i] for i in order], [starts[i] for i in order])
+
+
+def _summary_topics_heading_added(lines: list, fixed: list, outside: list, starts: list) -> tuple:
+    """A Key Topics heading above '### ' topics written straight under Summary.
+
+    The prompt asks for Key Topics between Summary and Key Points or Action
+    Items, and both parsers read topics only under it. When a reply leaves
+    the heading out, its topics end up as subheadings of Summary. Only taken
+    as topics when the reply has no Key Topics heading, one Summary that
+    starts with text of its own, at least two '### ' headings after that text,
+    and Key Points or Action Items as the next section; a Summary with
+    subheadings of its own looks the same otherwise. ``lines`` is the reply,
+    ``fixed`` the same lines with the headings fixed; the heading goes into
+    both. Returns them with ``outside`` and ``starts``.
+    """
+    unchanged = lines, fixed, outside, starts
+    names = [(i, _SUMMARY_SECTIONS[m.group(2).lower()], len(m.group(1))) for i, m in (
+        (i, _SUMMARY_SECTION_HEADING.fullmatch(line)) for i, line in enumerate(lines) if outside[i]) if m]
+    summaries = [i for i, name, level in names if name == 'Summary' and level <= 2]
+    if any(name == 'Key Topics' for _, name, _ in names) or len(summaries) != 1:
+        return unchanged
+    first, topics, lead = None, 0, False
+    for i in range(summaries[0] + 1, len(fixed)):
+        line = fixed[i]
+        if not outside[i] or _REASONING_TAG_PATTERN.search(line):
+            return unchanged
+        if re.match(r'\s*#{1,2}\s', line):
+            section = _SUMMARY_SECTION_HEADING.fullmatch(line)
+            if not section or section.group(2).lower() not in ('key points', 'action items') or topics < 2:
+                return unchanged
+            return (lines[:first] + ['## Key Topics'] + lines[first:], fixed[:first] + ['## Key Topics'] + fixed[first:],
+                    outside[:first] + [True] + outside[first:], starts[:first] + [False] + starts[first:])
+        if re.match(r'\s*###\s+\S', line):
+            if not lead:
+                return unchanged
+            first = i if first is None else first
+            topics += 1
+        elif line.strip() and first is None:
+            lead = True
+    return unchanged
 
 
 # A list item written with another marker: '* ', '+ ', '• ', '1. ' or '1) '.
@@ -305,9 +413,42 @@ def _summary_list_items_fixed(lines: list, outside: list) -> list:
             in_list = line.strip() in _LIST_SECTIONS
         elif in_list:
             item = _OTHER_LIST_ITEM.fullmatch(line)
-            # '* * *' is a rule, not an item.
-            if item and not _THEMATIC_BREAK.fullmatch(line):
+            # '* * *' is a rule, not an item, and a line with reasoning in it
+            # is left as the model wrote it.
+            if item and not _THEMATIC_BREAK.fullmatch(line) and not _REASONING_TAG_PATTERN.search(line):
                 fixed[i] = f'- {item.group(1)}'
+    return fixed
+
+
+# A topic written as a list item at the start of the line.
+_TOPIC_LIST_ITEM = re.compile(r'(?:[-*+\u2022]|\d{1,3}[.)])\s+(\S.*)')
+
+
+def _summary_topic_list_fixed(lines: list, outside: list) -> list:
+    """Topics written as a list directly under Key Topics as '### ' topics.
+
+    Small models sometimes list the topics instead of writing a '### ' heading
+    for each, and both parsers read only '### ' topics. Only when Key Topics
+    has no '### ' topic at all: then every item at the start of a line is a
+    topic and the indented lines below it its text. Expects the section
+    headings already fixed.
+    """
+    fixed = list(lines)
+    start = None
+    for i, line in enumerate(lines + ['## end']):
+        if i < len(lines) and not outside[i]:
+            continue
+        if re.match(r'\s*#{1,2}\s', line):
+            if start is not None:
+                block = range(start + 1, i)
+                if not any(outside[j] and lines[j].lstrip().startswith('### ') for j in block):
+                    for j in block:
+                        item = _TOPIC_LIST_ITEM.fullmatch(lines[j]) if outside[j] else None
+                        if item and not _THEMATIC_BREAK.fullmatch(lines[j]) and not _REASONING_TAG_PATTERN.search(lines[j]):
+                            fixed[j] = f'### {item.group(1)}'
+                        elif outside[j] and lines[j][:1] in (' ', '\t'):
+                            fixed[j] = lines[j].strip()
+            start = i if line.strip() == '## Key Topics' else None
     return fixed
 
 
@@ -332,19 +473,34 @@ def _summary_from_model(chunks) -> str:
     # Which lines are outside the model's reasoning (counted as below) and
     # outside a Transcript or User Notes section the model repeated, which is
     # left out below up to the next '## ' heading.
-    outside, depth, reserved = [], 0, False
+    # A section heading at level one ends such a section too, other headings
+    # at level one do not. ``starts`` holds, for each line outside the
+    # reasoning that starts a section, whether that section is left out.
+    outside, starts, depth, reserved = [], [], 0, False
     for line in lines:
-        if depth == 0 and re.match(r'\s*##\s', line):
-            reserved = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+        start = None
+        if depth == 0:
+            section = _SUMMARY_SECTION_HEADING.fullmatch(line)
+            if re.match(r'\s*##\s', line) or (section and len(section.group(1)) == 1):
+                reserved = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+                start = reserved
         outside.append(depth == 0 and not reserved)
+        starts.append(start)
         for slash in _REASONING_TAG_PATTERN.findall(line):
             depth = max(0, depth - 1) if slash else depth + 1
     open_tags = 0
-    for line in _summary_list_items_fixed(_summary_heading_levels_fixed(lines, outside), outside):
+    lines, fixed, outside, starts = _summary_topics_heading_added(
+        lines, _summary_heading_levels_fixed(lines, outside), outside, starts)
+    fixed, outside, starts = _summary_sections_joined(lines, fixed, outside, starts)
+    fixed = _summary_list_items_fixed(fixed, outside)
+    for i, line in enumerate(_summary_topic_list_fixed(fixed, outside)):
         tags = _REASONING_TAG_PATTERN.findall(line)
-        if re.match(r'\s*##\s', line):
+        # A heading the fix above made a '### ' topic starts no section.
+        start = starts[i] if re.match(r'\s*#{1,2}\s', line) else None
+        if start is not None or re.match(r'\s*##\s', line):
             sections = True
-            skipping = _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None
+            skipping = start if start is not None else (
+                _RESERVED_SECTION_PATTERN.fullmatch(line.strip()) is not None)
         else:
             if skipping and open_tags and '/' in tags:
                 skipping = False  # never drop the tag that closes the reasoning

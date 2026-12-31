@@ -37,7 +37,8 @@ if SPECPATH not in sys.path:
     sys.path.insert(0, SPECPATH)
 
 from scripts.diarize_bundle_guard import require_diarize_sidecar
-from scripts.license_bundle_guard import require_licenses
+from scripts.license_bundle_guard import reject_gpl_libraries, require_licenses, require_repo_licenses
+from scripts.system_library_licenses import system_library_licenses
 from scripts.verify_ollama_gpu_bundle import should_prune_ollama_gpu_path
 
 # Apple Silicon uses parakeet-mlx for ASR; Windows / Linux use onnx-asr via
@@ -140,7 +141,9 @@ else:
 # load). collect_submodules is the safe sledgehammer.
 hiddenimports += collect_submodules('pydantic')
 hiddenimports += collect_submodules('pypdf')
-hiddenimports += collect_submodules('numpy')
+# numpy._pyinstaller is numpy's build-time hook; it imports PyInstaller, whose
+# GPL-licensed modules would then ship in the archive (#695).
+hiddenimports += collect_submodules('numpy', filter=lambda name: not name.startswith('numpy._pyinstaller'))
 hiddenimports += collect_submodules('huggingface_hub')
 
 if _IS_DARWIN:
@@ -333,14 +336,30 @@ if os.path.exists(ollama_bin_dir):
                 dest = 'ollama' if not rel_dir else os.path.join('ollama', rel_dir)
                 binaries.append((filepath, dest))
 
+# The licences of CPython and the bundled Python packages, written per
+# platform by scripts/python_licenses.py (#695).
+from scripts.python_licenses import python_licence_datas
+datas += python_licence_datas(Path(SPECPATH))
+
 # Third-party notices (#604): the licences scripts/download-ollama.sh and
 # scripts/build-ffmpeg-minimal.sh put beside the bundled binaries, plus the
 # summary that says which component each one covers.
 datas += [(os.path.join(SPECPATH, 'THIRD_PARTY_NOTICES.md'), 'licenses')]
+# The licence texts of the npm packages electron-builder ships (#695), generated
+# by `npm run licenses:js` in app/ and kept in step by a node test.
+require_repo_licenses(Path(SPECPATH))
+datas += [(os.path.join(SPECPATH, 'licenses', 'THIRD_PARTY_JS.txt'), 'licenses')]
 # The fonts are inside the renderer's bundle; their licence travels here.
 datas += [(os.path.join(SPECPATH, 'app', 'renderer', 'src', 'lib', 'pdfFonts.LICENSE.txt'), 'licenses/fonts')]
 # The Silero VAD weights live in src/data/ with their licence beside them (#695).
 datas += [(os.path.join(SPECPATH, 'src', 'data', 'silero_vad.LICENSE'), 'licenses/silero-vad')]
+if sys.platform == 'linux':
+    # The program at the start of the AppImage file, which electron-builder adds.
+    datas += [(os.path.join(SPECPATH, 'licenses', 'appimage-runtime'), 'licenses/appimage-runtime')]
+# Code taken over from other projects into Steno's sources (#695): their
+# licences, checked in under licenses/.
+from scripts.license_bundle_guard import ported_code_license_datas
+datas += ported_code_license_datas(Path(SPECPATH))
 _license_dir = os.path.join(ollama_bin_dir, 'licenses')
 require_licenses(Path(ollama_bin_dir))
 if os.path.isdir(_license_dir):
@@ -362,7 +381,11 @@ a = Analysis(
     runtime_hooks=[],
     # macOS runs Silero VAD in numpy; keep onnxruntime (~60 MB) out even if
     # something imports it transitively.
-    excludes=(['onnxruntime', 'onnx_asr'] if _IS_DARWIN else []) + [
+    excludes=(['onnxruntime', 'onnx_asr'] if _IS_DARWIN else []) + (
+        # Only for typing at a Python prompt, and on Linux it brings GNU
+        # Readline (GPL-3.0-or-later) into the bundle.
+        ['readline'] if sys.platform == 'linux' else []
+    ) + [
         # Exclude PyTorch and related heavy packages (not needed with whisper.cpp)
         'torch',
         'torchvision',
@@ -407,6 +430,15 @@ a = Analysis(
     noarchive=False,
 )
 
+if sys.platform == 'linux':
+    reject_gpl_libraries(name for name, _path, _type in a.binaries + ollama_datas)
+    a.datas += [
+        (dest, source, 'DATA')
+        for source, dest in system_library_licenses(
+            (path for _name, path, _type in a.binaries), Path(workpath)
+        )
+    ]
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(
@@ -441,3 +473,8 @@ coll = COLLECT(
     upx_exclude=[],
     name='stenoai',
 )
+
+# No build tool's Python code in the archive (#695): PyInstaller's own modules
+# are GPL-2.0-or-later, only its bootloader may ship with other programs.
+from scripts.python_licenses import reject_build_tool_modules
+reject_build_tool_modules(a.pure)

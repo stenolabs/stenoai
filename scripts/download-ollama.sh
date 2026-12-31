@@ -337,9 +337,31 @@ ollama_vulkan_sdk() {
     printf '%s' "$version"
 }
 
+# One value from a text file at a fixed address, such as a version pin in a
+# build script. The value must match a pattern, as it goes into a URL.
+pin_from() {  # url, sed expression, pattern the value must match
+    local raw value
+    raw="$(curl --fail --retry 3 --retry-delay 2 --retry-all-errors -sSL "$1")" || {
+        echo "Could not read $1" >&2
+        exit 1
+    }
+    # Every match must name the same value; two different ones are ambiguous.
+    value="$(printf '%s\n' "$raw" | sed -n "$2" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sort -u)"
+    if [ "$(printf '%s\n' "$value" | wc -l | tr -d '[:space:]')" != 1 ]; then
+        echo "Unexpected value in $1: $(printf '%s' "$value" | tr '\n' ' ')" >&2
+        exit 1
+    fi
+    if [[ ! "$value" =~ $3 ]]; then
+        echo "Unexpected value in $1: $value" >&2
+        exit 1
+    fi
+    printf '%s' "$value"
+}
+
 # Texts of an earlier run go first, so a run that stops halfway leaves none the
 # guard would accept for this Ollama.
-rm -rf licenses/ollama licenses/llama.cpp licenses/mlx licenses/mlx-c licenses/vulkan-hpp
+rm -rf licenses/ollama licenses/llama.cpp licenses/mlx licenses/mlx-c licenses/vulkan-hpp \
+    licenses/gcc licenses/llvm licenses/llvm-mingw licenses/metal-cpp licenses/fmt licenses/nlohmann-json
 
 fetch_license "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/LICENSE" \
     ollama/LICENSE "MIT License"
@@ -374,7 +396,75 @@ if [ "$(uname -s)" = "Linux" ]; then
     fetch_license "$VULKAN_HEADERS_RAW/LICENSE.md" vulkan-hpp/LICENSE.md "The Khronos Group Inc."
     fetch_license "$VULKAN_HEADERS_RAW/LICENSES/MIT.txt" vulkan-hpp/LICENSE-MIT "MIT License"
     echo "$VULKAN_HEADERS_TAG" > licenses/vulkan-hpp/VERSION
+
+    # libgomp (GPL-3.0-or-later with the GCC Runtime Library Exception). Ollama's
+    # Dockerfile copies /usr/lib64/libgomp.so.1 of its AlmaLinux 8 build image;
+    # the gcc-toolset there holds only a linker script. The library's debug link
+    # names the exact package, as in
+    # libgomp.so.1.0.0-8.5.0-28.el8_10.alma.1.x86_64.debug.
+    # Every copy in the archive has to name the same package.
+    gomps="$(find . -path ./licenses -prune -o -name 'libgomp.so.1*' -type f -print | sort)"
+    if [ -z "$gomps" ]; then
+        echo "No libgomp in the Ollama archive" >&2
+        exit 1
+    fi
+    GCC_PACKAGE=""
+    while IFS= read -r gomp; do
+        found="$(grep -aoE 'libgomp\.so\.1\.0\.0-[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z_.]+\.debug' "$gomp" || true)"
+        if [ -z "$found" ]; then
+            echo "$gomp names no GCC package" >&2
+            exit 1
+        fi
+        GCC_PACKAGE+="$found"$'\n'
+    done <<< "$gomps"
+    GCC_PACKAGE="$(printf '%s' "$GCC_PACKAGE" | sed '/^$/d' | sort -u)"
+    if [[ "$GCC_PACKAGE" == *$'\n'* ]]; then
+        echo "The libgomp files in the Ollama archive name more than one GCC package:" >&2
+        echo "$GCC_PACKAGE" >&2
+        exit 1
+    fi
+    GCC_PACKAGE="${GCC_PACKAGE#libgomp.so.1.0.0-}"
+    GCC_PACKAGE="${GCC_PACKAGE%.debug}"
+    GCC_PACKAGE="${GCC_PACKAGE%.*}"
+    if ! [[ "$GCC_PACKAGE" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z_.]+$ ]]; then
+        echo "No libgomp in the Ollama archive names its GCC package" >&2
+        exit 1
+    fi
+    # The licence texts of that GCC release; the package's source RPM adds
+    # only the distribution's patches. A version that is no GCC release (as in
+    # a gcc-toolset snapshot) has no such folder, and the download stops.
+    GCC_RAW="https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-${GCC_PACKAGE%%-*}"
+    fetch_license "$GCC_RAW/COPYING3" gcc/COPYING3 "GNU GENERAL PUBLIC LICENSE"
+    fetch_license "$GCC_RAW/COPYING.RUNTIME" gcc/COPYING.RUNTIME "GCC RUNTIME LIBRARY EXCEPTION"
+    echo "gcc-${GCC_PACKAGE} (source RPM gcc-${GCC_PACKAGE}.src.rpm)" > licenses/gcc/VERSION
 fi
+
+# The runtimes of llvm-mingw, which Ollama's Windows release is built with:
+# libc++, libunwind and libomp (Apache-2.0 WITH LLVM-exception) and winpthreads.
+case "$(uname -s)" in
+    MINGW*|UCRT64*|MSYS*|CYGWIN*)
+        LLVM_MINGW_TAG="$(pin_from "https://raw.githubusercontent.com/ollama/ollama/${OLLAMA_VERSION}/.github/workflows/release.yaml" \
+            's|.*mstorsjo/llvm-mingw/releases/download/\([0-9]*\)/.*|\1|p' '^[0-9]{8}$')"
+        LLVM_MINGW_RAW="https://raw.githubusercontent.com/mstorsjo/llvm-mingw/${LLVM_MINGW_TAG}"
+        LLVM_TAG="$(pin_from "$LLVM_MINGW_RAW/build-llvm.sh" \
+            's|^: ${LLVM_VERSION:=\(llvmorg-[0-9.]*\)}.*|\1|p' '^llvmorg-[0-9]+\.[0-9]+\.[0-9]+$')"
+        MINGW_W64_COMMIT="$(pin_from "$LLVM_MINGW_RAW/build-mingw-w64.sh" \
+            's|^: ${MINGW_W64_VERSION:=\([0-9a-f]*\)}.*|\1|p' '^[0-9a-f]{40}$')"
+        LLVM_RAW="https://raw.githubusercontent.com/llvm/llvm-project/${LLVM_TAG}"
+        # libc++abi is linked into libc++.dll and compiler-rt's builtins into
+        # every binary; they carry the same licence as the three runtimes.
+        for part in libcxx libcxxabi libunwind openmp compiler-rt; do
+            fetch_license "$LLVM_RAW/$part/LICENSE.TXT" "llvm/$part-LICENSE.TXT" "LLVM Exceptions"
+        done
+        echo "$LLVM_TAG" > licenses/llvm/VERSION
+        fetch_license "https://raw.githubusercontent.com/mingw-w64/mingw-w64/${MINGW_W64_COMMIT}/mingw-w64-libraries/winpthreads/COPYING" \
+            llvm-mingw/COPYING.winpthreads "Permission is hereby granted"
+        # Every binary links the mingw-w64 runtime (CRT) statically.
+        fetch_license "https://raw.githubusercontent.com/mingw-w64/mingw-w64/${MINGW_W64_COMMIT}/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt" \
+            llvm-mingw/COPYING.MinGW-w64-runtime.txt "MinGW-w64 runtime licensing"
+        printf 'llvm-mingw %s, mingw-w64 %s\n' "$LLVM_MINGW_TAG" "$MINGW_W64_COMMIT" > licenses/llvm-mingw/VERSION
+        ;;
+esac
 
 # MLX and its C API (mlx_metal_v*/libmlx*.dylib), only in the macOS archive.
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -384,6 +474,46 @@ if [ "$(uname -s)" = "Darwin" ]; then
     fetch_license "https://raw.githubusercontent.com/ml-explore/mlx-c/${MLX_C_VERSION}/LICENSE" mlx-c/LICENSE "MIT License"
     echo "$MLX_VERSION" > licenses/mlx/VERSION
     echo "$MLX_C_VERSION" > licenses/mlx-c/VERSION
+    # The licences of what MLX vendors in its sources (PocketFFT and others).
+    fetch_license "https://raw.githubusercontent.com/ml-explore/mlx/${MLX_VERSION}/ACKNOWLEDGMENTS.md" \
+        mlx/ACKNOWLEDGMENTS.md "Third-Party Software"
+
+    # What MLX's CMakeLists.txt builds into libmlx: metal-cpp, fmt, nlohmann/json.
+    MLX_CMAKE="https://raw.githubusercontent.com/ml-explore/mlx/${MLX_VERSION}/CMakeLists.txt"
+    FMT_TAG="$(pin_from "$MLX_CMAKE" '/fmtlib\/fmt.git/{n;s|^[[:space:]]*GIT_TAG[[:space:]]*"\{0,1\}\([^[:space:])"]*\).*|\1|p;}' '^[0-9]+\.[0-9]+\.[0-9]+$')"
+    JSON_TAG="$(pin_from "$MLX_CMAKE" 's|.*nlohmann/json/releases/download/\([^/]*\)/json\.tar\.xz.*|\1|p' '^v[0-9]+\.[0-9]+\.[0-9]+$')"
+    METAL_CPP_ZIP="$(pin_from "$MLX_CMAKE" 's|.*/metal/cpp/files/\([^/[:space:])"]*\)\([[:space:])"].*\)\{0,1\}$|\1|p' '^metal-cpp_[A-Za-z0-9._]+\.zip$')"
+    fetch_license "https://raw.githubusercontent.com/fmtlib/fmt/${FMT_TAG}/LICENSE" fmt/LICENSE "Permission is hereby granted"
+    echo "$FMT_TAG" > licenses/fmt/VERSION
+    fetch_license "https://raw.githubusercontent.com/nlohmann/json/${JSON_TAG}/LICENSE.MIT" nlohmann-json/LICENSE.MIT "MIT License"
+    echo "$JSON_TAG" > licenses/nlohmann-json/VERSION
+    # metal-cpp is published as a zip only; its licence is inside.
+    metal_zip="$(mktemp)"
+    curl --fail --retry 3 --retry-delay 2 --retry-all-errors -sSL \
+        "https://developer.apple.com/metal/cpp/files/${METAL_CPP_ZIP}" -o "$metal_zip" || {
+        rm -f "$metal_zip"
+        echo "Could not download ${METAL_CPP_ZIP}" >&2
+        exit 1
+    }
+    mkdir -p licenses/metal-cpp
+    metal_ok=1
+    # macOS runners have unzip; Python's zipfile covers a machine without it.
+    if command -v unzip > /dev/null 2>&1; then
+        unzip -p "$metal_zip" metal-cpp/LICENSE.txt > licenses/metal-cpp/LICENSE.txt.tmp || metal_ok=0
+    else
+        python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' \
+            "$metal_zip" metal-cpp/LICENSE.txt > licenses/metal-cpp/LICENSE.txt.tmp || metal_ok=0
+    fi
+    rm -f "$metal_zip"
+    # A truncated archive can print part of the text before unzip fails.
+    if [ "$metal_ok" != 1 ] || ! grep -q "Apache License" licenses/metal-cpp/LICENSE.txt.tmp \
+        || ! grep -q "END OF TERMS AND CONDITIONS" licenses/metal-cpp/LICENSE.txt.tmp; then
+        rm -f licenses/metal-cpp/LICENSE.txt.tmp
+        echo "${METAL_CPP_ZIP} has no Apache licence in metal-cpp/LICENSE.txt" >&2
+        exit 1
+    fi
+    mv licenses/metal-cpp/LICENSE.txt.tmp licenses/metal-cpp/LICENSE.txt
+    echo "$METAL_CPP_ZIP" > licenses/metal-cpp/VERSION
 fi
 
 # Ollama's darwin tarball is universal (x86_64 + arm64) and additionally carries

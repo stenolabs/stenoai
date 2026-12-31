@@ -20,7 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { cn, isMac } from '@/lib/utils';
+import { cn, isLinux, isMac } from '@/lib/utils';
 import { DEFAULT_RECORD_ACCELERATOR, formatAccelerator } from '@/lib/accelerator';
 import { RecordShortcutRow } from './RecordShortcutRow';
 import { CallerIdRow } from './CallerIdRow';
@@ -61,6 +61,7 @@ import {
   useUserName,
 } from '@/hooks/useSettings';
 import { useAudioInputDevices } from '@/hooks/useAudioInputDevices';
+import { SYSTEM_DEFAULT_MICROPHONE } from '@/lib/microphone';
 import {
   useGoogleCalendarAuth,
   useOutlookCalendarAuth,
@@ -70,6 +71,7 @@ import { t } from '@/i18n';
 import type { AutoOpenMode, AutoOpenProvider } from '@/lib/ipc';
 import { AutoRecordRow } from './AutoRecordRow';
 
+// No choice: Auto detect on Linux, the system default elsewhere.
 const DEFAULT_MIC_VALUE = 'default';
 const LEAD_PRESETS = [0, 1, 2, 5];
 const MAX_LEAD_MINUTES = 30;
@@ -141,6 +143,8 @@ export function GeneralTab() {
   const microphone = useMicrophoneSetting();
   const setMicrophone = useSetMicrophone();
   const audioInputDevices = useAudioInputDevices();
+  const savedMicrophone = microphone.data?.device_id ?? DEFAULT_MIC_VALUE;
+  const isSystemDefault = savedMicrophone === SYSTEM_DEFAULT_MICROPHONE;
   const google = useGoogleCalendarAuth();
   const outlook = useOutlookCalendarAuth();
   const userName = useUserName();
@@ -648,13 +652,13 @@ export function GeneralTab() {
 
       <SettingRow
         label={t('settings.general.microphone')}
-        description={t('settings.general.whichInputDevice')}
+        description={isLinux ? t('settings.general.whichInputDeviceLinux') : t('settings.general.whichInputDevice')}
       >
         <Select
-          value={microphone.data?.device_id ?? DEFAULT_MIC_VALUE}
+          value={isSystemDefault && !isLinux ? DEFAULT_MIC_VALUE : savedMicrophone}
           onValueChange={(deviceId) => {
-            if (deviceId === DEFAULT_MIC_VALUE) {
-              setMicrophone.mutate({ deviceId: DEFAULT_MIC_VALUE, label: '' });
+            if (deviceId === DEFAULT_MIC_VALUE || deviceId === SYSTEM_DEFAULT_MICROPHONE) {
+              setMicrophone.mutate({ deviceId, label: '' });
               return;
             }
             const device = audioInputDevices.find((d) => d.deviceId === deviceId);
@@ -673,7 +677,10 @@ export function GeneralTab() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={DEFAULT_MIC_VALUE}>{t('settings.general.systemDefault')}</SelectItem>
+            {isLinux && <SelectItem value={DEFAULT_MIC_VALUE}>{t('settings.general.autoDetect')}</SelectItem>}
+            <SelectItem value={isLinux ? SYSTEM_DEFAULT_MICROPHONE : DEFAULT_MIC_VALUE}>
+              {t('settings.general.systemDefault')}
+            </SelectItem>
             {audioInputDevices.map((d, i) => (
               <SelectItem key={d.deviceId} value={d.deviceId}>
                 {d.label || t('settings.general.microphoneNumber', { number: i + 1 })}
@@ -682,7 +689,7 @@ export function GeneralTab() {
             {/* The selected device was unplugged / isn't in the current device
                 list — keep it selectable so the dropdown doesn't silently jump
                 back to "System Default" out from under the user. */}
-            {microphone.data?.device_id &&
+            {microphone.data?.device_id && !isSystemDefault &&
               !audioInputDevices.some((d) => d.deviceId === microphone.data?.device_id) && (
                 <SelectItem value={microphone.data.device_id}>
                   {microphone.data.label || t('settings.general.unknownDeviceDisconnected')}

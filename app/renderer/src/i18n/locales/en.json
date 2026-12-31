@@ -647,6 +647,8 @@
   "settings.general.recording": "Recording",
   "settings.general.microphone": "Microphone",
   "settings.general.whichInputDevice": "Which input device Steno records from. Pins your choice so the OS switching its default (e.g. AirPods connecting) doesn't silently change what gets recorded. Applies the next time you start a recording.",
+  "settings.general.whichInputDeviceLinux": "Which input device Steno records from. Auto detect uses the microphone of your meeting app during a call, and the system default otherwise. Pick a device to always record with that one. Applies the next time you start a recording.",
+  "settings.general.autoDetect": "Auto detect",
   "settings.general.systemDefault": "System Default",
   "settings.general.unknownDeviceDisconnected": "Unknown device (disconnected)",
   "settings.general.recordSystemAudio": "Record system audio",

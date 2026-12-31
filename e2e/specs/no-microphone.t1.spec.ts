@@ -210,9 +210,9 @@ test('on Linux, losing the only audio source stops a system-audio-only recording
   await emitLoopbackEnded(app, { code: 1, signal: null });
 
   // Recording on would capture nothing but silence. It is stopped (and so
-  // processed) instead, and the "continuing with the microphone" notice, which
-  // would be false here, is not shown.
-  await expect.poll(async () => ipcCalls(app)).toContain('stop-recording-ui');
+  // processed) instead, once no microphone has come for 10 s. The "continuing
+  // with the microphone" notice, which would be false here, is not shown.
+  await expect.poll(async () => ipcCalls(app), { timeout: 15_000 }).toContain('stop-recording-ui');
   expect(await ipcCalls(app)).not.toContain('show-system-audio-mic-only-notification');
 });
 
