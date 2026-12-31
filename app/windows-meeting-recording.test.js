@@ -73,10 +73,13 @@ test('an unattended start needs auto-record still on, a click does not', () => {
   assert.equal(h.windowsRecordingRequestActive('call-a', 'notification_click'), false);
 });
 test('turning auto-record off while an unattended start waits cancels it', async () => {
-  const h = harness();
+  const h = harness(); let finish, autoRecord = true;
   h.autoStartedSession.recording = false;
-  h.loadAutoRecordMeetingsEnabled = () => false;
-  assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
+  h.loadAutoRecordMeetingsEnabled = () => autoRecord;
+  h.pendingCaptureStop = { promise: new Promise(resolve => { finish = resolve; }) };
+  const started = h.start(null, 'Note', 'auto_record', undefined, 'call-a');
+  autoRecord = false; h.pendingCaptureStop = null; finish();
+  assert.equal((await started).cancelled, true);
 });
 test('a stale token cannot record a later occurrence of the same process', async () => {
   const h = harness(); h.autoStartedSession.meetingToken = 'call-b';
@@ -350,8 +353,17 @@ test('config-file: turning detection on again starts the monitor without a secon
   assert.deepEqual([watches, starts, stops], [1, 1, 1]);
   enabled = true; watcher();
   assert.equal(h.windowsMeetings.enabled, true);
-  assert.equal(h.micMonitorEndsWithMeeting, false);
   assert.deepEqual([watches, starts, stops], [1, 2, 1]);
+  // Off during an owned meeting keeps the monitor only until that meeting
+  // ends; on again makes it a regular monitor once more.
+  h.autoStartedSession = { windowsMeeting: true, recording: true, meetingToken: 'call-a', app_id: 'a' };
+  Object.assign(h, { clearBrowserRechecks() {}, detectionOffTimer: null, MEETING_START_WAIT_MS: 10000,
+    clearTimeout() {}, setTimeout: () => ({}) });
+  enabled = false; watcher();
+  assert.equal(h.micMonitorEndsWithMeeting, true);
+  assert.deepEqual([watches, starts, stops], [1, 2, 1]);
+  enabled = true; watcher();
+  assert.equal(h.micMonitorEndsWithMeeting, false);
 });
 
 for (const route of ['settings', 'config-file']) test(`${route}: disabled detection keeps only the owned Windows meeting lifecycle`, async () => {

@@ -74,10 +74,19 @@ test('supervisor launches once, frames split lines, and hides the Windows child'
 test('a backlog of valid snapshots in one chunk is not an overflow', () => {
   const h = supervisor(); h.context.startMicMonitor();
   const child = h.children[0];
-  child.stdout.emit('data', '{"schemaVersion":1,"type":"snapshot"}\n'.repeat(5000));
+  const valid = JSON.stringify({ schemaVersion: 1, type: 'snapshot', healthy: true, endpoints: 2, sessions: [] }) + '\n';
+  assert.ok(valid.length * 5000 > 128 * 1024);
+  child.stdout.emit('data', valid.repeat(5000));
   assert.equal(h.lines.length, 5000);
   assert.equal(child.killed, undefined);
   assert.equal(h.context.micMonitorProc, child);
+});
+
+test('whitespace counts toward the message limit', () => {
+  const h = supervisor(); h.context.startMicMonitor();
+  const child = h.children[0];
+  child.stdout.emit('data', ' '.repeat(200000) + '\n');
+  assert.equal(child.killed, true);
 });
 
 test('a helper that cannot be killed after an overflow is replaced', () => {
@@ -91,8 +100,9 @@ test('a helper that cannot be killed after an overflow is replaced', () => {
   child.stdout.emit('data', '{"schemaVersion":1,"type":"snapshot"}\n');
   assert.equal(h.lines.length, 0, 'the old helper no longer speaks');
   child.emit('close', 1, null);
-  h.advance(30000);
+  h.advance(5000);
   assert.equal(h.children.length, 2, 'its late close starts no third helper');
+  assert.equal(h.children[1].killed, undefined);
 });
 
 test('a silent helper that cannot be killed is replaced by the watchdog', () => {

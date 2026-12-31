@@ -9612,11 +9612,11 @@ function startMicMonitor() {
     buf += chunk;
     let nl;
     while ((nl = buf.indexOf('\n')) >= 0) {
+      // The Windows limit is per message (measured before trimming): a backlog
+      // of valid snapshots that arrives in one chunk is not an overflow.
+      if (monitor?.overflow(nl)) { buf = ''; return; }
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
-      // The Windows limit is per message: a backlog of valid snapshots that
-      // arrives in one chunk is not an overflow.
-      if (monitor?.overflow(line.length)) { buf = ''; return; }
       // A monitor that was stopped or replaced no longer speaks for the mic.
       if (line && micMonitorProc === proc) {
         monitor?.line(line);
