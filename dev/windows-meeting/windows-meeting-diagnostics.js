@@ -19,7 +19,12 @@ function createObserver({ helper = helperPath(), onSnapshot, onUnavailable = () 
     const kill = () => {
       let sent = false;
       try { sent = proc.kill(); } catch (_) { /* treated as not sent */ }
-      if (!sent && proc.exitCode === null) released();
+      if (!sent && proc.exitCode === null) {
+        // Its pipes would keep the diagnostics run alive after it is done.
+        for (const stream of [proc.stdin, proc.stdout, proc.stderr]) stream?.destroy();
+        proc.unref();
+        released();
+      }
     };
     proc.stdin.on('error', () => {});
     // Fixed error enums only. stderr can never become trace content.
