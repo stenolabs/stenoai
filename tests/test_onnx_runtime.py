@@ -34,6 +34,26 @@ class OnnxRuntimeTelemetryTests(unittest.TestCase):
             subprocess.run([sys.executable, "-c", code, str(REPO)], env=env, check=True, timeout=120)
             self.assertEqual([str(p) for p in Path(home).rglob("*") if "icrosoft" in str(p)], [])
 
+    def test_the_variable_comes_before_the_import_and_the_call_after(self):
+        # The Windows wheel ignores the variable, so the call has to stay.
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "onnxruntime.py").write_text(
+                "import os\n"
+                "print('import', os.environ.get('ORT_DISABLE_TELEMETRY'))\n"
+                "def disable_telemetry_events(): print('disabled')\n",
+                encoding="utf-8",
+            )
+            code = (
+                "import sys; sys.path[:0] = sys.argv[1:]\n"
+                "import src.onnx_runtime\n"
+            )
+            env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+            out = subprocess.run(
+                [sys.executable, "-c", code, folder, str(REPO)],
+                env=env, check=True, timeout=120, capture_output=True, text=True,
+            ).stdout
+            self.assertEqual(out.split(), ["import", "1", "disabled"])
+
     def test_the_backend_imports_it_only_through_the_wrapper(self):
         sources = [REPO / "simple_recorder.py", *(REPO / "src").rglob("*.py")]
         direct = [p.name for p in sources if DIRECT_IMPORT.search(p.read_text(encoding="utf-8"))]
