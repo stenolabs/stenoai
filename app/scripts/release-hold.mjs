@@ -3,6 +3,7 @@
 // It is part of the tagged commit, so a repeated run of a release workflow cannot
 // publish a package that was held back. macOS cannot be listed: its workflow creates
 // the release. See "Holding back Windows or Linux" in CLAUDE.md.
+// A patch number from 90 makes the version a beta, see "Publishing a beta" there.
 import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -27,12 +28,24 @@ export function heldPlatforms(pkg) {
   return Object.keys(NAMES).filter((platform) => platforms.includes(platform));
 }
 
+// 0.9.90 is a beta of 0.10.0. A version like 0.10.0-beta.1 would not do:
+// compareVersions takes it for newer than 0.10.0.
+export function isBeta({ version }) {
+  return Number(version.split('.')[2]) >= 90;
+}
+
 export function workflowOutputs(pkg) {
   const held = heldPlatforms(pkg);
   const names = held.map((platform) => NAMES[platform]).join(' and ');
+  const notes = [
+    isBeta(pkg) && 'This is a beta of the next version. Steno does not offer it as an update.',
+    names && `This version is not available for ${names}. The previous version stays available there until a fix is released.`,
+  ];
   return [
     ...Object.keys(NAMES).map((platform) => `${platform}=${held.includes(platform)}`),
-    `note=${names && `This version is not available for ${names}. The previous version stays available there until a fix is released.`}`,
+    // Empty and not false: the release action would clear the mark of a release that was pulled back.
+    `prerelease=${isBeta(pkg) ? 'true' : ''}`,
+    `note=${notes.filter(Boolean).join(' ')}`,
   ];
 }
 

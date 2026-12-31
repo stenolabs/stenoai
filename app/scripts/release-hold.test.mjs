@@ -11,14 +11,26 @@ test('the checked-in package.json has a valid releaseHold or none', () => {
 });
 
 test('without releaseHold every platform is released', () => {
-  assert.deepEqual(workflowOutputs({ version: '1.2.0' }), ['windows=false', 'linux=false', 'note=']);
+  assert.deepEqual(workflowOutputs({ version: '1.2.0' }), ['windows=false', 'linux=false', 'prerelease=', 'note=']);
 });
 
 test('a listed platform is held back and named in the release', () => {
-  const [windows, linux, note] = workflowOutputs(pkg(['windows']));
+  const [windows, linux, , note] = workflowOutputs(pkg(['windows']));
   assert.deepEqual([windows, linux], ['windows=true', 'linux=false']);
   assert.match(note, /not available for Windows\./);
-  assert.match(workflowOutputs(pkg(['linux', 'windows']))[2], /for Windows and Linux\./);
+  assert.match(workflowOutputs(pkg(['linux', 'windows']))[3], /for Windows and Linux\./);
+});
+
+test('a patch number from 90 makes a pre-release', () => {
+  const [, , prerelease, note] = workflowOutputs({ version: '0.9.90' });
+  assert.equal(prerelease, 'prerelease=true');
+  assert.match(note, /This is a beta/);
+  assert.equal(workflowOutputs({ version: '0.9.91' })[2], 'prerelease=true');
+  for (const version of ['0.9.89', '0.10.0', '0.90.0']) {
+    assert.equal(workflowOutputs({ version })[2], 'prerelease=');
+  }
+  const held = { version: '0.9.90', releaseHold: { version: '0.9.90', platforms: ['linux'] } };
+  assert.match(workflowOutputs(held)[3], /beta .* not available for Linux/);
 });
 
 test('a typo, macOS, an empty list or another version is an error', () => {
