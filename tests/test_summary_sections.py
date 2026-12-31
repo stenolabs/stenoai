@@ -105,6 +105,7 @@ class RepeatedSectionTests(unittest.TestCase):
         md = _summary_from_model(["# Summary\nS\n# Key Topics\n## Budget\nFixed.\n# Key Points\n- P\n"
                                   "# Key Topics\n## Hiring\nPaused."])
         self.assertIn("### Budget", md)
+        self.assertEqual(md.splitlines()[-3:], ["# Key Topics", "## Hiring", "Paused."])
 
     def test_three_copies_and_other_list_markers(self):
         _, parsed = self.assertSame(
@@ -158,7 +159,7 @@ class MissingKeyTopicsTests(unittest.TestCase):
 
     def test_a_key_topics_heading_at_another_level_counts(self):
         md = _summary_from_model(["## Summary\nS\n### A\nX\n### B\nY\n## Key Points\n- P\n### Key Topics\n#### Q4\nZ"])
-        self.assertEqual(md.count("## Key Topics"), 1)
+        self.assertEqual([line for line in md.splitlines() if line.endswith("Key Topics")], ["## Key Topics"])
 
     def test_topics_before_a_repeated_key_points(self):
         md, streamed, saved = _both("## Summary\nS\n### A\nX\n### B\nY\n## Key Points:\n- First\n## Key Points\n- Second")
