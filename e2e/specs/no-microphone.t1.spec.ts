@@ -157,6 +157,11 @@ test('no microphone and no system audio fails the start and stops live transcrip
   await expect
     .poll(async () => sendsOn(await ipcSends(app), 'recording-capture-error').length)
     .toBe(1);
+  // The renderer reports the inactive state as a separate, later message, so
+  // the read above can land between the two.
+  await expect
+    .poll(async () => sendsOn(await ipcSends(app), 'system-audio-recording-state').length)
+    .toBe(1);
   const sends = await ipcSends(app);
   // The NAME survives to main, which maps it to "couldn't find a microphone".
   const [, name, phase] = sendsOn(sends, 'recording-capture-error')[0].args;
@@ -167,6 +172,11 @@ test('no microphone and no system audio fails the start and stops live transcrip
   // spawns no process, so stopLiveTranscribe() itself is not exercised here.
   expect(sendsOn(sends, 'live-transcribe-stop')).toHaveLength(1);
   expect(sendsOn(sends, 'system-audio-recording-state').map((s) => s.args[0])).toEqual([false]);
+  // The inactive state comes last: after it, main accepts a new recording.
+  const channels = sends.map((s) => s.channel);
+  expect(channels.lastIndexOf('system-audio-recording-state')).toBeGreaterThan(
+    channels.indexOf('recording-capture-error'),
+  );
   // Neither the system-audio-only nor the mic-only notice: nothing is recording.
   const calls = await ipcCalls(app);
   expect(calls).not.toContain('show-system-audio-only-notification');

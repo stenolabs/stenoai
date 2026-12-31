@@ -3,7 +3,6 @@ import { DownloadProgressBar } from '@/components/DownloadProgressBar';
 import * as React from 'react';
 import { Cloud, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Switch } from '@/components/ui/switch';
 import {
   Select,
@@ -16,6 +15,7 @@ import { OpenAiIcon } from '@/components/ui/openai-icon';
 import { NvidiaIcon } from '@/components/ui/nvidia-icon';
 import { canSeparateSpeakers, cn } from '@/lib/utils';
 import { t } from '@/i18n';
+import { useSetupTranscriptionBusy } from '@/hooks/useSetup';
 import type { TranscriptionEngine } from '@/lib/ipc';
 import {
   useParakeetModels,
@@ -36,7 +36,7 @@ import {
 import { COMPACT_TRIGGER, SettingRow, SubSettings } from '../primitives';
 import { formatModelSize, parsePullPercent } from '../model-card';
 import { LANGUAGES_PARAKEET, LANGUAGES_WHISPER } from '../languages';
-import { OpenAiAsrConfig } from './OpenAiAsrConfig';
+import { CloudAsrConsentDialog, OpenAiAsrConfig } from './OpenAiAsrConfig';
 import { SpeakerIdentificationSetting, SpeakerSeparationSetting } from './SpeakerSettings';
 
 export function TranscriptionSection() {
@@ -235,6 +235,7 @@ function TranscriptionModelList() {
   const whisper = useWhisperModels();
   const engine = useTranscriptionEngine();
   const setActive = useSetActiveTranscription();
+  const setupTranscriptionBusy = useSetupTranscriptionBusy();
   const pullParakeet = usePullParakeetModel();
   const pullWhisper = usePullWhisperModel();
   const [confirmCloudAsr, setConfirmCloudAsr] = React.useState(false);
@@ -309,7 +310,8 @@ function TranscriptionModelList() {
   const current = triggerFor[value];
 
   const onValueChange = (next: string) => {
-    if (next === activeEngine) return;
+    if (setupTranscriptionBusy || setActive.isPending || next === activeEngine) return;
+    setActive.reset();
     if (next === 'openai-asr') {
       // Switching to the cloud engine sends audio off-device - gate it behind
       // an explicit privacy confirmation.
@@ -339,7 +341,11 @@ function TranscriptionModelList() {
         description={t('settings.ai.model.description')}
         noBorder={activeEngine !== 'openai-asr'}
       >
-        <Select value={value} onValueChange={onValueChange} disabled={isDownloading}>
+        <Select
+          value={value}
+          onValueChange={onValueChange}
+          disabled={isDownloading || setActive.isPending || setupTranscriptionBusy}
+        >
           <SelectTrigger
             className={cn(COMPACT_TRIGGER, 'w-[190px]')}
             data-testid="transcription-model-select"
@@ -386,6 +392,11 @@ function TranscriptionModelList() {
             </SelectItem>
           </SelectContent>
         </Select>
+        {setupTranscriptionBusy && (
+          <p role="status" className="mt-2 max-w-[240px] text-xs text-muted-foreground">
+            {t('setup.speech.preparing')}
+          </p>
+        )}
         {parakeetDownloading && (
           <p role="status" className="mt-2 max-w-[240px] text-xs text-muted-foreground">
             {parakeetProgressLabel(pullParakeet.progress[parakeetModel.name])}
@@ -401,16 +412,18 @@ function TranscriptionModelList() {
             {String(pullWhisper.error?.message ?? '')}
           </p>
         )}
+        {setActive.isError && (
+          <p role="alert" className="mt-2 max-w-[240px] text-xs" style={{ color: 'var(--danger)' }}>
+            {t('settings.ai.model.saveError')}
+          </p>
+        )}
       </SettingRow>
 
       {activeEngine === 'openai-asr' && <OpenAiAsrConfig />}
 
-      <ConfirmDialog
+      <CloudAsrConsentDialog
         open={confirmCloudAsr}
         onOpenChange={setConfirmCloudAsr}
-        title={t('settings.ai.cloudAsr.confirmTitle')}
-        description={t('settings.ai.cloudAsr.confirmDescription')}
-        confirmLabel={t('settings.ai.cloudAsr.confirmAction')}
         onConfirm={() => {
           setConfirmCloudAsr(false);
           setActive.mutate({ engine: 'openai-asr' });

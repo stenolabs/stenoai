@@ -73,6 +73,22 @@ test('cloud ASR save failures stay visible and restore the committed endpoint', 
   await expect(endpoint).toHaveValue('https://api.openai.com/v1');
 });
 
+test('an invalid ASR URL leaves the saved endpoint readable', async ({ launchApp }) => {
+  const { page } = await launchApp({ mockIpc: true });
+  await openAiSettings(page);
+  await chooseCloudApi(page);
+  await page.locator('[data-confirm-dialog]').getByRole('button', { name: 'Use cloud ASR' }).click();
+  const config = page.getByTestId('openai-asr-config');
+  const endpoint = config.getByLabel('API base URL');
+  await endpoint.fill('not a URL');
+  await endpoint.blur();
+  await expect(config.getByRole('alert')).toContainText('previous value is still active');
+  await expect(endpoint).toHaveValue('https://api.openai.com/v1');
+  expect(await page.evaluate(() => window.stenoai.openaiAsr.getConfig())).toMatchObject({
+    success: true, api_url: 'https://api.openai.com/v1',
+  });
+});
+
 test('an http:// endpoint shows the private-network hint', async ({ launchApp }) => {
   const { page } = await launchApp({ mockIpc: true });
   await openAiSettings(page);

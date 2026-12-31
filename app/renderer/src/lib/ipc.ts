@@ -1773,7 +1773,13 @@ export interface StenoaiBridge {
 
   transcriptionEngine: {
     get: RequestFn<[], GetTranscriptionEngineResponse>;
-    set: RequestFn<[engine: TranscriptionEngine], Result<{ engine: TranscriptionEngine }>>;
+    /** Save the engine and optional Whisper model in one write. When supplied,
+     *  expectedEngine must still be active or the write fails. */
+    set: RequestFn<
+      | [engine: TranscriptionEngine, whisperModel?: undefined, expectedEngine?: TranscriptionEngine]
+      | [engine: 'whisper', whisperModel?: string, expectedEngine?: TranscriptionEngine],
+      Result<{ engine: TranscriptionEngine }>
+    >;
   };
 
   diarizationEngine: {
@@ -1784,10 +1790,10 @@ export interface StenoaiBridge {
   openaiAsr: {
     getConfig: RequestFn<[], GetOpenAiAsrConfigResponse>;
     setConfig: RequestFn<
-      [cfg: { api_url?: string; model?: string }],
+      [cfg: { api_url?: string; model?: string }, expected?: { api_url: string; model: string }],
       SetOpenAiAsrConfigResponse
     >;
-    setKey: RequestFn<[key: string], SetOpenAiAsrKeyResponse>;
+    setKey: RequestFn<[key: string, expectedUrl?: string], SetOpenAiAsrKeyResponse>;
   };
 
   settings: {

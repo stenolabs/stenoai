@@ -26,12 +26,22 @@ function registerOpenAiAsrIpc({
   migrateLegacyOpenAiAsrApiKey,
   hasOpenAiAsrKey,
 }) {
-  ipcMain.handle('set-openai-asr-config', async (_event, cfg) => {
+  ipcMain.handle('set-openai-asr-config', async (_event, cfg, expected) => {
     const args = ['set-openai-asr-config'];
+    if (expected !== undefined) {
+      const currentUrl = normalizeOpenAiAsrApiUrl(expected?.api_url);
+      const currentModel = normalizeOpenAiAsrModel(expected?.model);
+      if (!currentUrl || !currentModel) {
+        return { success: false, error: 'OpenAI ASR config restore guard is invalid' };
+      }
+      args.push('--if-api-url', currentUrl, '--if-model', currentModel);
+    }
     const updatesEndpoint = cfg && cfg.api_url !== undefined;
     if (updatesEndpoint) {
-      const apiUrl = normalizeOpenAiAsrApiUrl(cfg.api_url);
-      if (!apiUrl) {
+      // On rollback, restore the disabled state returned for an unsafe legacy
+      // endpoint without passing the old raw URL through argv.
+      const apiUrl = expected !== undefined && cfg.api_url === '' ? '' : normalizeOpenAiAsrApiUrl(cfg.api_url);
+      if (apiUrl === null) {
         return { success: false, error: 'OpenAI ASR endpoint is invalid' };
       }
       args.push('--api-url', apiUrl);

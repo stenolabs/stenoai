@@ -541,6 +541,37 @@ class ConfigOpenAiAsrTests(unittest.TestCase):
             )
             self.assertEqual(reloaded.get_openai_asr_model(), "whisper-1")
 
+    def test_guarded_cli_restore_disables_endpoint_and_preserves_a_concurrent_change(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "config.json"
+            config = Config(config_path=path)
+            endpoint = "https://replacement.example/v1"
+            self.assertTrue(config.set_openai_asr_api_url(endpoint))
+            self.assertTrue(config.set_openai_asr_model("new-model"))
+            restore = ["--api-url", "", "--model", "whisper-1"]
+
+            with patch("src.config.get_config", return_value=config):
+                run = CliRunner().invoke
+                result = run(simple_recorder.set_openai_asr_config_cmd, restore)
+                self.assertFalse(json.loads(result.output)["success"])
+
+                result = run(simple_recorder.set_openai_asr_config_cmd, restore + [
+                    "--if-api-url", endpoint, "--if-model", "stale-model",
+                ])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(json.loads(result.output)["api_url"], endpoint)
+                self.assertEqual(Config(config_path=path).get_openai_asr_model(), "new-model")
+
+                result = run(simple_recorder.set_openai_asr_config_cmd, restore + [
+                    "--if-api-url", endpoint, "--if-model", "new-model",
+                ])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertTrue(json.loads(result.output)["success"])
+
+            reloaded = Config(config_path=path)
+            self.assertEqual(reloaded.get_openai_asr_api_url(), "")
+            self.assertEqual(reloaded.get_openai_asr_model(), "whisper-1")
+
     def test_defaults_on_fresh_config(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             config = Config(config_path=Path(tmp_dir) / "config.json")

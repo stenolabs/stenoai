@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures/electron';
 import { realUserDataDir, fileSig } from '../fixtures/real-user-data';
-import { readUserConfig } from '../fixtures/user-config';
+import { readUserConfig, writeUserConfig } from '../fixtures/user-config';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { killOllama } from '../fixtures/kill-ollama';
 
@@ -122,6 +122,31 @@ test('whisper models: list reports installed flags; set persists to config.whisp
   await expect
     .poll(async () => (await page.evaluate(() => (window as StenoWindow).stenoai.whisperModels.list())).current_model)
     .toBe('large-v3-turbo');
+});
+
+test('switching to a Whisper model saves the engine and model together', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  writeUserConfig(userDataDir, { transcription_engine: 'parakeet' });
+  const { page } = await launchApp();
+
+  const rejected = await page.evaluate(() =>
+    window.stenoai.transcriptionEngine.set('whisper', 'ivrit-large-v3-turbo'),
+  );
+  expect(rejected.success).toBe(false);
+  const before = readUserConfig(userDataDir);
+  expect(before.transcription_engine).toBe('parakeet');
+  expect(before.whisper_model).toBeUndefined();
+
+  const saved = await page.evaluate(() =>
+    window.stenoai.transcriptionEngine.set('whisper', 'large-v3-turbo'),
+  );
+  expect(saved).toMatchObject({ success: true, engine: 'whisper' });
+  expect(readUserConfig(userDataDir)).toMatchObject({
+    transcription_engine: 'whisper',
+    whisper_model: 'large-v3-turbo',
+  });
 });
 
 test('whisper language models: Hebrew model listed apart from main models; toggle persists', async ({

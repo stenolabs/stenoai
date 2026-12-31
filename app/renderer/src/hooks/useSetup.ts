@@ -1,12 +1,17 @@
 import * as React from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery } from '@tanstack/react-query';
 import { ipc } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
 
 export const setupKeys = {
   all: ['setup'] as const,
   check: () => [...setupKeys.all, 'check'] as const,
+  prepareTranscription: () => [...setupKeys.all, 'prepareTranscription'] as const,
 };
+
+export function useSetupTranscriptionBusy() {
+  return useIsMutating({ mutationKey: setupKeys.prepareTranscription() }) > 0;
+}
 
 export function useSetupCheck() {
   return useQuery({

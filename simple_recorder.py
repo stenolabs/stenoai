@@ -2837,9 +2837,12 @@ def set_language_models_enabled_cmd(enabled: bool):
 
 @cli.command(name='get-transcription-engine')
 def get_transcription_engine_cmd():
-    """Get the active ASR engine ('parakeet' or 'whisper')."""
+    """Get the active ASR engine."""
     from src.config import get_config
     config = get_config()
+    if config.load_failed:
+        print(json.dumps({"success": False, "error": "Could not read transcription configuration"}))
+        return
     print(json.dumps({
         "engine": config.get_transcription_engine(),
         "valid_engines": list(config.VALID_TRANSCRIPTION_ENGINES),
@@ -2848,16 +2851,35 @@ def get_transcription_engine_cmd():
 
 @cli.command(name='set-transcription-engine')
 @click.argument('engine')
-def set_transcription_engine_cmd(engine: str):
+@click.option('--whisper-model', help='Save this main Whisper model together with the engine.')
+@click.option('--expected-engine', help='Save only if this engine is still active.')
+def set_transcription_engine_cmd(
+    engine: str, whisper_model: Optional[str], expected_engine: Optional[str]
+):
     """Set the active ASR engine. Used by Settings → Transcribe."""
-    from src.config import get_config
+    from src.config import TranscriptionEngineChangedError, get_config
     config = get_config()
-    if config.set_transcription_engine(engine):
+    try:
+        saved = config.set_transcription_engine(
+            engine, whisper_model=whisper_model, expected_engine=expected_engine
+        )
+    except TranscriptionEngineChangedError as error:
+        print(json.dumps({
+            "success": False,
+            "error": str(error),
+            "error_code": "transcription_engine_changed",
+        }))
+        return
+    if saved:
         print(json.dumps({"success": True, "engine": engine}))
     else:
         print(json.dumps({
             "success": False,
-            "error": f"Invalid engine: {engine}",
+            "error": (
+                "Could not save the Whisper engine and model" if whisper_model is not None
+                else f"Invalid engine: {engine}" if engine not in config.VALID_TRANSCRIPTION_ENGINES
+                else "Could not save the transcription engine"
+            ),
             "valid_engines": list(config.VALID_TRANSCRIPTION_ENGINES),
         }))
 
@@ -2952,7 +2974,9 @@ def get_openai_asr_config_cmd():
 @cli.command(name='set-openai-asr-config')
 @click.option('--api-url', default=None, help='Base URL of the OpenAI-compatible STT endpoint')
 @click.option('--model', default=None, help='Model name (e.g. whisper-1)')
-def set_openai_asr_config_cmd(api_url, model):
+@click.option('--if-api-url', default=None, hidden=True)
+@click.option('--if-model', default=None, hidden=True)
+def set_openai_asr_config_cmd(api_url, model, if_api_url, if_model):
     """Persist OpenAI-compatible ASR endpoint settings (url/model only).
 
     The API key is intentionally NOT accepted here -- it is a credential and
@@ -2967,21 +2991,28 @@ def set_openai_asr_config_cmd(api_url, model):
     # Every mutation needs an authoritative locked read. A model-only update
     # must not turn an unreadable existing file into a defaults-based rewrite
     # that drops a legacy key or unrelated settings.
-    if not config.begin_transaction(require_readable_disk=True):
+    guarded = bool(if_api_url and if_model)
+    if (if_api_url is not None or if_model is not None) and not guarded:
+        errors.append("A config restore requires both the current endpoint and model")
+    elif not config.begin_transaction(require_readable_disk=True):
         errors.append("Failed to start config transaction")
     else:
         try:
-            if api_url is not None:
-                # This transaction has reloaded config.json while holding its
-                # cross-process lock. A legacy plaintext key added after the
-                # Electron migration must prevent an endpoint switch, because
-                # a later cleanup could otherwise bind it to the new origin.
-                if config.has_legacy_openai_asr_api_key():
-                    errors.append("Legacy ASR credential must be migrated before changing endpoint")
-                elif not config.set_openai_asr_api_url(api_url):
-                    errors.append("Failed to save api_url")
-            if model is not None:
-                if not config.set_openai_asr_model(model):
+            # Compare under the write lock so a concurrent Settings update
+            # is left in place along with its credentials.
+            unchanged = not guarded or (
+                config.get_openai_asr_api_url() == if_api_url
+                and config.get_openai_asr_model() == if_model
+            )
+            if unchanged:
+                if api_url is not None:
+                    # A legacy plaintext key added after Electron migration
+                    # would risk being bound to the wrong origin on cleanup.
+                    if config.has_legacy_openai_asr_api_key():
+                        errors.append("Legacy ASR credential must be migrated before changing endpoint")
+                    elif not config.set_openai_asr_api_url(api_url, restore_disabled=guarded):
+                        errors.append("Failed to save api_url")
+                if model is not None and not config.set_openai_asr_model(model):
                     errors.append("Failed to save model")
 
             if errors:

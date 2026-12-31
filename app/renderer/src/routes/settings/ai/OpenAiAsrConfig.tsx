@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { t } from '@/i18n';
@@ -9,8 +10,8 @@ import { COMPACT_BTN, COMPACT_INPUT } from '../primitives';
 // Registry defaults, mirrored from src/config.py's _get_default_config. Clearing
 // a field resets to these rather than persisting a blank value (the backend
 // rejects a blank URL/model - see set_openai_asr_api_url / set_openai_asr_model).
-const DEFAULT_OPENAI_ASR_URL = 'https://api.openai.com/v1';
-const DEFAULT_OPENAI_ASR_MODEL = 'whisper-1';
+export const DEFAULT_OPENAI_ASR_URL = 'https://api.openai.com/v1';
+export const DEFAULT_OPENAI_ASR_MODEL = 'whisper-1';
 
 /**
  * Config sub-panel shown when the OpenAI-compatible cloud ASR engine is
@@ -41,11 +42,6 @@ export function OpenAiAsrConfig() {
       if (!dirtyFields.current.model) setModel(config.data.model);
     }
   }, [config.data?.api_url, config.data?.model]);
-
-  const keySet = config.data?.api_key_set ?? false;
-  // #584: plain HTTP is accepted only for this computer and private networks.
-  // Say so while it is typed, before a public http:// URL is rejected on save.
-  const plainHttp = apiUrl.trim().toLowerCase().startsWith('http://');
 
   const saveEndpointField = (field: 'api_url' | 'model', value: string) => {
     const edit = fieldEdits.current[field];
@@ -95,10 +91,88 @@ export function OpenAiAsrConfig() {
       });
   };
 
+  const editField = (field: OpenAiAsrField, value: string) => {
+    if (field === 'key') {
+      keyEdit.current += 1;
+      setApiKey(value);
+      return;
+    }
+    fieldEdits.current[field] += 1;
+    dirtyFields.current[field] = true;
+    if (field === 'api_url') setApiUrl(value);
+    else setModel(value);
+  };
+
+  const saveEditedField = (field: OpenAiAsrField) => {
+    if (field === 'key') {
+      if (apiKey) saveKey(apiKey);
+      return;
+    }
+    // Clearing a field restores its default. Blank values cannot be saved.
+    const value = field === 'api_url' ? apiUrl : model;
+    const next = value.trim() || (field === 'api_url' ? DEFAULT_OPENAI_ASR_URL : DEFAULT_OPENAI_ASR_MODEL);
+    if (next !== value) {
+      if (field === 'api_url') setApiUrl(next);
+      else setModel(next);
+    }
+    if (dirtyFields.current[field] || next !== config.data?.[field]) saveEndpointField(field, next);
+  };
+
+  return (
+    <div className="py-4" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+      <OpenAiAsrFields
+        apiUrl={apiUrl}
+        model={model}
+        apiKey={apiKey}
+        keySet={config.data?.api_key_set ?? false}
+        onChange={editField}
+        onBlur={saveEditedField}
+        onClear={() => {
+          keyEdit.current += 1;
+          setApiKey('');
+          saveKey('');
+        }}
+        error={saveError}
+      />
+    </div>
+  );
+}
+
+type OpenAiAsrField = 'api_url' | 'model' | 'key';
+
+export function OpenAiAsrFields({
+  apiUrl,
+  model,
+  apiKey,
+  keySet,
+  onChange,
+  onBlur,
+  onClear,
+  error,
+  disabled,
+  compact,
+}: {
+  apiUrl: string;
+  model: string;
+  apiKey: string;
+  keySet: boolean;
+  onChange: (field: OpenAiAsrField, value: string) => void;
+  onBlur?: (field: OpenAiAsrField) => void;
+  onClear?: () => void;
+  error?: string | null;
+  disabled?: boolean;
+  compact?: boolean;
+}) {
+  const keyDescriptionId = React.useId();
+  // #584: show the private-network restriction before saving an HTTP URL.
+  const plainHttp = apiUrl.trim().toLowerCase().startsWith('http://');
+  const keyDescription = keySet
+    ? (onClear ? t('settings.ai.cloudAsr.keySavedDescription') : t('setup.speech.savedKey'))
+    : t('settings.ai.cloudAsr.keyEmptyDescription');
+
   return (
     <div
-      className="space-y-3 py-4"
-      style={{ borderBottom: '1px solid var(--border-subtle)' }}
+      className={compact ? 'grid gap-x-4 gap-y-2 sm:grid-cols-[1.25fr_0.75fr_1fr]' : 'space-y-3'}
       data-testid="openai-asr-config"
     >
       <div>
@@ -112,21 +186,10 @@ export function OpenAiAsrConfig() {
         <Input
           id="openai-asr-api-url"
           value={apiUrl}
-          onChange={(e) => {
-            fieldEdits.current.api_url += 1;
-            dirtyFields.current.api_url = true;
-            setApiUrl(e.target.value);
-          }}
+          onChange={(e) => onChange('api_url', e.target.value)}
+          disabled={disabled}
           placeholder={t('settings.ai.cloudAsr.apiUrlPlaceholder')}
-          onBlur={() => {
-            // A cleared (or whitespace-only) field resets to the default URL
-            // rather than trying to persist a blank the backend would reject -
-            // otherwise the stale value would return on the next refresh.
-            const next = apiUrl.trim() || DEFAULT_OPENAI_ASR_URL;
-            if (next !== apiUrl) setApiUrl(next);
-            if (dirtyFields.current.api_url || next !== config.data?.api_url) saveEndpointField('api_url', next);
-            else dirtyFields.current.api_url = false;
-          }}
+          onBlur={() => onBlur?.('api_url')}
           className={COMPACT_INPUT}
           aria-describedby={plainHttp ? 'openai-asr-api-url-http' : undefined}
         />
@@ -147,20 +210,10 @@ export function OpenAiAsrConfig() {
         <Input
           id="openai-asr-model"
           value={model}
-          onChange={(e) => {
-            fieldEdits.current.model += 1;
-            dirtyFields.current.model = true;
-            setModel(e.target.value);
-          }}
+          onChange={(e) => onChange('model', e.target.value)}
+          disabled={disabled}
           placeholder={t('settings.ai.cloudAsr.modelPlaceholder')}
-          onBlur={() => {
-            // Same as the URL: a cleared field resets to the default model
-            // rather than persisting a blank (which the backend rejects).
-            const next = model.trim() || DEFAULT_OPENAI_ASR_MODEL;
-            if (next !== model) setModel(next);
-            if (dirtyFields.current.model || next !== config.data?.model) saveEndpointField('model', next);
-            else dirtyFields.current.model = false;
-          }}
+          onBlur={() => onBlur?.('model')}
           className={COMPACT_INPUT}
         />
       </div>
@@ -177,44 +230,40 @@ export function OpenAiAsrConfig() {
             id="openai-asr-api-key"
             type="password"
             value={apiKey}
-            onChange={(e) => {
-              keyEdit.current += 1;
-              setApiKey(e.target.value);
-            }}
+            onChange={(e) => onChange('key', e.target.value)}
+            disabled={disabled}
             placeholder={keySet ? '••••••••' : t('settings.ai.cloudAsr.apiKeyPlaceholder')}
-            onBlur={() => {
-              if (apiKey) {
-                saveKey(apiKey);
-              }
-            }}
+            onBlur={() => onBlur?.('key')}
             className={cn(COMPACT_INPUT, 'flex-1')}
+            aria-describedby={keyDescriptionId}
           />
-          {keySet && (
+          {keySet && onClear && (
             <Button
               variant="ghost"
               size="sm"
               className={COMPACT_BTN}
-              onClick={() => {
-                keyEdit.current += 1;
-                setApiKey('');
-                saveKey('');
-              }}
+              onClick={onClear}
+              disabled={disabled}
             >
               {t('settings.ai.cloudAsr.clearAction')}
             </Button>
           )}
         </div>
-        <div className="mt-1 text-[11.5px]" style={{ color: 'var(--fg-muted)' }}>
-          {keySet
-            ? t('settings.ai.cloudAsr.keySavedDescription')
-            : t('settings.ai.cloudAsr.keyEmptyDescription')}
-        </div>
-        {saveError && (
-          <p role="alert" className="mt-1 text-[11.5px]" style={{ color: 'var(--danger, #b42318)' }}>
-            {saveError}
-          </p>
-        )}
+        {!compact && <div id={keyDescriptionId} className="mt-1 text-[11.5px] text-muted-foreground">{keyDescription}</div>}
+        {error && <p role="alert" className="mt-1 text-[11.5px] text-destructive">{error}</p>}
       </div>
+      {compact && <p id={keyDescriptionId} className="text-[11.5px] text-muted-foreground sm:col-span-3">{keyDescription}</p>}
     </div>
+  );
+}
+
+export function CloudAsrConsentDialog(props: Pick<React.ComponentProps<typeof ConfirmDialog>, 'open' | 'onOpenChange' | 'onConfirm'>) {
+  return (
+    <ConfirmDialog
+      title={t('settings.ai.cloudAsr.confirmTitle')}
+      description={t('settings.ai.cloudAsr.confirmDescription')}
+      confirmLabel={t('settings.ai.cloudAsr.confirmAction')}
+      {...props}
+    />
   );
 }

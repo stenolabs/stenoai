@@ -67,6 +67,7 @@ const {
   legacyKeyMigrationAction,
   loadEncryptedKeyForOrigin,
   markEncryptedKeyClearedAtomically,
+  normalizeOpenAiAsrApiUrl,
   readOpenAiAsrConfigSnapshot,
   readOpenAiAsrEndpointSnapshot,
   saveEncryptedKeyAtomically,
@@ -11423,15 +11424,31 @@ ipcMain.handle('get-transcription-engine', async () => {
 
 const ALLOWED_TRANSCRIPTION_ENGINES = new Set(['parakeet', 'whisper', 'openai-asr']);
 
-ipcMain.handle('set-transcription-engine', async (event, engine) => {
+ipcMain.handle('set-transcription-engine', async (_event, engine, whisperModel, expectedEngine) => {
   if (typeof engine !== 'string' || !ALLOWED_TRANSCRIPTION_ENGINES.has(engine)) {
     return { success: false, error: 'Unknown transcription engine' };
   }
+  const args = ['set-transcription-engine', engine];
+  if (whisperModel !== undefined) {
+    if (engine !== 'whisper' || typeof whisperModel !== 'string' || !whisperModel.trim()) {
+      return { success: false, error: 'Invalid Whisper model selection' };
+    }
+    args.push('--whisper-model', whisperModel);
+  }
+  if (expectedEngine !== undefined) {
+    if (!ALLOWED_TRANSCRIPTION_ENGINES.has(expectedEngine)) {
+      return { success: false, error: 'Unknown expected transcription engine' };
+    }
+    args.push('--expected-engine', expectedEngine);
+  }
   try {
-    const result = await runPythonScript('simple_recorder.py', ['set-transcription-engine', engine]);
+    const result = await runPythonScript('simple_recorder.py', args);
     const jsonData = JSON.parse(result.trim());
     if (jsonData.success) {
       trackEvent('model_changed', { model: engine, kind: 'transcription_engine' });
+      if (whisperModel !== undefined) {
+        trackEvent('model_changed', { model: sanitizeModelForAnalytics(whisperModel), kind: 'transcription' });
+      }
     }
     return { success: true, ...jsonData };
   } catch (e) { return { success: false, error: e.message }; }
@@ -11486,7 +11503,7 @@ registerOpenAiAsrIpc({
 // The SECRET key: stored encrypted via safeStorage (never argv, never
 // config.json), mirroring set-cloud-api-key. Passing an empty string clears it
 // (deletes the file).
-ipcMain.handle('set-openai-asr-key', async (_event, key) => {
+ipcMain.handle('set-openai-asr-key', async (_event, key, expectedUrl) => {
   try {
     if (typeof key !== 'string') {
       return { success: false, error: 'OpenAI ASR API key must be a string' };
@@ -11499,6 +11516,8 @@ ipcMain.handle('set-openai-asr-key', async (_event, key) => {
       await migrateLegacyOpenAiAsrApiKey();
       return { success: true, api_key_set: false };
     }
+    const expectedEndpoint = expectedUrl === undefined ? undefined : normalizeOpenAiAsrApiUrl(expectedUrl);
+    if (expectedEndpoint === null) throw new Error('OpenAI ASR endpoint is invalid');
     // Finish compare-and-delete cleanup before rotation, so a failed cleanup
     // cannot report success with plaintext left behind or overwrite the new key.
     if (!await migrateLegacyOpenAiAsrApiKey()) {
@@ -11506,11 +11525,14 @@ ipcMain.handle('set-openai-asr-key', async (_event, key) => {
     }
     const origin = getOpenAiAsrEndpointOrigin();
     if (!origin) throw new Error('OpenAI ASR endpoint is invalid');
+    // Migration can yield while another request edits the endpoint. Compare
+    // the origin before synchronously writing the encrypted envelope.
+    if (expectedEndpoint && new URL(expectedEndpoint).origin !== origin) {
+      return { success: false, error: 'OpenAI ASR endpoint changed before saving the API key' };
+    }
     const saved = saveOpenAiAsrKey(key, origin);
-    return {
-      success: saved,
-      api_key_set: saved && Boolean(loadOpenAiAsrKey(origin)),
-    };
+    // The atomic writer verifies the replacement before returning success.
+    return { success: saved, api_key_set: saved };
   } catch (e) { return { success: false, error: e.message }; }
 });
 

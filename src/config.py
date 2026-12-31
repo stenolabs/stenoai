@@ -512,6 +512,10 @@ class _AnyDiarizationRun:
 ANY_DIARIZATION_RUN = _AnyDiarizationRun()
 
 
+class TranscriptionEngineChangedError(Exception):
+    """The active ASR engine did not match the expected selection."""
+
+
 class Config:
     """Manages application configuration with file persistence."""
 
@@ -2795,6 +2799,11 @@ class Config:
         return self._save()
 
 
+    @property
+    def load_failed(self) -> bool:
+        """Whether reads use in-memory defaults after a config read error."""
+        return self._load_failed
+
     def get_transcription_engine(self) -> str:
         """Return the active ASR engine.
 
@@ -2807,17 +2816,54 @@ class Config:
         value = self._config.get("transcription_engine", "parakeet")
         return value if value in self.VALID_TRANSCRIPTION_ENGINES else "parakeet"
 
-    def set_transcription_engine(self, engine: str) -> bool:
-        """Persist the active ASR engine. Validates against
-        VALID_TRANSCRIPTION_ENGINES."""
+    def set_transcription_engine(
+        self,
+        engine: str,
+        *,
+        whisper_model: Optional[str] = None,
+        expected_engine: Optional[str] = None,
+    ) -> bool:
+        """Persist the ASR selection, raising if it no longer matches an expected engine."""
+        if self._load_failed:
+            return False
         if engine not in self.VALID_TRANSCRIPTION_ENGINES:
             logger.error(
                 f"Invalid transcription engine: {engine}. "
                 f"Must be one of {self.VALID_TRANSCRIPTION_ENGINES}"
             )
             return False
-        self._config["transcription_engine"] = engine
-        return self._save()
+        if expected_engine is not None and expected_engine not in self.VALID_TRANSCRIPTION_ENGINES:
+            logger.error("Invalid expected transcription engine")
+            return False
+        if whisper_model is None and expected_engine is None:
+            self._config["transcription_engine"] = engine
+            return self._save()
+
+        if whisper_model is not None and (
+            engine != "whisper" or whisper_model not in self.SUPPORTED_WHISPER_MODELS
+        ):
+            logger.error("Invalid model for Whisper engine selection")
+            return False
+
+        # Compare against the locked read so a stale instance cannot replace
+        # a newer engine or skip a needed model write.
+        owned_transaction = self._transaction_backup is None
+        if owned_transaction and not self.begin_transaction(require_readable_disk=True):
+            return False
+        try:
+            if expected_engine is not None and self.get_transcription_engine() != expected_engine:
+                raise TranscriptionEngineChangedError("Transcription engine changed before saving")
+            selection = {"transcription_engine": engine}
+            if whisper_model is not None:
+                selection["whisper_model"] = whisper_model
+            if any(self._config.get(key) != value for key, value in selection.items()):
+                self._config.update(selection)
+                if not self._save():
+                    return False
+            return not owned_transaction or self.commit_transaction()
+        finally:
+            if owned_transaction:
+                self.rollback_transaction()
 
     def get_diarization_engine(self) -> str:
         """Return the macOS speaker-diarization engine.
@@ -2851,6 +2897,8 @@ class Config:
 
     def set_whisper_model(self, model_size: str) -> bool:
         """Set the Whisper model size."""
+        if self._load_failed:
+            return False
         if model_size not in self.SUPPORTED_WHISPER_MODELS:
             logger.error(f"Unsupported Whisper model: {model_size}")
             return False
@@ -2893,18 +2941,21 @@ class Config:
             return OPENAI_ASR_DEFAULT_URL
         configured = self._config.get("openai_asr_api_url")
         safe_url = _normalise_openai_asr_api_url(configured)
-        if safe_url is None:
+        if safe_url is None and configured != "":
             logger.warning("Ignoring unsafe legacy openai_asr_api_url: %s", _redact_url_credentials(configured))
-            return ""
-        return safe_url
+        return safe_url or ""
 
-    def set_openai_asr_api_url(self, url: str) -> bool:
+    def set_openai_asr_api_url(self, url: str, *, restore_disabled: bool = False) -> bool:
         """Set the base URL for the OpenAI-compatible STT endpoint.
 
         Rejects blank URLs, credentials, queries, fragments, and plaintext
         remote endpoints. HTTP is allowed only for loopback development
-        servers; all other hosts must use HTTPS.
+        servers; all other hosts must use HTTPS. Guarded rollback may restore
+        the empty sentinel for a previously unusable URL.
         """
+        if url == "" and restore_disabled:
+            self._config["openai_asr_api_url"] = ""
+            return self._save()
         if not url or not url.strip():
             logger.error("openai_asr_api_url must not be empty")
             return False
