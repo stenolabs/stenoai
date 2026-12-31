@@ -141,3 +141,20 @@ test('exactly the Windows browsers are treated as browsers', () => {
     assert.equal(isBrowserApp(evt), kind === 'browser', process);
   }
 });
+
+test('APPS keeps exactly the entries it had before the app list moved to JSON', () => {
+  const { APPS } = require('./windows-meeting-detect');
+  assert.ok(Object.isFrozen(APPS));
+  assert.deepEqual(APPS, {
+    'ms-teams.exe': ['Microsoft Teams', 'native'], 'teams.exe': ['Microsoft Teams', 'native'],
+    'zoom.exe': ['Zoom', 'native'], 'webex.exe': ['Webex', 'native'], 'webexmta.exe': ['Webex', 'native'],
+    'ciscocollabhost.exe': ['Webex', 'native'], 'slack.exe': ['Slack', 'native'],
+    'discord.exe': ['Discord', 'native'], 'discordptb.exe': ['Discord', 'native'], 'discordcanary.exe': ['Discord', 'native'],
+    'msteamsvdi.exe': ['Teams VDI', 'vdi'], 'hdxrtcengine.exe': ['Citrix conferencing', 'vdi'],
+    'hdxrtcmediaengine.exe': ['Citrix conferencing', 'vdi'], 'hdxteams.exe': ['Citrix conferencing', 'vdi'],
+    'wfica32.exe': ['Possible Citrix meeting', 'citrix'],
+    'chrome.exe': ['Possible browser meeting (Chrome)', 'browser'], 'msedge.exe': ['Possible browser meeting (Edge)', 'browser'],
+    'firefox.exe': ['Possible browser meeting (Firefox)', 'browser'], 'brave.exe': ['Possible browser meeting (Brave)', 'browser'],
+    'vivaldi.exe': ['Possible browser meeting (Vivaldi)', 'browser'], 'opera.exe': ['Possible browser meeting (Opera)', 'browser'],
+  });
+});

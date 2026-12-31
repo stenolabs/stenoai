@@ -1,0 +1,29 @@
+{
+  "comment": "Windows meeting detection: the one list of executables. The native helper (mic-monitor/windows/allowed_apps.generated.h, written by scripts/generate-windows-meeting-apps.js) reports only these names; every other process is 'unknown'. Kinds: native and vdi start a meeting by themselves, citrix and browser only ask, reported is passed on by the helper but never classified. testOnly names exist only in test builds of the helper.",
+  "apps": [
+    { "process": "ms-teams.exe", "name": "Microsoft Teams", "kind": "native" },
+    { "process": "teams.exe", "name": "Microsoft Teams", "kind": "native" },
+    { "process": "zoom.exe", "name": "Zoom", "kind": "native" },
+    { "process": "webex.exe", "name": "Webex", "kind": "native" },
+    { "process": "webexmta.exe", "name": "Webex", "kind": "native" },
+    { "process": "ciscocollabhost.exe", "name": "Webex", "kind": "native" },
+    { "process": "slack.exe", "name": "Slack", "kind": "native" },
+    { "process": "discord.exe", "name": "Discord", "kind": "native" },
+    { "process": "discordptb.exe", "name": "Discord", "kind": "native" },
+    { "process": "discordcanary.exe", "name": "Discord", "kind": "native" },
+    { "process": "msteamsvdi.exe", "name": "Teams VDI", "kind": "vdi" },
+    { "process": "hdxrtcengine.exe", "name": "Citrix conferencing", "kind": "vdi" },
+    { "process": "hdxrtcmediaengine.exe", "name": "Citrix conferencing", "kind": "vdi" },
+    { "process": "hdxteams.exe", "name": "Citrix conferencing", "kind": "vdi" },
+    { "process": "wfica32.exe", "name": "Possible Citrix meeting", "kind": "citrix" },
+    { "process": "selfservice.exe", "kind": "reported" },
+    { "process": "receiver.exe", "kind": "reported" },
+    { "process": "chrome.exe", "name": "Possible browser meeting (Chrome)", "kind": "browser" },
+    { "process": "msedge.exe", "name": "Possible browser meeting (Edge)", "kind": "browser" },
+    { "process": "firefox.exe", "name": "Possible browser meeting (Firefox)", "kind": "browser" },
+    { "process": "brave.exe", "name": "Possible browser meeting (Brave)", "kind": "browser" },
+    { "process": "vivaldi.exe", "name": "Possible browser meeting (Vivaldi)", "kind": "browser" },
+    { "process": "opera.exe", "name": "Possible browser meeting (Opera)", "kind": "browser" }
+  ],
+  "testOnly": ["powershell.exe", "pwsh.exe", "wmplayer.exe", "soundrecorder.exe"]
+}

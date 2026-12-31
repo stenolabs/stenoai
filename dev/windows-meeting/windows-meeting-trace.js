@@ -4,8 +4,9 @@ const { report } = require('./report');
 // Shareable, bounded metadata traces. Exported IDs are trace-local ordinals;
 // neither Windows PIDs nor arbitrary native fields ever reach the trace file.
 const { WindowsMeetingDetector, APPS, validateSnapshot } = require('../../app/windows-meeting-detect');
-const PROCESS_NAMES = new Set([...Object.keys(APPS), 'selfservice.exe', 'receiver.exe',
-  'powershell.exe', 'pwsh.exe', 'wmplayer.exe', 'soundrecorder.exe', 'unknown']);
+// Every name the helper can report, its test builds included.
+const appList = require('../../app/windows-meeting-apps.json');
+const PROCESS_NAMES = new Set([...appList.apps.map(app => app.process), ...appList.testOnly, 'unknown']);
 const LIMITS = Object.freeze({ bytes: 16 * 1024 * 1024, frames: 10000, identities: 4096 });
 const FAILURES = new Set(['helper-exited', 'helper-start-failed', 'helper-heartbeat-timeout', 'invalid-protocol', 'capture-stopped']);
 

@@ -2,32 +2,14 @@
 
 // Windows evidence is deliberately separate from the stable macOS mic contract.
 // Full snapshots make lost/duplicate lines harmless. Never use remote timestamps.
-const APPS = Object.freeze({
-  'ms-teams.exe': ['Microsoft Teams', 'native'],
-  'teams.exe': ['Microsoft Teams', 'native'],
-  'zoom.exe': ['Zoom', 'native'],
-  'webex.exe': ['Webex', 'native'],
-  'webexmta.exe': ['Webex', 'native'],
-  'ciscocollabhost.exe': ['Webex', 'native'],
-  'slack.exe': ['Slack', 'native'],
-  // Detected only if one Discord process both captures and plays audio;
-  // otherwise the same-PID rule below never starts a meeting for it.
-  'discord.exe': ['Discord', 'native'],
-  'discordptb.exe': ['Discord', 'native'],
-  'discordcanary.exe': ['Discord', 'native'],
-  'msteamsvdi.exe': ['Teams VDI', 'vdi'],
-  'hdxrtcengine.exe': ['Citrix conferencing', 'vdi'],
-  'hdxrtcmediaengine.exe': ['Citrix conferencing', 'vdi'],
-  'hdxteams.exe': ['Citrix conferencing', 'vdi'],
-  'wfica32.exe': ['Possible Citrix meeting', 'citrix'],
-  'chrome.exe': ['Possible browser meeting (Chrome)', 'browser'],
-  'msedge.exe': ['Possible browser meeting (Edge)', 'browser'],
-  'firefox.exe': ['Possible browser meeting (Firefox)', 'browser'],
-  'brave.exe': ['Possible browser meeting (Brave)', 'browser'],
-  'vivaldi.exe': ['Possible browser meeting (Vivaldi)', 'browser'],
-  // Opera GX uses the same executable name.
-  'opera.exe': ['Possible browser meeting (Opera)', 'browser'],
-});
+// The one list of executables lives in windows-meeting-apps.json, which also
+// feeds the native helper. Only classified kinds become APPS; a 'reported'
+// name is passed on by the helper but never starts or ends a meeting.
+// Native apps need one process that both captures and plays audio (see
+// below), so an app that splits the two over processes is simply not detected.
+const APPS = Object.freeze(Object.fromEntries(require('./windows-meeting-apps.json').apps
+  .filter(app => app.kind !== 'reported')
+  .map(app => [app.process, [app.name, app.kind]])));
 const TIMING = Object.freeze({ start: 4000, end: 60000, gap: 10000 });
 
 function validateSnapshot(e) {
