@@ -314,6 +314,7 @@ describe('tables in a report PDF', () => {
   test('the minimums leave room for prose, whatever the words', () => {
     for (const columns of [1, 4, 12, 40]) {
       const { mm } = minimums([Array<string>(columns).fill('No'), Array<string>(columns).fill('x'.repeat(200))]);
+      expect(mm).toHaveLength(columns);
       expect(sum(mm)).toBeLessThan(170 * 0.75);
     }
   });
