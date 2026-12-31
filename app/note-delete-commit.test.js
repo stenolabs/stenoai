@@ -246,3 +246,19 @@ test('another drive at the same path is not taken for the note\'s own', async (t
   assert.equal(seen.gone, 0);
   assert.equal(fs.readFileSync(at('recordings', 'call.webm'), 'utf8'), 'another recording');
 });
+
+test('a drive that goes while the rest of a deleted note is removed ends the delete once', async (t) => {
+  let unplugged;
+  const { entry, commit, seen, at } = setup(t, {
+    trashItem: (p) => {
+      if (p !== entry.ancillaryPaths[0]) return;
+      unplugged = at('..', `${path.basename(at())}-unplugged`);
+      fs.renameSync(at(), unplugged);
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    },
+  });
+  t.after(() => unplugged && fs.rmSync(unplugged, { recursive: true, force: true }));
+  entry.ancillaryPaths.push(null); // a path the remover cannot take throws
+  assert.equal(await commit(entry), 'done');
+  assert.equal(seen.gone, 1);
+});

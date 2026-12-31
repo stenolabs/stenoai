@@ -67,6 +67,7 @@ function createDeleteCommit({
     }
     // A drive that went during the removal makes the file look removed.
     if (!pendingFolderThere(entry)) return outOfReach(entry);
+    entry.noteGone = true;
     onNoteGone(entry);
     // The rest is hygiene, not the note: one that stays behind is only logged.
     // All at once: a quit waits only so long, and what is not through by then
@@ -117,6 +118,8 @@ function createDeleteCommit({
     entry.commit = run(entry)
       .catch((err) => {
         log(`delete: not finished: ${err?.code || err?.name || 'error'}`);
+        // Past the note file only the rest was left, which is hygiene.
+        if (entry.noteGone) return 'done';
         if (!pendingFolderThere(entry)) return outOfReach(entry);
         if (pathIsOccupied(entry.hiddenSummaryPath)) return 'kept';
         return pathIsOccupied(entry.originalSummaryPath) ? 'visible' : 'done';
