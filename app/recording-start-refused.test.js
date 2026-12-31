@@ -24,6 +24,8 @@ function load() {
   const gate = createStorageGate();
   const mainWindow = { webContents: {} };
   const sandbox = {
+    windowsMeetings: { failed() {}, starting() {}, bind() {} },
+    windowsRecordingRequestActive: () => true,
     storageGate: gate, STORAGE_CHANGING_ERROR, mainWindow,
     ipcMain: { handle: (_name, f) => { handler = f; } },
     recordingRequestVersion: 0, stoppedMeetingCount: 0, pendingRecordingStarts: 0, pendingCaptureStop: null,

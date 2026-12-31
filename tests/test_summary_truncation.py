@@ -4,6 +4,7 @@ Providers end such a stream normally and only say so in a stop reason, so
 half a note used to be saved as if it were complete.
 """
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +13,9 @@ from unittest import mock
 
 from src import report_store
 from src.config import Config
-from src.summarizer import OllamaSummarizer, SummaryTruncatedError
+from src.summarizer import (
+    OllamaSummarizer, SummaryBlockedError, SummaryCutOffError, SummaryTruncatedError, bedrock_stream_text,
+)
 
 SHORT = "Speaker: hello.\n" * 3
 
@@ -77,6 +80,91 @@ class OpenAICompatibleTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertIsNotNone(self._run(reason)[1])
         self.assertEqual(self._run("stop"), (["text"], None))
+
+
+class UnfinishedStreamTests(unittest.TestCase):
+    """A stream that just stops, or that the provider blocked, is no summary."""
+
+    def _openai(self, records, done):
+        import openai
+
+        class Body:
+            def __iter__(self):
+                for record in records:
+                    yield f"data: {json.dumps(record)}\n\n".encode()
+                if done:
+                    yield b"data: [DONE]\n\n"
+
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["content-length"]))
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.end_headers()
+                for part in Body():
+                    self.wfile.write(part)
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        s = _summarizer("cloud", "openai")
+        with mock.patch.dict("os.environ", {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+            s.cloud_client = openai.OpenAI(
+                api_key="k", base_url=f"http://127.0.0.1:{server.server_port}/v1", max_retries=0)
+        return _drain(s.summarize_transcript_streaming(SHORT))
+
+    @staticmethod
+    def _chunk(content, finish_reason=None):
+        return {"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": finish_reason}]}
+
+    def test_openai_stream(self):
+        text = self._chunk("text")
+        self.assertIsInstance(self._openai([text], done=False)[1], SummaryCutOffError)
+        self.assertIsInstance(
+            self._openai([text, self._chunk("", "content_filter")], done=True)[1], SummaryBlockedError)
+        # Either sign of a proper end is enough.
+        self.assertEqual(self._openai([text], done=True), (["text"], None))
+        self.assertEqual(self._openai([text, self._chunk("", "stop")], done=False), (["text"], None))
+
+    def test_openai_refusal_error_and_filter_record(self):
+        text = self._chunk("text")
+        refusal = self._chunk(None)
+        refusal["choices"][0]["delta"] = {"refusal": "I cannot help with that."}
+        self.assertIsInstance(
+            self._openai([text, refusal, self._chunk("", "stop")], done=True)[1], SummaryBlockedError)
+        self.assertIsInstance(
+            self._openai([text, self._chunk("", "error")], done=True)[1], SummaryBlockedError)
+        # Azure reports its content filter in a record without a delta.
+        record = {"id": "", "object": "", "created": 0, "model": "", "choices": [
+            {"index": 0, "finish_reason": None, "content_filter_results": {}}]}
+        self.assertEqual(
+            self._openai([text, record, self._chunk("", "stop")], done=True), (["text"], None))
+
+    def test_a_decoder_the_sdk_no_longer_uses_fails_nothing(self):
+        with mock.patch("src.summarizer._DoneWatchingDecoder.iter_bytes",
+                        lambda self, iterator: self._decoder.iter_bytes(iterator)):
+            self.assertEqual(self._openai([self._chunk("text")], done=True), (["text"], None))
+
+    def test_anthropic_stream(self):
+        run = AnthropicTests()._run
+        self.assertIsInstance(run(None)[1], SummaryCutOffError)
+        self.assertIsInstance(run("refusal")[1], SummaryBlockedError)
+
+    def test_bedrock_stream(self):
+        text = ("contentBlockDelta", {"delta": {"text": "text"}})
+        end = lambda reason: ("messageStop", {"stopReason": reason})  # noqa: E731
+        run = lambda *events: _drain(bedrock_stream_text(events, fail_on_truncation=True))  # noqa: E731
+        self.assertIsInstance(run(text)[1], SummaryCutOffError)
+        self.assertIsInstance(run(text, end("guardrail_intervened"))[1], SummaryBlockedError)
+        self.assertEqual(run(text, end("end_turn")), (["text"], None))
 
 
 class OllamaTests(unittest.TestCase):

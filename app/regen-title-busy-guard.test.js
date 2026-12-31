@@ -41,19 +41,19 @@ test('isSummaryBusy consults activeReprocessJobs (the map delete registers into)
   const busy = MAIN.slice(MAIN.indexOf('function isSummaryBusy('));
   const body = busy.slice(0, busy.indexOf('\n}\n'));
   assert.ok(
-    /activeReprocessJobs\.keys\(\)/.test(body),
-    'isSummaryBusy() must iterate activeReprocessJobs.keys() so a registered regen-title job is seen as busy',
+    /of activeReprocessJobs\)/.test(body),
+    'isSummaryBusy() must iterate activeReprocessJobs so a registered regen-title job is seen as busy',
   );
 });
 
 test('regen-meeting-title registers + clears activeReprocessJobs (delete-while-busy guard covers title regen)', () => {
   const body = handlerBody('regen-meeting-title');
   assert.ok(
-    /activeReprocessJobs\.set\(summaryFile\b/.test(body),
+    /endNoteJob = beginNoteJob\(summaryFile\b/.test(body),
     'regen-meeting-title must register its summaryFile in activeReprocessJobs so isSummaryBusy() blocks a delete during the model wait',
   );
   assert.ok(
-    /finally\s*{[^}]*activeReprocessJobs\.delete\(summaryFile\)/s.test(body),
+    /finally\s*{[^}]*endNoteJob\?\.\(\)/s.test(body),
     'regen-meeting-title must clear activeReprocessJobs in a finally so a crash/error never leaves the note stuck-busy',
   );
 });
@@ -62,11 +62,11 @@ test('reprocess-meeting + generate-report-meeting stay registered too (no regres
   for (const channel of ['reprocess-meeting', 'generate-report-meeting']) {
     const body = handlerBody(channel);
     assert.ok(
-      /activeReprocessJobs\.set\(summaryFile\b/.test(body),
+      /endNoteJob = beginNoteJob\(summaryFile\b/.test(body),
       `${channel} must register its summaryFile in activeReprocessJobs`,
     );
     assert.ok(
-      /activeReprocessJobs\.delete\(summaryFile\)/.test(body),
+      /endNoteJob\?\.\(\)/.test(body),
       `${channel} must clear its activeReprocessJobs entry`,
     );
   }

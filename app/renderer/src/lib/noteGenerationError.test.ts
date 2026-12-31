@@ -20,7 +20,7 @@ describe('note generation error copy', () => {
   });
 
   it('titles a re-transcribe refusal as such, not as failed note generation', () => {
-    for (const code of ['retranscribe_no_audio', 'retranscribe_unlinked_segments'] as const) {
+    for (const code of ['retranscribe_no_audio', 'retranscribe_unlinked_segments', 'retranscribe_worse'] as const) {
       expect(noteGenerationErrorCode(code)).toBe(code);
       expect(isRetranscribeError(code)).toBe(true);
       expect(noteGenerationErrorMessage(code)).toMatch(/note is unchanged\.$/);

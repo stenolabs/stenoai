@@ -36,6 +36,12 @@ function load() {
   } } };
   const autoStarts = createAutoStarts();
   const sandbox = {
+    WINDOWS_MEETING_E2E_FAST: false,
+    windowsMeetings: { isWindows: false, failed: noop, starting: noop, bind: noop,
+      binding: () => ({}), ignoreEnd: () => false, replace: () => false,
+      setEnabled: noop, stop: noop, stopProcess: () => false },
+    windowsRecordingRequestActive: () => true,
+    clearWindowsMeetingRecording: noop,
     mainWindow, autoStarts, Date: { now: () => clock.now }, setTimeout, clearTimeout, setImmediate, console,
     ipcMain: { handle: (name, f) => { handlers[name] = f; }, on: (name, f) => { handlers[name] = f; } },
     storageGate: { tryEnter: () => noop },
@@ -69,8 +75,8 @@ function load() {
     fn('requestAutoRecord'), fn('showMeetingDetectedNotification'), fn('handleMicEvent'), fn('handleMicStop'), fn('autoStopEndedMeeting'), fn('clearAutoStartedSession'),
     constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'), fn('stopMicMonitor'),
     fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
-    fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
-    ipc('set-auto-detect-meetings'), ipc('recording-capture-error', 'on'), fn('abandonCaptureForRenderer'),
+    fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('pause-recording-ui'), ipc('resume-recording-ui'),
+    fn('disableNewMeetingDetection'), ipc('set-auto-detect-meetings'), ipc('recording-capture-error', 'on'), fn('abandonCaptureForRenderer'),
   ].join('\n'), sandbox);
   return {
     sandbox, sent, autoStarts, clock,
@@ -82,6 +88,7 @@ function load() {
     lastMeetingId: () => meetingId,
     start: (trigger, id = trigger === 'manual' ? undefined : meetingId) => handlers['start-recording-ui']({}, 'Call', trigger, undefined, id),
     resume: () => handlers['resume-recording-ui'](),
+    pause: () => handlers['pause-recording-ui'](),
     detectionOff: () => handlers['set-auto-detect-meetings']({}, false),
     captureFails: () => handlers['recording-capture-error']({}, 'x', 'Error', 'start'),
     micStop: (evt) => sandbox.handleMicStop({ event: 'stop', ...evt }),
@@ -483,4 +490,27 @@ test('a meeting that comes back resumes its recording and still ends it later', 
   t.micStop(ZOOM);
   waitLong(c);
   assert.deepEqual(t.sent.slice(2), ['auto-paused', 'auto-summarise-requested']);
+});
+
+test('a recording paused by hand stays paused when the call\'s microphone comes back', async (c) => {
+  const t = await recordMeeting(c);
+  assert.equal((await t.pause()).success, true);
+  // A headset change: the app drops the microphone and opens it again.
+  t.micStop(ZOOM);
+  c.mock.timers.tick(5_000);
+  await t.sandbox.resumeAutoStartedSession(ZOOM);
+  assert.equal(isPaused(t), true);
+  assert.equal(t.sent.includes('auto-resumed'), false);
+  // The meeting goes on, so its recording is not ended either.
+  waitLong(c);
+  assert.equal(t.sent.includes('auto-summarise-requested'), false);
+  // Resumed by hand, it follows the meeting again.
+  assert.equal((await t.resume()).success, true);
+  assert.equal(isPaused(t), false);
+  t.sent.length = 0;
+  t.micStop(ZOOM);
+  c.mock.timers.tick(5_000);
+  await t.sandbox.resumeAutoStartedSession(ZOOM);
+  assert.equal(isPaused(t), false);
+  assert.deepEqual(t.sent, ['auto-paused', 'auto-resumed']);
 });

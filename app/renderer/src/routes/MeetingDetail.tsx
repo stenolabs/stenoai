@@ -638,6 +638,8 @@ function DetailContent({
   const onGenerateReport = (templateId: string) =>
     afterEditsSaved(() => generateReportNow(templateId));
   const generateReportNow = (templateId: string) => {
+    // A new title does not touch the reports.
+    if (rebuildInFlight(pendingTitleRegens.has(summaryFile))) return;
     setStreamText('');
     setStreamPhase('analyzing');
     setChunkProgress(null);
@@ -687,12 +689,15 @@ function DetailContent({
   // rebuild never starts with an unsaved draft that a later save would write
   // over the regenerated note. Once the stream starts the editor unmounts
   // (noteEditLock 'streaming').
-  const rebuildInFlight = () => {
+  const rebuildInFlight = (ignoreQueue = false) => {
     const cached = streamCache.get(summaryFile);
     return (
       // The processing pipeline still owns this note (placeholder or early
       // note being refined); its final write would race a rebuild.
       backgroundWriterActive ||
+      // Started elsewhere, for example from the "Transcript ready" message.
+      // Counts a new title as well.
+      (!ignoreQueue && recording.reprocessingSummaryFiles.has(summaryFile)) ||
       reprocess.isPending ||
       streamPhase !== 'idle' ||
       cached?.phase === 'analyzing' ||
@@ -1318,14 +1323,25 @@ function DetailContent({
     () =>
       setNavigationGuard((target) => {
         const editor = editorRef.current;
-        if (!editor || !editor.hasUnsaved()) return true;
-        void editor.flush().then((ok) => {
-          if (ok) navigate(target, { force: true });
-          else setPendingRoute(target);
+        const notesUnsaved = unsavedNotes.has(routeSummaryFile);
+        const editorUnsaved = Boolean(editor?.hasUnsaved());
+        if (!editorUnsaved && !notesUnsaved) return true;
+        void Promise.all([
+          editor && editorUnsaved ? editor.flush() : true,
+          flushNotes(routeSummaryFile),
+        ]).then(([editorOk, notesOk]) => {
+          if (editorOk && notesOk) {
+            navigate(target, { force: true });
+            return;
+          }
+          // Show the text that is at stake behind the question. An inline edit
+          // stays open: discarding it needs its editor.
+          if (editorOk) setTab('notes');
+          setPendingRoute(target);
         });
         return false;
       }),
-    []
+    [routeSummaryFile]
   );
   const leaveDetail = () => navigate('/');
   const participants = asStringArray(meeting.participants);
@@ -1896,6 +1912,9 @@ function DetailContent({
                     // The note is going away: an unsaved draft must not be
                     // written to (or restored onto) a deleted note.
                     editorRef.current?.discard();
+                    // A save of My notes must not meet the delete half-way. What it
+                    // cannot write goes with the note.
+                    await flushNotes(routeSummaryFile);
                     try {
                       await deleteMeeting.mutateAsync(meeting);
                     } catch (err) {
@@ -1906,6 +1925,8 @@ function DetailContent({
                       );
                       return;
                     }
+                    // Only now: a refused delete must not cost the text.
+                    unsavedNotes.delete(routeSummaryFile);
                     // The note is gone; leaving is the only sensible next step,
                     // so it must not wait on the unsaved-edit guard.
                     navigate('/', { force: true });
@@ -1968,7 +1989,11 @@ function DetailContent({
               }
             }}
             disabled={
-              titleRegening || reprocess.isPending || streamPhase !== 'idle' || isEditingTitle
+              titleRegening ||
+              reprocess.isPending ||
+              recording.reprocessingSummaryFiles.has(summaryFile) ||
+              streamPhase !== 'idle' ||
+              isEditingTitle
             }
             aria-label={t('meeting.regenerateTitleAria')}
             title={t('meeting.regenerateTitleAria')}
@@ -2490,6 +2515,7 @@ function DetailContent({
           const target = pendingRoute ?? '/';
           setPendingRoute(null);
           editorRef.current?.discard();
+          discardNotes(routeSummaryFile);
           navigate(target, { force: true });
         }}
       />
@@ -2742,6 +2768,78 @@ function ViewMenuItem({
 }
 
 /**
+ * My notes typed but not on disk yet, per note. The editor goes with its tab
+ * and its note, so a text whose save fails would otherwise be gone without a
+ * word. The draft, not the editor, owns the writes: one runs at a time and
+ * always takes the latest text, whichever editor it was typed in.
+ */
+interface NotesDraft {
+  text: string;
+  /** The text of the last save that worked. */
+  saved: string;
+  /** My notes as last known on disk: more than was typed here when a continued
+   *  recording added notes. */
+  stored: string;
+  /** My notes as the note was last loaded. */
+  loaded: string;
+  failed: boolean;
+  /** Given up while a write was under way. */
+  discarded: boolean;
+  /** The pending autosave. */
+  timer: number | undefined;
+  running: Promise<void> | null;
+  save: (text: string, base: string) => Promise<string>;
+  /** Tells the open editor, if there is one. */
+  onChange: (() => void) | null;
+}
+const unsavedNotes = new Map<string, NotesDraft>();
+
+/** Write what is unsaved of My notes. False when it could not be written. */
+async function flushNotes(summaryFile: string): Promise<boolean> {
+  const draft = unsavedNotes.get(summaryFile);
+  if (!draft) return true;
+  const isCurrent = () => unsavedNotes.get(summaryFile) === draft;
+  const write = async () => {
+    while (isCurrent() && draft.text !== draft.saved) {
+      window.clearTimeout(draft.timer); // this write is what it waits for
+      const next = draft.text;
+      try {
+        draft.stored = await draft.save(next, draft.saved);
+        draft.saved = next;
+        draft.failed = false;
+      } catch {
+        draft.stored = draft.loaded; // notes added meanwhile
+        // Never retry the same failed value automatically; blur, leaving or
+        // the explicit retry action can try it again.
+        if (draft.text === next) {
+          window.clearTimeout(draft.timer); // set by typing that led back here
+          draft.failed = true;
+          return;
+        }
+      }
+    }
+  };
+  draft.running ??= write().finally(() => {
+    draft.running = null;
+    if (isCurrent() && (draft.discarded || draft.text === draft.saved)) unsavedNotes.delete(summaryFile);
+    draft.onChange?.();
+  });
+  await draft.running;
+  return !unsavedNotes.has(summaryFile);
+}
+
+/** Give up what is unsaved. A write still under way is put back after it. */
+function discardNotes(summaryFile: string) {
+  const draft = unsavedNotes.get(summaryFile);
+  if (!draft) return;
+  draft.text = draft.saved;
+  draft.failed = false;
+  draft.discarded = true;
+  window.clearTimeout(draft.timer);
+  if (!draft.running) unsavedNotes.delete(summaryFile);
+}
+
+/**
  * My notes editor — an always-editable notes layer for the meeting, decoupled
  * from the AI summary (borrowed from meetily's separate meeting_notes store).
  * Autosaves the `## User Notes` section: debounced while typing and flushed on
@@ -2755,88 +2853,84 @@ function MyNotesEditor({
 }: {
   summaryFile: string;
   initialNotes: string;
-  /** True while something typed is not saved, so it exists only here. */
+  /** True while something typed is not saved. */
   onUnsaved: (unsaved: boolean) => void;
 }) {
-  const [value, setValue] = React.useState(initialNotes);
-  const [saveFailed, setSaveFailed] = React.useState(false);
   // mutateAsync is stable; the mutation wrapper changes on every render.
-  React.useEffect(() => () => onUnsaved(false), [onUnsaved]);
-  const { mutateAsync: save } = useUpdateUserNotes();
-  const timerRef = React.useRef<number | null>(null);
-  const savedRef = React.useRef(initialNotes);
-  const valueRef = React.useRef(initialNotes);
-  const pendingRef = React.useRef(false);
-  const mountedRef = React.useRef(true);
+  const { mutateAsync } = useUpdateUserNotes();
+  // Goes on with text an earlier editor of this note could not save (or is
+  // still saving).
+  const [draft] = React.useState<NotesDraft>(
+    () =>
+      unsavedNotes.get(summaryFile) ?? {
+        text: initialNotes,
+        saved: initialNotes,
+        stored: initialNotes,
+        loaded: initialNotes,
+        failed: false,
+        discarded: false,
+        timer: undefined,
+        running: null,
+        save: (userNotes, baseNotes) => mutateAsync({ summaryFile, userNotes, baseNotes }),
+        onChange: null,
+      }
+  );
+  const [value, setValue] = React.useState(draft.text);
+  const [saveFailed, setSaveFailed] = React.useState(draft.failed);
   const errorId = React.useId();
-  // My notes as last known on disk: more than was typed here when a continued
-  // recording added notes. Shown once nothing is unsaved and nobody is typing.
-  const storedRef = React.useRef(initialNotes);
-  const loadedRef = React.useRef(initialNotes);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  // What is stored is shown once nothing is unsaved and nobody is typing.
   const showStored = React.useCallback(() => {
     if (
-      pendingRef.current ||
-      valueRef.current !== savedRef.current ||
+      draft.running ||
+      draft.text !== draft.saved ||
       document.activeElement === inputRef.current
     ) {
       return;
     }
-    savedRef.current = storedRef.current;
-    valueRef.current = storedRef.current;
-    setValue(storedRef.current);
-  }, []);
+    draft.saved = draft.stored;
+    draft.text = draft.stored;
+    setValue(draft.stored);
+  }, [draft]);
   React.useEffect(() => {
-    loadedRef.current = initialNotes;
-    if (pendingRef.current) return; // the save returns what is stored
-    storedRef.current = initialNotes;
+    draft.loaded = initialNotes;
+    if (draft.running) return; // the save returns what is stored
+    draft.stored = initialNotes;
     showStored();
-  }, [initialNotes, showStored]);
+  }, [draft, initialNotes, showStored]);
 
-  const flush = React.useCallback(function flush() {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    const next = valueRef.current;
-    if (pendingRef.current || next === savedRef.current) return;
-    pendingRef.current = true;
-    void (async () => {
-      try {
-        storedRef.current = await save({ summaryFile, userNotes: next, baseNotes: savedRef.current });
-        savedRef.current = next;
-        if (mountedRef.current && valueRef.current === next) onUnsaved(false);
-        if (mountedRef.current && valueRef.current === next) setSaveFailed(false);
-      } catch {
-        storedRef.current = loadedRef.current; // notes added meanwhile
-        if (mountedRef.current && valueRef.current === next) setSaveFailed(true);
-      } finally {
-        pendingRef.current = false;
-        // A later draft must follow the in-flight write, even when it returns
-        // to the previously saved value. Never retry the same failed value
-        // automatically; blur or the explicit retry action can try it again.
-        if (valueRef.current !== next) flush();
-        if (mountedRef.current) showStored();
-      }
-    })();
-  }, [onUnsaved, save, showStored, summaryFile]);
+  const flush = React.useCallback(() => {
+    void flushNotes(summaryFile);
+  }, [summaryFile]);
 
-  // Flush any pending edit on unmount (tab switch / navigation).
+  // Unmounting (tab switch / navigation) writes any pending edit.
   React.useEffect(() => {
-    mountedRef.current = true;
+    const onDraftChange = () => {
+      onUnsaved(draft.text !== draft.saved || draft.running !== null);
+      setSaveFailed(draft.failed);
+      showStored();
+    };
+    draft.onChange = onDraftChange;
+    onDraftChange();
     return () => {
-      mountedRef.current = false;
+      draft.onChange = null;
+      onUnsaved(false);
+      window.clearTimeout(draft.timer); // it would write a later editor's draft
       flush();
     };
-  }, [flush]);
+  }, [draft, flush, onUnsaved, showStored]);
 
   const onChange = (next: string) => {
-    valueRef.current = next;
-    onUnsaved(next !== savedRef.current || pendingRef.current);
+    draft.text = next;
+    draft.failed = false;
+    draft.discarded = false;
+    if (next !== draft.saved || draft.running) unsavedNotes.set(summaryFile, draft);
+    else unsavedNotes.delete(summaryFile);
+    onUnsaved(next !== draft.saved || draft.running !== null);
     setValue(next);
     setSaveFailed(false);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(flush, 800);
+    window.clearTimeout(draft.timer);
+    draft.timer = window.setTimeout(flush, 800);
   };
   const error = saveFailed ? t('myNotes.saveError') : null;
 

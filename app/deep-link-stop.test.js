@@ -24,7 +24,11 @@ function load({ closing = false } = {}) {
   const seen = { told: [], sent: [], validated: 0 };
   const t = { seen };
   const sandbox = {
+    windowsMeetings: { failed() {}, starting() {}, bind() {} },
+    windowsRecordingRequestActive: () => true,
+    clearWindowsMeetingRecording() {},
     detected: null,
+    autoStartedSession: null,
     recordingRequestVersion: 0, detectedMeetingCount: 0, stoppedMeetingCount: 0, pendingRecordingStarts: 0, launchedByShortcut: false,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     currentRecordingSessionName: null, linuxMicTracker: null,

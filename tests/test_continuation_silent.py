@@ -68,6 +68,12 @@ class SilentContinuationTests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 1, result.output)
                 self.assertRegex(result.output, r"(?m)^CONTINUATION_SILENT$")
 
+    def test_a_recording_without_audio_is_not_appended_as_text(self):
+        # Stopped at once: the "transcript" is the transcriber's message.
+        result = self._run({"transcript_text": "Audio file too small or empty", "audio_too_small": True})
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertRegex(result.output, r"(?m)^CONTINUATION_SILENT$")
+
     def test_typed_notes_start_my_notes_when_there_is_none(self):
         result = self._run({"transcript_text": ""}, typed="Call Dana\n\n## Transcript\n",
                            expected=_NOTE + "\n## User Notes\n\nCall Dana\n\n### Transcript\n")

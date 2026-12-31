@@ -13,6 +13,7 @@ const messages = {
   generation_failed: 'Notes could not be generated. Try again. If the problem continues, check the AI settings and debug logs.',
   retranscribe_no_audio: 'The recording for this note, or for part of it, is no longer on this computer, so it cannot be transcribed again. The note is unchanged.',
   retranscribe_unlinked_segments: 'This note was continued in an earlier version of Steno, which did not save which recordings belong to it. Transcribing it again would lose the continued part, so the note is unchanged.',
+  retranscribe_worse: 'The new transcription found no speech or covered only part of the recording. The note is unchanged.',
 } as const;
 
 export type NoteGenerationErrorCode = keyof typeof messages;

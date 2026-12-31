@@ -139,7 +139,7 @@ export function useRecordingActions() {
   const qc = useQueryClient();
 
   const startRecording = React.useCallback(
-    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string, meetingId?: number) => {
+    async (name?: string, trigger: RecordingTrigger = 'manual', appendTo?: string, meetingId?: number | string) => {
       const requestStopVersion = recordingStopVersion;
       const requestStartVersion = ++recordingStartVersion;
       // Optimistic cache write so the UI flips to status='recording'
@@ -201,9 +201,10 @@ export function useRecordingActions() {
       // whatever route the user is on; /recording stays reachable as an
       // optional live-note editor but is never forced.
       try {
-        // Send the trimmed name: main keeps what it gets, and the draft, the
-        // queue and the completion must all use the same key.
-        const response = await ipc().recording.start(optimisticName, trigger, appendTo, meetingId);
+        // Keep the trimmed title and the shared or Windows occurrence identity.
+        const response = await (meetingId === undefined
+          ? ipc().recording.start(optimisticName, trigger, appendTo)
+          : ipc().recording.start(optimisticName, trigger, appendTo, meetingId));
         if (!response.success && response.cancelled) {
           // A Stop cancelled this start before it began, so the draft cleared
           // above still belongs to the previous session. Restore it even when
@@ -474,7 +475,7 @@ export function useRecordingEvents() {
       bridge.on.shortcutStopRecording(() => {
         void actionsRef.current.stopRecording();
       }),
-      bridge.on.autoRecordRequested(({ sessionName, unattended, meetingId }) => {
+      bridge.on.autoRecordRequested(({ sessionName, unattended, meetingId, meetingToken }) => {
         // Suggested by the mic-monitor auto-detect notification ("Take Notes"),
         // or started without asking when Auto-record detected meetings is on
         // (`unattended`, tracked as its own trigger and what main uses to tie
@@ -489,8 +490,7 @@ export function useRecordingEvents() {
           sessionName ?? undefined,
           unattended ? 'auto_record' : 'notification_click',
           undefined,
-          // Which detected meeting this is for; its end stops the recording.
-          meetingId
+          meetingToken ?? meetingId
         );
         // "Take Notes" is an explicit intent to write notes, so open the
         // live-note editor (main already brought the window forward). Mirrors
