@@ -13,7 +13,9 @@ settings wipe (the "org user silently reset to local llama" bug):
 import json
 import multiprocessing
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -128,6 +130,27 @@ class TranscriptionSelectionTests(unittest.TestCase):
         self.assert_selection("whisper", self.new_model)
         self.assertTrue(self.config.set_transcription_engine("openai-asr", expected_engine="whisper"))
         self.assert_selection("openai-asr", self.new_model)
+
+    def test_concurrent_guarded_engine_changes_have_one_winner(self):
+        configs = [Config(config_path=self.path), Config(config_path=self.path)]
+        barrier = threading.Barrier(2, timeout=10)
+
+        def select(config, engine):
+            barrier.wait()
+            try:
+                return config.set_transcription_engine(engine, expected_engine="parakeet")
+            except TranscriptionEngineChangedError as error:
+                return error
+
+        engines = ("whisper", "openai-asr")
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(select, config, engine) for config, engine in zip(configs, engines)]
+            results = [future.result(timeout=20) for future in futures]
+
+        self.assertEqual(sum(result is True for result in results), 1)
+        self.assertEqual(sum(isinstance(result, TranscriptionEngineChangedError) for result in results), 1)
+        winner = engines[results.index(True)]
+        self.assertEqual(json.loads(self.path.read_text())["transcription_engine"], winner)
 
     def test_stale_guard_rejects_a_paired_model_write(self):
         with self.assertRaises(TranscriptionEngineChangedError):

@@ -300,6 +300,37 @@ describe('onboarding transcription', () => {
     );
   });
 
+  it('reports a config error when restoring the endpoint fails after a key failure', async () => {
+    h.getEngine
+      .mockResolvedValueOnce({ success: true, engine: 'parakeet' })
+      .mockResolvedValueOnce({ success: true, engine: 'parakeet' })
+      .mockResolvedValue({ success: true, engine: 'openai-asr' });
+    h.setConfig.mockResolvedValueOnce(replacementCloud).mockResolvedValueOnce(failed);
+    h.setKey.mockResolvedValueOnce(failed);
+
+    await expect(saveSetupCloudAsr(savedCloud, { ...replacementCloud, key: globalThis.crypto.randomUUID() }, activateCloud))
+      .rejects.toMatchObject({ kind: 'config' });
+    expect(h.setEngine).toHaveBeenLastCalledWith('parakeet', undefined, 'openai-asr');
+    expect(h.setConfig).toHaveBeenLastCalledWith(
+      { api_url: savedCloud.api_url, model: savedCloud.model },
+      { api_url: replacementCloud.api_url, model: replacementCloud.model },
+    );
+  });
+
+  it('keeps an already active cloud engine when key verification fails', async () => {
+    h.getEngine.mockResolvedValue({ success: true, engine: 'openai-asr' });
+    h.setConfig.mockResolvedValueOnce(replacementCloud).mockResolvedValueOnce(savedCloud);
+    h.setKey.mockResolvedValueOnce({ success: true, api_key_set: false });
+
+    await expect(saveSetupCloudAsr(savedCloud, { ...replacementCloud, key: globalThis.crypto.randomUUID() }, activateCloud))
+      .rejects.toMatchObject({ kind: 'key' });
+    expect(h.setEngine).not.toHaveBeenCalled();
+    expect(h.setConfig).toHaveBeenLastCalledWith(
+      { api_url: savedCloud.api_url, model: savedCloud.model },
+      { api_url: replacementCloud.api_url, model: replacementCloud.model },
+    );
+  });
+
   it('preserves an engine that changes while saving the cloud settings', async () => {
     h.setConfig.mockImplementationOnce(async () => {
       h.getEngine.mockResolvedValue({ success: true, engine: 'whisper' });

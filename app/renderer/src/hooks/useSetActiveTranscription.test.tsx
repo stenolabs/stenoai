@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
-import type { TranscriptionEngine } from '@/lib/ipc';
+import { beforeEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
+import type { StenoaiBridge, TranscriptionEngine } from '@/lib/ipc';
 import { useSetActiveTranscription, useTranscriptionEngine, useWhisperModels } from './useModels';
 
 const OLD_MODEL = 'previous-model';
@@ -74,6 +74,15 @@ async function setup() {
   });
   return result;
 }
+
+// Checked by typecheck:renderer. The mock accepts arbitrary arguments.
+test('only Whisper accepts a model in the engine IPC call', () => {
+  type Selection = Parameters<StenoaiBridge['transcriptionEngine']['set']>;
+  expectTypeOf<['whisper', string]>().toMatchTypeOf<Selection>();
+  expectTypeOf<[TranscriptionEngine, undefined, TranscriptionEngine]>().toMatchTypeOf<Selection>();
+  expectTypeOf<['parakeet', string]>().not.toMatchTypeOf<Selection>();
+  expectTypeOf<['openai-asr', string, 'whisper']>().not.toMatchTypeOf<Selection>();
+});
 
 describe('useSetActiveTranscription', () => {
   test.each([
