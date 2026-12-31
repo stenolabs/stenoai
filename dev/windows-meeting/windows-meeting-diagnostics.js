@@ -15,37 +15,45 @@ function createObserver({ helper = helperPath(), onSnapshot, onUnavailable = () 
     const proc = spawn(helper, ['--diagnostic', '--parent', String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     child = proc; status.launches++; onChild(proc);
     let lastLine = performance.now(), buffer = '';
+    // As in the app: a helper that cannot be killed is let go and replaced.
+    const kill = () => {
+      let sent = false;
+      try { sent = proc.kill(); } catch (_) { /* treated as not sent */ }
+      if (!sent && proc.exitCode === null) released();
+    };
     proc.stdin.on('error', () => {});
     // Fixed error enums only. stderr can never become trace content.
     proc.stderr.resume();
     proc.on('error', () => onUnavailable('helper-start-failed'));
     healthy = setTimeout(() => { backoff = 1000; }, 30000);
     watchdog = setInterval(() => {
-      if (performance.now() - lastLine > 15000) { onUnavailable('helper-heartbeat-timeout'); proc.kill(); }
+      if (performance.now() - lastLine > 15000) { onUnavailable('helper-heartbeat-timeout'); kill(); }
     }, 5000);
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', chunk => {
+      if (child !== proc) return;
       buffer += chunk;
       let end;
       while ((end = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
-        if (line.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; proc.kill(); return; }
+        if (line.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; kill(); return; }
         try {
           const snapshot = JSON.parse(line);
           if (!validateSnapshot(snapshot)) throw new Error('invalid-protocol');
           onSnapshot(snapshot); lastLine = performance.now();
-        } catch (_) { status.invalidMessages++; onUnavailable('invalid-protocol'); proc.kill(); return; }
+        } catch (_) { status.invalidMessages++; onUnavailable('invalid-protocol'); kill(); return; }
       }
-      if (buffer.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; proc.kill(); }
+      if (buffer.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; kill(); }
     });
-    proc.on('close', () => {
+    function released() {
       if (child !== proc) return;
       child = null; clearTimeout(healthy); clearInterval(watchdog);
       if (!stopped) {
         onUnavailable('helper-exited'); status.restarts++;
         restart = setTimeout(start, backoff); backoff = Math.min(backoff * 2, 30000);
       }
-    });
+    }
+    proc.on('close', released);
   }
   start();
   return { status, crash() { if (child) child.kill(); },
