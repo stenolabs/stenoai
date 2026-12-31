@@ -1918,7 +1918,7 @@ function summaryStemKey(summaryAbs) {
 function isSummaryBusy(summaryAbs) {
   const target = summaryStemKey(summaryAbs);
   const candidates = [];
-  for (const key of activeReprocessJobs.keys()) candidates.push(key);
+  for (const job of activeReprocessJobs) candidates.push(job.summaryFile);
   if (currentRecordingAppendTarget) candidates.push(currentRecordingAppendTarget);
   if (currentProcessingJob) {
     if (currentProcessingJob.appendTo) candidates.push(currentProcessingJob.appendTo);
@@ -4077,6 +4077,7 @@ ipcMain.handle('clear-state', async () => {
 
 ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, regenerateTitle, sessionName, retranscribe) => {
   let errorCode = 'generation_failed';
+  let endNoteJob = null;
   const rememberError = (error) => {
     const classified = classifyReprocessError(error);
     if (classified !== 'generation_failed') errorCode = classified;
@@ -4106,12 +4107,12 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
     // Surface this reprocess as in-flight on the queue payload so the
     // renderer can show the existing meeting row with a processing badge
     // even when the user navigates away from MeetingDetail mid-reprocess.
-    // Keyed by summaryFile in the activeReprocessJobs map so overlapping
+    // One entry per job in activeReprocessJobs, so overlapping
     // reprocess calls (e.g. user reprocesses A then navigates and
     // reprocesses B before A finishes) coexist. Removed in the finally
     // block below so a Python crash or spawn error doesn't leave it
     // stuck.
-    activeReprocessJobs.set(summaryFile, { summaryFile, sessionName: sessionName || null });
+    endNoteJob = beginNoteJob(summaryFile, sessionName);
 
     const reprocessSecrets = retranscribe
       ? { ...getAiEnv(), ...getTranscriptionEnv() }
@@ -4267,7 +4268,7 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
     if (errorCode === 'generation_failed') rememberError(error);
     return { success: false, error: 'Note generation failed', error_code: errorCode };
   } finally {
-    activeReprocessJobs.delete(summaryFile);
+    endNoteJob?.();
   }
 }));
 
@@ -4312,6 +4313,7 @@ ipcMain.handle('recording-available', async (event, summaryFile) => {
 });
 
 ipcMain.handle('generate-report-meeting', storageGate.work(async (event, summaryFile, templateId) => {
+  let endNoteJob = null;
   // Security: symlink-safe containment-check the renderer-supplied summary path
   // before ANY use of it — including the sessionName read below, which opens the
   // file directly — and use the canonical realPath downstream. Event/map keys
@@ -4337,7 +4339,7 @@ ipcMain.handle('generate-report-meeting', storageGate.work(async (event, summary
     sendDebugLog(`📄 Generating report for: ${summaryFile} (template: ${templateId})`);
     sendDebugLog(`$ stenoai ${args.join(' ')}`);
 
-    activeReprocessJobs.set(summaryFile, { summaryFile, sessionName });
+    endNoteJob = beginNoteJob(summaryFile, sessionName);
 
     const aiEnv = getAiEnv();
     const reportEnv = getBackendEnv(aiEnv);
@@ -4449,7 +4451,7 @@ ipcMain.handle('generate-report-meeting', storageGate.work(async (event, summary
     sendDebugLog(`❌ Report generation failed: ${error.message}`);
     return { success: false, error: error.message };
   } finally {
-    activeReprocessJobs.delete(summaryFile);
+    endNoteJob?.();
   }
 }));
 
@@ -4529,6 +4531,7 @@ ipcMain.handle('update-report', noteWrites.track(async (_e, summaryFile, reportI
 }));
 
 ipcMain.handle('regen-meeting-title', storageGate.work(async (event, summaryFile, sessionName) => {
+  let endNoteJob = null;
   try {
     // Security: symlink-safe containment-check the renderer-supplied summary path
     // and pass the canonical realPath to the backend CLI, not the raw string.
@@ -4541,9 +4544,8 @@ ipcMain.handle('regen-meeting-title', storageGate.work(async (event, summaryFile
     // Register this job so isSummaryBusy() sees it: regen-title rewrites the
     // ORIGINAL summary path after a model wait, so a delete during that wait would
     // let the regen resurrect the summary while commit unlinks the hidden copy +
-    // ancillaries = a resurrected note with lost audio. Keyed on the original
-    // summaryFile (isSummaryBusy canonicalizes keys); cleared in the finally.
-    activeReprocessJobs.set(summaryFile, { summaryFile, sessionName: sessionName || null });
+    // ancillaries = a resurrected note with lost audio. Ended in the finally.
+    endNoteJob = beginNoteJob(summaryFile, sessionName);
 
     const aiEnv = getAiEnv();
     const regenEnv = getBackendEnv(aiEnv);
@@ -4583,7 +4585,7 @@ ipcMain.handle('regen-meeting-title', storageGate.work(async (event, summaryFile
   } catch (error) {
     return { success: false, error: error.message };
   } finally {
-    activeReprocessJobs.delete(summaryFile);
+    endNoteJob?.();
   }
 }));
 
@@ -6662,7 +6664,7 @@ ipcMain.handle('get-queue-status', async () => {
     isProcessing,
     queueSize: processingQueue.length,
     currentJob: currentProcessingJob?.sessionName || null,
-    currentReprocesses: Array.from(activeReprocessJobs.values()),
+    currentReprocesses: Array.from(activeReprocessJobs),
     hasRecording: currentRecordingProcess !== null || systemAudioRecordingActive,
     isPaused: recordingRuntimeState.isPaused,
     elapsedSeconds: (currentRecordingProcess !== null || systemAudioRecordingActive)
@@ -7285,18 +7287,19 @@ let currentProcessingStartedAtMs = null;
 // Reprocess runs as a side-channel from the main processing queue (different
 // Python command, started directly from the reprocess-meeting IPC). Tracked
 // here so the renderer can show "this note is being regenerated" on Home
-// without confusing it with a queued recording. Map keyed by summaryFile so
-// overlapping reprocess calls coexist — earlier a single global raced: B's
-// IPC overwrote A's entry, and A's finally would null the state out while
-// B was still running, hiding B's badge. Entries are removed in each IPC's
-// finally so a Python crash or spawn error doesn't leave them stuck.
-//
-// NOTE (pre-existing, out of #234 scope): keyed by summaryFile, so TWO jobs on
-// the SAME summary path still overwrite each other's marker (and the first
-// finally clears it while the second runs). The reprocess UI's re-entrancy
-// guards prevent concurrent same-note jobs, so this isn't triggerable today; not
-// changed here to avoid altering the shared map's semantics.
-const activeReprocessJobs = new Map();
+// without confusing it with a queued recording. One entry per job, not per
+// note: two jobs can run on the same note (a title and a report), and the first
+// to finish must not take the other's protection away. Entries are removed in
+// each IPC's finally so a Python crash or spawn error doesn't leave them stuck.
+const activeReprocessJobs = new Set();
+
+// Registers a rewrite of a note; the returned function ends exactly this one.
+function beginNoteJob(summaryFile, sessionName) {
+  const job = { summaryFile, sessionName: sessionName || null };
+  activeReprocessJobs.add(job);
+  return () => activeReprocessJobs.delete(job);
+}
+
 let recordingRuntimeState = {
   startedAtMs: null,
   pausedAtMs: null,
@@ -7394,10 +7397,10 @@ function markRecordingResumed() {
     recordingRuntimeState.pausedTotalMs += Date.now() - recordingRuntimeState.pausedAtMs;
   }
   recordingRuntimeState.isPaused = false;
+  recordingRuntimeState.pausedByHand = false;
   recordingRuntimeState.pausedAtMs = null;
   updateTrayMenu();
 }
-  recordingRuntimeState.pausedByHand = false;
 
 function getRecordingElapsedSeconds() {
   if (!recordingRuntimeState.startedAtMs) {
@@ -8647,11 +8650,11 @@ ipcMain.handle('pause-recording-ui', async () => {
     if (systemAudioRecordingActive) {
       sendDebugLog('Pause: marking paused, renderer will pause MediaRecorder');
       markRecordingPaused();
+      // Only a resume by hand ends this pause, not a meeting that comes back.
+      recordingRuntimeState.pausedByHand = true;
       return { success: true, message: 'Recording paused' };
     }
     sendDebugLog('Pause failed: No recording in progress');
-      // Only a resume by hand ends this pause, not a meeting that comes back.
-      recordingRuntimeState.pausedByHand = true;
     return { success: false, error: 'No recording in progress' };
   } catch (error) {
     console.error('Pause recording UI error:', error.message);

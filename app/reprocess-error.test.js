@@ -47,11 +47,13 @@ assert.ok(registration, 'reprocess IPC registration must exist');
 const watchdogDeclaration = file.statements.find(statement =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'makeInactivityWatchdog');
 assert.ok(watchdogDeclaration, 'real inactivity watchdog must exist');
+const beginNoteJob = file.statements.find(statement =>
+  ts.isFunctionDeclaration(statement) && statement.name?.text === 'beginNoteJob');
 
 async function start(validationError) {
   let handler;
   const events = [];
-  const jobs = new Map();
+  const jobs = new Set();
   const proc = new EventEmitter();
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
@@ -59,7 +61,7 @@ async function start(validationError) {
   let nextTimer = 0;
   const timers = new Map();
   proc.kill = () => { proc.emit('close', null, 'SIGTERM'); return true; };
-  vm.runInNewContext(watchdogDeclaration.getText(file) + '\n' + registration.getText(file), {
+  vm.runInNewContext(watchdogDeclaration.getText(file) + '\n' + beginNoteJob.getText(file) + '\n' + registration.getText(file), {
     ipcMain: { handle: (_channel, fn) => { handler = fn; } },
     classifyReprocessError, makeLineReader, Buffer,
     storageGate: createStorageGate(),
@@ -182,4 +184,20 @@ test('watchdog termination preserves a specific preceding stream failure', async
   proc.stdout.emit('data', Buffer.from('STREAM_ERROR:model "synthetic" not found\n'));
   expireWatchdog();
   assert.equal((await promise).error_code, 'generation_model_unavailable');
+});
+
+test('the first of two jobs to end leaves the other registered', async () => {
+  const first = await start();
+  const other = { summaryFile: '/synthetic/meeting.md', sessionName: null };
+  first.jobs.add(other);
+  assert.equal(first.jobs.size, 2);
+  first.proc.emit('close', 0);
+  await first.promise;
+  assert.deepEqual([...first.jobs], [other]);
+});
+
+test('a refused job ends no other job', async () => {
+  const refused = await start('outside the notes folder');
+  assert.equal((await refused.promise).success, false);
+  assert.equal(refused.jobs.size, 0);
 });

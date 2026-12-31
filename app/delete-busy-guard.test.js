@@ -23,14 +23,14 @@ function declaration(name) {
 const out = path.resolve('/data/output');
 const note = (stem, dir = out) => path.join(dir, `${stem}_summary.md`);
 
-function context({ current = null, queue = [], outputDir = out } = {}) {
+function context({ current = null, queue = [], outputDir = out, jobs = [] } = {}) {
   const sandbox = vm.createContext({
     path,
     canonicalPathForCompare: (p) => p,
     getOutputDir: () => outputDir,
     currentProcessingJob: current,
     processingQueue: queue,
-    activeReprocessJobs: new Map(),
+    activeReprocessJobs: new Set(jobs),
     currentRecordingAppendTarget: null,
   });
   for (const name of ['summaryStemKey', 'summaryFileForAudio', 'isSummaryBusy', 'isJobNote']) {
@@ -104,4 +104,13 @@ test('delete-meeting asks both guards before it hides the note', () => {
   const guard = body.indexOf('isSummaryBusy(summaryPath) || isJobNote(summaryPath)');
   assert.ok(start !== -1 && guard !== -1);
   assert.ok(guard < body.indexOf('renameSync'), 'the guard must come before the rename');
+});
+
+test('a note stays busy until its last job has ended', () => {
+  const [title, report] = [{ summaryFile: note('interview') }, { summaryFile: note('interview') }];
+  const sandbox = context({ jobs: [title, report] });
+  sandbox.activeReprocessJobs.delete(title);
+  assert.equal(sandbox.isSummaryBusy(path.join(out, 'interview_summary.json')), true);
+  sandbox.activeReprocessJobs.delete(report);
+  assert.equal(sandbox.isSummaryBusy(note('interview')), false);
 });

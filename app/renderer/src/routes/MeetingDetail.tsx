@@ -638,6 +638,7 @@ function DetailContent({
   const onGenerateReport = (templateId: string) =>
     afterEditsSaved(() => generateReportNow(templateId));
   const generateReportNow = (templateId: string) => {
+    if (rebuildInFlight()) return;
     setStreamText('');
     setStreamPhase('analyzing');
     setChunkProgress(null);
