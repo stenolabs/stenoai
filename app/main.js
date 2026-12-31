@@ -9567,6 +9567,8 @@ function startMicMonitor() {
     clearTimeout(micMonitorRespawnTimer);
     micMonitorRespawnTimer = null;
   }
+  // Linux: pw-dump --monitor, turned into the same JSON events by
+  // linux-mic-monitor.js. Elsewhere: the bundled mic-monitor helper.
   const linux = process.platform === 'linux';
   const binPath = linux ? 'pw-dump' : getMicMonitorPath();
   if (!linux && !fs.existsSync(binPath)) {
@@ -9598,12 +9600,17 @@ function startMicMonitor() {
 
   // A helper that cannot be killed is let go: its output is ignored from then
   // on, and the usual restart starts a new one (it exits with Steno anyway).
-  const monitor = windowsMeetings.watch(proc, () => micMonitorProc === proc, () => finish(null, null));
+  const monitor = windowsMeetings.watch(proc, () => micMonitorProc === proc, () => finish(null, null),
+    (line) => { void handleMicEvent(line); });
 
   let buf = '';
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => {
-    if (monitor && !monitor.current()) return;
+    // Windows: framed, bounded and checked by windows-meeting-monitor.js.
+    if (monitor) {
+      monitor.data(chunk);
+      return;
+    }
     if (feedLinuxTracker) {
       // A monitor that was stopped or replaced no longer speaks for the mic.
       if (micMonitorProc === proc) feedLinuxTracker(chunk);
@@ -9612,21 +9619,18 @@ function startMicMonitor() {
     buf += chunk;
     let nl;
     while ((nl = buf.indexOf('\n')) >= 0) {
-      // The Windows limit is per message (measured before trimming): a backlog
-      // of valid snapshots that arrives in one chunk is not an overflow.
-      if (monitor?.overflow(nl)) { buf = ''; return; }
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       // A monitor that was stopped or replaced no longer speaks for the mic.
-      if (line && micMonitorProc === proc) {
-        monitor?.line(line);
-        void handleMicEvent(line);
-      }
+      if (line && micMonitorProc === proc) handleMicEvent(line);
     }
-    if (monitor?.overflow(buf.length)) buf = '';
   });
   // A last line without its newline, e.g. a stop written just before exiting.
   proc.stdout.on('end', () => {
+    if (monitor) {
+      monitor.end();
+      return;
+    }
     const line = buf.trim();
     buf = '';
     if (line && micMonitorProc === proc) handleMicEvent(line);

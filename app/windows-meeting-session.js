@@ -1,6 +1,7 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
-const { APPS, WindowsMeetingDetector, validateSnapshot } = require('./windows-meeting-detect');
+const { APPS, WindowsMeetingDetector } = require('./windows-meeting-detect');
+const monitorProtocol = require('./windows-meeting-monitor');
 
 // Windows-only recording ownership and observer policy. The shared main process
 // keeps notification/recording effects; all methods are inert on other platforms.
@@ -90,53 +91,19 @@ class WindowsMeetingSession {
     this.log('[auto-detect] continuing meeting after audio process change');
     return true;
   }
-  monitorOptions(parent) {
-    return this.isWindows ? { args: ['--parent', String(parent)], options: { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true } } : null;
-  }
-  get exitEvent() { return this.isWindows ? 'close' : 'exit'; }
-  watch(proc, current, abandon = () => {}) {
+  monitorOptions(parent) { return this.isWindows ? monitorProtocol.spawnOptions(parent) : null; }
+  // The helper's output, framed and bounded by the protocol module. An outage
+  // suspends the detector, which this session owns.
+  watch(proc, current, abandon = () => {}, onLine = () => {}) {
     if (!this.isWindows) return null;
-    const { setInterval, clearInterval } = this.timers;
-    let lastLine = this.now();
-    let protocolFailed = false;
-    proc.stdin.on('error', () => {});
-    // kill() returns false (or throws) when the signal could not be sent. The
-    // process may then live on without ever closing, so it is let go.
-    const kill = () => {
-      let sent = false;
-      try { sent = proc.kill(); } catch (_) { /* treated as not sent */ }
-      if (!sent && proc.exitCode === null) {
-        this.log('[auto-detect] Windows audio monitor could not be stopped; starting a new one');
-        abandon();
-      }
-    };
-    const timer = setInterval(() => {
-      if (current() && this.now() - lastLine > 15000) {
-        this.detector.suspend();
-        kill();
-      }
-    }, 5000);
-    return {
-      current: () => current() && !protocolFailed,
-      overflow: length => {
-        if (protocolFailed) return true;
-        if (length <= 128 * 1024) return false;
-        protocolFailed = true;
-        this.detector.suspend();
-        kill();
-        return true;
-      },
-      line: line => { try { if (validateSnapshot(JSON.parse(line))) lastLine = this.now(); } catch (_) { /* malformed protocol is not a heartbeat */ } },
-      close: () => { clearInterval(timer); if (current()) this.detector.suspend(); },
-    };
+    return monitorProtocol.attach(proc, {
+      current, abandon, onLine, onOutage: () => this.detector.suspend(),
+      log: this.log, now: this.now, timers: this.timers,
+    });
   }
   stopProcess(proc) {
     if (!this.isWindows) return false;
-    try { proc.stdin.end('stop\n'); } catch (_) { /* fallback below */ }
-    const timer = this.timers.setTimeout(() => {
-      if (proc.exitCode === null) { try { proc.kill(); } catch (_) { /* already gone */ } }
-    }, 3000);
-    timer.unref();
+    monitorProtocol.stop(proc, this.timers);
     return true;
   }
   stop() { if (this.isWindows) { this.enabled = false; this.detector.reset(); } }
