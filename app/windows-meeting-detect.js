@@ -19,6 +19,9 @@ const APPS = Object.freeze({
   'msedge.exe': ['Possible browser meeting (Edge)', 'browser'],
   'firefox.exe': ['Possible browser meeting (Firefox)', 'browser'],
   'brave.exe': ['Possible browser meeting (Brave)', 'browser'],
+  'vivaldi.exe': ['Possible browser meeting (Vivaldi)', 'browser'],
+  // Opera GX uses the same executable name.
+  'opera.exe': ['Possible browser meeting (Opera)', 'browser'],
 });
 const TIMING = Object.freeze({ start: 4000, end: 60000, gap: 10000 });
 

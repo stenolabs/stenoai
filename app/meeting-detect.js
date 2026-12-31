@@ -61,7 +61,7 @@ const isLinuxEvent = (evt) => evt.source === 'pipewire';
 function isBrowserApp(evt) {
   if (!evt || !evt.app_id) return false;
   if (evt.windowsMeeting === true && evt.detectionKind === 'browser' &&
-      /^windows:(chrome|msedge|firefox|brave)\.exe:family:[1-9]\d*$/.test(evt.app_id)) return true;
+      /^windows:(chrome|msedge|firefox|brave|vivaldi|opera)\.exe:family:[1-9]\d*$/.test(evt.app_id)) return true;
   return matches(isLinuxEvent(evt) ? LINUX_BROWSER_ALLOWLIST : BROWSER_ALLOWLIST, evt);
 }
 

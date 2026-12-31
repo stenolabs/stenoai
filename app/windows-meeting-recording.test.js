@@ -210,7 +210,7 @@ for (const pid of [42, 43]) test(`Windows resumes during grace with a new occurr
   assert.deepEqual(sent, []);
 });
 
-for (const process of ['chrome', 'msedge', 'firefox', 'brave']) {
+for (const process of ['chrome', 'msedge', 'firefox', 'brave', 'vivaldi', 'opera']) {
   for (const inEvent of [false, true]) test(`${process} prompts only during a calendar event`, async () => {
     const h = harness(), actions = [];
     const app_id = `windows:${process}.exe:family:1`;

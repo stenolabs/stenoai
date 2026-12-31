@@ -75,6 +75,7 @@ static std::string allowedName(std::wstring name) {
     static const wchar_t* names[] = { L"ms-teams.exe", L"teams.exe", L"zoom.exe", L"webex.exe",
         L"webexmta.exe", L"ciscocollabhost.exe", L"slack.exe", L"msteamsvdi.exe", L"hdxrtcengine.exe", L"hdxrtcmediaengine.exe", L"hdxteams.exe",
         L"wfica32.exe", L"selfservice.exe", L"receiver.exe", L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe",
+        L"vivaldi.exe", L"opera.exe",
 #ifdef STENOAI_MONITOR_TEST
         L"powershell.exe", L"pwsh.exe", L"wmplayer.exe", L"soundrecorder.exe",
 #endif

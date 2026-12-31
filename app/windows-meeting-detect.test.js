@@ -23,7 +23,7 @@ for (const process of ['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'we
     assert.deepEqual(h.events.map(e => e.event), ['start', 'stop', 'start']);
   });
 }
-for (const process of ['chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'wfica32.exe']) {
+for (const process of ['chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'vivaldi.exe', 'opera.exe', 'wfica32.exe']) {
   test(`${process}: playback/idle does not detect; duplex requires confirmation`, () => {
     const h = harness(); const rows = duplex(process);
     h.send(0, rows.filter(s => s.direction === 'render')); h.send(4000, rows.filter(s => s.direction === 'render'));
@@ -131,4 +131,13 @@ test('native output allowlist covers every process recognized by the classifier'
   const { APPS } = require('./windows-meeting-detect');
   const native = require('fs').readFileSync(require('path').join(__dirname, '../mic-monitor/windows/mic_monitor.cpp'), 'utf8');
   for (const process of Object.keys(APPS)) assert.ok(native.includes(`L"${process}"`), process);
+});
+test('exactly the Windows browsers are treated as browsers', () => {
+  // meeting-detect.js keeps its own list of them for the calendar check.
+  const { APPS } = require('./windows-meeting-detect');
+  const { isBrowserApp } = require('./meeting-detect');
+  for (const [process, [, kind]] of Object.entries(APPS)) {
+    const evt = { app_id: `windows:${process}:family:1`, windowsMeeting: true, detectionKind: kind };
+    assert.equal(isBrowserApp(evt), kind === 'browser', process);
+  }
 });
