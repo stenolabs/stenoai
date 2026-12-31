@@ -193,7 +193,10 @@ public:
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return changed(); }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return changed(); }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { return changed(); }
-    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return changed(); }
+    // Property changes (volume, format, names) can come in bursts. Waking for
+    // each would write a snapshot per event; the next two-second round picks
+    // the change up through the dirty flag instead.
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { dirty = true; return S_OK; }
 };
 
 static bool snapshot(const std::vector<std::unique_ptr<Endpoint>>& endpoints, bool healthy
