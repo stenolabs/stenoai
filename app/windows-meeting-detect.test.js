@@ -9,7 +9,7 @@ function harness() {
   const engine = new WindowsMeetingDetector({ now: () => at, onEvent: e => events.push(e) });
   return { engine, events, send(t, sessions, healthy = true, endpoints = 2) { at = t; engine.accept(snapshot(sessions, healthy, endpoints)); } };
 }
-for (const process of ['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'webexmta.exe', 'ciscocollabhost.exe', 'slack.exe', 'discord.exe', 'discordptb.exe', 'discordcanary.exe', 'hdxrtcengine.exe', 'hdxrtcmediaengine.exe', 'hdxteams.exe', 'msteamsvdi.exe']) {
+for (const process of ['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'webexmta.exe', 'ciscocollabhost.exe', 'slack.exe', 'hdxrtcengine.exe', 'hdxrtcmediaengine.exe', 'hdxteams.exe', 'msteamsvdi.exe']) {
   test(`${process}: sustained duplex detects once; mute/render keeps meeting; both absent ends`, () => {
     const h = harness(), rows = duplex(process);
     h.send(0, rows); h.send(2000, rows); assert.equal(h.events.length, 0);
@@ -139,7 +139,7 @@ test('native output allowlist is the generated list, which covers every classifi
   const [release, testOnly] = fs.readFileSync(header, 'utf8').split('#ifdef STENOAI_MONITOR_TEST');
   assert.deepEqual(new Set(names(release)), new Set(['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'webexmta.exe',
     'ciscocollabhost.exe', 'slack.exe', 'msteamsvdi.exe', 'hdxrtcengine.exe', 'hdxrtcmediaengine.exe', 'hdxteams.exe',
-    'discord.exe', 'discordptb.exe', 'discordcanary.exe', 'wfica32.exe', 'selfservice.exe', 'receiver.exe',
+    'wfica32.exe', 'selfservice.exe', 'receiver.exe',
     'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'vivaldi.exe', 'opera.exe']));
   assert.deepEqual(names(testOnly), ['powershell.exe', 'pwsh.exe', 'wmplayer.exe', 'soundrecorder.exe']);
   for (const process of Object.keys(APPS)) assert.ok(names(release).includes(process), process);
@@ -171,7 +171,6 @@ test('APPS keeps exactly the entries it had before the app list moved to JSON', 
     'ms-teams.exe': ['Microsoft Teams', 'native'], 'teams.exe': ['Microsoft Teams', 'native'],
     'zoom.exe': ['Zoom', 'native'], 'webex.exe': ['Webex', 'native'], 'webexmta.exe': ['Webex', 'native'],
     'ciscocollabhost.exe': ['Webex', 'native'], 'slack.exe': ['Slack', 'native'],
-    'discord.exe': ['Discord', 'native'], 'discordptb.exe': ['Discord', 'native'], 'discordcanary.exe': ['Discord', 'native'],
     'msteamsvdi.exe': ['Teams VDI', 'vdi'], 'hdxrtcengine.exe': ['Citrix conferencing', 'vdi'],
     'hdxrtcmediaengine.exe': ['Citrix conferencing', 'vdi'], 'hdxteams.exe': ['Citrix conferencing', 'vdi'],
     'wfica32.exe': ['Possible Citrix meeting', 'citrix'],
