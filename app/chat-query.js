@@ -39,6 +39,14 @@ function httpErrorCode(status) {
   return HTTP_ERROR_CODES[status] ?? 'unknown';
 }
 
+// A code an org adapter sends on an error line. Its model runs on the
+// organisation's side, so the local Ollama and model-download notices would
+// point the person at the wrong thing.
+function adapterErrorCode(value) {
+  const code = aiErrorCode(value);
+  return code === 'ollama-unreachable' || code === 'model-missing' ? 'unknown' : code;
+}
+
 // A failed answer as query-done carries it: the fixed message and a code,
 // never the text of whoever failed.
 function chatFailure(code) {
@@ -163,5 +171,5 @@ function runQuery({ spawn, backend, env, cwd, payload, send, onFinish, timeoutMs
 
 module.exports = {
   validateRequest, liveSnapshot, runQuery, chatProviderEnv, aiErrorCode, AI_ERROR_CODES, refusal, queryFailure,
-  httpErrorCode, chatFailure,
+  httpErrorCode, chatFailure, adapterErrorCode,
 };

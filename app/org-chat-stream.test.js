@@ -124,3 +124,17 @@ test('a chat without an org session is an auth failure', async () => {
   const sent = await run([], { signedIn: false });
   assert.deepEqual(sent.at(-1), { channel: 'query-done', queryId: 's1', success: false, error: FIXED, errorCode: 'auth' });
 });
+
+test('an adapter cannot point the person at the local Ollama or a model download', async () => {
+  for (const code of ['ollama-unreachable', 'model-missing']) {
+    const sent = await run([{ type: 'error', code }, { type: 'done' }]);
+    assert.equal(sent.at(-1).errorCode, 'unknown', code);
+  }
+});
+
+test('an error line keeps its code when the connection then breaks', async () => {
+  for (const raw of [`${JSON.stringify({ type: 'error', code: 'quota' })}\n`, JSON.stringify({ type: 'error', code: 'quota' })]) {
+    const sent = await run([], { raw, breakOff: true });
+    assert.deepEqual(sent.at(-1), { channel: 'query-done', queryId: 's1', success: false, error: FIXED, errorCode: 'quota' });
+  }
+});

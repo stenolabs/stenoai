@@ -4654,7 +4654,7 @@ const activeQueryProcs = new Map();
 const contextQueries = new Map();
 const {
   validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode,
-  refusal: chatRefusal, queryFailure, httpErrorCode, chatFailure,
+  refusal: chatRefusal, queryFailure, httpErrorCode, chatFailure, adapterErrorCode,
 } = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
@@ -17367,7 +17367,8 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
       credentials: 'omit',
     });
     if (!res.ok) {
-      try { await res.text(); } catch (_) {}
+      // Its text is not shown, so it is not read either.
+      try { await res.body?.cancel?.(); } catch (_) {}
       if (res.status === 401 && sameOrgSession(loadOrgSession(), session) && loadOrgSession()?.token === session.token) {
         // Same reasoning as the orgFetch 401 path above — clear the
         // session AND restore pre-adapter provider so future processing
@@ -17402,7 +17403,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
           safeSend('query-chunk', { queryId: streamId, chunk: obj.text });
         } else if (obj.type === 'error') {
           success = false;
-          errorCode = obj.code;
+          errorCode = adapterErrorCode(obj.code);
         } else if (obj.type === 'done') {
           // Carries usage info; we don't surface it for now.
           sawDone = true;
@@ -17426,9 +17427,18 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
     } else {
       // A last "done" line that came without its newline before the
       // connection broke: the answer was complete.
-      let lastDone = false;
-      try { lastDone = JSON.parse(buffer.trim()).type === 'done'; } catch (_) {}
-      if (lastDone) {
+      let last = null;
+      try { last = JSON.parse(buffer.trim()); } catch (_) {}
+      if (last?.type === 'error') {
+        success = false;
+        errorCode = adapterErrorCode(last.code);
+      }
+      // The adapter said why the answer failed: that stays the reason.
+      if (!success) {
+        safeSend('query-done', { queryId: streamId, ...chatFailure(errorCode) });
+        return;
+      }
+      if (last?.type === 'done') {
         safeSend('query-done', success ? { queryId: streamId, success, error: null } : { queryId: streamId, ...chatFailure(errorCode) });
         return;
       }
