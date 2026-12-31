@@ -267,7 +267,7 @@ MIN_SEGMENT_S = 0.25
 
 
 def _session(model: str):
-    import onnxruntime as ort
+    from src.onnx_runtime import ort
 
     # onnxruntime does not notice changed weights, it computes with them. And a
     # damaged file counts as installed until it is gone: then Settings offers

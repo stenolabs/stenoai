@@ -132,6 +132,7 @@ def _load_model(model_id: str) -> Any:
         # at import time), same as maybe_enable_offline.
         disable_implicit_hf_token()
         try:
+            from src import onnx_runtime  # noqa: F401  (before onnx_asr, which imports onnxruntime)
             import onnx_asr
         except ImportError as e:
             raise ImportError(
