@@ -16,22 +16,25 @@ const pieces = file.statements.filter((s) => {
     || (ts.isVariableStatement(s) && text.startsWith('const orgStreamAborters'));
 }).map((s) => s.getText(file));
 
-async function run(lines, { raw, breakOff } = {}) {
+async function run(lines, { raw, breakOff, status = 200, detail = '', signedIn = true } = {}) {
   let handler;
   const sent = [];
   const body = raw ?? lines.map((l) => `${JSON.stringify(l)}\n`).join('');
   const sandbox = {
     Map, JSON, TextDecoder, AbortController, Promise, Error,
+    ...require('./chat-query'),
     ipcMain: { on: (_name, fn) => { handler = fn; } },
-    loadOrgSession: () => ({ adapterUrl: 'https://a', token: 't' }),
+    loadOrgSession: () => (signedIn ? { adapterUrl: 'https://a', token: 't' } : null),
+    sameOrgSession: () => false,
     clearOrgSession: () => {},
     restorePreAdapterProvider: async () => {},
     net: {
       fetch: async () => {
         let given = false;
         return {
-          ok: true,
-          status: 200,
+          ok: status < 400,
+          status,
+          text: async () => detail,
           body: {
             getReader: () => ({
               cancel: async () => {},
@@ -93,4 +96,31 @@ test('a last "done" line without its newline still ends the answer', async () =>
 test('a connection that breaks off after "done" keeps the answer', async () => {
   const sent = await run([{ type: 'chunk', text: 'Hallo' }, { type: 'done' }], { breakOff: true });
   assert.equal(sent.at(-1).success, true);
+});
+
+// The chat shows a failure with a code as a fixed notice; one without a code
+// would print the adapter's text as if it were the answer.
+const FIXED = 'Unable to answer. Check your AI provider and try again.';
+
+test('an error line is a failure with a code, not answer text', async () => {
+  const sent = await run([{ type: 'chunk', text: 'Hal' }, { type: 'error', error: 'upstream said: secret detail' }, { type: 'done' }]);
+  assert.deepEqual(sent.at(-1), { channel: 'query-done', queryId: 's1', success: false, error: FIXED, errorCode: 'unknown' });
+});
+
+test('an error line that names a known code keeps it', async () => {
+  const sent = await run([{ type: 'error', error: 'over quota', code: 'quota' }, { type: 'done' }]);
+  assert.equal(sent.at(-1).errorCode, 'quota');
+});
+
+test('an HTTP failure of the adapter has a code and none of its text', async () => {
+  for (const [status, code] of [[401, 'auth'], [403, 'auth'], [402, 'quota'], [429, 'rate-limit'], [503, 'rate-limit'],
+    [413, 'context-too-long'], [504, 'timeout'], [500, 'unknown'], [404, 'unknown']]) {
+    const sent = await run([], { status, detail: 'adapter detail' });
+    assert.deepEqual(sent.at(-1), { channel: 'query-done', queryId: 's1', success: false, error: FIXED, errorCode: code }, `HTTP ${status}`);
+  }
+});
+
+test('a chat without an org session is an auth failure', async () => {
+  const sent = await run([], { signedIn: false });
+  assert.deepEqual(sent.at(-1), { channel: 'query-done', queryId: 's1', success: false, error: FIXED, errorCode: 'auth' });
 });

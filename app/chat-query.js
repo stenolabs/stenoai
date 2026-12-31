@@ -28,6 +28,23 @@ function queryFailure(error) {
   return { success: false, error: ERROR, errorCode: aiErrorCode(error?.code) };
 }
 
+// An HTTP status of the org adapter as one of the codes above, as
+// src/ai_errors.py classifies a provider's status. A 404 is the adapter's own
+// route, not a missing model, so it stays 'unknown'.
+const HTTP_ERROR_CODES = {
+  401: 'auth', 402: 'quota', 403: 'auth', 408: 'timeout', 413: 'context-too-long',
+  429: 'rate-limit', 503: 'rate-limit', 504: 'timeout', 524: 'timeout', 529: 'rate-limit',
+};
+function httpErrorCode(status) {
+  return HTTP_ERROR_CODES[status] ?? 'unknown';
+}
+
+// A failed answer as query-done carries it: the fixed message and a code,
+// never the text of whoever failed.
+function chatFailure(code) {
+  return { success: false, error: ERROR, errorCode: aiErrorCode(code) };
+}
+
 function aiErrorCode(value) {
   const code = typeof value === 'string' ? value.trim() : '';
   return AI_ERROR_CODES.has(code) ? code : 'unknown';
@@ -144,4 +161,7 @@ function runQuery({ spawn, backend, env, cwd, payload, send, onFinish, timeoutMs
   return { cancel: () => finish(false, 'Answer stopped.') };
 }
 
-module.exports = { validateRequest, liveSnapshot, runQuery, chatProviderEnv, aiErrorCode, AI_ERROR_CODES, refusal, queryFailure };
+module.exports = {
+  validateRequest, liveSnapshot, runQuery, chatProviderEnv, aiErrorCode, AI_ERROR_CODES, refusal, queryFailure,
+  httpErrorCode, chatFailure,
+};
