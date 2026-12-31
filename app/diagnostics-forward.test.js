@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { isDiagnosticStdoutLine, sanitizeArgsForLog } = require('./diagnostics-filter');
+const { isDiagnosticStdoutLine, sanitizeArgsForLog, withoutRecordingName } = require('./diagnostics-filter');
 
 // isDiagnosticStdoutLine is the predicate behind main.js's
 // forwardDiagnosticStdout: a line reaches the shareable debug buffer only when
@@ -140,4 +140,14 @@ test('non-denylisted commands echo verbatim', () => {
 test('empty or non-array args yield an empty string', () => {
   assert.strictEqual(sanitizeArgsForLog([]), '');
   assert.strictEqual(sanitizeArgsForLog(null), '');
+});
+
+test('an inference profile and a recording\'s title stay out of the log', () => {
+  assert.equal(
+    sanitizeArgsForLog(['set-bedrock-inference-profile', 'arn:aws:bedrock:eu-central-1:123456789012:x']),
+    'set-bedrock-inference-profile <redacted>',
+  );
+  assert.equal(withoutRecordingName('/x/recordings/sysaudio-1767-Talk_with_Anna.webm'), 'sysaudio-1767-<redacted>');
+  assert.equal(withoutRecordingName('C:\\x\\Talk with Anna.m4a'), '<redacted>');
+  assert.equal(withoutRecordingName(null), '<redacted>');
 });

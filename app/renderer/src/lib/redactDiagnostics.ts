@@ -79,8 +79,14 @@ const SCHEMELESS_CREDS_RE = new RegExp(
 
 // macOS home: /Users/<name>/ -> ~/   (any username)
 const MAC_HOME_RE = /\/Users\/[^/\\]+\//gi;
-// Windows home: C:\Users\<name>\ -> ~\   (case-insensitive drive + "Users")
-const WIN_HOME_RE = /[A-Za-z]:\\Users\\[^\\]+\\/gi;
+// Windows home: C:\Users\<name>\ -> ~\   (case-insensitive drive + "Users").
+// Python tracebacks and JSON double every backslash, so one or more count as a
+// separator. The second form is a home without anything after it
+// (USERPROFILE=C:\Users\alice).
+const WIN_HOME_RE = new RegExp(
+  `[A-Za-z]:\\\\+Users\\\\+(?:[^\\\\/"<>|:*?]+(\\\\+)|[^\\\\/<>|:*?${TOKEN_END_CHARS}]+(?=$|${TOKEN_END}))`,
+  'gi',
+);
 // Linux home: /home/<name>, /var/home/<name> (Fedora Atomic) and /root -> ~,
 // also without a trailing slash (HOME=/home/alice) and right after scheme://
 // (file:///home/..., sqlite:///home/...). Only at the start of a path, so
@@ -93,13 +99,23 @@ const LINUX_HOME_RE =
 // a second pass does not read ~ as a host name and drop the rest of the path.
 const afterScheme = (text: string, offset: number) => /:\/\/$/.test(text.slice(0, offset));
 
+// The same with an extension Steno itself writes or imports. It runs first,
+// because an imported file keeps its name, dots included: in
+// `.../output/Budget v1.2 with Anna_summary.md` the general rule below would
+// take `.2` for the extension and leave the rest.
+const KNOWN_EXT = 'md|json|txt|wav|webm|m4a|mp3|mp4|mov|ogg|opus|flac|aac|caf|bak|tmp|part';
+const DATA_DIR_KNOWN_EXT_RE = new RegExp(
+  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\"]*?)(\\.(?:${KNOWN_EXT}))(?=$|${TOKEN_END})`,
+  'gi',
+);
+
 // A data-dir path segment with a file extension, possibly containing spaces and
 // unicode in the basename: `.../output/Weekly Team Sync_report.md`. We anchor on
 // a preceding separator + the known dir, redact the basename (no separators),
 // and keep the final `.<ext>`. Lazy basename so the extension is the LAST dotted
 // group before a token boundary.
 const DATA_DIR_WITH_EXT_RE = new RegExp(
-  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\])([^/\\\\]*?)(\\.[A-Za-z0-9]+)(?=$|${TOKEN_END})`,
+  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\]*?)(\\.[A-Za-z0-9]+)(?=$|${TOKEN_END})`,
   'gi',
 );
 
@@ -112,9 +128,13 @@ const DATA_DIR_WITH_EXT_RE = new RegExp(
 // extensioned file (both handled by DATA_DIR_WITH_EXT_RE, which runs first),
 // keeping the pass idempotent.
 const DATA_DIR_NO_EXT_RE = new RegExp(
-  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\])([^/\\\\${STRONG_TERM}.]+)(?=$|${TOKEN_END})`,
+  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\${STRONG_TERM}.]+)(?=$|${TOKEN_END})`,
   'gi',
 );
+
+// A recording's file name without a directory in front, as main logs it:
+// `sysaudio-<time>-<title>`. The title has only these characters.
+const RECORDING_NAME_RE = /\b(sysaudio-\d+)-[A-Za-z0-9_-]+/g;
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -140,21 +160,26 @@ function redactLine(line: string, storageRoot?: string): string {
   if (typeof storageRoot === 'string' && storageRoot.length > 0) {
     const root = storageRoot.replace(/[/\\]+$/, '');
     if (root.length > 0) {
-      out = out.replace(new RegExp(escapeRegExp(root), 'g'), '~');
+      // A backslash may be doubled, as in Python tracebacks and JSON.
+      out = out.replace(new RegExp(escapeRegExp(root).replace(/\\\\/g, '\\\\+'), 'g'), '~');
     }
   }
 
   // 3. Home dir -> ~ (all platforms). Covers the default app-support path too.
   out = out.replace(MAC_HOME_RE, '~/');
-  out = out.replace(WIN_HOME_RE, '~\\');
+  out = out.replace(WIN_HOME_RE, (_m, separator?: string) => `~${separator ?? ''}`);
   out = out.replace(LINUX_HOME_RE, (_m, offset: number, text: string) =>
     afterScheme(text, offset) ? '/~' : '~',
   );
 
   // 4. Data-dir basenames -> <redacted>.<ext>. Extension case first, then the
   //    no-extension single-token case (mutually exclusive by construction).
+  out = out.replace(DATA_DIR_KNOWN_EXT_RE, '$1<redacted>$3');
   out = out.replace(DATA_DIR_WITH_EXT_RE, '$1<redacted>$3');
   out = out.replace(DATA_DIR_NO_EXT_RE, '$1<redacted>');
+
+  // 5. Recording names without a directory.
+  out = out.replace(RECORDING_NAME_RE, '$1-<redacted>');
 
   return out;
 }

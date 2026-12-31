@@ -186,7 +186,7 @@ const { parseSetupCheckOutput } = require('./setup-check-parse');
 const { parseSpeakerModelStatusOutput } = require('./speaker-model-status');
 const { createSpeakerModelPreparer } = require('./speaker-model-prepare');
 const { reprepareSpeakerModelsAfterUpgrade } = require('./speaker-model-upgrade');
-const { isDiagnosticStdoutLine, sanitizeArgsForLog } = require('./diagnostics-filter');
+const { isDiagnosticStdoutLine, sanitizeArgsForLog, withoutRecordingName } = require('./diagnostics-filter');
 const { ImcpClient, IMCP_DOWNLOAD_URL, IMCP_HOMEBREW } = require('./imcp-client');
 const { CallerId } = require('./caller-id');
 // Pure analytics bucketing/classification/sanitization lives in
@@ -8113,7 +8113,7 @@ function clearNoteProcessingFlag(summaryFile) {
     const tmp = `${summaryFile}.tmp-${Date.now()}`;
     fs.writeFileSync(tmp, out, 'utf8');
     fs.renameSync(tmp, summaryFile);
-    sendDebugLog(`[instant-stop] cleared stuck processing flag: ${path.basename(summaryFile)}`);
+    sendDebugLog(`[instant-stop] cleared stuck processing flag: ${withoutRecordingName(summaryFile)}`);
   } catch (e) {
     sendDebugLog(`[instant-stop] failed to clear processing flag: ${e.message}`);
   }
@@ -8769,7 +8769,7 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
           });
           instantNoteNotes.set(activeSysAudioSummaryFile, notesText.trim());
           instantSummaryFile = activeSysAudioSummaryFile;
-          sendDebugLog(`[instant-stop] wrote placeholder note: ${path.basename(activeSysAudioSummaryFile)}`);
+          sendDebugLog(`[instant-stop] wrote placeholder note: ${withoutRecordingName(activeSysAudioSummaryFile)}`);
         }
       }
     } catch (e) {
@@ -13402,7 +13402,7 @@ ipcMain.handle('open-system-audio-file', async (_event, sessionName, recordingId
     // its partial file on disk under recordings/ — abandoned rather than
     // processed, since no clean stop handed it to the queue.
     if (activeSysAudioWriteStream) {
-      sendDebugLog(`[sysaudio] abandoning unclosed prior recording ${path.basename(activeSysAudioFilePath || '')}`);
+      sendDebugLog(`[sysaudio] abandoning unclosed prior recording ${withoutRecordingName(activeSysAudioFilePath)}`);
       try { activeSysAudioWriteStream.end(); } catch (_) { /* already ended */ }
       activeSysAudioWriteStream = null;
       activeSysAudioFilePath = null;
@@ -13440,7 +13440,7 @@ ipcMain.handle('open-system-audio-file', async (_event, sessionName, recordingId
     });
     callerId?.recordingStarted(noteStem(currentRecordingAppendTarget || filePath));
     activeSysAudioBytesWritten = 0;
-    sendDebugLog(`[sysaudio] opened ${filename} for incremental write`);
+    sendDebugLog(`[sysaudio] opened ${withoutRecordingName(filename)} for incremental write`);
     return { success: true, filePath };
   } catch (error) {
     sendDebugLog(`Error opening system audio file: ${error.message}`);
@@ -13509,10 +13509,10 @@ ipcMain.handle('close-system-audio-file', async (_event, recordingId) => {
     if (bytesWritten === 0) {
       try { fs.unlinkSync(filePath); } catch (_) { /* */ }
       pendingRecordings.clearPending(filePath);
-      sendDebugLog(`[sysaudio] closed empty recording, removed ${path.basename(filePath)}`);
+      sendDebugLog(`[sysaudio] closed empty recording, removed ${withoutRecordingName(filePath)}`);
       return { success: false, error: 'Empty recording (no audio captured)' };
     }
-    sendDebugLog(`[sysaudio] closed ${path.basename(filePath)} (${bytesWritten} bytes)`);
+    sendDebugLog(`[sysaudio] closed ${withoutRecordingName(filePath)} (${bytesWritten} bytes)`);
     return { success: true, filePath };
   } catch (error) {
     sendDebugLog(`Error closing system audio file: ${error.message}`);
@@ -15687,7 +15687,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
   // meeting. Title collisions (two same-named meetings) are an accepted edge for a
   // heads-up notification.
   if (currentRecordingSessionName && currentRecordingSessionName === event.title) {
-    sendDebugLog(`[premeeting] suppressed — already recording "${event.title}"`);
+    sendDebugLog('[premeeting] suppressed — already recording this event');
     return { shown: false, action: null };
   }
 
