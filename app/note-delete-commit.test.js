@@ -192,3 +192,73 @@ test('a hidden file that was replaced is put back, not removed, once its place i
   assert.equal(fs.readFileSync(entry.originalSummaryPath, 'utf8'), 'another file');
   for (const p of entry.ancillaryPaths) assert.equal(fs.existsSync(p), true);
 });
+
+test('a note on a drive that is gone is kept, and its cards stay, until the drive is back', async (t) => {
+  const { entry, commit, seen, at } = setup(t);
+  // The external drive is unplugged during the Undo window: the whole note
+  // folder is out of reach, the note itself is still on the drive.
+  const unplugged = at('..', `${path.basename(at())}-unplugged`);
+  fs.renameSync(at(), unplugged);
+  t.after(() => fs.rmSync(unplugged, { recursive: true, force: true }));
+  assert.equal(await commit(entry), 'kept');
+  assert.equal(seen.gone, 0, 'the cards of a note that is still on the drive stay');
+  assert.equal(seen.done, 0);
+  assert.equal(seen.retries.length, 1, 'it is tried again later');
+  // Plugged in again, the next try finishes the delete.
+  fs.renameSync(unplugged, at());
+  assert.equal(await commit(entry), 'done');
+  assert.equal(seen.gone, 1);
+});
+
+test('a hidden note file removed by hand, with its folder in reach, ends the delete', async (t) => {
+  const { entry, commit, seen } = setup(t);
+  fs.rmSync(entry.hiddenSummaryPath);
+  assert.equal(await commit(entry), 'done');
+  assert.equal(seen.gone, 1);
+});
+
+test('a drive that goes while the note file is on its way to the trash keeps the cards', async (t) => {
+  let unplugged;
+  const { entry, commit, seen, at } = setup(t, {
+    trashItem: () => {
+      unplugged = at('..', `${path.basename(at())}-unplugged`);
+      fs.renameSync(at(), unplugged);
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+  });
+  t.after(() => unplugged && fs.rmSync(unplugged, { recursive: true, force: true }));
+  // The note file was back in its place when the drive went: that is where it
+  // shows again once the drive is back.
+  assert.equal(await commit(entry), 'visible');
+  assert.equal(seen.gone, 0);
+  assert.equal(fs.existsSync(path.join(unplugged, 'output', 'call_summary.md')), true);
+});
+
+test('another drive at the same path is not taken for the note\'s own', async (t) => {
+  const { entry, commit, seen, at } = setup(t);
+  const unplugged = at('..', `${path.basename(at())}-unplugged`);
+  fs.renameSync(at(), unplugged);
+  t.after(() => fs.rmSync(unplugged, { recursive: true, force: true }));
+  // Another drive with notes of its own, mounted where the first one was.
+  for (const dir of ['output', 'recordings']) fs.mkdirSync(at(dir), { recursive: true });
+  fs.writeFileSync(at('recordings', 'call.webm'), 'another recording');
+  assert.equal(await commit(entry), 'kept');
+  assert.equal(seen.gone, 0);
+  assert.equal(fs.readFileSync(at('recordings', 'call.webm'), 'utf8'), 'another recording');
+});
+
+test('a drive that goes while the rest of a deleted note is removed ends the delete once', async (t) => {
+  let unplugged;
+  const { entry, commit, seen, at } = setup(t, {
+    trashItem: (p) => {
+      if (p !== entry.ancillaryPaths[0]) return;
+      unplugged = at('..', `${path.basename(at())}-unplugged`);
+      fs.renameSync(at(), unplugged);
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    },
+  });
+  t.after(() => unplugged && fs.rmSync(unplugged, { recursive: true, force: true }));
+  entry.ancillaryPaths.push(null); // a path the remover cannot take throws
+  assert.equal(await commit(entry), 'done');
+  assert.equal(seen.gone, 1);
+});

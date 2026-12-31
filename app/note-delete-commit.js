@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('path');
+
 // Finishes the delete of a note once its Undo window is over. `entry` is the
 // pending delete main.js keeps: its note file is hidden in .pending-delete/,
 // everything else that belongs to the note is still where it was.
@@ -22,7 +24,27 @@ function createDeleteCommit({
   // 'done'    the note is gone
   // 'kept'    nothing changed: the note file is still hidden, try again later
   // 'visible' the note could not be removed and is back in place
+  // The folder in .pending-delete/ that holds this delete's note file. It goes
+  // only once the delete is done (onDone), so while it is not there the drive
+  // of the note is out of reach (unplugged, unmounted, another drive at the same
+  // path), not the note gone: the note is still on that drive, comes back with
+  // it, and so must its cards. A link is followed, as a drive behind it counts.
+  function pendingFolderThere(entry) {
+    try {
+      return fs.statSync(path.dirname(entry.hiddenSummaryPath)).isDirectory();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // The note's file at the time its drive went: back in its place, or hidden.
+  function outOfReach(entry) {
+    log('delete: the note folder is out of reach, trying again later');
+    return entry.movedBack ? 'visible' : 'kept';
+  }
+
   async function run(entry) {
+    if (!pendingFolderThere(entry)) return outOfReach(entry);
     for (const marker of entry.markerPaths) {
       if (!remover.unlinkBestEffort(marker)) return 'kept';
     }
@@ -43,6 +65,9 @@ function createDeleteCommit({
     if (!(await remover.remove(source, entry.versions))) {
       return source === entry.originalSummaryPath ? 'visible' : 'kept';
     }
+    // A drive that went during the removal makes the file look removed.
+    if (!pendingFolderThere(entry)) return outOfReach(entry);
+    entry.noteGone = true;
     onNoteGone(entry);
     // The rest is hygiene, not the note: one that stays behind is only logged.
     // All at once: a quit waits only so long, and what is not through by then
@@ -93,6 +118,9 @@ function createDeleteCommit({
     entry.commit = run(entry)
       .catch((err) => {
         log(`delete: not finished: ${err?.code || err?.name || 'error'}`);
+        // Past the note file only the rest was left, which is hygiene.
+        if (entry.noteGone) return 'done';
+        if (!pendingFolderThere(entry)) return outOfReach(entry);
         if (pathIsOccupied(entry.hiddenSummaryPath)) return 'kept';
         return pathIsOccupied(entry.originalSummaryPath) ? 'visible' : 'done';
       })
