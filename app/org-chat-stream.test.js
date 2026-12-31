@@ -16,7 +16,7 @@ const pieces = file.statements.filter((s) => {
     || (ts.isVariableStatement(s) && text.startsWith('const orgStreamAborters'));
 }).map((s) => s.getText(file));
 
-async function run(lines, { raw, breakOff, status = 200, detail = '', signedIn = true } = {}) {
+async function run(lines, { raw, breakOff, status = 200, detail = '', signedIn = true, textReads } = {}) {
   let handler;
   const sent = [];
   const body = raw ?? lines.map((l) => `${JSON.stringify(l)}\n`).join('');
@@ -34,7 +34,7 @@ async function run(lines, { raw, breakOff, status = 200, detail = '', signedIn =
         return {
           ok: status < 400,
           status,
-          text: async () => detail,
+          text: async () => { if (textReads) textReads.count++; return detail; },
           body: {
             getReader: () => ({
               cancel: async () => {},
@@ -115,8 +115,10 @@ test('an error line that names a known code keeps it', async () => {
 test('an HTTP failure of the adapter has a code and none of its text', async () => {
   for (const [status, code] of [[401, 'auth'], [403, 'auth'], [402, 'quota'], [429, 'rate-limit'], [503, 'rate-limit'],
     [413, 'context-too-long'], [504, 'timeout'], [500, 'unknown'], [404, 'unknown']]) {
-    const sent = await run([], { status, detail: 'adapter detail' });
+    const textReads = { count: 0 };
+    const sent = await run([], { status, detail: 'adapter detail', textReads });
     assert.deepEqual(sent.at(-1), { channel: 'query-done', queryId: 's1', success: false, error: FIXED, errorCode: code }, `HTTP ${status}`);
+    assert.equal(textReads.count, 0, `the body of HTTP ${status} is not read`);
   }
 });
 

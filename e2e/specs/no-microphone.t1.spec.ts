@@ -157,6 +157,11 @@ test('no microphone and no system audio fails the start and stops live transcrip
   await expect
     .poll(async () => sendsOn(await ipcSends(app), 'recording-capture-error').length)
     .toBe(1);
+  // The renderer reports the inactive state as a separate, later message, so
+  // the read above can land between the two.
+  await expect
+    .poll(async () => sendsOn(await ipcSends(app), 'system-audio-recording-state').length)
+    .toBe(1);
   const sends = await ipcSends(app);
   // The NAME survives to main, which maps it to "couldn't find a microphone".
   const [, name, phase] = sendsOn(sends, 'recording-capture-error')[0].args;

@@ -55,6 +55,9 @@ function setup(t, { trashItem, fsOverrides = {}, occupied = false } = {}) {
 }
 
 const locked = () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
+// The files that belong to the note, as they are on the unplugged drive.
+const onDrive = (entry, at, unplugged) =>
+  entry.ancillaryPaths.map((p) => path.join(unplugged, path.relative(at(), p)));
 
 test('the note goes to the trash from its own place, then the rest; the marker goes first', async (t) => {
   const { entry, commit, seen } = setup(t, {
@@ -204,6 +207,7 @@ test('a note on a drive that is gone is kept, and its cards stay, until the driv
   assert.equal(seen.gone, 0, 'the cards of a note that is still on the drive stay');
   assert.equal(seen.done, 0);
   assert.equal(seen.retries.length, 1, 'it is tried again later');
+  for (const p of onDrive(entry, at, unplugged)) assert.equal(fs.existsSync(p), true, `${path.basename(p)} stays`);
   // Plugged in again, the next try finishes the delete.
   fs.renameSync(unplugged, at());
   assert.equal(await commit(entry), 'done');
@@ -232,6 +236,7 @@ test('a drive that goes while the note file is on its way to the trash keeps the
   assert.equal(await commit(entry), 'visible');
   assert.equal(seen.gone, 0);
   assert.equal(fs.existsSync(path.join(unplugged, 'output', 'call_summary.md')), true);
+  for (const p of onDrive(entry, at, unplugged)) assert.equal(fs.existsSync(p), true, `${path.basename(p)} stays`);
 });
 
 test('another drive at the same path is not taken for the note\'s own', async (t) => {
