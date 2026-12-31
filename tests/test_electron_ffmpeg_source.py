@@ -13,9 +13,11 @@ import unittest
 from pathlib import Path
 
 from scripts.electron_ffmpeg_source import (
+    _readme,
     archive_name,
     build_archive,
     chromium_version,
+    electron_commit,
     electron_version,
     ffmpeg_revision,
     ffmpeg_tree,
@@ -25,17 +27,25 @@ from scripts.electron_ffmpeg_source import (
 
 REVISION = "9db86ce5b5b454dfc96c435f9f0723012980c37f"
 LOCK = {"packages": {"node_modules/electron": {"version": "45.8.2"}}}
+ELECTRON_COMMIT = "4f7c1b2a9e8d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
+TAG_OBJECT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _ls_remote(remote, *refs):
+    """An annotated tag: git lists the tag object and, with ^{}, the commit."""
+    assert refs == ("refs/tags/v45.8.2", "refs/tags/v45.8.2^{}"), refs
+    return f"{TAG_OBJECT}\trefs/tags/v45.8.2\n{ELECTRON_COMMIT}\trefs/tags/v45.8.2^{{}}\n"
 
 
 def _served(**extra):
     files = {
-        "electron/v45.8.2/DEPS": b"vars = {\n  'chromium_version':\n    '156.0.8078.159',\n}\n",
+        "electron/" + ELECTRON_COMMIT + "/DEPS": b"vars = {\n  'chromium_version':\n    '156.0.8078.159',\n}\n",
         "src/+/refs/tags/156.0.8078.159/DEPS?format=TEXT": base64.b64encode(
             f"vars = {{\n  'ffmpeg_revision': '{REVISION}',\n}}\n".encode()
         ),
-        "electron/v45.8.2/patches/ffmpeg/.patches": b"b.patch\na.patch\n",
-        "electron/v45.8.2/patches/ffmpeg/a.patch": b"patch a\n",
-        "electron/v45.8.2/patches/ffmpeg/b.patch": b"patch b\n",
+        "electron/" + ELECTRON_COMMIT + "/patches/ffmpeg/.patches": b"b.patch\na.patch\n",
+        "electron/" + ELECTRON_COMMIT + "/patches/ffmpeg/a.patch": b"patch a\n",
+        "electron/" + ELECTRON_COMMIT + "/patches/ffmpeg/b.patch": b"patch b\n",
     }
     files.update(extra)
 
@@ -50,9 +60,21 @@ def _served(**extra):
 
 class PinTests(unittest.TestCase):
     def test_versions_come_from_the_lock_and_both_deps(self):
-        p = pins(LOCK, _served())
+        p = pins(LOCK, _served(), _ls_remote)
         self.assertEqual((p["electron"], p["chromium"], p["ffmpeg"]), ("45.8.2", "156.0.8078.159", REVISION))
         self.assertEqual(list(p["patches"]), ["b.patch", "a.patch"])
+
+    def test_electron_files_are_read_at_the_commit_of_the_tag(self):
+        p = pins(LOCK, _served(), _ls_remote)
+        self.assertEqual(p["electron_commit"], ELECTRON_COMMIT)
+        self.assertIn(f"commit {ELECTRON_COMMIT}", _readme(p))
+
+    def test_a_lightweight_tag_names_its_commit_and_a_missing_one_stops(self):
+        self.assertEqual(
+            electron_commit("45.8.2", lambda *_: f"{ELECTRON_COMMIT}\trefs/tags/v45.8.2\n"), ELECTRON_COMMIT
+        )
+        with self.assertRaisesRegex(SystemExit, "no tag v45.8.2"):
+            electron_commit("45.8.2", lambda *_: "")
 
     def test_malformed_or_ambiguous_pins_stop(self):
         with self.assertRaises(SystemExit):
@@ -113,7 +135,7 @@ class ArchiveTests(unittest.TestCase):
             "src/+/refs/tags/156.0.8078.159/DEPS?format=TEXT": base64.b64encode(
                 f"'ffmpeg_revision': '{self.revision}'".encode()
             ),
-        }))
+        }), _ls_remote)
         first, second = build_archive(p, self._tree("a")), build_archive(p, self._tree("b"))
         self.assertEqual(hashlib.sha256(first).digest(), hashlib.sha256(second).digest())
         with tarfile.open(fileobj=io.BytesIO(lzma.decompress(first))) as tar:
@@ -130,7 +152,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(archive_name(p), "steno-electron-45.8.2-ffmpeg-source.tar.xz")
 
     def test_paths_that_leave_the_folder_or_hit_ours_stop(self):
-        p = {"electron": "45.8.2", "chromium": "156.0.8078.159", "ffmpeg": REVISION, "order": "", "patches": {}}
+        p = {"electron": "45.8.2", "electron_commit": ELECTRON_COMMIT, "chromium": "156.0.8078.159", "ffmpeg": REVISION, "order": "", "patches": {}}
         for name, link in (("../x", ""), ("/x", ""), ("STENO-SOURCE.txt", ""), ("./STENO-SOURCE.txt", ""),
                            ("a/./b", ""), ("l", "inside"), ("d/l", "../../x")):
             out = io.BytesIO()
@@ -143,7 +165,7 @@ class ArchiveTests(unittest.TestCase):
                 build_archive(p, out.getvalue())
 
     def test_modes_do_not_depend_on_git_or_umask(self):
-        p = {"electron": "45.8.2", "chromium": "156.0.8078.159", "ffmpeg": REVISION, "order": "", "patches": {}}
+        p = {"electron": "45.8.2", "electron_commit": ELECTRON_COMMIT, "chromium": "156.0.8078.159", "ffmpeg": REVISION, "order": "", "patches": {}}
         archives = []
         for mode in (0o664, 0o600, 0o644):
             out = io.BytesIO()

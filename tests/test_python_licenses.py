@@ -140,26 +140,39 @@ class StaleFileTests(unittest.TestCase):
     @staticmethod
     def _text(*titles):
         sep = "\n\n" + "-" * 72 + "\n"
-        return "head" + sep + sep.join(f"{t}\n\nlicence" for t in titles) + "\n"
+        return "head" + sep + sep.join(f"{t}\n\n[LICENSE]\n\nlicence" for t in titles) + "\n"
 
     def test_same_packages_pass_whatever_the_cpython_patch(self):
-        old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
-        new = self._text("CPython 3.11.18", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
+        old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader (starts the bundle)", "numpy 2.4.6 (BSD)")
+        new = self._text("CPython 3.11.18", "PyInstaller 6.1 bootloader (starts the bundle)", "numpy 2.4.6 (BSD)")
         self.assertEqual(compare_titles(new, old), ([], []))
 
     def test_other_versions_warn_and_new_components_fail(self):
-        old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader", "numpy 2.4.6 (BSD)")
-        new = self._text("CPython 3.12.1", "PyInstaller 6.2 bootloader", "numpy 2.4.7 (BSD)", "tqdm 4.0 (MIT)")
+        old = self._text("CPython 3.11.9", "PyInstaller 6.1 bootloader (starts the bundle)", "numpy 2.4.6 (BSD)")
+        new = self._text("CPython 3.12.1", "PyInstaller 6.2 bootloader (starts the bundle)", "numpy 2.4.7 (BSD)", "tqdm 4.0 (MIT)")
         missing, other = compare_titles(new, old)
         self.assertEqual(missing, ["tqdm 4.0 (MIT)"])
         self.assertEqual(other, [
-            "- CPython 3.11", "- PyInstaller 6.1 bootloader", "- numpy 2.4.6 (BSD)",
-            "+ CPython 3.12", "+ PyInstaller 6.2 bootloader", "+ numpy 2.4.7 (BSD)",
+            "- CPython 3.11", "- PyInstaller 6.1 bootloader (starts the bundle)", "- numpy 2.4.6 (BSD)",
+            "+ CPython 3.12", "+ PyInstaller 6.2 bootloader (starts the bundle)", "+ numpy 2.4.7 (BSD)",
         ])
         self.assertEqual(len(compare_titles(new, "")[0]), 4)
         # Spelling of the name and a CPython pre-release do not count as new.
-        renamed = self._text("CPython 3.11.0rc1", "PyInstaller 6.1 bootloader", "NumPy 2.4.6 (BSD)")
+        renamed = self._text("CPython 3.11.0rc1", "PyInstaller 6.1 bootloader (starts the bundle)", "NumPy 2.4.6 (BSD)")
         self.assertEqual(compare_titles(renamed, old), ([], ["- numpy 2.4.6 (BSD)", "+ NumPy 2.4.6 (BSD)"]))
+
+    def test_a_separator_inside_a_licence_text_is_no_block(self):
+        sep = "\n\n" + "-" * 72 + "\n"
+        text = ("head" + sep + "CPython 3.11.9\n\nlicence" + sep + "numpy 2.4.6 (BSD)\n\n[LICENSE.txt]\n\nfirst part"
+                + sep + "Third-party notices\n\nmore" + sep + "tqdm 4.0 (MIT)\n\n[LICENCE]\n\nMIT\n")
+        self.assertEqual(block_titles(text), ["CPython 3.11", "numpy 2.4.6 (BSD)", "tqdm 4.0 (MIT)"])
+        prefixed = "head" + sep + "legacy v1.0 (MIT)\n\n[LICENSE]\n\nMIT\n"
+        self.assertEqual(block_titles(prefixed), ["legacy v1.0 (MIT)"])
+        for fake in ("numpy notices\n\n[1] see below", "CPython is used here\n\ntext",
+                     "PyInstaller notes\n\nmore", "numpy notices (continued)\n\n[1]\n\ntext", "numpy 1 (x)\n[LICENSE]\n\nno blank line"):
+            with self.subTest(fake=fake):
+                self.assertEqual(block_titles("head" + sep + fake + sep + "tqdm 4.0 (MIT)\n\n[L]\n\nMIT\n"),
+                                 ["tqdm 4.0 (MIT)"])
 
     def test_the_files_in_the_repository_parse(self):
         for name in ("linux", "windows", "macos"):
