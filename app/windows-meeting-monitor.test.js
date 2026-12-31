@@ -251,3 +251,94 @@ test('stale helper output and watchdog cannot affect its replacement', () => {
   }
   assert.equal(h.context.windowsDetector.suspended, false);
 });
+
+// The protocol module on its own, without main.js.
+function protocolHarness() {
+  const { attach } = require('./windows-meeting-monitor');
+  let clock = 0, current = true;
+  const timers = new Map(), lines = [], logs = [], outages = [], abandoned = [];
+  const timer = (fn, ms, repeat) => { const id = { unref() {} }; timers.set(id, { fn, ms, repeat, at: clock + ms }); return id; };
+  const proc = new EventEmitter(); proc.stdin = new EventEmitter(); proc.exitCode = null;
+  proc.kill = () => { proc.killed = true; return true; };
+  const feed = attach(proc, {
+    current: () => current, abandon: () => abandoned.push(clock), onLine: line => lines.push(line),
+    onOutage: () => outages.push(clock), log: message => logs.push(message), now: () => clock,
+    timers: { setInterval: (fn, ms) => timer(fn, ms, true), clearInterval: id => timers.delete(id) },
+  });
+  const advance = ms => {
+    const until = clock + ms;
+    for (;;) {
+      const next = [...timers].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next) break;
+      const [id, t] = next; clock = t.at;
+      if (t.repeat) t.at += t.ms; else timers.delete(id);
+      t.fn();
+    }
+    clock = until;
+  };
+  return { proc, feed, lines, logs, outages, abandoned, timers, advance, set current(value) { current = value; } };
+}
+const SNAPSHOT = JSON.stringify({ schemaVersion: 1, type: 'snapshot', healthy: true, endpoints: 2, sessions: [] });
+
+test('protocol: frames lines across chunks and passes a last line without newline at the end', () => {
+  const h = protocolHarness();
+  h.feed.data(SNAPSHOT.slice(0, 10)); h.feed.data(SNAPSHOT.slice(10) + '\n  \n' + SNAPSHOT);
+  assert.deepEqual(h.lines, [SNAPSHOT]);
+  h.feed.end();
+  assert.deepEqual(h.lines, [SNAPSHOT, SNAPSHOT]);
+});
+test('protocol: a message over 128 KB suspends, kills and silences the helper', () => {
+  const h = protocolHarness();
+  h.feed.data('x'.repeat(128 * 1024 + 1));
+  assert.equal(h.proc.killed, true); assert.equal(h.outages.length, 1);
+  h.feed.data(SNAPSHOT + '\n');
+  assert.deepEqual(h.lines, []);
+});
+test('protocol: only valid snapshots count as a heartbeat', () => {
+  const h = protocolHarness();
+  for (let i = 0; i < 5; i++) { h.feed.data('{"not":"a snapshot"}\n'); h.advance(4000); }
+  assert.equal(h.proc.killed, true, 'invalid lines do not keep the helper alive');
+  const g = protocolHarness();
+  for (let i = 0; i < 6; i++) { g.feed.data(SNAPSHOT + '\n'); g.advance(4000); }
+  assert.equal(g.proc.killed, undefined);
+  assert.equal(g.outages.length, 0);
+});
+test('protocol: a kill that is not sent lets the helper go; an exited one is left alone', () => {
+  const h = protocolHarness();
+  h.proc.kill = () => false;
+  h.feed.data('x'.repeat(200000));
+  assert.equal(h.abandoned.length, 1);
+  assert.ok(h.logs.some(message => message.includes('could not be stopped')));
+  const g = protocolHarness();
+  g.proc.kill = () => false; g.proc.exitCode = 0;
+  g.feed.data('x'.repeat(200000));
+  assert.equal(g.abandoned.length, 0);
+});
+test('protocol: close stops the watchdog and reports an outage only for the current helper', () => {
+  const h = protocolHarness();
+  h.feed.close();
+  assert.equal(h.timers.size, 0); assert.equal(h.outages.length, 1);
+  const g = protocolHarness();
+  g.current = false; g.feed.close();
+  assert.equal(g.outages.length, 0);
+});
+test('protocol: a replaced helper is ignored', () => {
+  const h = protocolHarness();
+  h.current = false;
+  h.feed.data(SNAPSHOT + '\n'); h.feed.end();
+  assert.deepEqual(h.lines, []);
+});
+test('protocol: stop asks the helper first and kills it only if it is still running after 3 s', () => {
+  const { stop } = require('./windows-meeting-monitor');
+  const pending = [];
+  const proc = new EventEmitter(); proc.exitCode = null; proc.stdin = { end: value => { proc.shutdown = value; } };
+  proc.kill = () => { proc.killed = true; return true; };
+  stop(proc, { setTimeout: (fn, ms) => { pending.push({ fn, ms }); return { unref() {} }; } });
+  assert.equal(proc.shutdown, 'stop\n'); assert.equal(pending[0].ms, 3000);
+  pending[0].fn(); assert.equal(proc.killed, true);
+  const exited = new EventEmitter(); exited.exitCode = 0; exited.stdin = { end() {} };
+  exited.kill = () => { exited.killed = true; return true; };
+  const later = [];
+  stop(exited, { setTimeout: fn => { later.push(fn); return { unref() {} }; } });
+  later[0](); assert.equal(exited.killed, undefined);
+});
