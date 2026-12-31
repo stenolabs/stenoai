@@ -224,7 +224,8 @@ Windows 10/11 (x64) is supported in **alpha**, with the full pipeline verified w
 
 Windows meeting detection uses local Core Audio sessions and the existing detection
 and recording preferences. It recognizes native conferencing applications and locally
-exposed Citrix/VDI media sessions; browser and generic Citrix activity require confirmation.
+exposed Citrix/VDI media sessions. Generic Citrix activity asks first, and browser activity
+asks only while a calendar event is running.
 See [Windows meeting detection](docs/windows-citrix-meeting-detection.md) for build
 instructions, tests, and compatibility limits.
 

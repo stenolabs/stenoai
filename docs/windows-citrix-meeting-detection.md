@@ -6,9 +6,11 @@ opt-in. No separate Citrix settings or credentials are needed.
 
 The native helper observes local Windows Core Audio session metadata. Sustained
 capture and render activity from a recognized Teams, Zoom, Webex, Slack, HDX or
-Teams VDI process establishes a meeting candidate after four seconds. Browser
-audio and generic Citrix (`wfica32.exe`) activity always ask for confirmation,
-even with automatic recording enabled. Idle processes, playback alone and
+Teams VDI process establishes a meeting candidate after four seconds. Generic
+Citrix (`wfica32.exe`) activity always asks for confirmation, even with
+automatic recording enabled. Browser audio (Chrome, Edge, Firefox, Brave,
+Vivaldi, Opera) asks too, but only while a calendar event is running, as on
+macOS; outside one it is ignored. Idle processes, playback alone and
 Steno's own capture process cannot establish a meeting.
 
 Once established, either capture or render keeps the meeting active, allowing
