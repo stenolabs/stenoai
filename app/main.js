@@ -4653,7 +4653,10 @@ ipcMain.handle('query-transcript', async (event, summaryFile, question) => {
 
 const activeQueryProcs = new Map();
 const contextQueries = new Map();
-const { validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode, refusal: chatRefusal, queryFailure } = require('./chat-query');
+const {
+  validateRequest: validateChatRequest, liveSnapshot, runQuery: runChatQuery, chatProviderEnv, aiErrorCode,
+  refusal: chatRefusal, queryFailure, httpErrorCode, chatFailure, adapterErrorCode,
+} = require('./chat-query');
 
 ipcMain.on('chat-context-stream', async (event, queryId, request) => {
   const sender = event.sender;
@@ -17367,7 +17370,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
 
   const session = loadOrgSession();
   if (!session) {
-    safeSend('query-done', { queryId: streamId, success: false, error: 'not signed in to org adapter' });
+    safeSend('query-done', { queryId: streamId, ...chatFailure('auth') });
     return;
   }
   const controller = new AbortController();
@@ -17379,7 +17382,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
 
   let buffer = '';
   let success = true;
-  let errorMsg = null;
+  let errorCode = null;
   // The adapter ends every answer with a "done" line. A stream that stops
   // before it was cut off (connection lost, adapter restarted).
   let sawDone = false;
@@ -17395,8 +17398,8 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
       credentials: 'omit',
     });
     if (!res.ok) {
-      let detail = '';
-      try { detail = await res.text(); } catch (_) {}
+      // Its text is not shown, so it is not read either.
+      try { await res.body?.cancel?.(); } catch (_) {}
       if (res.status === 401 && sameOrgSession(loadOrgSession(), session) && loadOrgSession()?.token === session.token) {
         // Same reasoning as the orgFetch 401 path above — clear the
         // session AND restore pre-adapter provider so future processing
@@ -17404,7 +17407,8 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
         clearOrgSession();
         restorePreAdapterProvider().catch(() => {});
       }
-      safeSend('query-done', { queryId: streamId, success: false, error: `HTTP ${res.status}: ${detail.slice(0, 200)}` });
+      // A code for the chat's notice; the adapter's own text stays out of the answer.
+      safeSend('query-done', { queryId: streamId, ...chatFailure(httpErrorCode(res.status)) });
       return;
     }
     const reader = res.body.getReader();
@@ -17430,7 +17434,7 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
           safeSend('query-chunk', { queryId: streamId, chunk: obj.text });
         } else if (obj.type === 'error') {
           success = false;
-          errorMsg = obj.error;
+          errorCode = adapterErrorCode(obj.code);
         } else if (obj.type === 'done') {
           // Carries usage info; we don't surface it for now.
           sawDone = true;
@@ -17447,17 +17451,26 @@ ipcMain.on('org-chat-stream', async (event, streamId, payload) => {
       safeSend('query-done', { queryId: streamId, success: false, error: 'The answer was cut off. Please try again.', errorCode: 'network' });
       return;
     }
-    safeSend('query-done', { queryId: streamId, success, error: errorMsg });
+    safeSend('query-done', success ? { queryId: streamId, success, error: null } : { queryId: streamId, ...chatFailure(errorCode) });
   } catch (e) {
     if (e.name === 'AbortError') {
       safeSend('query-done', { queryId: streamId, success: false, error: 'cancelled' });
     } else {
       // A last "done" line that came without its newline before the
       // connection broke: the answer was complete.
-      let lastDone = false;
-      try { lastDone = JSON.parse(buffer.trim()).type === 'done'; } catch (_) {}
-      if (lastDone) {
-        safeSend('query-done', { queryId: streamId, success, error: errorMsg });
+      let last = null;
+      try { last = JSON.parse(buffer.trim()); } catch (_) {}
+      if (last?.type === 'error') {
+        success = false;
+        errorCode = adapterErrorCode(last.code);
+      }
+      // The adapter said why the answer failed: that stays the reason.
+      if (!success) {
+        safeSend('query-done', { queryId: streamId, ...chatFailure(errorCode) });
+        return;
+      }
+      if (last?.type === 'done') {
+        safeSend('query-done', success ? { queryId: streamId, success, error: null } : { queryId: streamId, ...chatFailure(errorCode) });
         return;
       }
       // The connection failed or broke off mid-answer: a network failure the
