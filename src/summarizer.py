@@ -212,10 +212,11 @@ ANTHROPIC_SUMMARY_MAX_TOKENS = 32000
 _LENGTH_STOP_REASONS = frozenset(
     {"max_tokens", "model_context_window_exceeded", "length", "model_length"}
 )
-# And when it ended the answer over its content: OpenAI and Azure, Anthropic,
-# Bedrock.
+# And when it ended the answer itself: over its content (OpenAI and Azure,
+# Anthropic, Bedrock), or because the model behind a gateway failed (OpenRouter
+# sends "error").
 _BLOCKED_STOP_REASONS = frozenset(
-    {"content_filter", "refusal", "content_filtered", "guardrail_intervened"}
+    {"content_filter", "refusal", "content_filtered", "guardrail_intervened", "error"}
 )
 
 
@@ -239,7 +240,7 @@ class SummaryCutOffError(SummaryTruncatedError):
 
 
 class SummaryBlockedError(SummaryTruncatedError):
-    """The provider ended the answer itself (a content filter, a refusal). What
+    """The provider ended the answer itself (a content filter, a refusal, an error). What
     arrived is not a finished text, so it takes the same path as well."""
 
     def __init__(self, reason: str):
@@ -258,12 +259,14 @@ class _DoneWatchingDecoder:
 
     def __init__(self, decoder):
         self._decoder = decoder
+        self.watching = False
         self.done = False
 
     def __getattr__(self, name):
         return getattr(self._decoder, name)
 
     def iter_bytes(self, iterator):
+        self.watching = True
         for event in self._decoder.iter_bytes(iterator):
             if (getattr(event, "data", None) or "").startswith("[DONE]"):
                 self.done = True
@@ -272,8 +275,9 @@ class _DoneWatchingDecoder:
 
 def _watch_for_done(response) -> Optional[_DoneWatchingDecoder]:
     """Watch an ``openai`` stream for its ``[DONE]`` record, which the SDK
-    swallows. None when the response has no SSE decoder to watch, so that an
-    SDK change turns the check off instead of failing summaries."""
+    swallows. None when the response has no SSE decoder to watch, and
+    ``watching`` stays False when the SDK reads it another way, so that an SDK
+    change turns the check off instead of failing summaries."""
     decoder = getattr(response, "_decoder", None)
     if not callable(getattr(decoder, "iter_bytes", None)):
         return None
@@ -2233,14 +2237,21 @@ TRANSCRIPT:
                     for chunk in response:
                         if not chunk.choices:
                             continue
-                        content = _openai_content_text(chunk.choices[0].delta.content)
+                        # Azure sends filter records without a delta.
+                        delta = getattr(chunk.choices[0], "delta", None)
+                        if getattr(delta, "refusal", None):
+                            raise SummaryBlockedError("refusal")
+                        content = _openai_content_text(getattr(delta, "content", None))
                         if content:
                             got_text = True
                             yield content
                         finish_reason = getattr(chunk.choices[0], "finish_reason", None)
                         _raise_if_truncated(finish_reason)
                         finished = finished or bool(finish_reason)
-                    if got_text and not finished and done_record is not None and not done_record.done:
+                    if (
+                        got_text and not finished and done_record is not None
+                        and done_record.watching and not done_record.done
+                    ):
                         raise SummaryCutOffError("Cloud")
                 except Exception as e:
                     logger.error(f"OpenAI streaming failed: {error_text(e)}")

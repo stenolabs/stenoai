@@ -282,3 +282,21 @@ describe('redactDiagnostics - idempotence + no over-redaction', () => {
     expect(out).toEqual(['~/x']);
   });
 });
+
+describe('redactDiagnostics - names that hold an extension, AWS names', () => {
+  test.each([
+    ['SAVED:/home/a/x/output/Team.wav (Acme)_summary.md', 'SAVED:~/x/output/<redacted>.md'],
+    ['SAVED:/home/a/x/recordings/Team.wav (Acme).mp3', 'SAVED:~/x/recordings/<redacted>.mp3'],
+    ['/home/a/x/recordings/Call Dr.Meier about layoffs.aiff', '~/x/recordings/<redacted>.aiff'],
+    ['/home/a/x/output/Call Dr.Meier_summary.md.tmp-1767200000000', '~/x/output/<redacted>.tmp'],
+    ['USERPROFILE=C:\\Users\\Alice Smith', 'USERPROFILE=~'],
+    [
+      'region=eu-central-1 profile=arn:aws:bedrock:eu-central-1:123456789012:application-inference-profile/abc',
+      'region=eu-central-1 profile=arn:<redacted>',
+    ],
+    ['POST /model/arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Ax/converse', 'POST /model/arn:<redacted>'],
+  ])('%s', (line, expected) => {
+    expect(redact(line)).toBe(expected);
+    expect(redact(expected)).toBe(expected);
+  });
+});

@@ -134,6 +134,25 @@ class UnfinishedStreamTests(unittest.TestCase):
         self.assertEqual(self._openai([text], done=True), (["text"], None))
         self.assertEqual(self._openai([text, self._chunk("", "stop")], done=False), (["text"], None))
 
+    def test_openai_refusal_error_and_filter_record(self):
+        text = self._chunk("text")
+        refusal = self._chunk(None)
+        refusal["choices"][0]["delta"] = {"refusal": "I cannot help with that."}
+        self.assertIsInstance(
+            self._openai([text, refusal, self._chunk("", "stop")], done=True)[1], SummaryBlockedError)
+        self.assertIsInstance(
+            self._openai([text, self._chunk("", "error")], done=True)[1], SummaryBlockedError)
+        # Azure reports its content filter in a record without a delta.
+        record = {"id": "", "object": "", "created": 0, "model": "", "choices": [
+            {"index": 0, "finish_reason": None, "content_filter_results": {}}]}
+        self.assertEqual(
+            self._openai([text, record, self._chunk("", "stop")], done=True), (["text"], None))
+
+    def test_a_decoder_the_sdk_no_longer_uses_fails_nothing(self):
+        with mock.patch("src.summarizer._DoneWatchingDecoder.iter_bytes",
+                        lambda self, iterator: self._decoder.iter_bytes(iterator)):
+            self.assertEqual(self._openai([self._chunk("text")], done=True), (["text"], None))
+
     def test_anthropic_stream(self):
         run = AnthropicTests()._run
         self.assertIsInstance(run(None)[1], SummaryCutOffError)

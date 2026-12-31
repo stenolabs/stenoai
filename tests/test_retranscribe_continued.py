@@ -157,7 +157,7 @@ class RetranscribeContinuedNoteTests(unittest.TestCase):
             res = self._invoke(note, {"first": "new first", "second": ""})
 
             self.assertEqual(res.exit_code, 1, res.output)
-            self.assertIn("the existing transcript was kept", res.output)
+            self.assertIn("RETRANSCRIBE_WORSE", res.output)
             self.assertEqual(note.read_text(), before)
 
     def test_note_continued_before_the_list_existed_is_refused(self):

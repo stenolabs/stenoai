@@ -82,9 +82,9 @@ const MAC_HOME_RE = /\/Users\/[^/\\]+\//gi;
 // Windows home: C:\Users\<name>\ -> ~\   (case-insensitive drive + "Users").
 // Python tracebacks and JSON double every backslash, so one or more count as a
 // separator. The second form is a home without anything after it
-// (USERPROFILE=C:\Users\alice).
+// (USERPROFILE=C:\Users\alice), whose name may hold spaces at the end of a line.
 const WIN_HOME_RE = new RegExp(
-  `[A-Za-z]:\\\\+Users\\\\+(?:[^\\\\/"<>|:*?]+(\\\\+)|[^\\\\/<>|:*?${TOKEN_END_CHARS}]+(?=$|${TOKEN_END}))`,
+  `[A-Za-z]:\\\\+Users\\\\+(?:[^\\\\/"<>|:*?]+(\\\\+)|[^\\\\/<>|:*?"'\`]+$|[^\\\\/<>|:*?${TOKEN_END_CHARS}]+(?=$|${TOKEN_END}))`,
   'gi',
 );
 // Linux home: /home/<name>, /var/home/<name> (Fedora Atomic) and /root -> ~,
@@ -102,10 +102,12 @@ const afterScheme = (text: string, offset: number) => /:\/\/$/.test(text.slice(0
 // The same with an extension Steno itself writes or imports. It runs first,
 // because an imported file keeps its name, dots included: in
 // `.../output/Budget v1.2 with Anna_summary.md` the general rule below would
-// take `.2` for the extension and leave the rest.
-const KNOWN_EXT = 'md|json|txt|wav|webm|m4a|mp3|mp4|mov|ogg|opus|flac|aac|caf|bak|tmp|part';
+// take `.2` for the extension and leave the rest. A name can hold such an
+// extension itself (`Team.wav (Acme).mp3`), so it runs on to the last one before
+// a delimiter; losing a few words between two file names is the lesser evil.
+const KNOWN_EXT = 'md|json|txt|wav|webm|m4a|mp3|mp4|mov|ogg|opus|flac|aac|aif|aiff|caf|bak|tmp|part';
 const DATA_DIR_KNOWN_EXT_RE = new RegExp(
-  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\"]*?)(\\.(?:${KNOWN_EXT}))(?=$|${TOKEN_END})`,
+  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\"]*?)(\\.(?:${KNOWN_EXT}))(?:[^/\\\\"',;]*(\\.(?:${KNOWN_EXT}))(?:-\\d+)?)?(?=$|${TOKEN_END})`,
   'gi',
 );
 
@@ -136,6 +138,10 @@ const DATA_DIR_NO_EXT_RE = new RegExp(
 // `sysaudio-<time>-<title>`. The title has only these characters.
 const RECORDING_NAME_RE = /\b(sysaudio-\d+)-[A-Za-z0-9_-]+/g;
 
+// AWS resource names carry the account number. The summarizer logs the Bedrock
+// inference profile it uses.
+const AWS_ARN_RE = /\barn(:|%3A)aws[\w-]*\1[^\s"'`,;)\]}]+/gi;
+
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -151,6 +157,9 @@ function redactLine(line: string, storageRoot?: string): string {
   //     because there's no scheme. Runs after the URL rule (which already
   //     stripped scheme'd creds, leaving no `@`), so the two never overlap.
   out = out.replace(SCHEMELESS_CREDS_RE, (_m, _creds: string, host: string) => host);
+
+  // 1c. AWS resource names.
+  out = out.replace(AWS_ARN_RE, 'arn:<redacted>');
 
   // 2. Custom storage root literal -> ~ (before home, so a root that itself
   //    lives under home is hidden whole rather than left as ~/<folder>). Strip
@@ -174,7 +183,9 @@ function redactLine(line: string, storageRoot?: string): string {
 
   // 4. Data-dir basenames -> <redacted>.<ext>. Extension case first, then the
   //    no-extension single-token case (mutually exclusive by construction).
-  out = out.replace(DATA_DIR_KNOWN_EXT_RE, '$1<redacted>$3');
+  out = out.replace(DATA_DIR_KNOWN_EXT_RE, (_m, dir: string, _name, ext: string, last?: string) =>
+    `${dir}<redacted>${last ?? ext}`,
+  );
   out = out.replace(DATA_DIR_WITH_EXT_RE, '$1<redacted>$3');
   out = out.replace(DATA_DIR_NO_EXT_RE, '$1<redacted>');
 

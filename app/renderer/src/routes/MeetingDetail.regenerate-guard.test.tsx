@@ -328,6 +328,45 @@ describe('My notes autosave', () => {
     expect(input.value).toBe('Typed more');
   });
 
+  test('an earlier editor never writes over what was typed later', async () => {
+    const releases: (() => void)[] = [];
+    h.userNotesSave.mockImplementation(({ userNotes }) =>
+      new Promise<string>((resolve) => { releases.push(() => resolve(userNotes)); }));
+    renderDetail(makeMeeting({ user_notes: '' }));
+    const type = (value: string) => {
+      fireEvent.click(screen.getByTestId('tab-notes'));
+      fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value } });
+    };
+    type('X');
+    fireEvent.blur(screen.getByTestId('my-notes-input'));
+    type('XY');
+    fireEvent.click(screen.getByTestId('tab-summary'));
+    type('XYZ');
+    fireEvent.click(screen.getByTestId('tab-summary'));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    for (let i = 0; i < releases.length; i += 1) await act(async () => releases[i]());
+    expect(h.userNotesSave.mock.calls.map(([args]) => args.userNotes)).toEqual(['X', 'XYZ']);
+    expect((screen.getByTestId('my-notes-input') as HTMLTextAreaElement).value).toBe('XYZ');
+    h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
+  });
+
+  test('deleting the note drops a text that could not be saved', async () => {
+    h.userNotesSave.mockRejectedValue(new Error('Synthetic disk failure'));
+    const view = renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value: 'Typed' } });
+    await act(async () => { fireEvent.blur(screen.getByTestId('my-notes-input')); });
+    fireEvent.click(screen.getByRole('button', { name: /more options/i }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete note' })); });
+    await act(async () => view.unmount());
+    expect(h.userNotesSave).toHaveBeenCalledTimes(1);
+    h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
+    // Another recording may get the same file name later.
+    renderDetail(makeMeeting({ user_notes: '' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    expect((screen.getByTestId('my-notes-input') as HTMLTextAreaElement).value).toBe('');
+  });
+
   test('shows the added notes after a save failed and the edit was taken back', async () => {
     let fail!: () => void;
     h.userNotesSave.mockImplementationOnce(() => new Promise<string>((_, reject) => { fail = () => reject(new Error('EIO')); }));

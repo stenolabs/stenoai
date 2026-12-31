@@ -73,21 +73,23 @@ test('My notes keeps a text whose save failed and asks before leaving the note',
   await input.blur();
   await endSave(false);
 
-  // The editor goes with its tab. Back on it, the text is still there and is
-  // saved again.
+  // The editor goes with its tab, which tries once more. Back on it, the text
+  // is still there.
   await page.getByTestId('tab-summary').click();
   await expect(input).toHaveCount(0);
+  await endSave(false);
   await page.getByTestId('tab-notes').click();
   await expect(input).toHaveValue(text);
-  await endSave(false);
 
-  // Leaving tries once more, then asks, with the text in view.
+  // Leaving from the other tab tries again, then asks, with the text in view.
   await page.getByTestId('tab-summary').click();
+  await endSave(false);
   await home.click();
   await endSave(false);
   await expect(page.getByRole('dialog')).toContainText('Discard your note edits?');
   await page.getByRole('button', { name: 'Keep editing' }).click();
   await expect(input).toHaveValue(text);
+  await page.getByRole('button', { name: 'Try again' }).click();
   await endSave(true);
 
   // Saved now, so leaving no longer asks and the text comes back from the note.

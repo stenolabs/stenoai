@@ -1053,7 +1053,7 @@ Summary output language: {config.get_language_name(output_language)}
         if kept_transcript == _SILENCE_SENTINEL:
             kept_transcript = ''
         if kept_transcript:
-            md_meta['is_live_transcript'] = True
+            md_meta['is_live_transcript'] = on_disk.get('is_live_transcript', False)
             md_meta['is_diarised'] = on_disk.get('is_diarised', False)
         md_lines = _render_frontmatter(md_meta)
         md_lines.append('')
@@ -1508,7 +1508,7 @@ def _worse_than_existing(result: dict, existing: str) -> Optional[str]:
     already has, or None when it may.
 
     A silent part that is silent again, or a fragment that still holds more
-    words than the note does, is fine.
+    text than the note does, is fine.
     """
     existing = existing.strip()
     if not existing or existing == _SILENCE_SENTINEL:
@@ -1517,9 +1517,24 @@ def _worse_than_existing(result: dict, existing: str) -> Optional[str]:
     reason = _unusable_batch_reason(
         text.strip() or _SILENCE_SENTINEL, False, result.get("window_coverage"),
     )
-    if reason and text.strip() != _SILENCE_SENTINEL and len(text.split()) > len(existing.split()):
-        return None
+    if reason and text.strip() != _SILENCE_SENTINEL:
+        # Letters, not words: some languages write without spaces. The time and
+        # speaker in front of a line are not speech.
+        found, known = (
+            len(_without_labels(t).replace(' ', '')) for t in (text, existing)
+        )
+        if found > known:
+            return None
     return reason
+
+
+def _keep_transcript_if_worse(result: dict, existing: str) -> None:
+    """End a re-transcription that would trade ``existing`` for less."""
+    worse = _worse_than_existing(result, existing)
+    if worse:
+        logger.info(f"Re-transcription kept the existing transcript: the new one {worse}")
+        print("STREAM_ERROR:RETRANSCRIBE_WORSE", flush=True)
+        sys.exit(1)
 
 
 def _batch_has_gaps(transcript_data: Optional[dict]) -> bool:
@@ -1750,8 +1765,8 @@ def _read_note_edits(summary_path: Path) -> dict:
     would silently undo those, so it re-reads them right before the write.
 
     Returns ``{}`` when there is no readable note at ``summary_path``;
-    otherwise ``{'title', 'folders', 'user_notes', 'transcript', 'is_diarised'}``
-    as they are on disk now.
+    otherwise ``{'title', 'folders', 'user_notes', 'transcript', 'is_diarised',
+    'is_live_transcript'}`` as they are on disk now.
     """
     try:
         if not summary_path.exists():
@@ -1770,6 +1785,7 @@ def _read_note_edits(summary_path: Path) -> dict:
         'user_notes': data.get('user_notes'),
         'transcript': data.get('transcript'),
         'is_diarised': bool(data.get('is_diarised')),
+        'is_live_transcript': bool(data.get('session_info', {}).get('is_live_transcript')),
     }
 
 
@@ -2045,12 +2061,19 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             recorder.output_dir / f"{Path(audio_file).stem}_summary.md"
         )
 
+        placeholder_had_notes = False
+
         def _refresh_edited_notes(current):
+            nonlocal placeholder_had_notes
             if placeholder_note is None:
                 return current
             try:
                 edited = _read_existing_user_notes(placeholder_note)
+                if edited is None and placeholder_had_notes and _read_note_edits(placeholder_note):
+                    # The user cleared them while the recording was processed.
+                    return None
                 if edited is not None:
+                    placeholder_had_notes = True
                     logger.info(f"Preserved edited My notes from placeholder ({len(edited)} chars)")
                     return edited
             except Exception as e:
@@ -4814,30 +4837,31 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                     sys.exit(1)
                 if segment_result.get("audio_too_small"):
                     # The "transcript" would be the transcriber's message.
-                    print(
-                        f"STREAM_ERROR:recording {segment_recording.name} is too small "
-                        "or empty to transcribe",
-                        flush=True,
-                    )
+                    # No file name: it is the note's title, and this is logged.
+                    logger.info("Re-transcription kept the transcript: a recording is too small or empty")
+                    print("STREAM_ERROR:RETRANSCRIBE_WORSE", flush=True)
                     sys.exit(1)
                 # The note may hold words this run did not find, for example a
                 # live transcript saved because the batch pass came back
                 # silent the first time. Never trade them for silence or for a
                 # shorter fragment.
-                old_part = (
-                    old_parts[len(results)]
-                    if len(old_parts) == 1 + len(continued)
-                    else existing_data.get('transcript') or ''
-                )
-                worse = _worse_than_existing(segment_result, old_part)
-                if worse:
-                    print(
-                        f"STREAM_ERROR:the new transcription {worse}, "
-                        "so the existing transcript was kept",
-                        flush=True,
-                    )
-                    sys.exit(1)
+                if len(old_parts) == 1 + len(continued):
+                    _keep_transcript_if_worse(segment_result, old_parts[len(results)])
                 results.append(segment_result)
+            if len(old_parts) != 1 + len(continued):
+                # A separator is missing, so the parts can only be compared
+                # as a whole.
+                coverages = [r["window_coverage"] for r in results if r.get("window_coverage") is not None]
+                _keep_transcript_if_worse(
+                    {
+                        "transcript_text": "\n".join(
+                            t for t in ((r.get("transcript_text") or "").strip() for r in results)
+                            if t != _SILENCE_SENTINEL
+                        ),
+                        "window_coverage": min(coverages) if coverages else None,
+                    },
+                    existing_data.get('transcript') or '',
+                )
             transcribe_result = results[0]
 
             # Mirror process_streaming's `## Transcript` content exactly:

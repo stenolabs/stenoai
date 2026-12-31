@@ -23,6 +23,7 @@ const cases = [
   ['The model reached its output length limit before the text was finished', 'generation_truncated'],
   ['Remote Ollama URL is not configured.', 'generation_not_configured'],
   ['RETRANSCRIBE_NO_AUDIO', 'retranscribe_no_audio'],
+  ['RETRANSCRIBE_WORSE', 'retranscribe_worse'],
   ['RETRANSCRIBE_UNLINKED_SEGMENTS', 'retranscribe_unlinked_segments'],
   ['Failed: RETRANSCRIBE_NO_AUDIO in a longer diagnostic', 'generation_failed'],
   ['unrecognized failure with synthetic private content', 'generation_failed'],

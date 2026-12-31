@@ -449,7 +449,7 @@ class PlaceholderEditsTests(unittest.TestCase):
         "## Transcript\n\nshort live words\n\n## User Notes\n\nold\n"
     )
 
-    def _run(self, tmp, transcriber, *args):
+    def _run(self, tmp, transcriber, *args, notes="\nold and new\n"):
         from src.folders import FoldersManager
 
         meeting = _Meeting(tmp)
@@ -460,7 +460,7 @@ class PlaceholderEditsTests(unittest.TestCase):
 
         def edit():
             FoldersManager(meeting.tmp).add_meeting_to_folder(note, "space1")
-            note.write_text(note.read_text().replace("\nold\n", "\nold and new\n"))
+            note.write_text(note.read_text().replace("\nold\n", notes))
 
         result = meeting.run(
             simple_recorder.process_streaming,
@@ -487,6 +487,20 @@ class PlaceholderEditsTests(unittest.TestCase):
         self.assertEqual(note["folders"], ["space1"])
         self.assertEqual(note["user_notes"], "old and new")
         self.assertEqual(note["transcript"], "short live words")
+
+    def test_notes_cleared_meanwhile_stay_cleared(self):
+        class Editing(FakeTranscriber):
+            def __init__(self, edit):
+                super().__init__()
+                self.edit = edit
+
+            def transcribe_diarised(self, *args, **kwargs):
+                self.edit()
+                return super().transcribe_diarised(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _, note = self._run(tmp, Editing, notes="\n")
+        self.assertFalse(note["user_notes"])
 
     def test_the_early_note_keeps_the_space(self):
         def moved_before(edit):
@@ -544,7 +558,7 @@ class RetranscribeWorseResultTests(unittest.TestCase):
             with self.subTest(worse=worse), tempfile.TemporaryDirectory() as tmp:
                 meeting, result = self._run(tmp, {"mtg001": worse})
                 self.assertEqual(result.exit_code, 1, result.output)
-                self.assertIn("the existing transcript was kept", result.output)
+                self.assertIn("RETRANSCRIBE_WORSE", result.output)
                 meeting.assert_untouched(self)
 
     def test_a_silent_second_part_keeps_the_meeting(self):
@@ -554,11 +568,35 @@ class RetranscribeWorseResultTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 1, result.output)
             meeting.assert_untouched(self)
 
+    def test_time_and_speaker_are_not_counted_as_words(self):
+        worse = simple_recorder._worse_than_existing
+        labelled = "[00:00] [You] Hello\n[00:02] [Others] Hi"
+        fragment = {"transcript_text": "Hello there Hi Anna", "window_coverage": 0.4}
+        self.assertIsNone(worse(fragment, labelled))
+        self.assertIsNotNone(worse({**fragment, "transcript_text": "Hello"}, labelled))
+
+    def test_a_missing_separator_does_not_block_a_silent_part(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp, continued=True)
+            path = meeting.output / "mtg001_summary.md"
+            text = path.read_text(encoding="utf-8")
+        note = simple_recorder._RESUMED_SEPARATOR_RE.sub("", text)
+        self.assertNotEqual(note, text)
+        with tempfile.TemporaryDirectory() as tmp:
+            _, result = self._run(
+                tmp, {"mtg001": {"text": "fresh words"}, "mtg002": self.SILENT}, note_text=note, continued=True)
+            self.assertNotIn("RETRANSCRIBE_WORSE", result.output)
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, result = self._run(
+                tmp, {"mtg001": self.SILENT, "mtg002": self.SILENT}, note_text=note, continued=True)
+            self.assertIn("RETRANSCRIBE_WORSE", result.output)
+            meeting.assert_untouched(self)
+
     def test_a_part_that_was_silent_before_may_stay_silent(self):
         note = NOTE.replace("The release is scheduled for Friday.", "No speech detected in audio")
         with tempfile.TemporaryDirectory() as tmp:
             _, result = self._run(tmp, {"mtg001": self.SILENT}, note_text=note)
-            self.assertNotIn("the existing transcript was kept", result.output)
+            self.assertNotIn("RETRANSCRIBE_WORSE", result.output)
 
     def test_a_fragment_with_more_words_than_the_note_is_taken(self):
         with tempfile.TemporaryDirectory() as tmp:
