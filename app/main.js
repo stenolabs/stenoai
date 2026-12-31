@@ -9897,8 +9897,9 @@ async function handleMicEvent(line, classifiedWindows = false) {
   if (windowsMeetings.isWindows) {
     if (!windowsMeetings.observing) return;
     if (!classifiedWindows) {
-      windowsMeetings.accept(evt);
-      replayDeferredWindowsStart();
+      // Only a snapshot says what is on now; another message leaves the
+      // detector as it was and is no reason to look again.
+      if (windowsMeetings.accept(evt)) replayDeferredWindowsStart();
       return;
     }
     // Disabled detection may observe the owned meeting's end, but cannot

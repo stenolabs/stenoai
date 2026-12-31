@@ -46,8 +46,9 @@ class WindowsMeetingSession {
     }
   }
   get observing() { return this.enabled || Boolean(this.getSession()?.windowsMeeting); }
+  // True when the detector took the message as a snapshot.
   accept(evt) {
-    if (this.isWindows && this.observing) this.detector.accept(evt, { allowNewGroups: this.enabled });
+    return this.isWindows && this.observing && this.detector.accept(evt, { allowNewGroups: this.enabled }) !== false;
   }
   active(evt) { return !this.isWindows || (this.enabled && this.activeApps.has(evt.app_id)); }
   isHeld(evt) { return this.isWindows && Boolean(this.detector.isHeld?.(evt?.meetingKey)); }

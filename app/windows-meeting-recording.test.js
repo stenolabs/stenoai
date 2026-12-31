@@ -474,11 +474,17 @@ test('a meeting that begins while another is still being recorded is offered onc
   // Teams ends, Zoom begins right after: the real start handler finds a recording running.
   h.evaluateMicStart = h.realEvaluateMicStart;
   for (let time = 6000; time <= 70000; time += 2000) await send(time, duplex('zoom.exe', 200));
-  // The Teams end is detected and its recording stopped automatically.
+  // Teams has ended. How its recording stops does not matter here; it is
+  // cleared by hand, and what follows is the second look at Zoom.
   for (let time = 72000; time <= 128000; time += 2000) await send(time, duplex('zoom.exe', 200));
   h.systemAudioRecordingActive = false; h.clearAutoStartedSession();
   evaluated.length = 0;
   h.evaluateMicStart = async evt => { evaluated.push(evt.app_id); };
+  // A helper message that is no snapshot says nothing about what is on now.
+  const { snapshot } = require('../dev/windows-meeting/windows-meeting-simulator');
+  await h.handleMicEvent(JSON.stringify({ ...snapshot(duplex('zoom.exe', 200)), sessions: 'not a list' }));
+  await new Promise(setImmediate);
+  assert.deepEqual(evaluated, [], 'an invalid helper message is no reason to look again');
   await send(130000, duplex('zoom.exe', 200)); await new Promise(setImmediate);
   assert.deepEqual(evaluated, ['windows:zoom.exe:200:2'], 'the Zoom meeting that is still on is offered now');
   await send(132000, duplex('zoom.exe', 200)); await new Promise(setImmediate);
@@ -498,4 +504,30 @@ test('a Windows meeting dropped because another unattended start was pending is 
   await h.evaluateMicStart(evt);
   assert.deepEqual(deferred, [evt.app_id]);
   assert.equal(h.lastNotifiedAt.has(evt.app_id), false, 'the debounce does not hold back the second look');
+});
+
+test('a Windows meeting dropped while another unattended start was pending is offered once that start is over', async () => {
+  const { duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  const h = harness(); h.autoStartedSession = null;
+  const { send, evaluated } = liveDetection(h);
+  Object.assign(h, {
+    MIC_NOTIFICATION_DEBOUNCE_MS: 60000, getCalendarEventForNow: async () => null,
+    isCalendarEventInProgress: () => false, msUntilEventStart: () => null,
+  });
+  // Another unattended start is waiting for its recording to begin.
+  let pending = 7;
+  h.autoStarts.pendingId = () => pending;
+  h.autoStarts.begin = () => null;
+  h.evaluateMicStart = h.realEvaluateMicStart;
+  await send(0, duplex('zoom.exe', 200)); await send(4000, duplex('zoom.exe', 200));
+  await send(6000, duplex('zoom.exe', 200)); await new Promise(setImmediate);
+  evaluated.length = 0;
+  h.evaluateMicStart = async evt => { evaluated.push(evt.app_id); };
+  await send(8000, duplex('zoom.exe', 200)); await new Promise(setImmediate);
+  assert.deepEqual(evaluated, [], 'not while the other start is pending');
+  pending = null;
+  await send(10000, duplex('zoom.exe', 200)); await new Promise(setImmediate);
+  assert.deepEqual(evaluated, ['windows:zoom.exe:200:1'], 'the Zoom meeting is looked at again');
+  await send(12000, duplex('zoom.exe', 200)); await new Promise(setImmediate);
+  assert.deepEqual(evaluated, ['windows:zoom.exe:200:1'], 'and only once');
 });
