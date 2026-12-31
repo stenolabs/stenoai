@@ -58,6 +58,22 @@ class GetOllamaEnvMLXMetalPathTests(unittest.TestCase):
 
         self.assertIn(str(bundled_dir), env["DYLD_LIBRARY_PATH"])
 
+    def test_linux_drivers_do_not_get_the_libraries_of_the_bundle(self):
+        bundled = Path("/opt/Steno/_internal/ollama")
+        for frozen, variables, expected in (
+            (True, {"LD_LIBRARY_PATH": "/opt/Steno/_internal"}, str(bundled)),
+            (True, {"LD_LIBRARY_PATH": "/opt/Steno/_internal:/own", "LD_LIBRARY_PATH_ORIG": "/own"}, f"{bundled}{os.pathsep}/own"),
+            (False, {"LD_LIBRARY_PATH": "/own"}, f"{bundled}{os.pathsep}/own"),
+        ):
+            with self.subTest(frozen=frozen, variables=variables), \
+                 patch.dict(os.environ, variables, clear=True), \
+                 patch("src.ollama_manager.get_bundled_ollama_dir", return_value=bundled), \
+                 patch("src.ollama_manager.sys.platform", "linux"), \
+                 patch("src.ollama_manager.sys.frozen", frozen, create=True):
+                env = get_ollama_env()
+                self.assertEqual(env["LD_LIBRARY_PATH"], expected)
+                self.assertNotIn("LD_LIBRARY_PATH_ORIG", env)
+
 
 
 
