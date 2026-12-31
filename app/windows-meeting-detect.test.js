@@ -9,7 +9,7 @@ function harness() {
   const engine = new WindowsMeetingDetector({ now: () => at, onEvent: e => events.push(e) });
   return { engine, events, send(t, sessions, healthy = true, endpoints = 2) { at = t; engine.accept(snapshot(sessions, healthy, endpoints)); } };
 }
-for (const process of ['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'webexmta.exe', 'ciscocollabhost.exe', 'slack.exe', 'hdxrtcengine.exe', 'hdxrtcmediaengine.exe', 'hdxteams.exe', 'msteamsvdi.exe']) {
+for (const process of ['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'webexmta.exe', 'ciscocollabhost.exe', 'slack.exe', 'discord.exe', 'discordptb.exe', 'discordcanary.exe', 'hdxrtcengine.exe', 'hdxrtcmediaengine.exe', 'hdxteams.exe', 'msteamsvdi.exe']) {
   test(`${process}: sustained duplex detects once; mute/render keeps meeting; both absent ends`, () => {
     const h = harness(), rows = duplex(process);
     h.send(0, rows); h.send(2000, rows); assert.equal(h.events.length, 0);

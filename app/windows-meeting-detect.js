@@ -10,6 +10,11 @@ const APPS = Object.freeze({
   'webexmta.exe': ['Webex', 'native'],
   'ciscocollabhost.exe': ['Webex', 'native'],
   'slack.exe': ['Slack', 'native'],
+  // Detected only if one Discord process both captures and plays audio;
+  // otherwise the same-PID rule below never starts a meeting for it.
+  'discord.exe': ['Discord', 'native'],
+  'discordptb.exe': ['Discord', 'native'],
+  'discordcanary.exe': ['Discord', 'native'],
   'msteamsvdi.exe': ['Teams VDI', 'vdi'],
   'hdxrtcengine.exe': ['Citrix conferencing', 'vdi'],
   'hdxrtcmediaengine.exe': ['Citrix conferencing', 'vdi'],
