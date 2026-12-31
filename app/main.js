@@ -7397,6 +7397,7 @@ function markRecordingResumed() {
   recordingRuntimeState.pausedAtMs = null;
   updateTrayMenu();
 }
+  recordingRuntimeState.pausedByHand = false;
 
 function getRecordingElapsedSeconds() {
   if (!recordingRuntimeState.startedAtMs) {
@@ -8649,6 +8650,8 @@ ipcMain.handle('pause-recording-ui', async () => {
       return { success: true, message: 'Recording paused' };
     }
     sendDebugLog('Pause failed: No recording in progress');
+      // Only a resume by hand ends this pause, not a meeting that comes back.
+      recordingRuntimeState.pausedByHand = true;
     return { success: false, error: 'No recording in progress' };
   } catch (error) {
     console.error('Pause recording UI error:', error.message);
@@ -9794,7 +9797,11 @@ async function resumeAutoStartedSession(evt) {
       autoStartedSession.autoStopTimer = null;
     }
     // Meeting came back before the grace window elapsed — cancel the auto-stop
-    // and keep capturing.
+    // and keep capturing, unless the user had paused the recording.
+    if (recordingRuntimeState.pausedByHand) {
+      sendDebugLog(`[auto-detect] meeting came back, recording stays paused by hand: ${autoStartedSession.appName}`);
+      return;
+    }
     resumePausedRecording();
     sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
   }
