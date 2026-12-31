@@ -234,8 +234,9 @@ const nativeUpdater = require('electron').autoUpdater;
 //   STENOAI_E2E_HEADLESS=1 - keep the main window rendered but never visible/focused
 //   STENOAI_E2E_MIC_EVENTS=1 - expose globalThis.__stenoE2EMicEvent(evt), which
 //                           feeds one mic-monitor line to handleMicEvent, so a
-//                           spec can play a detected meeting (unpackaged only;
-//                           see ALLOW_E2E_PATH_SEAMS for why)
+//                           spec can play a detected meeting, and
+//                           __stenoE2EWindowsDetectionEnabled() (unpackaged
+//                           only; see ALLOW_E2E_PATH_SEAMS for why)
 //   STENOAI_E2E_CALENDAR_EVENTS=<path> - read the calendar for meeting detection
 //                           from a JSON file of normalised events (or null for
 //                           no calendar) instead of Google/Outlook (unpackaged only)
@@ -10013,6 +10014,9 @@ async function evaluateMicStart(evt) {
 // start a recording, so a packaged build never has it.
 if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
   globalThis.__stenoE2EMicEvent = (evt) => handleMicEvent(JSON.stringify(evt));
+  // Whether Windows takes new detections, so a spec can wait for the config
+  // watcher instead of a fixed time.
+  globalThis.__stenoE2EWindowsDetectionEnabled = () => windowsMeetings.enabled;
 }
 
 function handleMicStop(evt) {

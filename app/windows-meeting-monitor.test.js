@@ -322,6 +322,12 @@ test('protocol: close stops the watchdog and reports an outage only for the curr
   g.current = false; g.feed.close();
   assert.equal(g.outages.length, 0);
 });
+test('protocol: the watchdog of a helper that is no longer current ends without a close', () => {
+  const h = protocolHarness();
+  h.current = false;
+  h.advance(5000);
+  assert.equal(h.timers.size, 0); assert.equal(h.proc.killed, undefined); assert.equal(h.outages.length, 0);
+});
 test('protocol: a replaced helper is ignored', () => {
   const h = protocolHarness();
   h.current = false;
