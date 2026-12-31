@@ -117,6 +117,15 @@ for (const platform of ['darwin', 'linux']) test(`${platform}: spawn error only 
   h.context.stopMicMonitor();
 });
 
+for (const platform of ['win32', 'darwin']) test(`${platform}: a missing helper is logged, with its path only off Windows`, () => {
+  const h = supervisor(platform);
+  h.context.fs.existsSync = () => false;
+  h.context.startMicMonitor();
+  assert.equal(h.children.length, 0);
+  assert.ok(h.logs.includes(platform === 'win32' ? '[auto-detect] mic-monitor missing; auto-detect disabled'
+    : '[auto-detect] mic-monitor missing at monitor.exe; auto-detect disabled'));
+});
+
 test('spawn error releases the watchdog and schedules only one recovery', () => {
   const h = supervisor(); h.context.startMicMonitor();
   const child = h.children[0];

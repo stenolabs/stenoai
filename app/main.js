@@ -9570,7 +9570,9 @@ function startMicMonitor() {
   const linux = process.platform === 'linux';
   const binPath = linux ? 'pw-dump' : getMicMonitorPath();
   if (!linux && !fs.existsSync(binPath)) {
-    sendDebugLog('[auto-detect] mic-monitor missing; auto-detect disabled');
+    // The Windows log leaves out the user's install path; elsewhere it stays.
+    sendDebugLog(process.platform === 'win32' ? '[auto-detect] mic-monitor missing; auto-detect disabled'
+      : `[auto-detect] mic-monitor missing at ${binPath}; auto-detect disabled`);
     return;
   }
   sendDebugLog(process.platform === 'win32' ? '[auto-detect] spawning mic-monitor' : `[auto-detect] spawning ${binPath}`);
@@ -9859,7 +9861,7 @@ async function handleMicEvent(line, classifiedWindows = false) {
   try {
     evt = JSON.parse(line);
   } catch (_) {
-    sendDebugLog('[auto-detect] invalid helper message');
+    sendDebugLog(windowsMeetings.isWindows ? '[auto-detect] invalid helper message' : `[auto-detect] bad json: ${line.slice(0, 200)}`);
     return;
   }
   if (!evt || typeof evt !== 'object') return;
