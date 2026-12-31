@@ -638,7 +638,8 @@ function DetailContent({
   const onGenerateReport = (templateId: string) =>
     afterEditsSaved(() => generateReportNow(templateId));
   const generateReportNow = (templateId: string) => {
-    if (rebuildInFlight()) return;
+    // A new title does not touch the reports.
+    if (rebuildInFlight(pendingTitleRegens.has(summaryFile))) return;
     setStreamText('');
     setStreamPhase('analyzing');
     setChunkProgress(null);
@@ -688,15 +689,15 @@ function DetailContent({
   // rebuild never starts with an unsaved draft that a later save would write
   // over the regenerated note. Once the stream starts the editor unmounts
   // (noteEditLock 'streaming').
-  const rebuildInFlight = () => {
+  const rebuildInFlight = (ignoreQueue = false) => {
     const cached = streamCache.get(summaryFile);
     return (
       // The processing pipeline still owns this note (placeholder or early
       // note being refined); its final write would race a rebuild.
       backgroundWriterActive ||
-      // Started elsewhere, for example from the "Transcript ready" message. A
-      // new title counts as a job as well, but does not touch the reports.
-      (recording.reprocessingSummaryFiles.has(summaryFile) && !pendingTitleRegens.has(summaryFile)) ||
+      // Started elsewhere, for example from the "Transcript ready" message.
+      // Counts a new title as well.
+      (!ignoreQueue && recording.reprocessingSummaryFiles.has(summaryFile)) ||
       reprocess.isPending ||
       streamPhase !== 'idle' ||
       cached?.phase === 'analyzing' ||
@@ -1911,6 +1912,9 @@ function DetailContent({
                     // The note is going away: an unsaved draft must not be
                     // written to (or restored onto) a deleted note.
                     editorRef.current?.discard();
+                    // A save of My notes must not meet the delete half-way. What it
+                    // cannot write goes with the note.
+                    await flushNotes(routeSummaryFile);
                     try {
                       await deleteMeeting.mutateAsync(meeting);
                     } catch (err) {
@@ -1985,7 +1989,11 @@ function DetailContent({
               }
             }}
             disabled={
-              titleRegening || reprocess.isPending || streamPhase !== 'idle' || isEditingTitle
+              titleRegening ||
+              reprocess.isPending ||
+              recording.reprocessingSummaryFiles.has(summaryFile) ||
+              streamPhase !== 'idle' ||
+              isEditingTitle
             }
             aria-label={t('meeting.regenerateTitleAria')}
             title={t('meeting.regenerateTitleAria')}
@@ -2804,6 +2812,7 @@ async function flushNotes(summaryFile: string): Promise<boolean> {
         // Never retry the same failed value automatically; blur, leaving or
         // the explicit retry action can try it again.
         if (draft.text === next) {
+          window.clearTimeout(draft.timer); // set by typing that led back here
           draft.failed = true;
           return;
         }
@@ -2906,6 +2915,7 @@ function MyNotesEditor({
     return () => {
       draft.onChange = null;
       onUnsaved(false);
+      window.clearTimeout(draft.timer); // it would write a later editor's draft
       flush();
     };
   }, [draft, flush, onUnsaved, showStored]);

@@ -51,10 +51,10 @@ assert.ok(watchdogDeclaration, 'real inactivity watchdog must exist');
 const beginNoteJob = file.statements.find(statement =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'beginNoteJob');
 
-async function start(validationError) {
+async function start(validationError, running = []) {
   let handler;
   const events = [];
-  const jobs = new Set();
+  const jobs = new Set(running);
   const proc = new EventEmitter();
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
@@ -198,7 +198,8 @@ test('the first of two jobs to end leaves the other registered', async () => {
 });
 
 test('a refused job ends no other job', async () => {
-  const refused = await start('outside the notes folder');
+  const other = { summaryFile: '/synthetic/meeting.md', sessionName: null };
+  const refused = await start('outside the notes folder', [other]);
   assert.equal((await refused.promise).success, false);
-  assert.equal(refused.jobs.size, 0);
+  assert.deepEqual([...refused.jobs], [other]);
 });

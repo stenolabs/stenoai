@@ -104,7 +104,7 @@ test('export writes the note\'s sections as text, not as JSON', async t => {
   const { notes } = await makeExportContent(meeting, path.join(root, 'output', 'a_summary.md'), root);
   assert.equal(notes, [
     '## Summary', 'Overview.', '## Participants', 'Anna, Bo',
-    '## Key Topics', '### Budget', 'We cut "travel".\n- 10%', '### Hiring', 'Loose topic',
+    '## Key Topics', '### Budget', 'We cut "travel".\n- 10%', '### Hiring', '### Loose topic',
     '## Key Points', '- One', '## Action Items', '- Call Dana\n- Send it - Bo',
   ].join('\n\n'));
 });

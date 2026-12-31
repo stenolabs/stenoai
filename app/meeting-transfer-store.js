@@ -427,7 +427,7 @@ function itemText(item) {
 }
 
 function topicText(topic) {
-  if (!topic || typeof topic !== 'object') return itemText(topic);
+  if (!topic || typeof topic !== 'object') return topicText({ title: topic ?? '' });
   const title = itemText(topic.title);
   return [title && `### ${title}`, itemText(topic.analysis)].filter(Boolean).join('\n\n');
 }

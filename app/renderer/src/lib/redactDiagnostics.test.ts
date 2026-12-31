@@ -299,6 +299,15 @@ describe('redactDiagnostics - names that hold an extension, AWS names', () => {
     ['USERPROFILE=C:\\Users\\Alice Smith', 'USERPROFILE=~'],
     ["No such file: 'C:\\Users\\Alice Smith'", "No such file: '~'"],
     ['home=C:\\Users\\Alice Smith; PATH=C:\\Windows', 'home=~; PATH=C:\\Windows'],
+    ['SAVED:C:\\Users\\a+b (Acme) [x]\\log.txt', 'SAVED:~\\log.txt'],
+    ['stat C:\\Users\\Alice Smith: permission denied', 'stat ~: permission denied'],
+    ['home=C:\\Users\\alice PATH=C:\\Windows', 'home=~ PATH=C:\\Windows'],
+    ['/x/output/Budget v1.2 with Anna_summary.md.tmp-123: missing', '/x/output/<redacted>.tmp: missing'],
+    ['home=C:\\Users\\Alice Smith mode=auto', 'home=~'],
+    // A drive letter or scheme behind it must stay, or the next name is missed.
+    ['copy C:\\Users\\alice C:\\Users\\bob\\notes.txt', 'copy ~ ~\\notes.txt'],
+    ['C:\\Users\\alice (C:\\Users\\alice\\x\\log.txt)', '~ (~\\x\\log.txt)'],
+    ['C:\\Users\\alice file:///home/bob/app.js', '~ file:///~/app.js'],
     ['cwd=C:\\Users\\alice, log=.\\logs', 'cwd=~, log=.\\logs'],
     [
       'region=eu-central-1 profile=arn:aws:bedrock:eu-central-1:123456789012:application-inference-profile/abc',

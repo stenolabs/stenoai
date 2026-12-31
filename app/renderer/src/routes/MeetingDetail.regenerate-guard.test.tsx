@@ -360,7 +360,9 @@ describe('My notes autosave', () => {
     fireEvent.click(screen.getByRole('button', { name: /more options/i }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete note' })); });
     await act(async () => view.unmount());
-    expect(h.userNotesSave).toHaveBeenCalledTimes(1);
+    // Once on blur, once before the delete, never after it.
+    expect(h.userNotesSave).toHaveBeenCalledTimes(2);
+    expect(h.userNotesSave.mock.invocationCallOrder[1]).toBeLessThan(h.deleteMeeting.mock.invocationCallOrder[0]);
     h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
     // Another recording may get the same file name later.
     renderDetail(makeMeeting({ user_notes: '' }));
@@ -399,6 +401,32 @@ describe('My notes autosave', () => {
     expect(h.userNotesSave).toHaveBeenCalledTimes(2);
     h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
+  });
+
+  test('typing that leads back to the text being written does not repeat its failure', async () => {
+    vi.useFakeTimers();
+    let fail!: () => void;
+    h.userNotesSave.mockImplementationOnce(() =>
+      new Promise<string>((_, reject) => { fail = () => reject(new Error('EIO')); }));
+    renderDetail(makeMeeting({ user_notes: '' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    const input = screen.getByTestId('my-notes-input');
+    fireEvent.change(input, { target: { value: 'X' } });
+    fireEvent.blur(input);
+    fireEvent.change(input, { target: { value: 'XY' } });
+    fireEvent.change(input, { target: { value: 'X' } });
+    await act(async () => fail());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(h.userNotesSave).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
+  });
+
+  test('a rebuild waits for a job started elsewhere', async () => {
+    h.recording = { ...h.recording, reprocessingSummaryFiles: new Set([SUMMARY_FILE]) };
+    renderDetail(makeMeeting());
+    fireEvent.click(headerRegenerate());
+    await act(async () => {});
+    expect(h.reprocess.mutate).not.toHaveBeenCalled();
   });
 
   test('shows the added notes after a save failed and the edit was taken back', async () => {

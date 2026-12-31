@@ -83,9 +83,9 @@ const MAC_HOME_RE = /\/Users\/[^/\\]+\//gi;
 // Python tracebacks and JSON double every backslash, so one or more count as a
 // separator. The second form is a home without anything after it
 // (USERPROFILE=C:\Users\alice), whose name may
-// hold spaces up to a delimiter. `[];=,+` cannot be in a Windows user name.
+// hold spaces up to a delimiter. `;=,` cannot be in a Windows user name.
 const WIN_HOME_RE = new RegExp(
-  `[A-Za-z]:\\\\+Users\\\\+(?:[^\\\\/"<>|:*?[\\];=,+]+(\\\\+)|[^\\\\/<>|:*?${STRONG_TERM}]+(?=$|[${STRONG_TERM}])|[^\\\\/<>|:*?${TOKEN_END_CHARS}]+(?=$|${TOKEN_END}))`,
+  `[A-Za-z]:\\\\+Users\\\\+(?:[^\\\\/"<>|:*?;=,]+(\\\\+)|[^\\\\/<>|:*?${STRONG_TERM}]+(?=$|:(?![\\\\/])|[|${STRONG_TERM}])|[^\\\\/<>|:*?${TOKEN_END_CHARS}]+(?=$|${TOKEN_END}))`,
   'gi',
 );
 // Linux home: /home/<name>, /var/home/<name> (Fedora Atomic) and /root -> ~,
@@ -109,7 +109,7 @@ const afterScheme = (text: string, offset: number) => /:\/\/$/.test(text.slice(0
 // evil. Backups and temporary files add a time or an id (`.bak-<time>-<id>`).
 const KNOWN_EXT = 'md|json|txt|wav|webm|m4a|mp3|mp4|mov|ogg|opus|flac|aac|aif|aiff|caf|bak|tmp|part|corrupt';
 const DATA_DIR_KNOWN_EXT_RE = new RegExp(
-  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\"]*?)(\\.(?:${KNOWN_EXT}))(?:[^/\\\\"]*(\\.(?:${KNOWN_EXT})))?(?:-[0-9a-f-]+)?(?=$|${TOKEN_END})`,
+  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\"]*?)(\\.(?:${KNOWN_EXT}))(?:[^/\\\\"]*(\\.(?:${KNOWN_EXT})))?(?:-[0-9a-f-]+)?(?=$|:|${TOKEN_END})`,
   'gi',
 );
 
