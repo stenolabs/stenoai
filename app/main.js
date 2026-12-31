@@ -11287,7 +11287,7 @@ ipcMain.handle('get-transcription-engine', async () => {
 
 const ALLOWED_TRANSCRIPTION_ENGINES = new Set(['parakeet', 'whisper', 'openai-asr']);
 
-ipcMain.handle('set-transcription-engine', async (_event, engine, whisperModel) => {
+ipcMain.handle('set-transcription-engine', async (_event, engine, whisperModel, expectedEngine) => {
   if (typeof engine !== 'string' || !ALLOWED_TRANSCRIPTION_ENGINES.has(engine)) {
     return { success: false, error: 'Unknown transcription engine' };
   }
@@ -11297,6 +11297,12 @@ ipcMain.handle('set-transcription-engine', async (_event, engine, whisperModel) 
       return { success: false, error: 'Invalid Whisper model selection' };
     }
     args.push('--whisper-model', whisperModel);
+  }
+  if (expectedEngine !== undefined) {
+    if (!ALLOWED_TRANSCRIPTION_ENGINES.has(expectedEngine)) {
+      return { success: false, error: 'Unknown expected transcription engine' };
+    }
+    args.push('--expected-engine', expectedEngine);
   }
   try {
     const result = await runPythonScript('simple_recorder.py', args);

@@ -512,6 +512,10 @@ class _AnyDiarizationRun:
 ANY_DIARIZATION_RUN = _AnyDiarizationRun()
 
 
+class TranscriptionEngineChangedError(Exception):
+    """The active ASR engine did not match the expected selection."""
+
+
 class Config:
     """Manages application configuration with file persistence."""
 
@@ -2812,8 +2816,14 @@ class Config:
         value = self._config.get("transcription_engine", "parakeet")
         return value if value in self.VALID_TRANSCRIPTION_ENGINES else "parakeet"
 
-    def set_transcription_engine(self, engine: str, *, whisper_model: Optional[str] = None) -> bool:
-        """Persist the active ASR engine and, if supplied, its Whisper model."""
+    def set_transcription_engine(
+        self,
+        engine: str,
+        *,
+        whisper_model: Optional[str] = None,
+        expected_engine: Optional[str] = None,
+    ) -> bool:
+        """Persist the ASR selection, raising if it no longer matches an expected engine."""
         if self._load_failed:
             return False
         if engine not in self.VALID_TRANSCRIPTION_ENGINES:
@@ -2822,21 +2832,30 @@ class Config:
                 f"Must be one of {self.VALID_TRANSCRIPTION_ENGINES}"
             )
             return False
-        if whisper_model is None:
+        if expected_engine is not None and expected_engine not in self.VALID_TRANSCRIPTION_ENGINES:
+            logger.error("Invalid expected transcription engine")
+            return False
+        if whisper_model is None and expected_engine is None:
             self._config["transcription_engine"] = engine
             return self._save()
 
-        if engine != "whisper" or whisper_model not in self.SUPPORTED_WHISPER_MODELS:
+        if whisper_model is not None and (
+            engine != "whisper" or whisper_model not in self.SUPPORTED_WHISPER_MODELS
+        ):
             logger.error("Invalid model for Whisper engine selection")
             return False
 
-        # Compare under the lock: even a model that matched when this
-        # instance loaded must be saved if another process has changed it.
+        # Compare against the locked read so a stale instance cannot replace
+        # a newer engine or skip a needed model write.
         owned_transaction = self._transaction_backup is None
         if owned_transaction and not self.begin_transaction(require_readable_disk=True):
             return False
         try:
-            selection = {"transcription_engine": engine, "whisper_model": whisper_model}
+            if expected_engine is not None and self.get_transcription_engine() != expected_engine:
+                raise TranscriptionEngineChangedError("Transcription engine changed before saving")
+            selection = {"transcription_engine": engine}
+            if whisper_model is not None:
+                selection["whisper_model"] = whisper_model
             if any(self._config.get(key) != value for key, value in selection.items()):
                 self._config.update(selection)
                 if not self._save():

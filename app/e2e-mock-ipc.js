@@ -503,6 +503,10 @@ function install({ ipcMain, noteWrites }) {
     defaultAccelerator: 'Control+Alt+R',
   };
   let delayPrivacyNotice = process.env.STENOAI_E2E_DELAY_PRIVACY_NOTICE === '1';
+  const initialAsrUrl = normalizeOpenAiAsrApiUrl(process.env.STENOAI_E2E_OAI_ASR_URL ?? 'https://api.openai.com/v1') ?? '';
+  const initialAsrKeyOrigin = initialAsrUrl && process.env.STENOAI_E2E_OAI_ASR_KEY_SET === '1'
+    ? new URL(initialAsrUrl).origin
+    : null;
   // In-memory stand-in for the org session + provider config that the real
   // handlers persist to disk. Mutated by the org-login / org-logout / set-ai
   // mocks so a test can assert the UI reacts to its own actions.
@@ -551,9 +555,9 @@ function install({ ipcMain, noteWrites }) {
     speakerModelsMissing: new Set(
       process.env.STENOAI_E2E_SPEAKER_MODELS_MISSING === '1' ? ['sortformer', 'nemotron3'] : [],
     ),
-    openAiAsrUrl: process.env.STENOAI_E2E_OAI_ASR_URL ?? 'https://api.openai.com/v1',
+    openAiAsrUrl: initialAsrUrl,
     openAiAsrModel: 'whisper-1',
-    openAiAsrKeyOrigin: process.env.STENOAI_E2E_OAI_ASR_KEY_SET === '1' ? 'https://api.openai.com' : null,
+    openAiAsrKeyOrigin: initialAsrKeyOrigin,
   };
   // The onboarding T1 specs can fail or hold individual IPC operations.
   // Record only model ids. Never store the ASR key or its arguments here.
@@ -1512,21 +1516,28 @@ function install({ ipcMain, noteWrites }) {
     'get-transcription-engine': async () => setupSpeech.blockRead
       ? { success: false, error: 'mock read rejected' }
       : { success: true, engine: state.transcriptionEngine },
-    'set-transcription-engine': async (_event, engine, whisperModel) => {
+    'set-transcription-engine': async (_event, engine, whisperModel, expectedEngine) => {
       if (setupSpeech.holdWrite) {
         await new Promise((resolve) => { setupSpeech.releaseWrite = resolve; });
       }
       if (setupSpeech.failWrite) return { success: false, error: 'mock write rejected' };
-      if (!['parakeet', 'whisper', 'openai-asr'].includes(engine)) {
+      const engines = ['parakeet', 'whisper', 'openai-asr'];
+      if (!engines.includes(engine)) {
         return { success: false, error: 'Unknown transcription engine' };
       }
       if (whisperModel !== undefined) {
         const catalog = DEFAULTS['list-whisper-models'].supported_models;
         if (engine !== 'whisper' || typeof whisperModel !== 'string' || !Object.hasOwn(catalog, whisperModel)) {
-          return { success: false, error: 'Invalid Whisper selection' };
+          return { success: false, error: 'Invalid Whisper model selection' };
         }
-        state.whisperCurrentModel = whisperModel;
       }
+      if (expectedEngine !== undefined) {
+        if (!engines.includes(expectedEngine)) return { success: false, error: 'Unknown expected transcription engine' };
+        if (state.transcriptionEngine !== expectedEngine) {
+          return { success: false, error: 'Transcription engine changed before saving', error_code: 'transcription_engine_changed' };
+        }
+      }
+      if (whisperModel !== undefined) state.whisperCurrentModel = whisperModel;
       state.transcriptionEngine = engine;
       return { success: true, engine };
     },

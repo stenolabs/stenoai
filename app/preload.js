@@ -315,9 +315,8 @@ const stenoai = {
 
   transcriptionEngine: {
     get: () => invoke('get-transcription-engine'),
-    set: (engine, whisperModel) => whisperModel === undefined
-      ? invoke('set-transcription-engine', engine)
-      : invoke('set-transcription-engine', engine, whisperModel),
+    set: (engine, whisperModel, expectedEngine) =>
+      invoke('set-transcription-engine', engine, whisperModel, expectedEngine),
   },
 
   diarizationEngine: {

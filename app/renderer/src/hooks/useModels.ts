@@ -1056,9 +1056,11 @@ export function useSetActiveTranscription() {
     mutationFn: async ({
       engine,
       whisperModel,
+      expectedEngine,
     }: {
       engine: TranscriptionEngine;
       whisperModel?: string;
+      expectedEngine?: TranscriptionEngine;
     }) => {
       // An engine chosen by hand supersedes the selection a running Parakeet
       // download would apply when it completes.
@@ -1067,11 +1069,16 @@ export function useSetActiveTranscription() {
         await coerceLanguageForParakeet();
       }
       const { transcriptionEngine } = ipc();
-      const saved =
-        engine === 'whisper' && whisperModel !== undefined
+      if (engine === 'whisper' && whisperModel !== undefined) {
+        const saved = expectedEngine === undefined
           ? await transcriptionEngine.set(engine, whisperModel)
-          : await transcriptionEngine.set(engine);
-      unwrap(saved);
+          : await transcriptionEngine.set(engine, whisperModel, expectedEngine);
+        unwrap(saved);
+      } else if (expectedEngine !== undefined) {
+        unwrap(await transcriptionEngine.set(engine, undefined, expectedEngine));
+      } else {
+        unwrap(await transcriptionEngine.set(engine));
+      }
     },
     onSettled: () => {
       // Re-read even on error: the response can fail after a commit, and

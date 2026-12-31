@@ -61,3 +61,23 @@ test('cloud rollback respects newer settings and can restore a disabled endpoint
     success: true, api_url: '', api_key_set: false,
   });
 });
+
+test('guarded transcription selection preserves an intervening engine choice', async ({ launchApp, userDataDir }) => {
+  const { page } = await launchApp();
+  expect(await page.evaluate(() => window.stenoai.transcriptionEngine.set('parakeet')))
+    .toMatchObject({ success: true });
+
+  expect(await page.evaluate(() => window.stenoai.transcriptionEngine.set('whisper', 'large-v3-turbo')))
+    .toMatchObject({ success: true });
+  expect(await page.evaluate(() => window.stenoai.transcriptionEngine.set('openai-asr', undefined, 'parakeet')))
+    .toMatchObject({ success: false, error_code: 'transcription_engine_changed' });
+  expect(readUserConfig(userDataDir)).toMatchObject({
+    transcription_engine: 'whisper', whisper_model: 'large-v3-turbo',
+  });
+
+  expect(await page.evaluate(() => window.stenoai.transcriptionEngine.set('openai-asr', undefined, 'whisper')))
+    .toMatchObject({ success: true });
+  expect(readUserConfig(userDataDir)).toMatchObject({
+    transcription_engine: 'openai-asr', whisper_model: 'large-v3-turbo',
+  });
+});

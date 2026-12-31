@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import filelock
 
-from src.config import Config, _atomic_write_json
+from src.config import Config, TranscriptionEngineChangedError, _atomic_write_json
 
 
 def _worker_set_key(path_str: str, key: str, value, barrier) -> None:
@@ -113,6 +113,33 @@ class TranscriptionSelectionTests(unittest.TestCase):
 
         self.assert_selection("whisper", self.new_model)
         self.assertEqual(json.loads(self.path.read_text())["language"], "fr")
+
+    def test_guard_rejects_an_engine_change_by_another_instance(self):
+        other = Config(config_path=self.path)
+        self.assertTrue(other.set_transcription_engine("whisper", whisper_model=self.new_model))
+        before = self.path.read_bytes()
+
+        with patch("src.config._atomic_write_json") as write:
+            with self.assertRaises(TranscriptionEngineChangedError):
+                self.config.set_transcription_engine("openai-asr", expected_engine="parakeet")
+            write.assert_not_called()
+
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assert_selection("whisper", self.new_model)
+        self.assertTrue(self.config.set_transcription_engine("openai-asr", expected_engine="whisper"))
+        self.assert_selection("openai-asr", self.new_model)
+
+    def test_stale_guard_rejects_a_paired_model_write(self):
+        with self.assertRaises(TranscriptionEngineChangedError):
+            self.config.set_transcription_engine(
+                "whisper", whisper_model=self.new_model, expected_engine="openai-asr"
+            )
+        self.assert_selection("parakeet", self.old_model)
+
+        self.assertTrue(self.config.set_transcription_engine(
+            "whisper", whisper_model=self.new_model, expected_engine="parakeet"
+        ))
+        self.assert_selection("whisper", self.new_model)
 
 
 class CorruptConfigTests(unittest.TestCase):

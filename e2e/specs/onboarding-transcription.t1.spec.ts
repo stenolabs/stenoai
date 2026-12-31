@@ -341,3 +341,28 @@ for (const failure of ['engine', 'key'] as const) {
     expect((await calls(app)).filter((c) => modelPulls.includes(c))).toEqual([]);
   });
 }
+
+test('a concurrent Whisper selection wins while cloud activation is pending', async ({ launchApp }) => {
+  const { app, page } = await launchApp({ mockIpc: true });
+  await openSetup(page);
+  await expect(parakeet(page)).toBeChecked();
+  const before = await page.evaluate(() => window.stenoai.openaiAsr.getConfig());
+  await page.getByText('Cloud API', { exact: true }).click();
+  const fields = page.getByTestId('openai-asr-config');
+  await fields.getByLabel('API base URL').fill('https://speech.example/v1');
+  await fields.getByLabel('API key').fill(randomUUID());
+
+  await setControl(app, { holdWrite: true });
+  await next(page).click();
+  await confirmCloud(page);
+  await expect.poll(() => app.evaluate(() => Boolean((globalThis as Mock).__setupSpeech.releaseWrite))).toBe(true);
+  // A second window commits Whisper before the pending cloud write takes the lock.
+  await setControl(app, { holdWrite: false });
+  expect(await page.evaluate(() => window.stenoai.transcriptionEngine.set('whisper'))).toMatchObject({ success: true });
+  await app.evaluate(() => (globalThis as Mock).__setupSpeech.releaseWrite?.());
+
+  await expect(page.getByRole('alert')).toContainText('Could not save your transcription choice');
+  expect(await page.evaluate(() => window.stenoai.transcriptionEngine.get())).toMatchObject({ engine: 'whisper' });
+  expect(await page.evaluate(() => window.stenoai.openaiAsr.getConfig())).toEqual(before);
+  expect(await calls(app)).not.toContain('set-openai-asr-key');
+});

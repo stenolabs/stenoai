@@ -112,7 +112,7 @@ export function useSetupSpeech() {
           api_url: apiUrl.trim() || DEFAULT_OPENAI_ASR_URL,
           model: model.trim() || DEFAULT_OPENAI_ASR_MODEL,
           key,
-        }, () => activate.mutateAsync({ engine: 'openai-asr' }));
+        }, (expectedEngine) => activate.mutateAsync({ engine: 'openai-asr', expectedEngine }));
         qc.setQueryData(openaiAsrKeys.config(), unwrap(result));
       } catch (err) {
         void qc.invalidateQueries({ queryKey: openaiAsrKeys.config() });

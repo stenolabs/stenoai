@@ -2777,11 +2777,25 @@ def get_transcription_engine_cmd():
 @cli.command(name='set-transcription-engine')
 @click.argument('engine')
 @click.option('--whisper-model', help='Save this main Whisper model together with the engine.')
-def set_transcription_engine_cmd(engine: str, whisper_model: Optional[str]):
+@click.option('--expected-engine', help='Save only if this engine is still active.')
+def set_transcription_engine_cmd(
+    engine: str, whisper_model: Optional[str], expected_engine: Optional[str]
+):
     """Set the active ASR engine. Used by Settings → Transcribe."""
-    from src.config import get_config
+    from src.config import TranscriptionEngineChangedError, get_config
     config = get_config()
-    if config.set_transcription_engine(engine, whisper_model=whisper_model):
+    try:
+        saved = config.set_transcription_engine(
+            engine, whisper_model=whisper_model, expected_engine=expected_engine
+        )
+    except TranscriptionEngineChangedError as error:
+        print(json.dumps({
+            "success": False,
+            "error": str(error),
+            "error_code": "transcription_engine_changed",
+        }))
+        return
+    if saved:
         print(json.dumps({"success": True, "engine": engine}))
     else:
         print(json.dumps({

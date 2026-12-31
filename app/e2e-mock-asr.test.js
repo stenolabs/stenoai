@@ -4,23 +4,57 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { install } = require('./e2e-mock-ipc');
 
-function mockAsr() {
+function mockAsr(env = {}) {
   const handlers = {};
   const ipcMain = { on() {}, handle(channel, fn) { handlers[channel] = fn; } };
-  install({ ipcMain });
+  const previous = Object.entries(env).map(([name, value]) => {
+    const saved = process.env[name];
+    process.env[name] = value;
+    return [name, saved];
+  });
+  try {
+    install({ ipcMain });
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
   for (const channel of ['get-openai-asr-config', 'set-openai-asr-config', 'set-openai-asr-key',
     'get-transcription-engine', 'set-transcription-engine', 'list-whisper-models']) {
     ipcMain.handle(channel, () => assert.fail('Unexpected backend call'));
   }
   return {
+    setup: global.__setupSpeech,
     engine: () => handlers['get-transcription-engine']({}),
     models: () => handlers['list-whisper-models']({}),
-    select: (engine, model) => handlers['set-transcription-engine']({}, engine, model),
+    select: (engine, model, expectedEngine) => handlers['set-transcription-engine']({}, engine, model, expectedEngine),
     get: () => handlers['get-openai-asr-config']({}),
     set: (config, guard) => handlers['set-openai-asr-config']({}, config, guard),
     setKey: (key, url) => handlers['set-openai-asr-key']({}, key, url),
   };
 }
+
+test('a seeded ASR key belongs to the normalized initial endpoint origin', async () => {
+  const asr = mockAsr({
+    STENOAI_E2E_OAI_ASR_URL: ' https://ASR.EXAMPLE:443/v1/ ',
+    STENOAI_E2E_OAI_ASR_KEY_SET: '1',
+  });
+  assert.deepEqual(await asr.get(), {
+    success: true, api_url: 'https://asr.example/v1', api_key_set: true, model: 'whisper-1',
+  });
+  assert.equal((await asr.set({ api_url: 'https://asr.example/v2' })).api_key_set, true);
+  assert.equal((await asr.set({ api_url: 'https://asr.example:8443/v2' })).api_key_set, false);
+});
+
+test('disabled and invalid initial endpoints do not seed an ASR key', async () => {
+  for (const url of ['', 'bad URL', 'https://asr.example/v1?query=value']) {
+    const asr = mockAsr({ STENOAI_E2E_OAI_ASR_URL: url, STENOAI_E2E_OAI_ASR_KEY_SET: '1' });
+    assert.deepEqual(await asr.get(), { success: true, api_url: '', api_key_set: false, model: 'whisper-1' });
+    assert.equal((await asr.setKey('synthetic-key')).success, false);
+    assert.equal((await asr.set({ api_url: 'https://asr.example/v1' })).api_key_set, false);
+  }
+});
 
 test('invalid model and endpoint pairs leave both ASR fields unchanged', async () => {
   const asr = mockAsr();
@@ -69,4 +103,25 @@ test('invalid engine and Whisper pairs leave the previous selection intact', asy
     assert.deepEqual(await asr.engine(), engine);
     assert.equal((await asr.models()).current_model, model);
   }
+});
+
+test('a held engine write checks the expected selection when it resumes', async () => {
+  const asr = mockAsr({ STENOAI_E2E_MOCK_ENGINE: 'parakeet', STENOAI_E2E_MOCK_WHISPER_CURRENT: 'previous-model' });
+  assert.equal((await asr.select('whisper', 'large-v3-turbo', null)).success, false);
+
+  asr.setup.holdWrite = true;
+  const pending = asr.select('whisper', 'large-v3-turbo', 'parakeet');
+  asr.setup.holdWrite = false;
+  assert.deepEqual(await asr.select('openai-asr'), { success: true, engine: 'openai-asr' });
+  asr.setup.releaseWrite();
+
+  assert.deepEqual(await pending, {
+    success: false,
+    error: 'Transcription engine changed before saving',
+    error_code: 'transcription_engine_changed',
+  });
+  assert.deepEqual(await asr.engine(), { success: true, engine: 'openai-asr' });
+  assert.equal((await asr.models()).current_model, 'previous-model');
+  assert.deepEqual(await asr.select('whisper', 'large-v3-turbo', 'openai-asr'), { success: true, engine: 'whisper' });
+  assert.equal((await asr.models()).current_model, 'large-v3-turbo');
 });

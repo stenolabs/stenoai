@@ -1773,9 +1773,11 @@ export interface StenoaiBridge {
 
   transcriptionEngine: {
     get: RequestFn<[], GetTranscriptionEngineResponse>;
-    /** Save the engine and, if supplied for Whisper, its model in one write. */
+    /** Save the engine and optional Whisper model in one write. When supplied,
+     *  expectedEngine must still be active or the write fails. */
     set: RequestFn<
-      [engine: TranscriptionEngine, whisperModel?: string],
+      | [engine: TranscriptionEngine, whisperModel?: undefined, expectedEngine?: TranscriptionEngine]
+      | [engine: 'whisper', whisperModel?: string, expectedEngine?: TranscriptionEngine],
       Result<{ engine: TranscriptionEngine }>
     >;
   };

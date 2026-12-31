@@ -1,5 +1,5 @@
-import { ipc, type GetOpenAiAsrConfigResponse } from '@/lib/ipc';
-import { unwrap } from '@/lib/result';
+import { ipc, type GetOpenAiAsrConfigResponse, type TranscriptionEngine } from '@/lib/ipc';
+import { ResultError, unwrap } from '@/lib/result';
 import { TranscriptionStatusError } from '@/lib/transcriptionReadiness';
 
 export type SetupTranscriptionChoice =
@@ -24,6 +24,10 @@ export function sameCloudAsrOrigin(url: string, savedUrl: string): boolean {
   }
 }
 
+function engineChanged(error: unknown): boolean {
+  return error instanceof ResultError && error.code === 'transcription_engine_changed';
+}
+
 /**
  * Replace the credential last, so a failed engine switch leaves the previous
  * encrypted key intact. Main binds keys to an origin and verifies storage.
@@ -31,17 +35,20 @@ export function sameCloudAsrOrigin(url: string, savedUrl: string): boolean {
 export async function saveSetupCloudAsr(
   saved: CloudAsrConfig,
   { api_url, model, key }: Pick<CloudAsrConfig, 'api_url' | 'model'> & { key: string },
-  activateCloud: () => Promise<void>,
+  activateCloud: (expectedEngine: TranscriptionEngine) => Promise<void>,
 ): Promise<CloudAsrConfig> {
   if (!key && (!saved.api_key_set || !sameCloudAsrOrigin(api_url, saved.api_url))) {
     throw new SetupCloudAsrError('missingKey');
   }
   const { openaiAsr: cloud, transcriptionEngine } = ipc();
-  const previousEngine = await transcriptionEngine.get().then(
-    (result) => result.success ? result.engine : null,
-    () => null,
-  );
-  if (!previousEngine) throw new SetupCloudAsrError('engine');
+  const readEngine = async () => {
+    try {
+      return unwrap(await transcriptionEngine.get()).engine;
+    } catch {
+      throw new SetupCloudAsrError('engine');
+    }
+  };
+  const previousEngine = await readEngine();
 
   const configChanged = api_url !== saved.api_url || model !== saved.model;
   let config = saved;
@@ -54,15 +61,19 @@ export async function saveSetupCloudAsr(
       throw new SetupCloudAsrError('config');
     }
   }
-  let activationAttempted = false;
+  let shouldRestoreEngine = false;
   try {
     if (!sameCloudAsrOrigin(api_url, config.api_url)) throw new SetupCloudAsrError('config');
     if (!key && !config.api_key_set) throw new SetupCloudAsrError('missingKey');
+    if (await readEngine() !== previousEngine) throw new SetupCloudAsrError('engine');
     if (previousEngine !== 'openai-asr') {
-      activationAttempted = true;
+      shouldRestoreEngine = true;
       try {
-        await activateCloud();
-      } catch {
+        await activateCloud(previousEngine);
+      } catch (error) {
+        // A failed response can follow a committed write. A guard mismatch
+        // guarantees this activation did not write the engine.
+        if (engineChanged(error)) shouldRestoreEngine = false;
         throw new SetupCloudAsrError('engine');
       }
     }
@@ -71,13 +82,14 @@ export async function saveSetupCloudAsr(
     if (!stored?.success || !stored.api_key_set) throw new SetupCloudAsrError('key');
     return { ...config, api_key_set: true };
   } catch (error) {
-    let rollbackFailed = false;
-    if (activationAttempted) {
+    let rollbackError: SetupCloudAsrError | undefined;
+    if (shouldRestoreEngine) {
       try {
-        const { engine } = unwrap(await transcriptionEngine.get());
-        if (engine === 'openai-asr') unwrap(await transcriptionEngine.set(previousEngine));
-      } catch {
-        rollbackFailed = true;
+        if (await readEngine() === 'openai-asr') {
+          unwrap(await transcriptionEngine.set(previousEngine, undefined, 'openai-asr'));
+        }
+      } catch (error) {
+        if (!engineChanged(error)) rollbackError = new SetupCloudAsrError('engine');
       }
     }
     if (configChanged) {
@@ -88,11 +100,10 @@ export async function saveSetupCloudAsr(
           { api_url: config.api_url, model: config.model },
         ));
       } catch {
-        rollbackFailed = true;
+        rollbackError ??= new SetupCloudAsrError('config');
       }
     }
-    if (rollbackFailed) throw new SetupCloudAsrError('config');
-    throw error;
+    throw rollbackError ?? error;
   }
 }
 
