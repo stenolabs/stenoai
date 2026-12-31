@@ -172,6 +172,11 @@ test('no microphone and no system audio fails the start and stops live transcrip
   // spawns no process, so stopLiveTranscribe() itself is not exercised here.
   expect(sendsOn(sends, 'live-transcribe-stop')).toHaveLength(1);
   expect(sendsOn(sends, 'system-audio-recording-state').map((s) => s.args[0])).toEqual([false]);
+  // The inactive state comes last: after it, main accepts a new recording.
+  const channels = sends.map((s) => s.channel);
+  expect(channels.lastIndexOf('system-audio-recording-state')).toBeGreaterThan(
+    channels.indexOf('recording-capture-error'),
+  );
   // Neither the system-audio-only nor the mic-only notice: nothing is recording.
   const calls = await ipcCalls(app);
   expect(calls).not.toContain('show-system-audio-only-notification');

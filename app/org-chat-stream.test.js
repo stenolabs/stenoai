@@ -118,7 +118,7 @@ test('an HTTP failure of the adapter has a code and none of its text', async () 
     const textReads = { count: 0 };
     const sent = await run([], { status, detail: 'adapter detail', textReads });
     assert.deepEqual(sent.at(-1), { channel: 'query-done', queryId: 's1', success: false, error: FIXED, errorCode: code }, `HTTP ${status}`);
-    assert.equal(textReads.count, 0, `the body of HTTP ${status} is not read`);
+    assert.equal(textReads.count, 0, `the body of HTTP ${status} is not read as text`);
   }
 });
 
