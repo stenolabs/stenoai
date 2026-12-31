@@ -20,6 +20,7 @@ function harness() {
     browserRechecks: new Map(), isBrowserApp: require('./meeting-detect').isBrowserApp,
     pendingCaptureStop: null, currentRecordingProcess: null, systemAudioRecordingActive: false,
     currentRecordingAppendTarget: null, micActiveApps: new Set(['a']), loadAutoDetectMeetingsEnabled: () => true,
+    loadAutoRecordMeetingsEnabled: () => true, configJsonPath: () => 'synthetic-config',
     autoStarts: { startFailed() {}, pendingId: () => null, startRefused() {} }, clearTimeout() {}, setTimeout() { throw new Error('An unrelated recording must not be paused'); },
     windowsDetector: { replacementFor: () => null, reset() {} },
   };
@@ -60,6 +61,22 @@ test('a Windows queued request expires while waiting for previous capture to clo
   const started = h.start(null, 'Note', 'notification_click', undefined, 'call-a');
   h.micActiveApps.clear(); h.clearWindowsMeetingRecording(); h.pendingCaptureStop = null; finish();
   assert.equal((await started).cancelled, true);
+});
+test('an unattended start needs auto-record still on, a click does not', () => {
+  const h = harness();
+  h.autoStartedSession.recording = false;
+  assert.equal(h.windowsRecordingRequestActive('call-a', 'auto_record'), true);
+  h.loadAutoRecordMeetingsEnabled = () => false;
+  assert.equal(h.windowsRecordingRequestActive('call-a', 'auto_record'), false);
+  assert.equal(h.windowsRecordingRequestActive('call-a', 'notification_click'), true);
+  h.loadAutoDetectMeetingsEnabled = () => false;
+  assert.equal(h.windowsRecordingRequestActive('call-a', 'notification_click'), false);
+});
+test('turning auto-record off while an unattended start waits cancels it', async () => {
+  const h = harness();
+  h.autoStartedSession.recording = false;
+  h.loadAutoRecordMeetingsEnabled = () => false;
+  assert.equal((await h.start(null, 'Note', 'auto_record', undefined, 'call-a')).cancelled, true);
 });
 test('a stale token cannot record a later occurrence of the same process', async () => {
   const h = harness(); h.autoStartedSession.meetingToken = 'call-b';

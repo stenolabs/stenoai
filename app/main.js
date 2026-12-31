@@ -8406,7 +8406,7 @@ ipcMain.handle('start-recording-ui', startRecordingFromUi = async (event, sessio
     }
     // A Windows detection may have ended while capture handoff or validation
     // awaited I/O. Only that occurrence can authorize its queued start.
-    if (!windowsRecordingRequestActive(meetingToken)) {
+    if (!windowsRecordingRequestActive(meetingToken, trigger)) {
       return refuse({ cancelled: true, error: 'Meeting recording request expired' });
     }
     windowsMeetings.starting(meetingToken);
@@ -9543,9 +9543,13 @@ const windowsMeetings = new WindowsMeetingSession({
 function windowsMeetingStillActive(evt) {
   return windowsMeetings.active(evt) && (!windowsMeetings.isWindows || loadAutoDetectMeetingsEnabled());
 }
-function windowsRecordingRequestActive(token) {
-  return windowsMeetings.requestActive(token) &&
-    (!windowsMeetings.isWindows || token === undefined || loadAutoDetectMeetingsEnabled());
+// An unattended start also needs auto-record still on: it may have been
+// turned off while the start waited for the previous capture or for I/O.
+function windowsRecordingRequestActive(token, trigger) {
+  if (!windowsMeetings.requestActive(token)) return false;
+  if (!windowsMeetings.isWindows || token === undefined) return true;
+  return loadAutoDetectMeetingsEnabled() &&
+    (trigger !== 'auto_record' || loadAutoRecordMeetingsEnabled(configJsonPath()));
 }
 function clearWindowsMeetingRecording() { windowsMeetings.clear(); }
 
