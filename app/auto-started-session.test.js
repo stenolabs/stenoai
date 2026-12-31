@@ -37,7 +37,7 @@ function load() {
   const autoStarts = createAutoStarts();
   const sandbox = {
     WINDOWS_MEETING_E2E_FAST: false,
-    windowsMeetings: { isWindows: false, failed: noop, starting: noop, bind: noop,
+    windowsMeetings: { isWindows: false, failed: noop, starting: noop, bind: noop, hold: noop,
       binding: () => ({}), ignoreEnd: () => false, replace: () => false,
       setEnabled: noop, stop: noop, stopProcess: () => false },
     windowsRecordingRequestActive: () => true,

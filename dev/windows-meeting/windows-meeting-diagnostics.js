@@ -14,7 +14,10 @@ function createObserver({ helper = helperPath(), onSnapshot, onUnavailable = () 
     if (stopped || child) return;
     const proc = spawn(helper, ['--diagnostic', '--parent', String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     child = proc; status.launches++; onChild(proc);
-    let lastLine = performance.now(), buffer = '';
+    // After a protocol error nothing more from this helper is parsed, also
+    // chunks that arrive before it has closed.
+    let lastLine = performance.now(), buffer = '', failed = false;
+    const fail = () => { failed = true; status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; kill(); };
     // As in the app: a helper that cannot be killed is let go and replaced.
     const kill = () => {
       let sent = false;
@@ -36,19 +39,19 @@ function createObserver({ helper = helperPath(), onSnapshot, onUnavailable = () 
     }, 5000);
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', chunk => {
-      if (child !== proc) return;
+      if (child !== proc || failed) return;
       buffer += chunk;
       let end;
       while ((end = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
-        if (line.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; kill(); return; }
+        if (line.length > 128 * 1024) { fail(); return; }
         try {
           const snapshot = JSON.parse(line);
           if (!validateSnapshot(snapshot)) throw new Error('invalid-protocol');
           onSnapshot(snapshot); lastLine = performance.now();
-        } catch (_) { status.invalidMessages++; onUnavailable('invalid-protocol'); kill(); return; }
+        } catch (_) { fail(); return; }
       }
-      if (buffer.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; kill(); }
+      if (buffer.length > 128 * 1024) fail();
     });
     function released() {
       if (child !== proc) return;

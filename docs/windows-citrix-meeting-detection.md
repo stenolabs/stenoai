@@ -18,6 +18,9 @@ microphone mute. Both must be absent for an uninterrupted minute of healthy
 observations before the existing recording lifecycle finalizes it. Helper
 outages, endpoint loss and observation gaps suspend this timer. The helper is
 restarted with bounded backoff and exits when its parent exits.
+Steno opens the microphone itself, not through the meeting app, so muting
+yourself in the meeting does not mute Steno's recording of your microphone.
+Muting it in Windows or on the device does.
 If the audio process changes, one newer, independently established session from
 the same native/VDI executable can continue the recording. This is a metadata
 heuristic; older or multiple eligible processes do not qualify for handoff.

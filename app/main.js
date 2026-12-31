@@ -234,8 +234,9 @@ const nativeUpdater = require('electron').autoUpdater;
 //   STENOAI_E2E_HEADLESS=1 - keep the main window rendered but never visible/focused
 //   STENOAI_E2E_MIC_EVENTS=1 - expose globalThis.__stenoE2EMicEvent(evt), which
 //                           feeds one mic-monitor line to handleMicEvent, so a
-//                           spec can play a detected meeting (unpackaged only;
-//                           see ALLOW_E2E_PATH_SEAMS for why)
+//                           spec can play a detected meeting, and
+//                           __stenoE2EWindowsDetectionEnabled() (unpackaged
+//                           only; see ALLOW_E2E_PATH_SEAMS for why)
 //   STENOAI_E2E_CALENDAR_EVENTS=<path> - read the calendar for meeting detection
 //                           from a JSON file of normalised events (or null for
 //                           no calendar) instead of Google/Outlook (unpackaged only)
@@ -8707,6 +8708,7 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
   // Not once the meeting has ended: another call may have begun since.
   if (!meetingEnded) {
     for (const appId of linuxMicTracker?.hold() || []) voidWaitingMicStart(appId);
+    windowsMeetings.hold();
     // An automatic start that has not become a recording yet ends here. The
     // renderer may drop it without a word, and it would hold back the next one.
     autoStarts.startRefused(autoStarts.pendingId());
@@ -9871,6 +9873,18 @@ async function resumeAutoStartedSession(evt) {
   }
 }
 
+// Windows: a meeting that was confirmed while another recording ran is looked
+// at again with the first snapshot after nothing is recorded, one at a time.
+let windowsReplay = null;
+function replayDeferredWindowsStart() {
+  if (windowsReplay || currentRecordingProcess || systemAudioRecordingActive || ownMeeting() ||
+      autoStarts.pendingId() !== null) return;
+  const evt = windowsMeetings.nextDeferred();
+  if (!evt) return;
+  sendDebugLog(`[auto-detect] looking again at a meeting that began during the last recording: ${humanizeAppName(evt)}`);
+  windowsReplay = evaluateMicStart(evt).finally(() => { windowsReplay = null; });
+}
+
 async function handleMicEvent(line, classifiedWindows = false) {
   let evt;
   try {
@@ -9882,7 +9896,11 @@ async function handleMicEvent(line, classifiedWindows = false) {
   if (!evt || typeof evt !== 'object') return;
   if (windowsMeetings.isWindows) {
     if (!windowsMeetings.observing) return;
-    if (!classifiedWindows) { windowsMeetings.accept(evt); return; }
+    if (!classifiedWindows) {
+      windowsMeetings.accept(evt);
+      replayDeferredWindowsStart();
+      return;
+    }
     // Disabled detection may observe the owned meeting's end, but cannot
     // announce or authorize another start.
     if (!windowsMeetings.enabled && evt.event !== 'stop') return;
@@ -9940,6 +9958,7 @@ async function evaluateMicStart(evt) {
   const classifiedWindows = windowsMeetings.isWindows && evt.windowsMeeting === true;
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${evt.app_name || evt.app_id || 'unknown'}) — already recording`);
+    windowsMeetings.defer(evt);
     return;
   }
 
@@ -9959,6 +9978,8 @@ async function evaluateMicStart(evt) {
   const freshLookup = browser && loadAutoRecordMeetingsEnabled(configJsonPath());
   const calEvent = await getCalendarEventForNow({ fresh: freshLookup });
   if (classifiedWindows && !windowsMeetingStillActive(evt)) return;
+  // Its call was stopped by hand during the lookup.
+  if (classifiedWindows && windowsMeetings.isHeld(evt)) return;
   pendingMicStarts.prune();
   // Windows occurrences are validated above by detector identity, rather than
   // a raw PID that can disappear during a media-process handoff or outage.
@@ -9970,6 +9991,7 @@ async function evaluateMicStart(evt) {
   }
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${appName}): a recording began during the calendar lookup`);
+    windowsMeetings.defer(evt);
     return;
   }
   // A browser opens the mic for dictation, voice search, Loom and any WebRTC
@@ -10009,6 +10031,12 @@ async function evaluateMicStart(evt) {
     const autoStartId = autoStarts.begin({ appName, calendarTitle: calEvent?.title });
     if (autoStartId === null) {
       sendDebugLog('[auto-detect] auto-record start already pending; ignoring this detection');
+      // Not reported after all: looked at again later (Windows), so the
+      // debounce must not hold it back then.
+      if (classifiedWindows) {
+        lastNotifiedAt.delete(debounceKey);
+        windowsMeetings.defer(evt);
+      }
       return;
     }
     sendDebugLog('[auto-detect] auto-record on; starting without asking');
@@ -10023,6 +10051,9 @@ async function evaluateMicStart(evt) {
 // start a recording, so a packaged build never has it.
 if (ALLOW_E2E_PATH_SEAMS && process.env.STENOAI_E2E_MIC_EVENTS === '1') {
   globalThis.__stenoE2EMicEvent = (evt) => handleMicEvent(JSON.stringify(evt));
+  // Whether Windows takes new detections, so a spec can wait for the config
+  // watcher instead of a fixed time.
+  globalThis.__stenoE2EWindowsDetectionEnabled = () => windowsMeetings.enabled;
 }
 
 function handleMicStop(evt) {

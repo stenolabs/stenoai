@@ -46,12 +46,19 @@ function attach(proc, { current, abandon, onLine, onOutage, log, now, timers }) 
   const heartbeat = line => {
     try { if (validateSnapshot(JSON.parse(line))) lastLine = now(); } catch (_) { /* malformed protocol is not a heartbeat */ }
   };
+  // A helper that was stopped or replaced may never close (kill() failed), so
+  // the watchdog ends itself once main.js no longer listens to it.
   const timer = timers.setInterval(() => {
-    if (current() && now() - lastLine > HEARTBEAT_MS) {
+    if (!current()) {
+      timers.clearInterval(timer);
+      return;
+    }
+    if (now() - lastLine > HEARTBEAT_MS) {
       onOutage();
       kill();
     }
   }, WATCHDOG_MS);
+  timer.unref?.();
   return {
     data(chunk) {
       if (!current() || protocolFailed) return;

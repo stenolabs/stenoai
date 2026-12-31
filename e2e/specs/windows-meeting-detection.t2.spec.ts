@@ -106,7 +106,8 @@ for (const route of ['settings', 'config-file']) test(`turning detection off via
   } else {
     writeUserConfig(userDataDir, { auto_detect_meetings_enabled: false });
     // Exercise the real watchFile poll rather than another settings IPC write.
-    await page.waitForTimeout(1500);
+    await expect.poll(() => app.evaluate(() => (globalThis as any).__stenoE2EWindowsDetectionEnabled()),
+      { timeout: 10000 }).toBe(false);
   }
   await detect(app, [...rows('hdxrtcengine.exe').filter(s => s.direction === 'render'), ...rows('zoom.exe', 4343)]);
   expect(await recording(page)).toBe(true);
