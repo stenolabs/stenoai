@@ -212,6 +212,11 @@ ANTHROPIC_SUMMARY_MAX_TOKENS = 32000
 _LENGTH_STOP_REASONS = frozenset(
     {"max_tokens", "model_context_window_exceeded", "length", "model_length"}
 )
+# And when it ended the answer over its content: OpenAI and Azure, Anthropic,
+# Bedrock.
+_BLOCKED_STOP_REASONS = frozenset(
+    {"content_filter", "refusal", "content_filtered", "guardrail_intervened"}
+)
 
 
 class SummaryTruncatedError(RuntimeError):
@@ -233,27 +238,76 @@ class SummaryCutOffError(SummaryTruncatedError):
         RuntimeError.__init__(self, f"{source} stream ended before it was done")
 
 
+class SummaryBlockedError(SummaryTruncatedError):
+    """The provider ended the answer itself (a content filter, a refusal). What
+    arrived is not a finished text, so it takes the same path as well."""
+
+    def __init__(self, reason: str):
+        RuntimeError.__init__(self, f"The provider stopped the answer before it was finished ({reason})")
+
+
 def _raise_if_truncated(stop_reason) -> None:
     if stop_reason in _LENGTH_STOP_REASONS:
         raise SummaryTruncatedError()
+    if stop_reason in _BLOCKED_STOP_REASONS:
+        raise SummaryBlockedError(stop_reason)
+
+
+class _DoneWatchingDecoder:
+    """Passes an OpenAI stream's events on and notes whether ``[DONE]`` came."""
+
+    def __init__(self, decoder):
+        self._decoder = decoder
+        self.done = False
+
+    def __getattr__(self, name):
+        return getattr(self._decoder, name)
+
+    def iter_bytes(self, iterator):
+        for event in self._decoder.iter_bytes(iterator):
+            if (getattr(event, "data", None) or "").startswith("[DONE]"):
+                self.done = True
+            yield event
+
+
+def _watch_for_done(response) -> Optional[_DoneWatchingDecoder]:
+    """Watch an ``openai`` stream for its ``[DONE]`` record, which the SDK
+    swallows. None when the response has no SSE decoder to watch, so that an
+    SDK change turns the check off instead of failing summaries."""
+    decoder = getattr(response, "_decoder", None)
+    if not callable(getattr(decoder, "iter_bytes", None)):
+        return None
+    watcher = _DoneWatchingDecoder(decoder)
+    try:
+        response._decoder = watcher
+    except AttributeError:
+        return None
+    return watcher
 
 
 def bedrock_stream_text(events, fail_on_truncation: bool = False):
     """Reduce ``converse-stream`` events to the assistant's text deltas.
 
     ``fail_on_truncation`` raises ``SummaryTruncatedError`` when the stream
-    ends at a length limit.
+    ends at a length limit, is blocked, or ends after some text without its
+    ``messageStop`` event.
     """
+    got_text = stopped = False
     for kind, payload in events:
-        if fail_on_truncation and kind == "messageStop" and isinstance(payload, dict):
-            _raise_if_truncated(payload.get("stopReason"))
+        if kind == "messageStop":
+            stopped = True
+            if fail_on_truncation and isinstance(payload, dict):
+                _raise_if_truncated(payload.get("stopReason"))
         if kind != "contentBlockDelta" or not isinstance(payload, dict):
             continue
         delta = payload.get("delta")
         if isinstance(delta, dict):
             text = delta.get("text")
             if text:
+                got_text = True
                 yield text
+    if fail_on_truncation and got_text and not stopped:
+        raise SummaryCutOffError("Bedrock")
 
 
 # Ollama applies a small default context window (num_ctx ~4K) regardless of the
@@ -2126,9 +2180,9 @@ TRANSCRIPT:
         summary path so a provider only has to be wired up in one place.
 
         Raises ``SummaryTruncatedError`` when the provider reports that it
-        stopped at a length limit: half a note must not be saved as a finished
-        one. The org adapter does not report why it stopped, but a stream of
-        its that ends without the done record raises ``SummaryCutOffError``.
+        stopped at a length limit or over the content: half a note must not be
+        saved as a finished one. A cloud or adapter stream that ends without
+        saying it is done raises ``SummaryCutOffError``.
         """
         logger.info(f"Starting streaming summary with {self.ai_provider} model: {self.model_name}")
 
@@ -2149,7 +2203,10 @@ TRANSCRIPT:
                     ) as stream:
                         for text in stream.text_stream:
                             yield text
-                        _raise_if_truncated(stream.get_final_message().stop_reason)
+                        stop_reason = stream.get_final_message().stop_reason
+                        _raise_if_truncated(stop_reason)
+                        if stop_reason is None:
+                            raise SummaryCutOffError("Anthropic")
                 except Exception as e:
                     logger.error(f"Anthropic streaming failed: {e}")
                     raise
@@ -2168,13 +2225,23 @@ TRANSCRIPT:
                         messages=[{"role": "user", "content": prompt}],
                         stream=True,
                     )
+                    # Not every compatible server sends a finish_reason, but
+                    # then it still ends with [DONE]. With neither, the
+                    # connection was cut.
+                    done_record = _watch_for_done(response)
+                    finished = got_text = False
                     for chunk in response:
                         if not chunk.choices:
                             continue
                         content = _openai_content_text(chunk.choices[0].delta.content)
                         if content:
+                            got_text = True
                             yield content
-                        _raise_if_truncated(getattr(chunk.choices[0], "finish_reason", None))
+                        finish_reason = getattr(chunk.choices[0], "finish_reason", None)
+                        _raise_if_truncated(finish_reason)
+                        finished = finished or bool(finish_reason)
+                    if got_text and not finished and done_record is not None and not done_record.done:
+                        raise SummaryCutOffError("Cloud")
                 except Exception as e:
                     logger.error(f"OpenAI streaming failed: {error_text(e)}")
                     raise
