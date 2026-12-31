@@ -31,6 +31,7 @@ test('stopMeetingDetection stops the mic monitor and the pre-meeting timers', ()
   const calls = [];
   const sandbox = {
     stopMicMonitor: () => calls.push('monitor'),
+    windowsMeetings: { close() {} },
     clearPreMeetingTimers: () => calls.push('timers'),
     clearInterval: (t) => calls.push(`interval:${t}`),
     premeetingRescheduleTimer: 7,
@@ -95,6 +96,7 @@ test('once the quit is agreed, a detected meeting starts no unattended recording
   const run = ({ isQuitting = false, quitting = false, focus }) => {
     const sent = [];
     const sandbox = {
+      windowsMeetings: { binding: () => ({}) },
       isQuitting,
       backendJobs: { quitting },
       currentRecordingProcess: null,
@@ -137,6 +139,8 @@ test('an auto-record or notification start that arrives after the quit was agree
     let notices = 0;
     let gateEntered = 0;
     const sandbox = {
+      windowsMeetings: { failed() {}, starting() {}, bind() {} },
+      windowsRecordingRequestActive: () => true,
       ipcMain: { handle: (_name, fn) => { handler = fn; } },
       recordingRequestVersion: 0,
       pendingCaptureStop: null,

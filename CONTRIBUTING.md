@@ -6,7 +6,7 @@ Thank you for your interest in contributing to Steno! This guide will help you g
 
 ### Prerequisites
 
-- macOS (required for development and testing)
+- macOS for the setup commands below; see [Local Windows builds](#local-windows-builds) for Windows packaging prerequisites
 - Python 3.8+
 - Node.js 22.12+
 - Git
@@ -55,6 +55,15 @@ Thank you for your interest in contributing to Steno! This guide will help you g
    ```
 
 ## Development Workflow
+
+### Local Windows builds
+
+Windows packaging requires Visual Studio 2022 C++ Build Tools (Desktop C++ workload
+and Windows SDK). Run `./scripts/build-mic-monitor-windows.ps1` in PowerShell from
+the repository root before building the backend and Electron package. The packaging
+hook requires `bin/mic-monitor.exe` with the matching target architecture. See
+[Windows meeting detection](docs/windows-citrix-meeting-detection.md) for native
+test-helper and validation commands.
 
 ### Making Changes
 

@@ -36,6 +36,12 @@ function load() {
   } } };
   const autoStarts = createAutoStarts();
   const sandbox = {
+    WINDOWS_MEETING_E2E_FAST: false,
+    windowsMeetings: { isWindows: false, failed: noop, starting: noop, bind: noop,
+      binding: () => ({}), ignoreEnd: () => false, replace: () => false,
+      setEnabled: noop, stop: noop, stopProcess: () => false },
+    windowsRecordingRequestActive: () => true,
+    clearWindowsMeetingRecording: noop,
     mainWindow, autoStarts, Date: { now: () => clock.now }, setTimeout, clearTimeout, setImmediate, console,
     ipcMain: { handle: (name, f) => { handlers[name] = f; }, on: (name, f) => { handlers[name] = f; } },
     storageGate: { tryEnter: () => noop },
@@ -70,7 +76,7 @@ function load() {
     constant('MEETING_START_WAIT_MS'), fn('waitingMeeting'), fn('ownMeeting'), fn('stopMicMonitor'),
     fn('resumeAutoStartedSession'), fn('markRecordingPaused'), fn('markRecordingResumed'), fn('resumePausedRecording'),
     fn('resumeRecordingByHand'), fn('stopRecordingUi'), ipc('start-recording-ui'), ipc('resume-recording-ui'),
-    ipc('set-auto-detect-meetings'), ipc('recording-capture-error', 'on'), fn('abandonCaptureForRenderer'),
+    fn('disableNewMeetingDetection'), ipc('set-auto-detect-meetings'), ipc('recording-capture-error', 'on'), fn('abandonCaptureForRenderer'),
   ].join('\n'), sandbox);
   return {
     sandbox, sent, autoStarts, clock,
