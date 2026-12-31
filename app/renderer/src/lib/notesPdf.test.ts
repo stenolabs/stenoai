@@ -294,6 +294,46 @@ describe('buildNotesHtml with an open template report', () => {
   });
 });
 
+describe('tables in a report PDF', () => {
+  const minimums = (rows: string[][], attrs = '') => {
+    const [head, ...body] = rows;
+    const markup = `<table><thead><tr>${head.map((c) => `<th${attrs}>${c}</th>`).join('')}</tr></thead><tbody>${body
+      .map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join('')}</tr>`)
+      .join('')}</tbody></table>`;
+    const html = buildNotesHtml(full, { templateName: 'Report', contentHtml: markup });
+    return { html, mm: [...html.matchAll(/min-width: ([\d.]+)mm/g)].map((m) => Number(m[1])) };
+  };
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+
+  test('a column gets room for its longest word', () => {
+    const { mm } = minimums([['Name', 'No'], ['Alexandra Kim', '7']]);
+    expect(mm).toHaveLength(2);
+    expect(mm[0]).toBeGreaterThan(mm[1]);
+  });
+
+  test('the minimums leave room for prose, whatever the words', () => {
+    for (const columns of [1, 4, 12, 40]) {
+      const { mm } = minimums([Array<string>(columns).fill('No'), Array<string>(columns).fill('x'.repeat(200))]);
+      expect(sum(mm)).toBeLessThan(170 * 0.75);
+    }
+  });
+
+  test('a long word does not cost the short columns their minimum', () => {
+    const short = minimums([['A', 'B'], ['Kim', 'Kim']]).mm[0];
+    expect(minimums([['A', 'B'], ['Kim', 'x'.repeat(500)]]).mm[0]).toBe(short);
+  });
+
+  test('a link claims no more than its cap, so the text beside it keeps its room', () => {
+    const { mm } = minimums([['Link', 'Text'], ['https://example.com/'.repeat(6), 'some text']]);
+    expect(mm[0]).toBe(35);
+  });
+
+  test("keeps a column's alignment", () => {
+    const { html } = minimums([['No'], ['7']], ' style="text-align:right"');
+    expect(html).toMatch(/<th style="text-align: ?right; min-width: /);
+  });
+});
+
 /**
  * A report's frontmatter properties reach the PDF as the same <dl> the detail
  * view draws. The PDF has no Tailwind and none of the app's colour tokens, so
