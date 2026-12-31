@@ -482,13 +482,16 @@ function renderDocument(parts: DocumentParts): string {
     text-align: start; font-size: 6.75pt; font-weight: 600; letter-spacing: 0.12em;
     text-transform: uppercase; color: var(--ink-500);
     padding-block: 0 2mm; padding-inline: 0 3mm; border-bottom: 0.75pt solid var(--ink-900); vertical-align: bottom;
-    overflow-wrap: anywhere;
   }
   .report th + th, .report td + td { padding-inline-start: 3mm; }
   .report td {
     padding-block: 2mm; padding-inline: 0 3mm; border-bottom: 0.5pt solid var(--rule); vertical-align: top;
-    overflow-wrap: anywhere;
   }
+  /* Words stay whole while their column has an even share of the 170mm between
+     the margins; only longer ones (a link, a hash) break, so the table never
+     leaves the page. 'anywhere' would squeeze a narrow column beside prose to
+     one letter per line. */
+  .report th, .report td { overflow-wrap: break-word; max-width: calc(170mm / sibling-count()); }
   .report hr { border: none; border-top: 0.5pt solid var(--rule); margin: 6mm 0; }
   .report input[type='checkbox'] { margin-block: 0; margin-inline: 0 2mm; }
   /* A report that opens with YAML frontmatter puts its properties first, as

@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures/electron';
 import { openShareMenu } from '../fixtures/share-menu';
-import type { Page } from '@playwright/test';
+import type { ElectronApplication, Page } from '@playwright/test';
 import { readFileSync, rmSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -22,6 +22,40 @@ async function openDetail(page: Page, summaryFile = SUMMARY_FILE) {
     window.location.hash = `#/meetings/${encodeURIComponent(f)}`;
   }, summaryFile);
   await expect(page.getByRole('button', { name: 'Share', exact: true })).toBeVisible();
+}
+
+/**
+ * Lays out `rows` as the table of an exported report, in a window as wide as A4
+ * between the margins, and reads back what only the engine knows.
+ */
+async function layOutTable(app: ElectronApplication, reportHtml: string, rows: string[][]) {
+  const [head, ...body] = rows;
+  const table = `<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${body
+    .map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join('')}</tr>`)
+    .join('')}</tbody></table>`;
+  const html = reportHtml.replace(/<table>.*?<\/table>/s, () => table);
+  return app.evaluate(async ({ BrowserWindow }, doc) => {
+    const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+    try {
+      await win.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(doc));
+      return (await win.webContents.executeJavaScript(`(async () => {
+        await document.fonts.ready;
+        document.body.style.width = '170mm';
+        const page = document.body.getBoundingClientRect();
+        const lines = (cell) => {
+          const range = document.createRange();
+          range.selectNodeContents(cell);
+          return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+        };
+        return {
+          overflow: document.querySelector('table').getBoundingClientRect().right - page.right,
+          lines: [...document.querySelectorAll('tr')].map((tr) => [...tr.cells].map(lines)),
+        };
+      })()`)) as { overflow: number; lines: number[][] };
+    } finally {
+      win.destroy();
+    }
+  }, html);
 }
 
 test('Save notes as PDF passes the renderer-built branded HTML to export-note-pdf', async ({
@@ -105,7 +139,7 @@ test('Save notes as PDF exports the open template report, not the Standard note'
 }) => {
   const outDir = mkdtempSync(path.join(tmpdir(), 'steno-pdf-report-t1-'));
   const outFile = path.join(outDir, 'notes.html');
-  const { page } = await launchApp({
+  const { app, page } = await launchApp({
     mockIpc: true,
     env: {
       STENOAI_E2E_SEED_MEETING: '1',
@@ -163,6 +197,27 @@ test('Save notes as PDF exports the open template report, not the Standard note'
     // Brand chrome is unchanged.
     expect(html).toContain('<h1>Epsilon Planning</h1>');
     expect(html).toContain('@font-face');
+
+    // Its tables: short words stay whole beside prose, and a word wider than
+    // the page breaks instead of pushing the table off it.
+    const prose = 'The team agreed on the next steps for each region. '.repeat(8).trim();
+    const url = `https://example.com/?token=${'a1b2'.repeat(40)}`;
+    const beside = await layOutTable(app, html, [
+      ['Name', 'Text', 'No'],
+      ['Alexandra', prose, '119'],
+      ['Kim', url, '7'],
+    ]);
+    expect(beside.overflow).toBeLessThan(1);
+    expect(beside.lines[0]).toEqual([1, 1, 1]);
+    expect(beside.lines[1][0]).toBe(1);
+    expect(beside.lines[1][2]).toBe(1);
+    expect(beside.lines[2][1]).toBeGreaterThan(1);
+
+    const wide = await layOutTable(app, html, [
+      Array<string>(12).fill('No'),
+      Array<string>(12).fill(`<code>${'W'.repeat(13)}</code>`),
+    ]);
+    expect(wide.overflow).toBeLessThan(1);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
