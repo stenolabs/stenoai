@@ -60,13 +60,20 @@ fetch "https://musl.libc.org/releases/musl-$MUSL_VERSION.tar.gz" \
     "musl-$MUSL_VERSION.tar.gz" a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4
 
 # Alpine's build recipes for the last four, with its patches. The commit is the checksum.
-git init -q "$WORK/aports"
+# No user or system git configuration (tar.umask, attributes) reaches the archive.
+# The fetch keeps it, for a proxy or a CA the machine needs.
+git_clean() {
+    env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 \
+        git -c tar.umask=0022 -c core.attributesFile=/dev/null "$@"
+}
+git_clean init -q --template= "$WORK/aports"
 for attempt in 1 2 3; do
     git -C "$WORK/aports" fetch -q --depth 1 https://github.com/alpinelinux/aports.git "$ALPINE_APORTS" && break
     [ "$attempt" != 3 ] || exit 1
     sleep 2
 done
-git -C "$WORK/aports" archive -o "$PWD/alpine-recipes.tar.gz" "$ALPINE_APORTS" \
+git_clean -C "$WORK/aports" archive -o "$PWD/alpine-recipes.tar.gz" "$ALPINE_APORTS" \
     main/zstd main/zlib community/mimalloc2 main/musl
 
 cat > README.txt <<README
@@ -132,5 +139,7 @@ be newer than the versions above.
      cat out/runtime-x86_64 payload.squashfs > Steno-changed.AppImage
      chmod +x Steno-changed.AppImage
 README
-tar -C "$WORK" -cf "$OUT_DIR/$NAME.tar" "$NAME"
+# Same pins, same bytes: no time, owner or order of this run goes into the archive.
+tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    --mode=u=rwX,go=rX -C "$WORK" -cf "$OUT_DIR/$NAME.tar" "$NAME"
 echo "$OUT_DIR/$NAME.tar"

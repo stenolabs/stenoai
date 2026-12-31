@@ -33,14 +33,19 @@ const path = require('path');
 //   anchored 10-17 digit block + literal `-` + `.txt` still prevent
 //   over-matching a hand-crafted name like `stenoai-live-foo.txt`.
 // The per-job notes snapshot (`stenoai-notes-...`, same shape) is left behind
-// the same way when a quit stops its job; its notes are kept in the
-// recording's marker (pending-recordings.js).
+// the same way when a quit stops its job. Its notes are normally in the
+// recording's marker too (pending-recordings.js), but not if Steno 0.9.1 wrote
+// it or the marker could not be saved: see NOTES_MIN_AGE_MS.
 const LIVE_SNAPSHOT_NAME = /^stenoai-(?:live|notes)-\d{10,17}-[a-z0-9]{0,8}\.txt$/;
 
 // Snapshots younger than this are kept even when not in the keep-set: they may
 // belong to a job that startup is still wiring up. One minute is far longer than
 // the enqueue window and short enough that a true orphan is reclaimed promptly.
 const DEFAULT_MIN_AGE_MS = 60_000;
+
+// A notes snapshot can be the last copy of what the user typed, so it stays long
+// enough to be recovered by hand after a crash.
+const NOTES_MIN_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Remove orphaned live-transcript snapshots from tmpDir. Every fs call is
 // wrapped so a single failure (ENOENT race, EPERM) never throws out of the
@@ -50,6 +55,7 @@ const DEFAULT_MIN_AGE_MS = 60_000;
 // keepPaths: absolute snapshot paths a live/restored job still needs (kept
 //   regardless of age). Compared by resolved absolute path.
 // minAgeMs: files newer than this (by mtime) are kept (age guard).
+// notesMinAgeMs: the same for notes snapshots.
 // now: injectable clock for deterministic tests.
 // fs: injectable fs module for deterministic failure tests.
 // caseInsensitive: compare keep-set paths case-insensitively. Defaults to true
@@ -63,6 +69,7 @@ function sweepOrphanedLiveSnapshots({
   tmpDir,
   keepPaths = new Set(),
   minAgeMs = DEFAULT_MIN_AGE_MS,
+  notesMinAgeMs = NOTES_MIN_AGE_MS,
   now = Date.now(),
   fs = fsDefault,
   caseInsensitive = process.platform === 'win32',
@@ -119,8 +126,8 @@ function sweepOrphanedLiveSnapshots({
       continue;
     }
 
-    // Age guard: keep anything younger than minAgeMs.
-    if (now - stat.mtimeMs < minAgeMs) {
+    // Age guard.
+    if (now - stat.mtimeMs < (name.startsWith('stenoai-notes-') ? notesMinAgeMs : minAgeMs)) {
       kept.push(filePath);
       continue;
     }
@@ -142,4 +149,5 @@ module.exports = {
   sweepOrphanedLiveSnapshots,
   LIVE_SNAPSHOT_NAME,
   DEFAULT_MIN_AGE_MS,
+  NOTES_MIN_AGE_MS,
 };

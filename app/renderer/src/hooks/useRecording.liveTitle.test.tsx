@@ -142,7 +142,7 @@ describe('live title applied at processing-complete', () => {
     });
   });
 
-  test('a name with surrounding spaces gets its live title', async () => {
+  test.each([undefined, 'windows-meeting-token'])('a name with surrounding spaces gets its live title (token: %s)', async (meetingToken) => {
     let answer: (v: unknown) => void = () => {};
     h.start.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     const { result } = renderHook(
@@ -155,12 +155,16 @@ describe('live title applied at processing-complete', () => {
 
     let started: Promise<unknown> = Promise.resolve();
     act(() => {
-      started = result.current.startRecording('  Standup  ');
+      started = result.current.startRecording('  Standup  ', 'manual', undefined, meetingToken);
     });
     await waitFor(() => expect(h.start).toHaveBeenCalled());
     // Main keeps the name it was sent: the queue, the editor's draft and the
     // completion all carry it.
     const sessionName = h.start.mock.calls[0][0] as string;
+    expect(sessionName).toBe('Standup');
+    expect(h.start.mock.calls[0]).toEqual(meetingToken === undefined
+      ? ['Standup', 'manual', undefined]
+      : ['Standup', 'manual', undefined, meetingToken]);
     act(() => {
       const s = useLiveDraftStore.getState();
       s.ensure(sessionName, { startedAtMs: Date.now(), recordingId: null });

@@ -166,6 +166,11 @@ class PortedCodeLicenseTests(unittest.TestCase):
 
 
 class RepoLicenseGuardTests(unittest.TestCase):
+    def test_the_inventory_names_the_npm_licences(self):
+        # The tests below run once per entry, so an emptied inventory would pass them.
+        self.assertIn("licenses/THIRD_PARTY_JS.txt", REPO_LICENSES)
+        self.assertIn("licenses:js", REPO_LICENSES["licenses/THIRD_PARTY_JS.txt"])
+
     def test_the_checked_in_texts_exist(self):
         require_repo_licenses(Path(__file__).resolve().parent.parent)
 

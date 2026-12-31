@@ -59,7 +59,7 @@ def _licence_part():
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs bash")
 class DownloadOllamaLicensesTests(unittest.TestCase):
-    def run_part(self, system, served, before=None, gomp=GOMP):
+    def run_part(self, system, served, before=None, gomp=GOMP, hide=()):
         """Run the part in a temp bin/ with curl serving ``served`` (URL suffix -> text)."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
@@ -108,7 +108,35 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
         for text, content in (before or {}).items():
             (work / "licenses" / text).parent.mkdir(parents=True, exist_ok=True)
             (work / "licenses" / text).write_text(content)
-        env = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "CURL_LOG": str(tmp / "curl.log")}
+        path = os.environ["PATH"]
+        if hide:
+            # The PATH of this machine, with each folder that holds a tool in
+            # ``hide`` replaced by a folder of links to its other tools, in the
+            # same place. Other folders stay as they are: on macOS a PATH folder
+            # can hold entries a user may not read, and a wrapper elsewhere in
+            # it may run a tool by name.
+            kept = []
+            for n, d in enumerate(filter(None, path.split(os.pathsep))):
+                if not any(os.path.isfile(os.path.join(d, name)) for name in hide):
+                    kept.append(d)
+                    continue
+                sysbin = tmp / f"sysbin{n}"
+                sysbin.mkdir()
+                kept.append(str(sysbin))
+                try:
+                    names = sorted(os.listdir(d))
+                except OSError:
+                    continue
+                for name in names:
+                    tool = os.path.join(d, name)
+                    link = sysbin / name
+                    # os.path.isfile and os.access return False where Path.is_file
+                    # would raise on an entry this user may not read.
+                    if name in hide or link.is_symlink() or not os.path.isfile(tool) or not os.access(tool, os.X_OK):
+                        continue
+                    link.symlink_to(os.path.realpath(tool))
+            path = os.pathsep.join(kept)
+        env = {**os.environ, "PATH": f"{fake}{os.pathsep}{path}", "CURL_LOG": str(tmp / "curl.log")}
         result = subprocess.run(["bash", str(script)], cwd=work, env=env, capture_output=True, text=True)
         log = (tmp / "curl.log").read_text() if (tmp / "curl.log").exists() else ""
         return result, work / "licenses", log
@@ -306,6 +334,11 @@ class DownloadOllamaLicensesTests(unittest.TestCase):
                 result, _, _ = self.run_part(system, self.served(**{key: text}))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Unexpected value", result.stderr)
+
+    def test_metal_cpp_licence_is_read_without_unzip(self):
+        result, lic, _ = self.run_part("Darwin", self.served(), hide=("unzip",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((lic / "metal-cpp/LICENSE.txt").read_text(), APACHE)
 
     def test_a_metal_cpp_zip_without_its_licence_stops(self):
         import io

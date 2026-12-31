@@ -97,18 +97,13 @@ export function GeneralTab() {
   })();
   const autoDetect = useAutoDetectMeetingsSetting();
   const setAutoDetect = useSetAutoDetectMeetings();
-  // Auto-detect needs macOS 14+ (the mic-monitor binary only has a reliable
-  // per-app signal there — see #116) or PipeWire on Linux. Mirror main's
-  // isAutoDetectSupported() exactly so the toggle isn't a no-op-but-enabled
-  // control: Windows, darwin < 14 and Linux without PipeWire are unsupported. While the probe is loading (data undefined) we
-  // don't disable (matching the other rows); a darwin osVersion that won't parse
-  // stays permissive (a real 14+ user must never lose the feature over a hiccup).
+  // Mirror main: Windows Core Audio, Linux PipeWire, or macOS 14+.
   const autoDetectSupported = (() => {
     const data = systemAudioSupport.data;
-    if (!data) return true; // probe still loading — don't disable prematurely
-    // Linux watches PipeWire, the same requirement as system audio.
+    if (!data) return true;
+    if (data.platform === 'win32') return true;
     if (data.platform === 'linux') return data.supported === true;
-    if (data.platform !== 'darwin') return false; // macOS and Linux only
+    if (data.platform !== 'darwin') return false;
     const major = parseInt(String(data.osVersion).split('.')[0], 10);
     if (!Number.isFinite(major)) return true; // permissive on parse failure
     return major >= 14;

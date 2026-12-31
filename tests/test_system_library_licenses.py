@@ -71,6 +71,19 @@ class SystemLibraryLicensesTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Apache-2.0, which is missing"):
                 self._collect("/lib/x86_64-linux-gnu/libssl.so.3")
 
+    def test_a_package_without_source_fields_is_a_gap(self):
+        self._copyright()
+        run = self._dpkg
+
+        def no_source(command, env, **kwargs):
+            if command[1] == "-W":
+                return subprocess.CompletedProcess(command, 1, stdout="", stderr="")
+            return run(command, env, **kwargs)
+
+        with mock.patch.object(module.subprocess, "run", no_source):
+            with self.assertRaisesRegex(SystemExit, "no source package and version for libssl3t64"):
+                self._collect("/lib/x86_64-linux-gnu/libssl.so.3")
+
     def test_a_gap_stops_the_build_in_ci_and_warns_elsewhere(self):
         def no_dpkg():
             return mock.patch.object(module.shutil, "which", return_value=None)

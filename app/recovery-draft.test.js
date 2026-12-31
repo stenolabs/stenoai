@@ -41,6 +41,8 @@ function load({ fsImpl = fs } = {}) {
     recordingRequestVersion: 0, pendingRecordingStarts: 0,
     recordingStartCount: 0,
     autoStarts: { recordingStarted() {}, startFailed() {} },
+    windowsMeetings: { failed() {}, starting() {}, bind() {} },
+    windowsRecordingRequestActive: () => true,
     pendingCaptureStop: null,
     storageGate: createStorageGate(),
     currentRecordingProcess: null,

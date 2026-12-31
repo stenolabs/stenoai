@@ -7,6 +7,7 @@ const path = require('path');
 const {
   sweepOrphanedLiveSnapshots,
   DEFAULT_MIN_AGE_MS,
+  NOTES_MIN_AGE_MS,
 } = require('./live-snapshot-sweep');
 
 // Track every temp dir we create so a single after-hook can remove them all —
@@ -275,13 +276,16 @@ test('returns empty result when tmpDir does not exist', () => {
   assert.deepStrictEqual(result, { deleted: [], kept: [] });
 });
 
-test('an old per-job notes snapshot is swept too (a quit leaves it; the marker keeps the notes)', () => {
+test('a notes snapshot is kept for 30 days, as it can be the last copy of the notes', () => {
   const dir = makeTmpDir();
-  const orphan = writeSnapshot(dir, 'stenoai-notes-1700000000000-a1b2c3.txt');
-  const wanted = writeSnapshot(dir, 'stenoai-notes-1700000000001-keepme.txt');
+  const day = 24 * 60 * 60 * 1000;
+  const recent = writeSnapshot(dir, 'stenoai-notes-1700000000000-recent.txt', { ageMs: 29 * day });
+  const orphan = writeSnapshot(dir, 'stenoai-notes-1700000000001-a1b2c3.txt', { ageMs: 31 * day });
+  const wanted = writeSnapshot(dir, 'stenoai-notes-1700000000002-keepme.txt', { ageMs: NOTES_MIN_AGE_MS * 2 });
 
   const result = sweepOrphanedLiveSnapshots({ tmpDir: dir, keepPaths: new Set([wanted]) });
 
   assert.deepStrictEqual(result.deleted, [orphan]);
-  assert.strictEqual(fs.existsSync(wanted), true);
+  assert.ok(fs.existsSync(recent));
+  assert.ok(fs.existsSync(wanted));
 });

@@ -24,6 +24,15 @@ test('ALLOW_E2E_PATH_SEAMS itself requires an unpackaged app', () => {
   assert.match(source, /const ALLOW_E2E_PATH_SEAMS = IS_E2E && !app\.isPackaged;/);
 });
 
+test('fast Windows meeting timings require the unpackaged E2E gate and explicit opt-in', () => {
+  const declaration = source.match(/const WINDOWS_MEETING_E2E_FAST = [\s\S]*?;/)[0];
+  for (const allowed of [false, true]) for (const platform of ['darwin', 'win32']) for (const optIn of ['0', '1']) {
+    const context = { ALLOW_E2E_PATH_SEAMS: allowed, process: { platform, env: { STENOAI_E2E_WINDOWS_MEETING_FAST: optIn } } };
+    const fast = require('node:vm').runInNewContext(declaration + '\nWINDOWS_MEETING_E2E_FAST', context);
+    assert.equal(fast, allowed && platform === 'win32' && optIn === '1');
+  }
+});
+
 test('the forced PDF render failure seam is gated on ALLOW_E2E_PATH_SEAMS', () => {
   assert.match(source, /ALLOW_E2E_PATH_SEAMS && process\.env\.STENOAI_E2E_FORCE_PDF_RENDER_FAIL === '1'/);
   assert.equal(source.match(/STENOAI_E2E_FORCE_PDF_RENDER_FAIL/g).length, 1, 'read in exactly one place');

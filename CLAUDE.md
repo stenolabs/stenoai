@@ -17,6 +17,7 @@ The app is a thin Electron shell over a PyInstaller-bundled Python CLI. There is
 - **Steno MCP server (`app/steno-mcp/`)**: a read-only stdio MCP server over the notes on disk (`store.mjs` owns path safety + the `mcp_folder_allowlist` / `mcp_exclude_transcripts` scope from `config.json`). `app/scripts/build-steno-mcp.mjs` (also run by the electron-builder `beforePack` hook, `app/scripts/before-pack.js`) bundles it to `steno-mcp/dist` (+ `Steno.mcpb` for Claude Desktop), shipped as `resources/steno-mcp`. Other assistants run it with Steno's own binary + `ELECTRON_RUN_AS_NODE=1` (`steno-mcp-install.js`). UI: the Connect page.
 - **Suggested actions (MCP client, `app/mcp-*.js`)**: see "Suggested actions" below.
 - **Swift sibling (`stenolabs/stenoai-swift`)**: the native app for macOS and iOS/iPadOS. This repository stays the only codebase for Windows and Linux. The two share no code, only `.stenomeeting` packages and the Legacy library layout that the Swift app migrates from. Both are specified in `docs/interop-contract.md`; change either only together with the Swift side.
+- **Windows meeting detection**: the native helper `mic-monitor/windows/` prints Core Audio session snapshots; `app/windows-meeting-*.js` frame, classify and tie them to the recording lifecycle. One app list, `app/windows-meeting-apps.json`, feeds both sides; see `docs/windows-citrix-meeting-detection.md`.
 - **Deep links**: app registers the `stenoai://` URL scheme. Handler logic is in `app/main.js` near `SHORTCUT_PROTOCOL`. Used by macOS Shortcuts: `stenoai://record/start?name=...` and `stenoai://record/stop`.
 
 ## Development Commands
@@ -474,6 +475,14 @@ Releases are automated via `.github/workflows/build-release.yml`. Never create r
    - Uploads the DMG, ZIP, stable download alias, and `latest-mac.yml` update manifest as release assets
    - Posts a release announcement to Discord (summary + a few headline features + the contributor thank-you), via the `Announce release on Discord` step (`scripts/discord-release-announce.mjs`). This is automatic and requires no manual Discord post. It no-ops unless the `DISCORD_WEBHOOK_URL` repo secret is set (an incoming webhook for the announcements channel), and is `continue-on-error` so a Discord hiccup never fails the release.
 10. Do NOT build DMGs locally for releases, do NOT use `gh release create` manually. Do NOT post the Discord release announcement by hand — the workflow does it.
+
+### Publishing a beta
+A patch number from 90 is a beta of the next version: `0.9.90`, then `0.9.91`, are betas of `0.10.0`. The release workflows publish it as a pre-release and skip the Discord post. Installed apps, the download links and the dnf repository stay on the last final version. Do not use `0.10.0-beta.1`: "Check for updates" would never offer the final version.
+1. Bump the version in `app/package.json` and update the in-app What's new panel (step 4 above). Leave the README and `docs/changelog.mdx` for the final version.
+2. Before pushing the tag, run `node app/scripts/release-hold.mjs` on the commit you are about to tag and check that it prints `prerelease=true`. Then run the release gate and tag it like a final version (steps 6 to 8). Say in the notes what to test, where to report bugs, and how to back up the data, because an older version may not read everything the beta saves.
+3. Check that the release is marked as a pre-release, and never remove that mark: every installed app would update to the beta. Post the link on Discord by hand once the files of every platform that is not held back are attached.
+4. Testers install every further beta by hand. The final version reaches them as an ordinary update, a patch such as `0.9.2` does not.
+5. For the final version, compare with the last final tag (`v0.9.1`), not with a beta, in steps 1 and 6 above. If a beta holds back a platform, leave the download links alone: they never point to a beta.
 
 ### Holding back Windows or Linux
 A bug that only affects Windows or Linux does not stop the macOS release: that platform is left out and follows with the next patch version. A bug on macOS or on every platform stops the release, because `build-release.yml` creates it.
