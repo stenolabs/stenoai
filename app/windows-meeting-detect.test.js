@@ -127,10 +127,32 @@ test('native handoff does not select among multiple established replacements', (
   h.send(0, rows); h.send(4000, rows);
   assert.equal(h.engine.replacementFor('ms-teams.exe:100', h.events[0].app_id), null);
 });
-test('native output allowlist covers every process recognized by the classifier', () => {
+test('native output allowlist is the generated list, which covers every classified process', () => {
+  const fs = require('fs'), path = require('path');
   const { APPS } = require('./windows-meeting-detect');
-  const native = require('fs').readFileSync(require('path').join(__dirname, '../mic-monitor/windows/mic_monitor.cpp'), 'utf8');
-  for (const process of Object.keys(APPS)) assert.ok(native.includes(`L"${process}"`), process);
+  const { render } = require('../scripts/generate-windows-meeting-apps');
+  const header = path.join(__dirname, '../mic-monitor/windows/allowed_apps.generated.h');
+  // A Windows checkout may turn LF into CRLF; the compiler does not care.
+  assert.equal(fs.readFileSync(header, 'utf8').replace(/\r\n/g, '\n'), render(require('./windows-meeting-apps.json')),
+    'run node scripts/generate-windows-meeting-apps.js');
+  const names = section => [...section.matchAll(/L"([^"]+)"/g)].map(m => m[1]);
+  const [release, testOnly] = fs.readFileSync(header, 'utf8').split('#ifdef STENOAI_MONITOR_TEST');
+  assert.deepEqual(new Set(names(release)), new Set(['ms-teams.exe', 'teams.exe', 'zoom.exe', 'webex.exe', 'webexmta.exe',
+    'ciscocollabhost.exe', 'slack.exe', 'msteamsvdi.exe', 'hdxrtcengine.exe', 'hdxrtcmediaengine.exe', 'hdxteams.exe',
+    'discord.exe', 'discordptb.exe', 'discordcanary.exe', 'wfica32.exe', 'selfservice.exe', 'receiver.exe',
+    'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'vivaldi.exe', 'opera.exe']));
+  assert.deepEqual(names(testOnly), ['powershell.exe', 'pwsh.exe', 'wmplayer.exe', 'soundrecorder.exe']);
+  for (const process of Object.keys(APPS)) assert.ok(names(release).includes(process), process);
+  const cpp = fs.readFileSync(path.join(__dirname, '../mic-monitor/windows/mic_monitor.cpp'), 'utf8');
+  assert.ok(cpp.includes('#include "allowed_apps.generated.h"'));
+  assert.equal(/L"[a-z0-9-]+\.exe"/.test(cpp.slice(cpp.indexOf('static std::string allowedName'), cpp.indexOf('static std::string processName'))), false,
+    'allowedName keeps no list of its own');
+});
+test('the app list generator refuses names that are not plain executable names', () => {
+  const { render } = require('../scripts/generate-windows-meeting-apps');
+  for (const process of ['Zoom.exe', 'a"b.exe', 'zoom', '../x.exe', 'x.exe\\', '']) {
+    assert.throws(() => render({ apps: [{ process, kind: 'native', name: 'X' }], testOnly: [] }), process);
+  }
 });
 test('exactly the Windows browsers are treated as browsers', () => {
   // meeting-detect.js keeps its own list of them for the calendar check.

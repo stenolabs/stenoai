@@ -12,6 +12,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+// The executables this helper may name; every other process is "unknown".
+#include "allowed_apps.generated.h"
 #include <algorithm>
 #include <memory>
 #include <cwctype>
@@ -72,16 +74,7 @@ struct Endpoint {
 
 static std::string allowedName(std::wstring name) {
     std::transform(name.begin(), name.end(), name.begin(), ::towlower);
-    static const wchar_t* names[] = { L"ms-teams.exe", L"teams.exe", L"zoom.exe", L"webex.exe",
-        L"webexmta.exe", L"ciscocollabhost.exe", L"slack.exe", L"msteamsvdi.exe", L"hdxrtcengine.exe", L"hdxrtcmediaengine.exe", L"hdxteams.exe",
-        L"discord.exe", L"discordptb.exe", L"discordcanary.exe",
-        L"wfica32.exe", L"selfservice.exe", L"receiver.exe", L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe",
-        L"vivaldi.exe", L"opera.exe",
-#ifdef STENOAI_MONITOR_TEST
-        L"powershell.exe", L"pwsh.exe", L"wmplayer.exe", L"soundrecorder.exe",
-#endif
-    };
-    for (auto allowed : names) if (name == allowed) {
+    for (auto allowed : kAllowedApps) if (name == allowed) {
         std::string ascii;
         for (auto c : name) ascii += static_cast<char>(c);
         return ascii;
