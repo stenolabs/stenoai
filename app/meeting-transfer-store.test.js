@@ -95,6 +95,20 @@ test('export identities are stable without changing the source; legacy text stay
   assert.equal(meeting.steno_transfer, undefined);
 });
 
+test('export writes the note\'s sections as text, not as JSON', async t => {
+  const root = await setup(t);
+  const meeting = { session_info: { name: 'Planning', processed_at: '2026-09-12T01:02:03Z' },
+    summary: 'Overview.', participants: ['Anna', 'Bo'],
+    discussion_areas: [{ title: 'Budget', analysis: 'We cut "travel".\n- 10%' }, { title: 'Hiring', analysis: '' }, 'Loose topic'],
+    key_points: ['One'], action_items: ['Call Dana', { description: 'Send it', owner: 'Bo', done: false }], transcript: '' };
+  const { notes } = await makeExportContent(meeting, path.join(root, 'output', 'a_summary.md'), root);
+  assert.equal(notes, [
+    '## Summary', 'Overview.', '## Participants', 'Anna, Bo',
+    '## Key Topics', '### Budget', 'We cut "travel".\n- 10%', '### Hiring', '### Loose topic',
+    '## Key Points', '- One', '## Action Items', '- Call Dana\n- Send it - Bo',
+  ].join('\n\n'));
+});
+
 test('export still recognizes unchanged transcripts from older text-based receipts', async t => {
   const root = await setup(t);
   const pkg = await packageAt(t, root, 'original', fixture());

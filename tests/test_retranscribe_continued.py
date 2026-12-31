@@ -128,12 +128,12 @@ class RetranscribeContinuedNoteTests(unittest.TestCase):
             self.assertEqual(data["transcript"], f"new first\n\n{separator}\n\nnew second")
             self.assertEqual(data["continued_recordings"], ["second"])
 
-    def test_a_part_that_now_comes_back_silent_keeps_its_place(self):
-        # Dropping it would delete a part of the meeting the note already had.
+    def test_a_silent_part_keeps_its_place(self):
+        # Dropping it would leave fewer separators than listed recordings.
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.dict(os.environ, {"STENOAI_USER_DATA_DIR": tmp}):
             note = self._setup(tmp, ["first.webm", "second.webm"])
-            simple_recorder._append_segment_to_note(note, "old second", 60, recording_stem="second")
+            simple_recorder._append_segment_to_note(note, simple_recorder._SILENCE_SENTINEL, 60, recording_stem="second")
             separator = next(
                 ln for ln in note.read_text().splitlines() if ln.startswith("--- Resumed")
             )
@@ -145,6 +145,20 @@ class RetranscribeContinuedNoteTests(unittest.TestCase):
                 simple_recorder._parse_meeting_markdown(note)["transcript"],
                 f"new first\n\n{separator}\n\n{simple_recorder._SILENCE_SENTINEL}",
             )
+
+    def test_a_part_that_now_comes_back_silent_keeps_the_note(self):
+        # The note holds words for it that silence must not replace.
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"STENOAI_USER_DATA_DIR": tmp}):
+            note = self._setup(tmp, ["first.webm", "second.webm"])
+            simple_recorder._append_segment_to_note(note, "old second", 60, recording_stem="second")
+            before = note.read_text()
+
+            res = self._invoke(note, {"first": "new first", "second": ""})
+
+            self.assertEqual(res.exit_code, 1, res.output)
+            self.assertIn("RETRANSCRIBE_WORSE", res.output)
+            self.assertEqual(note.read_text(), before)
 
     def test_note_continued_before_the_list_existed_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp, \

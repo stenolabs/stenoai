@@ -187,7 +187,7 @@ const { parseSetupCheckOutput } = require('./setup-check-parse');
 const { parseSpeakerModelStatusOutput } = require('./speaker-model-status');
 const { createSpeakerModelPreparer } = require('./speaker-model-prepare');
 const { reprepareSpeakerModelsAfterUpgrade } = require('./speaker-model-upgrade');
-const { isDiagnosticStdoutLine, sanitizeArgsForLog } = require('./diagnostics-filter');
+const { isDiagnosticStdoutLine, sanitizeArgsForLog, withoutRecordingName } = require('./diagnostics-filter');
 const { ImcpClient, IMCP_DOWNLOAD_URL, IMCP_HOMEBREW } = require('./imcp-client');
 const { CallerId } = require('./caller-id');
 // Pure analytics bucketing/classification/sanitization lives in
@@ -1918,7 +1918,7 @@ function summaryStemKey(summaryAbs) {
 function isSummaryBusy(summaryAbs) {
   const target = summaryStemKey(summaryAbs);
   const candidates = [];
-  for (const key of activeReprocessJobs.keys()) candidates.push(key);
+  for (const job of activeReprocessJobs) candidates.push(job.summaryFile);
   if (currentRecordingAppendTarget) candidates.push(currentRecordingAppendTarget);
   if (currentProcessingJob) {
     if (currentProcessingJob.appendTo) candidates.push(currentProcessingJob.appendTo);
@@ -4077,6 +4077,7 @@ ipcMain.handle('clear-state', async () => {
 
 ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, regenerateTitle, sessionName, retranscribe) => {
   let errorCode = 'generation_failed';
+  let endNoteJob = null;
   const rememberError = (error) => {
     const classified = classifyReprocessError(error);
     if (classified !== 'generation_failed') errorCode = classified;
@@ -4106,12 +4107,12 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
     // Surface this reprocess as in-flight on the queue payload so the
     // renderer can show the existing meeting row with a processing badge
     // even when the user navigates away from MeetingDetail mid-reprocess.
-    // Keyed by summaryFile in the activeReprocessJobs map so overlapping
+    // One entry per job in activeReprocessJobs, so overlapping
     // reprocess calls (e.g. user reprocesses A then navigates and
     // reprocesses B before A finishes) coexist. Removed in the finally
     // block below so a Python crash or spawn error doesn't leave it
     // stuck.
-    activeReprocessJobs.set(summaryFile, { summaryFile, sessionName: sessionName || null });
+    endNoteJob = beginNoteJob(summaryFile, sessionName);
 
     const reprocessSecrets = retranscribe
       ? { ...getAiEnv(), ...getTranscriptionEnv() }
@@ -4267,7 +4268,7 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
     if (errorCode === 'generation_failed') rememberError(error);
     return { success: false, error: 'Note generation failed', error_code: errorCode };
   } finally {
-    activeReprocessJobs.delete(summaryFile);
+    endNoteJob?.();
   }
 }));
 
@@ -4312,6 +4313,7 @@ ipcMain.handle('recording-available', async (event, summaryFile) => {
 });
 
 ipcMain.handle('generate-report-meeting', storageGate.work(async (event, summaryFile, templateId) => {
+  let endNoteJob = null;
   // Security: symlink-safe containment-check the renderer-supplied summary path
   // before ANY use of it — including the sessionName read below, which opens the
   // file directly — and use the canonical realPath downstream. Event/map keys
@@ -4337,7 +4339,7 @@ ipcMain.handle('generate-report-meeting', storageGate.work(async (event, summary
     sendDebugLog(`📄 Generating report for: ${summaryFile} (template: ${templateId})`);
     sendDebugLog(`$ stenoai ${args.join(' ')}`);
 
-    activeReprocessJobs.set(summaryFile, { summaryFile, sessionName });
+    endNoteJob = beginNoteJob(summaryFile, sessionName);
 
     const aiEnv = getAiEnv();
     const reportEnv = getBackendEnv(aiEnv);
@@ -4449,7 +4451,7 @@ ipcMain.handle('generate-report-meeting', storageGate.work(async (event, summary
     sendDebugLog(`❌ Report generation failed: ${error.message}`);
     return { success: false, error: error.message };
   } finally {
-    activeReprocessJobs.delete(summaryFile);
+    endNoteJob?.();
   }
 }));
 
@@ -4529,6 +4531,7 @@ ipcMain.handle('update-report', noteWrites.track(async (_e, summaryFile, reportI
 }));
 
 ipcMain.handle('regen-meeting-title', storageGate.work(async (event, summaryFile, sessionName) => {
+  let endNoteJob = null;
   try {
     // Security: symlink-safe containment-check the renderer-supplied summary path
     // and pass the canonical realPath to the backend CLI, not the raw string.
@@ -4541,9 +4544,8 @@ ipcMain.handle('regen-meeting-title', storageGate.work(async (event, summaryFile
     // Register this job so isSummaryBusy() sees it: regen-title rewrites the
     // ORIGINAL summary path after a model wait, so a delete during that wait would
     // let the regen resurrect the summary while commit unlinks the hidden copy +
-    // ancillaries = a resurrected note with lost audio. Keyed on the original
-    // summaryFile (isSummaryBusy canonicalizes keys); cleared in the finally.
-    activeReprocessJobs.set(summaryFile, { summaryFile, sessionName: sessionName || null });
+    // ancillaries = a resurrected note with lost audio. Ended in the finally.
+    endNoteJob = beginNoteJob(summaryFile, sessionName);
 
     const aiEnv = getAiEnv();
     const regenEnv = getBackendEnv(aiEnv);
@@ -4583,7 +4585,7 @@ ipcMain.handle('regen-meeting-title', storageGate.work(async (event, summaryFile
   } catch (error) {
     return { success: false, error: error.message };
   } finally {
-    activeReprocessJobs.delete(summaryFile);
+    endNoteJob?.();
   }
 }));
 
@@ -6662,7 +6664,7 @@ ipcMain.handle('get-queue-status', async () => {
     isProcessing,
     queueSize: processingQueue.length,
     currentJob: currentProcessingJob?.sessionName || null,
-    currentReprocesses: Array.from(activeReprocessJobs.values()),
+    currentReprocesses: Array.from(activeReprocessJobs),
     hasRecording: currentRecordingProcess !== null || systemAudioRecordingActive,
     isPaused: recordingRuntimeState.isPaused,
     elapsedSeconds: (currentRecordingProcess !== null || systemAudioRecordingActive)
@@ -7285,18 +7287,19 @@ let currentProcessingStartedAtMs = null;
 // Reprocess runs as a side-channel from the main processing queue (different
 // Python command, started directly from the reprocess-meeting IPC). Tracked
 // here so the renderer can show "this note is being regenerated" on Home
-// without confusing it with a queued recording. Map keyed by summaryFile so
-// overlapping reprocess calls coexist — earlier a single global raced: B's
-// IPC overwrote A's entry, and A's finally would null the state out while
-// B was still running, hiding B's badge. Entries are removed in each IPC's
-// finally so a Python crash or spawn error doesn't leave them stuck.
-//
-// NOTE (pre-existing, out of #234 scope): keyed by summaryFile, so TWO jobs on
-// the SAME summary path still overwrite each other's marker (and the first
-// finally clears it while the second runs). The reprocess UI's re-entrancy
-// guards prevent concurrent same-note jobs, so this isn't triggerable today; not
-// changed here to avoid altering the shared map's semantics.
-const activeReprocessJobs = new Map();
+// without confusing it with a queued recording. One entry per job, not per
+// note: two jobs can run on the same note (a title and a report), and the first
+// to finish must not take the other's protection away. Entries are removed in
+// each IPC's finally so a Python crash or spawn error doesn't leave them stuck.
+const activeReprocessJobs = new Set();
+
+// Registers a rewrite of a note; the returned function ends exactly this one.
+function beginNoteJob(summaryFile, sessionName) {
+  const job = { summaryFile, sessionName: sessionName || null };
+  activeReprocessJobs.add(job);
+  return () => activeReprocessJobs.delete(job);
+}
+
 let recordingRuntimeState = {
   startedAtMs: null,
   pausedAtMs: null,
@@ -7394,6 +7397,7 @@ function markRecordingResumed() {
     recordingRuntimeState.pausedTotalMs += Date.now() - recordingRuntimeState.pausedAtMs;
   }
   recordingRuntimeState.isPaused = false;
+  recordingRuntimeState.pausedByHand = false;
   recordingRuntimeState.pausedAtMs = null;
   updateTrayMenu();
 }
@@ -8112,7 +8116,7 @@ function clearNoteProcessingFlag(summaryFile) {
     const tmp = `${summaryFile}.tmp-${Date.now()}`;
     fs.writeFileSync(tmp, out, 'utf8');
     fs.renameSync(tmp, summaryFile);
-    sendDebugLog(`[instant-stop] cleared stuck processing flag: ${path.basename(summaryFile)}`);
+    sendDebugLog(`[instant-stop] cleared stuck processing flag: ${withoutRecordingName(summaryFile)}`);
   } catch (e) {
     sendDebugLog(`[instant-stop] failed to clear processing flag: ${e.message}`);
   }
@@ -8661,6 +8665,8 @@ ipcMain.handle('pause-recording-ui', async () => {
     if (systemAudioRecordingActive) {
       sendDebugLog('Pause: marking paused, renderer will pause MediaRecorder');
       markRecordingPaused();
+      // Only a resume by hand ends this pause, not a meeting that comes back.
+      recordingRuntimeState.pausedByHand = true;
       return { success: true, message: 'Recording paused' };
     }
     sendDebugLog('Pause failed: No recording in progress');
@@ -8782,7 +8788,7 @@ async function stopRecordingUi(sender, { meetingEnded = false } = {}) {
           });
           instantNoteNotes.set(activeSysAudioSummaryFile, notesText.trim());
           instantSummaryFile = activeSysAudioSummaryFile;
-          sendDebugLog(`[instant-stop] wrote placeholder note: ${path.basename(activeSysAudioSummaryFile)}`);
+          sendDebugLog(`[instant-stop] wrote placeholder note: ${withoutRecordingName(activeSysAudioSummaryFile)}`);
         }
       }
     } catch (e) {
@@ -9855,7 +9861,11 @@ async function resumeAutoStartedSession(evt) {
       autoStartedSession.autoStopTimer = null;
     }
     // Meeting came back before the grace window elapsed — cancel the auto-stop
-    // and keep capturing.
+    // and keep capturing, unless the user had paused the recording.
+    if (recordingRuntimeState.pausedByHand) {
+      sendDebugLog(`[auto-detect] meeting came back, recording stays paused by hand: ${autoStartedSession.appName}`);
+      return;
+    }
     resumePausedRecording();
     sendDebugLog(`[auto-detect] auto-resumed: ${autoStartedSession.appName}`);
   }
@@ -13489,7 +13499,7 @@ ipcMain.handle('open-system-audio-file', async (_event, sessionName, recordingId
     // its partial file on disk under recordings/ — abandoned rather than
     // processed, since no clean stop handed it to the queue.
     if (activeSysAudioWriteStream) {
-      sendDebugLog(`[sysaudio] abandoning unclosed prior recording ${path.basename(activeSysAudioFilePath || '')}`);
+      sendDebugLog(`[sysaudio] abandoning unclosed prior recording ${withoutRecordingName(activeSysAudioFilePath)}`);
       try { activeSysAudioWriteStream.end(); } catch (_) { /* already ended */ }
       activeSysAudioWriteStream = null;
       activeSysAudioFilePath = null;
@@ -13527,7 +13537,7 @@ ipcMain.handle('open-system-audio-file', async (_event, sessionName, recordingId
     });
     callerId?.recordingStarted(noteStem(currentRecordingAppendTarget || filePath));
     activeSysAudioBytesWritten = 0;
-    sendDebugLog(`[sysaudio] opened ${filename} for incremental write`);
+    sendDebugLog(`[sysaudio] opened ${withoutRecordingName(filename)} for incremental write`);
     return { success: true, filePath };
   } catch (error) {
     sendDebugLog(`Error opening system audio file: ${error.message}`);
@@ -13596,10 +13606,10 @@ ipcMain.handle('close-system-audio-file', async (_event, recordingId) => {
     if (bytesWritten === 0) {
       try { fs.unlinkSync(filePath); } catch (_) { /* */ }
       pendingRecordings.clearPending(filePath);
-      sendDebugLog(`[sysaudio] closed empty recording, removed ${path.basename(filePath)}`);
+      sendDebugLog(`[sysaudio] closed empty recording, removed ${withoutRecordingName(filePath)}`);
       return { success: false, error: 'Empty recording (no audio captured)' };
     }
-    sendDebugLog(`[sysaudio] closed ${path.basename(filePath)} (${bytesWritten} bytes)`);
+    sendDebugLog(`[sysaudio] closed ${withoutRecordingName(filePath)} (${bytesWritten} bytes)`);
     return { success: true, filePath };
   } catch (error) {
     sendDebugLog(`Error closing system audio file: ${error.message}`);
@@ -15775,7 +15785,7 @@ async function firePreMeetingNotification(event, { allowAuto = true, verifyFresh
   // meeting. Title collisions (two same-named meetings) are an accepted edge for a
   // heads-up notification.
   if (currentRecordingSessionName && currentRecordingSessionName === event.title) {
-    sendDebugLog(`[premeeting] suppressed — already recording "${event.title}"`);
+    sendDebugLog('[premeeting] suppressed — already recording this event');
     return { shown: false, action: null };
   }
 

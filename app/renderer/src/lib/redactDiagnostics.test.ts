@@ -220,6 +220,32 @@ describe('redactDiagnostics - scheme-less credentials', () => {
   });
 });
 
+describe('redactDiagnostics - names that slipped through', () => {
+  const lines: Array<[string, string]> = [
+    // Python prints a path with every backslash doubled.
+    [
+      "STDERR: FileNotFoundError: [Errno 2] No such file: 'C:\\\\Users\\\\alice\\\\stenoai\\\\transcripts\\\\Acme Call.txt'",
+      "STDERR: FileNotFoundError: [Errno 2] No such file: '~\\\\stenoai\\\\transcripts\\\\<redacted>.txt'",
+    ],
+    ["STDERR: Access is denied: 'D:\\\\Notes\\\\output\\\\Acme Call.md'", "STDERR: Access is denied: '~\\\\output\\\\<redacted>.md'"],
+    ['USERPROFILE=C:\\Users\\alice', 'USERPROFILE=~'],
+    // A recording's name without its folder.
+    [
+      '[sysaudio] opened sysaudio-1767200000000-Acme_Call.webm for incremental write',
+      '[sysaudio] opened sysaudio-1767200000000-<redacted>.webm for incremental write',
+    ],
+    // An imported file keeps its own name, dots included.
+    ['SAVED:/home/alice/x/output/Budget v1.2 with Anna_summary.md', 'SAVED:~/x/output/<redacted>.md'],
+    ['SAVED:/home/alice/x/output/Call Dr.Meier about layoffs_summary.md', 'SAVED:~/x/output/<redacted>.md'],
+  ];
+
+  test.each(lines)('%s', (line, expected) => {
+    const once = redact(line, 'D:\\Notes');
+    expect(once).toBe(expected);
+    expect(redact(once, 'D:\\Notes')).toBe(expected);
+  });
+});
+
 describe('redactDiagnostics - idempotence + no over-redaction', () => {
   test('redact(redact(x)) === redact(x)', () => {
     const lines = [
@@ -254,5 +280,42 @@ describe('redactDiagnostics - idempotence + no over-redaction', () => {
     const out = redactDiagnostics(input);
     expect(input).toEqual(['/Users/alice/x']);
     expect(out).toEqual(['~/x']);
+  });
+});
+
+describe('redactDiagnostics - names that hold an extension, AWS names', () => {
+  test.each([
+    ['SAVED:/home/a/x/output/Team.wav (Acme)_summary.md', 'SAVED:~/x/output/<redacted>.md'],
+    ['SAVED:/home/a/x/recordings/Team.wav (Acme).mp3', 'SAVED:~/x/recordings/<redacted>.mp3'],
+    ['/home/a/x/recordings/Call Dr.Meier about layoffs.aiff', '~/x/recordings/<redacted>.aiff'],
+    ['/home/a/x/output/Call Dr.Meier_summary.md.tmp-1767200000000', '~/x/output/<redacted>.tmp'],
+    ['/x/output/Team.wav, Acme_summary.md', '/x/output/<redacted>.md'],
+    ["/x/recordings/Team.wav O'Brien.mp3", '/x/recordings/<redacted>.mp3'],
+    [
+      '/x/output/Budget v1.2 with Anna_summary.md.bak-20261201123456-0123456789abcdef0123456789abcdef',
+      '/x/output/<redacted>.bak',
+    ],
+    ['/x/output/Call Dr.Meier_reports.json.corrupt-20260717101530', '/x/output/<redacted>.corrupt'],
+    ['USERPROFILE=C:\\Users\\Alice Smith', 'USERPROFILE=~'],
+    ["No such file: 'C:\\Users\\Alice Smith'", "No such file: '~'"],
+    ['home=C:\\Users\\Alice Smith; PATH=C:\\Windows', 'home=~; PATH=C:\\Windows'],
+    ['SAVED:C:\\Users\\a+b (Acme) [x]\\log.txt', 'SAVED:~\\log.txt'],
+    ['stat C:\\Users\\Alice Smith: permission denied', 'stat ~: permission denied'],
+    ['home=C:\\Users\\alice PATH=C:\\Windows', 'home=~ PATH=C:\\Windows'],
+    ['/x/output/Budget v1.2 with Anna_summary.md.tmp-123: missing', '/x/output/<redacted>.tmp: missing'],
+    ['home=C:\\Users\\Alice Smith mode=auto', 'home=~'],
+    // A drive letter or scheme behind it must stay, or the next name is missed.
+    ['copy C:\\Users\\alice C:\\Users\\bob\\notes.txt', 'copy ~ ~\\notes.txt'],
+    ['C:\\Users\\alice (C:\\Users\\alice\\x\\log.txt)', '~ (~\\x\\log.txt)'],
+    ['C:\\Users\\alice file:///home/bob/app.js', '~ file:///~/app.js'],
+    ['cwd=C:\\Users\\alice, log=.\\logs', 'cwd=~, log=.\\logs'],
+    [
+      'region=eu-central-1 profile=arn:aws:bedrock:eu-central-1:123456789012:application-inference-profile/abc',
+      'region=eu-central-1 profile=arn:<redacted>',
+    ],
+    ['POST /model/arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Ax/converse', 'POST /model/arn:<redacted>'],
+  ])('%s', (line, expected) => {
+    expect(redact(line)).toBe(expected);
+    expect(redact(expected)).toBe(expected);
   });
 });

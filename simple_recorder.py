@@ -1154,6 +1154,18 @@ Summary output language: {config.get_language_name(output_language)}
             'audio_file': str(audio_path),
             'error': short_error,
         }
+        # The note already at this path (instant stop) is readable while the
+        # transcription runs: keep the space it was moved into and the short
+        # live transcript it shows.
+        on_disk = _read_note_edits(summary_path)
+        if on_disk.get('folders'):
+            md_meta['folders'] = on_disk['folders']
+        kept_transcript = (on_disk.get('transcript') or '').strip()
+        if kept_transcript == _SILENCE_SENTINEL:
+            kept_transcript = ''
+        if kept_transcript:
+            md_meta['is_live_transcript'] = on_disk.get('is_live_transcript', False)
+            md_meta['is_diarised'] = on_disk.get('is_diarised', False)
         md_lines = _render_frontmatter(md_meta)
         md_lines.append('')
         # Write the message under a `## Summary` heading so it survives
@@ -1167,6 +1179,8 @@ Summary output language: {config.get_language_name(output_language)}
             'Transcription failed, so no notes were generated for this recording. '
             'Your audio was preserved (not deleted), so nothing was lost.'
         )
+        if kept_transcript:
+            md_lines += ['', '## Transcript', '', kept_transcript]
         if notes_text:
             md_lines.append('')
             md_lines.append('## User Notes')
@@ -1600,6 +1614,40 @@ def _unusable_batch_reason(
     return None
 
 
+def _worse_than_existing(result: dict, existing: str) -> Optional[str]:
+    """Why a re-transcription must not replace the transcript part a note
+    already has, or None when it may.
+
+    A silent part that is silent again, or a fragment that still holds more
+    text than the note does, is fine.
+    """
+    existing = existing.strip()
+    if not existing or existing == _SILENCE_SENTINEL:
+        return None
+    text = result.get("transcript_text") or ""
+    reason = _unusable_batch_reason(
+        text.strip() or _SILENCE_SENTINEL, False, result.get("window_coverage"),
+    )
+    if reason and text.strip() != _SILENCE_SENTINEL:
+        # Letters, not words: some languages write without spaces. The time and
+        # speaker in front of a line are not speech.
+        found, known = (
+            len(_without_labels(t).replace(' ', '')) for t in (text, existing)
+        )
+        if found > known:
+            return None
+    return reason
+
+
+def _keep_transcript_if_worse(result: dict, existing: str) -> None:
+    """End a re-transcription that would trade ``existing`` for less."""
+    worse = _worse_than_existing(result, existing)
+    if worse:
+        logger.info(f"Re-transcription kept the existing transcript: the new one {worse}")
+        print("STREAM_ERROR:RETRANSCRIBE_WORSE", flush=True)
+        sys.exit(1)
+
+
 def _batch_has_gaps(transcript_data: Optional[dict]) -> bool:
     """True when the batch transcript is known to be missing part of the audio.
 
@@ -1828,7 +1876,8 @@ def _read_note_edits(summary_path: Path) -> dict:
     would silently undo those, so it re-reads them right before the write.
 
     Returns ``{}`` when there is no readable note at ``summary_path``;
-    otherwise ``{'title', 'folders', 'user_notes'}`` as they are on disk now.
+    otherwise ``{'title', 'folders', 'user_notes', 'transcript', 'is_diarised',
+    'is_live_transcript'}`` as they are on disk now.
     """
     try:
         if not summary_path.exists():
@@ -1845,6 +1894,9 @@ def _read_note_edits(summary_path: Path) -> dict:
         'title': data.get('session_info', {}).get('name'),
         'folders': [f for f in folders if isinstance(f, str) and f] if isinstance(folders, list) else [],
         'user_notes': data.get('user_notes'),
+        'transcript': data.get('transcript'),
+        'is_diarised': bool(data.get('is_diarised')),
+        'is_live_transcript': bool(data.get('session_info', {}).get('is_live_transcript')),
     }
 
 
@@ -2034,6 +2086,11 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
         'is_live_transcript': True,
         'refining': True,
     }
+    # A space the user already moved the placeholder into lives only in its
+    # frontmatter, so carry it over.
+    carried_folders = _read_note_edits(summary_path).get('folders')
+    if carried_folders:
+        md_meta['folders'] = carried_folders
     md_lines = _render_frontmatter(md_meta)
     md_lines += ['', streamed_md, '', '## Transcript', '', text]
     notes_text = refresh_notes()
@@ -2115,12 +2172,23 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             recorder.output_dir / f"{Path(audio_file).stem}_summary.md"
         )
 
+        placeholder_had_notes = False
+
         def _refresh_edited_notes(current):
+            nonlocal placeholder_had_notes
             if placeholder_note is None:
                 return current
             try:
                 edited = _read_existing_user_notes(placeholder_note)
+                if edited is None:
+                    # Cleared by the user while the recording was processed,
+                    # unless the note just could not be read.
+                    on_disk = _read_note_edits(placeholder_note)
+                    if on_disk and (placeholder_had_notes or on_disk['user_notes']):
+                        placeholder_had_notes = True
+                        return on_disk['user_notes'] or None
                 if edited is not None:
+                    placeholder_had_notes = True
                     logger.info(f"Preserved edited My notes from placeholder ({len(edited)} chars)")
                     return edited
             except Exception as e:
@@ -2340,7 +2408,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 print(f"TRANSCRIPTION_FAILED:{error}", flush=True)
                 raise ReprocessTranscriptionFailed(error)
             recorder._handle_transcription_failure(
-                Path(audio_file), _refresh_edited_title(name), transcript_data, notes_text,
+                Path(audio_file), _refresh_edited_title(name), transcript_data,
+                _refresh_edited_notes(notes_text),
             )
             return
 
@@ -2368,7 +2437,13 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # only gets the notes typed meanwhile. CONTINUATION_SILENT tells
             # the app this run is done with the recording (nothing to recover
             # at the next launch), so it comes after that write.
-            if not segment_text.strip() or segment_text.strip() == _SILENCE_SENTINEL:
+            # A recording that is too small or empty is the same case: its
+            # "text" is the transcriber's message.
+            if (
+                transcript_data.get("audio_too_small")
+                or not segment_text.strip()
+                or segment_text.strip() == _SILENCE_SENTINEL
+            ):
                 print(
                     "No speech detected in continuation; nothing appended "
                     f"to {append_to}",
@@ -4857,6 +4932,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # note and the old transcripts together.
             recorder.defer_transcript_writes = True
             results = []
+            old_parts = _RESUMED_SEPARATOR_RE.split(existing_data.get('transcript') or '')
             for segment_recording in [recording] + continued:
                 print(f"Re-transcribing recording: {segment_recording.name}", flush=True)
                 print("HEARTBEAT:transcribe:start", flush=True)
@@ -4876,13 +4952,31 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                     sys.exit(1)
                 if segment_result.get("audio_too_small"):
                     # The "transcript" would be the transcriber's message.
-                    print(
-                        f"STREAM_ERROR:recording {segment_recording.name} is too small "
-                        "or empty to transcribe",
-                        flush=True,
-                    )
+                    # No file name: it is the note's title, and this is logged.
+                    logger.info("Re-transcription kept the transcript: a recording is too small or empty")
+                    print("STREAM_ERROR:RETRANSCRIBE_WORSE", flush=True)
                     sys.exit(1)
+                # The note may hold words this run did not find, for example a
+                # live transcript saved because the batch pass came back
+                # silent the first time. Never trade them for silence or for a
+                # shorter fragment.
+                if len(old_parts) == 1 + len(continued):
+                    _keep_transcript_if_worse(segment_result, old_parts[len(results)])
                 results.append(segment_result)
+            if len(old_parts) != 1 + len(continued):
+                # A separator is missing, so the parts can only be compared
+                # as a whole.
+                coverages = [r["window_coverage"] for r in results if r.get("window_coverage") is not None]
+                _keep_transcript_if_worse(
+                    {
+                        "transcript_text": "\n".join(
+                            t for t in ((r.get("transcript_text") or "").strip() for r in results)
+                            if t != _SILENCE_SENTINEL
+                        ),
+                        "window_coverage": min(coverages) if coverages else None,
+                    },
+                    existing_data.get('transcript') or '',
+                )
             transcribe_result = results[0]
 
             # Mirror process_streaming's `## Transcript` content exactly:
@@ -4893,11 +4987,10 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             fresh_transcript = _segment_text(transcribe_result)
             # Rejoin continued segments the way _append_segment_to_note joined
             # them, keeping their original "Resumed HH:MM" separators. Every
-            # segment keeps its place, even one that now comes back silent:
-            # dropping it would silently delete a part of the meeting the note
-            # already had, and would leave fewer separators than listed
-            # recordings for the next re-transcribe. A silent part reads as the
-            # silence sentinel, as a silent first recording already does.
+            # segment keeps its place, even a silent one: dropping it would
+            # leave fewer separators than listed recordings for the next
+            # re-transcribe. A silent part reads as the silence sentinel, as a
+            # silent first recording already does.
             segment_texts = [_segment_text(r).strip() or _SILENCE_SENTINEL for r in results[1:]]
             if len(old_separators) != len(segment_texts):
                 old_separators = ["--- Resumed ---"] * len(segment_texts)

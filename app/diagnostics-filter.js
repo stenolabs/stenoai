@@ -75,6 +75,8 @@ const ARGS_ECHO_REDACTORS = {
   'set-remote-ollama-url': redactRest,
   'test-remote-ollama': redactRest,
   'set-cloud-api-url': redactRest,
+  // An inference profile ARN carries the AWS account number.
+  'set-bedrock-inference-profile': redactRest,
   // --api-url may embed credentials or a private org hostname (same class as
   // set-cloud-api-url). The ASR key never travels via argv - it is held in
   // safeStorage and injected through the environment.
@@ -132,4 +134,16 @@ function redactCredentials(text) {
   return out;
 }
 
-module.exports = { isDiagnosticStdoutLine, sanitizeArgsForLog, redactCredentials };
+// ---------------------------------------------------------------------------
+// Recording file names
+// ---------------------------------------------------------------------------
+
+// A recording's files are named after its title (sysaudio-<time>-<title>.webm).
+// Return the name with only the part that identifies it in the log.
+function withoutRecordingName(filePath) {
+  const name = String(filePath || '').split(/[/\\]/).pop();
+  const recording = /^(sysaudio-\d+)-/.exec(name);
+  return recording ? `${recording[1]}-<redacted>` : '<redacted>';
+}
+
+module.exports = { isDiagnosticStdoutLine, sanitizeArgsForLog, redactCredentials, withoutRecordingName };

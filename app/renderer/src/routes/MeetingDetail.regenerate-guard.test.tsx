@@ -57,6 +57,7 @@ const h = vi.hoisted(() => {
       reprocessingSummaryFiles: new Set<string>(), recordingSummaryFile: null as string | null,
     },
     userNotesSave: vi.fn(),
+    deleteMeeting: vi.fn(),
     userNotesMutate: vi.fn(),
     publish: vi.fn(),
     clear: vi.fn(),
@@ -84,7 +85,7 @@ vi.mock('@/hooks/useMeetings', () => ({
   useReprocessMeeting: () => h.reprocess,
   useRetranscribeMeeting: () => h.retranscribe,
   useRecordingAvailable: () => h.recordingAvailable,
-  useDeleteMeeting: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useDeleteMeeting: () => ({ mutate: vi.fn(), mutateAsync: h.deleteMeeting, isPending: false }),
   useGenerateReport: () => ({ mutate: vi.fn(), isPending: false }),
   useSetActiveReport: () => ({ mutate: vi.fn() }),
   useDeleteReport: () => ({ mutate: vi.fn() }),
@@ -290,6 +291,142 @@ describe('My notes autosave', () => {
     expect(h.userNotesSave).toHaveBeenLastCalledWith({
       summaryFile: SUMMARY_FILE, userNotes: 'Edited', baseNotes: 'Edited\n\nAdded',
     });
+  });
+
+  test('keeps a text that could not be saved across a tab change, and writes it then', async () => {
+    h.userNotesSave.mockRejectedValue(new Error('Synthetic disk failure'));
+    renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value: 'Typed' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-summary')); });
+    expect(screen.queryByTestId('my-notes-input')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-notes')); });
+    expect((screen.getByTestId('my-notes-input') as HTMLTextAreaElement).value).toBe('Typed');
+    expect(screen.getByRole('alert').textContent).toContain('could not be saved');
+    h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
+    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: SUMMARY_FILE, userNotes: 'Typed', baseNotes: 'Original' });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('a save still under way when the editor returns is not sent twice', async () => {
+    let release!: () => void;
+    h.userNotesSave.mockImplementationOnce(() => new Promise<string>((resolve) => { release = () => resolve('Typed'); }));
+    renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value: 'Typed' } });
+    fireEvent.click(screen.getByTestId('tab-summary'));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    const input = screen.getByTestId('my-notes-input') as HTMLTextAreaElement;
+    expect(input.value).toBe('Typed');
+    fireEvent.change(input, { target: { value: 'Typed more' } });
+    fireEvent.blur(input);
+    expect(h.userNotesSave).toHaveBeenCalledTimes(1);
+    await act(async () => release());
+    expect(h.userNotesSave.mock.calls.slice(1)).toEqual([
+      [{ summaryFile: SUMMARY_FILE, userNotes: 'Typed more', baseNotes: 'Typed' }],
+    ]);
+    expect(input.value).toBe('Typed more');
+  });
+
+  test('an earlier editor never writes over what was typed later', async () => {
+    const releases: (() => void)[] = [];
+    h.userNotesSave.mockImplementation(({ userNotes }) =>
+      new Promise<string>((resolve) => { releases.push(() => resolve(userNotes)); }));
+    renderDetail(makeMeeting({ user_notes: '' }));
+    const type = (value: string) => {
+      fireEvent.click(screen.getByTestId('tab-notes'));
+      fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value } });
+    };
+    type('X');
+    fireEvent.blur(screen.getByTestId('my-notes-input'));
+    type('XY');
+    fireEvent.click(screen.getByTestId('tab-summary'));
+    type('XYZ');
+    fireEvent.click(screen.getByTestId('tab-summary'));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    for (let i = 0; i < releases.length; i += 1) await act(async () => releases[i]());
+    expect(h.userNotesSave.mock.calls.map(([args]) => args.userNotes)).toEqual(['X', 'XYZ']);
+    expect((screen.getByTestId('my-notes-input') as HTMLTextAreaElement).value).toBe('XYZ');
+    h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
+  });
+
+  test('deleting the note drops a text that could not be saved', async () => {
+    h.userNotesSave.mockRejectedValue(new Error('Synthetic disk failure'));
+    const view = renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value: 'Typed' } });
+    await act(async () => { fireEvent.blur(screen.getByTestId('my-notes-input')); });
+    fireEvent.click(screen.getByRole('button', { name: /more options/i }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete note' })); });
+    await act(async () => view.unmount());
+    // Once on blur, once before the delete, never after it.
+    expect(h.userNotesSave).toHaveBeenCalledTimes(2);
+    expect(h.userNotesSave.mock.invocationCallOrder[1]).toBeLessThan(h.deleteMeeting.mock.invocationCallOrder[0]);
+    h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
+    // Another recording may get the same file name later.
+    renderDetail(makeMeeting({ user_notes: '' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    expect((screen.getByTestId('my-notes-input') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  test('a refused delete keeps a text that could not be saved', async () => {
+    h.userNotesSave.mockRejectedValue(new Error('Synthetic disk failure'));
+    h.deleteMeeting.mockRejectedValueOnce(new Error('note is busy'));
+    renderDetail(makeMeeting({ user_notes: 'Original' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    fireEvent.change(screen.getByTestId('my-notes-input'), { target: { value: 'Typed' } });
+    await act(async () => { fireEvent.blur(screen.getByTestId('my-notes-input')); });
+    fireEvent.click(screen.getByRole('button', { name: /more options/i }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete note' })); });
+    h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
+    expect(h.userNotesSave).toHaveBeenCalledWith({ summaryFile: SUMMARY_FILE, userNotes: 'Typed', baseNotes: 'Original' });
+  });
+
+  test('the autosave timer does not repeat a write that just failed', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    h.userNotesSave
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { release = () => resolve('X'); }))
+      .mockRejectedValue(new Error('Synthetic disk failure'));
+    renderDetail(makeMeeting({ user_notes: '' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    const input = screen.getByTestId('my-notes-input');
+    fireEvent.change(input, { target: { value: 'X' } });
+    fireEvent.blur(input);
+    fireEvent.change(input, { target: { value: 'XY' } });
+    await act(async () => release());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(h.userNotesSave).toHaveBeenCalledTimes(2);
+    h.userNotesSave.mockReset().mockImplementation(async ({ userNotes }) => userNotes);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
+  });
+
+  test('typing that leads back to the text being written does not repeat its failure', async () => {
+    vi.useFakeTimers();
+    let fail!: () => void;
+    h.userNotesSave.mockImplementationOnce(() =>
+      new Promise<string>((_, reject) => { fail = () => reject(new Error('EIO')); }));
+    renderDetail(makeMeeting({ user_notes: '' }));
+    fireEvent.click(screen.getByTestId('tab-notes'));
+    const input = screen.getByTestId('my-notes-input');
+    fireEvent.change(input, { target: { value: 'X' } });
+    fireEvent.blur(input);
+    fireEvent.change(input, { target: { value: 'XY' } });
+    fireEvent.change(input, { target: { value: 'X' } });
+    await act(async () => fail());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(h.userNotesSave).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
+  });
+
+  test('a rebuild waits for a job started elsewhere', async () => {
+    h.recording = { ...h.recording, reprocessingSummaryFiles: new Set([SUMMARY_FILE]) };
+    renderDetail(makeMeeting());
+    fireEvent.click(headerRegenerate());
+    await act(async () => {});
+    expect(h.reprocess.mutate).not.toHaveBeenCalled();
   });
 
   test('shows the added notes after a save failed and the edit was taken back', async () => {

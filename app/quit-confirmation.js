@@ -14,9 +14,8 @@
 // the quit would stop. Pure.
 function quitConfirmation({ recording, isProcessing, queueLength, noteJobs, backendJobs }) {
   const queued = queueLength + (isProcessing ? 1 : 0);
-  // Every backend job but the running pipeline is a rewrite. Two rewrites of
-  // one note share its registration, so the larger count wins and none is
-  // stopped without being asked about.
+  // Every backend job but the running pipeline is a rewrite. The larger count
+  // wins, so that none is stopped without being asked about.
   const notes = Math.max(noteJobs || 0, (backendJobs || 0) - (isProcessing ? 1 : 0));
   if (recording) {
     const ask = { type: 'recording' };
