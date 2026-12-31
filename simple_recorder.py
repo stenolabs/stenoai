@@ -2069,9 +2069,11 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 return current
             try:
                 edited = _read_existing_user_notes(placeholder_note)
-                if edited is None and placeholder_had_notes and _read_note_edits(placeholder_note):
-                    # The user cleared them while the recording was processed.
-                    return None
+                if edited is None and placeholder_had_notes:
+                    # Cleared by the user while the recording was processed,
+                    # unless the note just could not be read.
+                    on_disk = _read_note_edits(placeholder_note)
+                    return on_disk['user_notes'] or None if on_disk else current
                 if edited is not None:
                     placeholder_had_notes = True
                     logger.info(f"Preserved edited My notes from placeholder ({len(edited)} chars)")

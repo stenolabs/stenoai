@@ -82,9 +82,10 @@ const MAC_HOME_RE = /\/Users\/[^/\\]+\//gi;
 // Windows home: C:\Users\<name>\ -> ~\   (case-insensitive drive + "Users").
 // Python tracebacks and JSON double every backslash, so one or more count as a
 // separator. The second form is a home without anything after it
-// (USERPROFILE=C:\Users\alice), whose name may hold spaces at the end of a line.
+// (USERPROFILE=C:\Users\alice), whose name may
+// hold spaces up to a delimiter. `[];=,+` cannot be in a Windows user name.
 const WIN_HOME_RE = new RegExp(
-  `[A-Za-z]:\\\\+Users\\\\+(?:[^\\\\/"<>|:*?]+(\\\\+)|[^\\\\/<>|:*?"'\`]+$|[^\\\\/<>|:*?${TOKEN_END_CHARS}]+(?=$|${TOKEN_END}))`,
+  `[A-Za-z]:\\\\+Users\\\\+(?:[^\\\\/"<>|:*?[\\];=,+]+(\\\\+)|[^\\\\/<>|:*?${STRONG_TERM}]+(?=$|[${STRONG_TERM}])|[^\\\\/<>|:*?${TOKEN_END_CHARS}]+(?=$|${TOKEN_END}))`,
   'gi',
 );
 // Linux home: /home/<name>, /var/home/<name> (Fedora Atomic) and /root -> ~,
@@ -104,10 +105,11 @@ const afterScheme = (text: string, offset: number) => /:\/\/$/.test(text.slice(0
 // `.../output/Budget v1.2 with Anna_summary.md` the general rule below would
 // take `.2` for the extension and leave the rest. A name can hold such an
 // extension itself (`Team.wav (Acme).mp3`), so it runs on to the last one before
-// a delimiter; losing a few words between two file names is the lesser evil.
-const KNOWN_EXT = 'md|json|txt|wav|webm|m4a|mp3|mp4|mov|ogg|opus|flac|aac|aif|aiff|caf|bak|tmp|part';
+// a quote or a separator; losing a few words between two file names is the lesser
+// evil. Backups and temporary files add a time or an id (`.bak-<time>-<id>`).
+const KNOWN_EXT = 'md|json|txt|wav|webm|m4a|mp3|mp4|mov|ogg|opus|flac|aac|aif|aiff|caf|bak|tmp|part|corrupt';
 const DATA_DIR_KNOWN_EXT_RE = new RegExp(
-  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\"]*?)(\\.(?:${KNOWN_EXT}))(?:[^/\\\\"',;]*(\\.(?:${KNOWN_EXT}))(?:-\\d+)?)?(?=$|${TOKEN_END})`,
+  `([/\\\\](?:${DATA_DIR_ALT})[/\\\\]+)([^/\\\\"]*?)(\\.(?:${KNOWN_EXT}))(?:[^/\\\\"]*(\\.(?:${KNOWN_EXT})))?(?:-[0-9a-f-]+)?(?=$|${TOKEN_END})`,
   'gi',
 );
 

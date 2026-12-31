@@ -289,7 +289,17 @@ describe('redactDiagnostics - names that hold an extension, AWS names', () => {
     ['SAVED:/home/a/x/recordings/Team.wav (Acme).mp3', 'SAVED:~/x/recordings/<redacted>.mp3'],
     ['/home/a/x/recordings/Call Dr.Meier about layoffs.aiff', '~/x/recordings/<redacted>.aiff'],
     ['/home/a/x/output/Call Dr.Meier_summary.md.tmp-1767200000000', '~/x/output/<redacted>.tmp'],
+    ['/x/output/Team.wav, Acme_summary.md', '/x/output/<redacted>.md'],
+    ["/x/recordings/Team.wav O'Brien.mp3", '/x/recordings/<redacted>.mp3'],
+    [
+      '/x/output/Budget v1.2 with Anna_summary.md.bak-20261201123456-0123456789abcdef0123456789abcdef',
+      '/x/output/<redacted>.bak',
+    ],
+    ['/x/output/Call Dr.Meier_reports.json.corrupt-20260717101530', '/x/output/<redacted>.corrupt'],
     ['USERPROFILE=C:\\Users\\Alice Smith', 'USERPROFILE=~'],
+    ["No such file: 'C:\\Users\\Alice Smith'", "No such file: '~'"],
+    ['home=C:\\Users\\Alice Smith; PATH=C:\\Windows', 'home=~; PATH=C:\\Windows'],
+    ['cwd=C:\\Users\\alice, log=.\\logs', 'cwd=~, log=.\\logs'],
     [
       'region=eu-central-1 profile=arn:aws:bedrock:eu-central-1:123456789012:application-inference-profile/abc',
       'region=eu-central-1 profile=arn:<redacted>',

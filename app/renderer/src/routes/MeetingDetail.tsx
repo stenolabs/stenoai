@@ -694,8 +694,9 @@ function DetailContent({
       // The processing pipeline still owns this note (placeholder or early
       // note being refined); its final write would race a rebuild.
       backgroundWriterActive ||
-      // Started elsewhere, for example from the "Transcript ready" message.
-      recording.reprocessingSummaryFiles.has(summaryFile) ||
+      // Started elsewhere, for example from the "Transcript ready" message. A
+      // new title counts as a job as well, but does not touch the reports.
+      (recording.reprocessingSummaryFiles.has(summaryFile) && !pendingTitleRegens.has(summaryFile)) ||
       reprocess.isPending ||
       streamPhase !== 'idle' ||
       cached?.phase === 'analyzing' ||
@@ -1910,7 +1911,6 @@ function DetailContent({
                     // The note is going away: an unsaved draft must not be
                     // written to (or restored onto) a deleted note.
                     editorRef.current?.discard();
-                    discardNotes(routeSummaryFile);
                     try {
                       await deleteMeeting.mutateAsync(meeting);
                     } catch (err) {
@@ -1921,6 +1921,8 @@ function DetailContent({
                       );
                       return;
                     }
+                    // Only now: a refused delete must not cost the text.
+                    unsavedNotes.delete(routeSummaryFile);
                     // The note is gone; leaving is the only sensible next step,
                     // so it must not wait on the unsaved-edit guard.
                     navigate('/', { force: true });
@@ -2773,6 +2775,10 @@ interface NotesDraft {
   /** My notes as the note was last loaded. */
   loaded: string;
   failed: boolean;
+  /** Given up while a write was under way. */
+  discarded: boolean;
+  /** The pending autosave. */
+  timer: number | undefined;
   running: Promise<void> | null;
   save: (text: string, base: string) => Promise<string>;
   /** Tells the open editor, if there is one. */
@@ -2787,6 +2793,7 @@ async function flushNotes(summaryFile: string): Promise<boolean> {
   const isCurrent = () => unsavedNotes.get(summaryFile) === draft;
   const write = async () => {
     while (isCurrent() && draft.text !== draft.saved) {
+      window.clearTimeout(draft.timer); // this write is what it waits for
       const next = draft.text;
       try {
         draft.stored = await draft.save(next, draft.saved);
@@ -2805,7 +2812,7 @@ async function flushNotes(summaryFile: string): Promise<boolean> {
   };
   draft.running ??= write().finally(() => {
     draft.running = null;
-    if (isCurrent() && draft.text === draft.saved) unsavedNotes.delete(summaryFile);
+    if (isCurrent() && (draft.discarded || draft.text === draft.saved)) unsavedNotes.delete(summaryFile);
     draft.onChange?.();
   });
   await draft.running;
@@ -2818,6 +2825,8 @@ function discardNotes(summaryFile: string) {
   if (!draft) return;
   draft.text = draft.saved;
   draft.failed = false;
+  draft.discarded = true;
+  window.clearTimeout(draft.timer);
   if (!draft.running) unsavedNotes.delete(summaryFile);
 }
 
@@ -2850,6 +2859,8 @@ function MyNotesEditor({
         stored: initialNotes,
         loaded: initialNotes,
         failed: false,
+        discarded: false,
+        timer: undefined,
         running: null,
         save: (userNotes, baseNotes) => mutateAsync({ summaryFile, userNotes, baseNotes }),
         onChange: null,
@@ -2857,7 +2868,6 @@ function MyNotesEditor({
   );
   const [value, setValue] = React.useState(draft.text);
   const [saveFailed, setSaveFailed] = React.useState(draft.failed);
-  const timerRef = React.useRef<number | null>(null);
   const errorId = React.useId();
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
   // What is stored is shown once nothing is unsaved and nobody is typing.
@@ -2881,10 +2891,6 @@ function MyNotesEditor({
   }, [draft, initialNotes, showStored]);
 
   const flush = React.useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
     void flushNotes(summaryFile);
   }, [summaryFile]);
 
@@ -2907,13 +2913,14 @@ function MyNotesEditor({
   const onChange = (next: string) => {
     draft.text = next;
     draft.failed = false;
+    draft.discarded = false;
     if (next !== draft.saved || draft.running) unsavedNotes.set(summaryFile, draft);
     else unsavedNotes.delete(summaryFile);
     onUnsaved(next !== draft.saved || draft.running !== null);
     setValue(next);
     setSaveFailed(false);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(flush, 800);
+    window.clearTimeout(draft.timer);
+    draft.timer = window.setTimeout(flush, 800);
   };
   const error = saveFailed ? t('myNotes.saveError') : null;
 

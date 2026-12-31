@@ -502,6 +502,20 @@ class PlaceholderEditsTests(unittest.TestCase):
             _, note = self._run(tmp, Editing, notes="\n")
         self.assertFalse(note["user_notes"])
 
+    def test_a_failed_read_is_not_taken_for_cleared_notes(self):
+        read = simple_recorder._read_existing_user_notes
+        reads = []
+
+        def flaky(path):
+            reads.append(path)
+            return read(path) if len(reads) == 1 else None
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(simple_recorder, "_read_existing_user_notes", flaky):
+            _, note = self._run(tmp, lambda edit: FakeTranscriber())
+        self.assertGreater(len(reads), 1)
+        self.assertEqual(note["user_notes"], "old")
+
     def test_the_early_note_keeps_the_space(self):
         def moved_before(edit):
             edit()
