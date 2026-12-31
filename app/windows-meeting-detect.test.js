@@ -158,3 +158,17 @@ test('APPS keeps exactly the entries it had before the app list moved to JSON', 
     'vivaldi.exe': ['Possible browser meeting (Vivaldi)', 'browser'], 'opera.exe': ['Possible browser meeting (Opera)', 'browser'],
   });
 });
+
+test('the Windows browser check accepts only well-formed browser family IDs', () => {
+  const { isBrowserApp } = require('./meeting-detect');
+  const browser = app_id => isBrowserApp({ app_id, windowsMeeting: true, detectionKind: 'browser' });
+  assert.equal(browser('windows:chrome.exe:family:1'), true);
+  assert.equal(browser('windows:opera.exe:family:12'), true);
+  for (const id of ['windows:chrome.exe:family:0', 'windows:chrome.exe:family:01', 'windows:chromeXexe:family:1',
+    'windows:chrome.exe:family:1x', 'xwindows:chrome.exe:family:1', 'windows:chrome.exe:42:1',
+    'windows:zoom.exe:family:1', 'windows:selfservice.exe:family:1', 'windows:wfica32.exe:family:1']) {
+    assert.equal(browser(id), false, id);
+  }
+  assert.equal(isBrowserApp({ app_id: 'windows:chrome.exe:family:1', detectionKind: 'browser' }), false);
+  assert.equal(isBrowserApp({ app_id: 'windows:chrome.exe:family:1', windowsMeeting: true, detectionKind: 'native' }), false);
+});

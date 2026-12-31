@@ -55,13 +55,20 @@ const LINUX_BROWSER_ALLOWLIST = [
   /^(firefox|firefox-bin|firefox-esr|librewolf|chrome|chromium|chromium-browser|google-chrome|brave|msedge|vivaldi-bin|opera)$/,
 ];
 
+// Windows browser occurrences ("windows:<exe>:family:<n>"), from the app list
+// the Windows helper and detector share.
+const WINDOWS_BROWSER_ID = new RegExp(`^windows:(${require('./windows-meeting-apps.json').apps
+  .filter((app) => app.kind === 'browser')
+  .map((app) => app.process.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|')}):family:[1-9]\\d*$`);
+
 const matches = (list, evt) => list.some((re) => re.test(evt.app_id));
 const isLinuxEvent = (evt) => evt.source === 'pipewire';
 
 function isBrowserApp(evt) {
   if (!evt || !evt.app_id) return false;
   if (evt.windowsMeeting === true && evt.detectionKind === 'browser' &&
-      /^windows:(chrome|msedge|firefox|brave|vivaldi|opera)\.exe:family:[1-9]\d*$/.test(evt.app_id)) return true;
+      WINDOWS_BROWSER_ID.test(evt.app_id)) return true;
   return matches(isLinuxEvent(evt) ? LINUX_BROWSER_ALLOWLIST : BROWSER_ALLOWLIST, evt);
 }
 
