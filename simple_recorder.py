@@ -1503,6 +1503,25 @@ def _unusable_batch_reason(
     return None
 
 
+def _worse_than_existing(result: dict, existing: str) -> Optional[str]:
+    """Why a re-transcription must not replace the transcript part a note
+    already has, or None when it may.
+
+    A silent part that is silent again, or a fragment that still holds more
+    words than the note does, is fine.
+    """
+    existing = existing.strip()
+    if not existing or existing == _SILENCE_SENTINEL:
+        return None
+    text = result.get("transcript_text") or ""
+    reason = _unusable_batch_reason(
+        text.strip() or _SILENCE_SENTINEL, False, result.get("window_coverage"),
+    )
+    if reason and text.strip() != _SILENCE_SENTINEL and len(text.split()) > len(existing.split()):
+        return None
+    return reason
+
+
 def _batch_has_gaps(transcript_data: Optional[dict]) -> bool:
     """True when the batch transcript is known to be missing part of the audio.
 
@@ -1749,6 +1768,8 @@ def _read_note_edits(summary_path: Path) -> dict:
         'title': data.get('session_info', {}).get('name'),
         'folders': [f for f in folders if isinstance(f, str) and f] if isinstance(folders, list) else [],
         'user_notes': data.get('user_notes'),
+        'transcript': data.get('transcript'),
+        'is_diarised': bool(data.get('is_diarised')),
     }
 
 
@@ -1768,8 +1789,6 @@ def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
     """
     if not summary_path.exists():
         return False
-        'transcript': data.get('transcript'),
-        'is_diarised': bool(data.get('is_diarised')),
     if summary_path.suffix == '.md':
         current = _parse_meeting_markdown(summary_path)
     else:
@@ -1940,6 +1959,11 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
         'is_live_transcript': True,
         'refining': True,
     }
+    # A space the user already moved the placeholder into lives only in its
+    # frontmatter, so carry it over.
+    carried_folders = _read_note_edits(summary_path).get('folders')
+    if carried_folders:
+        md_meta['folders'] = carried_folders
     md_lines = _render_frontmatter(md_meta)
     md_lines += ['', streamed_md, '', '## Transcript', '', text]
     notes_text = refresh_notes()
@@ -1959,11 +1983,6 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
 class ReprocessTranscriptionFailed(Exception):
     """Raised by process-streaming in keep-existing-note mode (full-reprocess)
     when the transcription failed: the meeting being re-run is left as it was."""
-    # A space the user already moved the placeholder into lives only in its
-    # frontmatter, so carry it over.
-    carried_folders = _read_note_edits(summary_path).get('folders')
-    if carried_folders:
-        md_meta['folders'] = carried_folders
 
 
 @cli.command(name='process-streaming')
@@ -4775,6 +4794,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # note and the old transcripts together.
             recorder.defer_transcript_writes = True
             results = []
+            old_parts = _RESUMED_SEPARATOR_RE.split(existing_data.get('transcript') or '')
             for segment_recording in [recording] + continued:
                 print(f"Re-transcribing recording: {segment_recording.name}", flush=True)
                 print("HEARTBEAT:transcribe:start", flush=True)
@@ -4800,6 +4820,23 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                         flush=True,
                     )
                     sys.exit(1)
+                # The note may hold words this run did not find, for example a
+                # live transcript saved because the batch pass came back
+                # silent the first time. Never trade them for silence or for a
+                # shorter fragment.
+                old_part = (
+                    old_parts[len(results)]
+                    if len(old_parts) == 1 + len(continued)
+                    else existing_data.get('transcript') or ''
+                )
+                worse = _worse_than_existing(segment_result, old_part)
+                if worse:
+                    print(
+                        f"STREAM_ERROR:the new transcription {worse}, "
+                        "so the existing transcript was kept",
+                        flush=True,
+                    )
+                    sys.exit(1)
                 results.append(segment_result)
             transcribe_result = results[0]
 
@@ -4811,11 +4848,10 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             fresh_transcript = _segment_text(transcribe_result)
             # Rejoin continued segments the way _append_segment_to_note joined
             # them, keeping their original "Resumed HH:MM" separators. Every
-            # segment keeps its place, even one that now comes back silent:
-            # dropping it would silently delete a part of the meeting the note
-            # already had, and would leave fewer separators than listed
-            # recordings for the next re-transcribe. A silent part reads as the
-            # silence sentinel, as a silent first recording already does.
+            # segment keeps its place, even a silent one: dropping it would
+            # leave fewer separators than listed recordings for the next
+            # re-transcribe. A silent part reads as the silence sentinel, as a
+            # silent first recording already does.
             segment_texts = [_segment_text(r).strip() or _SILENCE_SENTINEL for r in results[1:]]
             if len(old_separators) != len(segment_texts):
                 old_separators = ["--- Resumed ---"] * len(segment_texts)

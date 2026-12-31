@@ -516,6 +516,58 @@ class BackupCleanupTests(unittest.TestCase):
             self.assertFalse(copy.exists())
 
 
+class RetranscribeWorseResultTests(unittest.TestCase):
+    """Re-transcribe never trades the note's words for silence or a fragment."""
+
+    def _run(self, tmp, results, note_text=None, continued=False):
+        meeting = _Meeting(tmp, continued=continued)
+        if note_text:
+            path = meeting.output / "mtg001_summary.md"
+            path.write_text(note_text, encoding="utf-8")
+            meeting.files[path] = note_text
+
+        class Transcriber(FakeTranscriber):
+            def transcribe_diarised(self, audio_path, language="en"):
+                return {"segments": [], "duration_seconds": 60, "is_diarised": False,
+                        **results[Path(audio_path).stem]}
+
+        result = meeting.run(
+            simple_recorder.reprocess, [str(meeting.output / "mtg001_summary.md"), "--retranscribe"],
+            Transcriber(), _working_summarizer(),
+        )
+        return meeting, result
+
+    SILENT = {"text": "No speech detected in audio"}
+
+    def test_silence_or_a_shorter_fragment_keeps_the_meeting(self):
+        for worse in (self.SILENT, {"text": "The release", "window_coverage": 0.1}):
+            with self.subTest(worse=worse), tempfile.TemporaryDirectory() as tmp:
+                meeting, result = self._run(tmp, {"mtg001": worse})
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("the existing transcript was kept", result.output)
+                meeting.assert_untouched(self)
+
+    def test_a_silent_second_part_keeps_the_meeting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, result = self._run(
+                tmp, {"mtg001": {"text": "fresh words"}, "mtg002": self.SILENT}, continued=True)
+            self.assertEqual(result.exit_code, 1, result.output)
+            meeting.assert_untouched(self)
+
+    def test_a_part_that_was_silent_before_may_stay_silent(self):
+        note = NOTE.replace("The release is scheduled for Friday.", "No speech detected in audio")
+        with tempfile.TemporaryDirectory() as tmp:
+            _, result = self._run(tmp, {"mtg001": self.SILENT}, note_text=note)
+            self.assertNotIn("the existing transcript was kept", result.output)
+
+    def test_a_fragment_with_more_words_than_the_note_is_taken(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, result = self._run(
+                tmp, {"mtg001": {"text": "word " * 20, "window_coverage": 0.4}})
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("word word", (meeting.output / "mtg001_summary.md").read_text())
+
+
 class RetranscribeFailureTests(unittest.TestCase):
     def test_failed_second_segment_keeps_every_transcript(self):
         with tempfile.TemporaryDirectory() as tmp:
