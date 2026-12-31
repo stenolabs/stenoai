@@ -418,12 +418,33 @@ async function importIntoLibrary(pkg, outputDir, { documentLimit = STORE_DOCUMEN
   }
 }
 
+// One entry as text, whether it is stored as a string or as an object.
+function itemText(item) {
+  if (item && typeof item === 'object') {
+    return Object.values(item).filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()).join(' - ');
+  }
+  return String(item ?? '').trim();
+}
+
+function topicText(topic) {
+  if (!topic || typeof topic !== 'object') return itemText(topic);
+  const title = itemText(topic.title);
+  return [title && `### ${title}`, itemText(topic.analysis)].filter(Boolean).join('\n\n');
+}
+
+// The sections of the note as its own Markdown lays them out.
 function visibleNotes(meeting) {
+  const bullets = items => (items || []).map(itemText).filter(Boolean).map(p => `- ${p}`).join('\n');
+  const participants = (meeting.participants || []).map(itemText).filter(Boolean).join(', ');
+  const topics = (meeting.discussion_areas || []).map(topicText).filter(Boolean).join('\n\n');
+  const points = bullets(meeting.key_points);
+  const actions = bullets(meeting.action_items);
   const parts = [];
   if (meeting.summary?.trim()) parts.push(`## Summary\n\n${meeting.summary.trim()}`);
-  if (meeting.key_points?.length) parts.push(`## Key Points\n\n${meeting.key_points.map(p => `- ${p}`).join('\n')}`);
-  if (meeting.action_items?.length) parts.push(`## Action Items\n\n${meeting.action_items.map(p => `- ${typeof p === 'string' ? p : JSON.stringify(p)}`).join('\n')}`);
-  if (meeting.discussion_areas?.length) parts.push(`## Discussion\n\n${meeting.discussion_areas.map(p => typeof p === 'string' ? p : JSON.stringify(p)).join('\n\n')}`);
+  if (participants) parts.push(`## Participants\n\n${participants}`);
+  if (topics) parts.push(`## Key Topics\n\n${topics}`);
+  if (points) parts.push(`## Key Points\n\n${points}`);
+  if (actions) parts.push(`## Action Items\n\n${actions}`);
   if (meeting.user_notes?.trim()) parts.push(parts.length ? `## My notes\n\n${meeting.user_notes}` : meeting.user_notes);
   return parts.join('\n\n') || null;
 }
