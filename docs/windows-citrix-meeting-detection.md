@@ -39,6 +39,23 @@ It sends no detection metadata off device. Only fixed application labels and
 local session identities cross the helper pipe. Existing recording consent and
 notification behavior apply.
 
+## Where the code lives
+
+- `app/windows-meeting-apps.json`: the one list of executables and their kind.
+  The detector, the browser check in `app/meeting-detect.js`, the trace tool and
+  the helper all read it. The helper gets it as
+  `mic-monitor/windows/allowed_apps.generated.h`; after changing the list, run
+  `node scripts/generate-windows-meeting-apps.js` (a test fails while the header
+  is stale). The Teams WebView rule in `mic_monitor.cpp` stays written by hand.
+- `mic-monitor/windows/mic_monitor.cpp`: the native helper, which prints snapshots.
+- `app/windows-meeting-monitor.js`: the helper's process protocol (spawn options,
+  framing with a 128 KB limit per message, heartbeat, stop). `startMicMonitor` in
+  `app/main.js` hands it the helper's output, as it hands pw-dump's to the Linux
+  tracker, and keeps restarts and backoff for all platforms.
+- `app/windows-meeting-detect.js`: turns snapshots into meeting start and stop events.
+- `app/windows-meeting-session.js`: owns the detector, consent and the tie
+  between a detected meeting and its recording.
+
 ## Build and test
 
 Install Visual Studio 2022 C++ Build Tools with the Windows SDK and Desktop C++
