@@ -9863,6 +9863,18 @@ async function resumeAutoStartedSession(evt) {
   }
 }
 
+// Windows: a meeting that was confirmed while another recording ran is looked
+// at again with the first snapshot after nothing is recorded, one at a time.
+let windowsReplay = null;
+function replayDeferredWindowsStart() {
+  if (windowsReplay || currentRecordingProcess || systemAudioRecordingActive || ownMeeting() ||
+      autoStarts.pendingId() !== null) return;
+  const evt = windowsMeetings.nextDeferred();
+  if (!evt) return;
+  sendDebugLog(`[auto-detect] looking again at a meeting that began during the last recording: ${humanizeAppName(evt)}`);
+  windowsReplay = evaluateMicStart(evt).finally(() => { windowsReplay = null; });
+}
+
 async function handleMicEvent(line, classifiedWindows = false) {
   let evt;
   try {
@@ -9874,7 +9886,11 @@ async function handleMicEvent(line, classifiedWindows = false) {
   if (!evt || typeof evt !== 'object') return;
   if (windowsMeetings.isWindows) {
     if (!windowsMeetings.observing) return;
-    if (!classifiedWindows) { windowsMeetings.accept(evt); return; }
+    if (!classifiedWindows) {
+      windowsMeetings.accept(evt);
+      replayDeferredWindowsStart();
+      return;
+    }
     // Disabled detection may observe the owned meeting's end, but cannot
     // announce or authorize another start.
     if (!windowsMeetings.enabled && evt.event !== 'stop') return;
@@ -9932,6 +9948,7 @@ async function evaluateMicStart(evt) {
   const classifiedWindows = windowsMeetings.isWindows && evt.windowsMeeting === true;
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${evt.app_name || evt.app_id || 'unknown'}) — already recording`);
+    windowsMeetings.defer(evt);
     return;
   }
 
@@ -9964,6 +9981,7 @@ async function evaluateMicStart(evt) {
   }
   if (currentRecordingProcess || systemAudioRecordingActive) {
     sendDebugLog(`[auto-detect] ignoring start (${appName}): a recording began during the calendar lookup`);
+    windowsMeetings.defer(evt);
     return;
   }
   // A browser opens the mic for dictation, voice search, Loom and any WebRTC
@@ -10003,6 +10021,12 @@ async function evaluateMicStart(evt) {
     const autoStartId = autoStarts.begin({ appName, calendarTitle: calEvent?.title });
     if (autoStartId === null) {
       sendDebugLog('[auto-detect] auto-record start already pending; ignoring this detection');
+      // Not reported after all: looked at again later (Windows), so the
+      // debounce must not hold it back then.
+      if (classifiedWindows) {
+        lastNotifiedAt.delete(debounceKey);
+        windowsMeetings.defer(evt);
+      }
       return;
     }
     sendDebugLog('[auto-detect] auto-record on; starting without asking');

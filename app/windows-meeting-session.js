@@ -11,6 +11,7 @@ class WindowsMeetingSession {
     clearRecording = () => {}, log = () => {}, now = () => performance.now(),
     timers = { setTimeout, clearTimeout, setInterval, clearInterval }, detector, timing } = {}) {
     Object.assign(this, { platform, enabled, getSession, getRecordingId, activeApps, clearRecording, log, now, timers });
+    this.deferred = new Map(); // meetingKey -> app_id
     this.detector = detector || new WindowsMeetingDetector({ onEvent, now, timing });
   }
   get isWindows() { return this.platform() === 'win32'; }
@@ -29,8 +30,8 @@ class WindowsMeetingSession {
   close() { this.stopWatching?.(); }
   setEnabled(enabled) {
     this.enabled = enabled;
-    // Turning detection off ends what a stop by hand held.
-    if (!enabled) this.detector.unhold?.();
+    // Turning detection off ends what a stop by hand held and what waited.
+    if (!enabled) { this.detector.unhold?.(); this.deferred.clear(); }
     // Retain established evidence while its owned recording ends. Disabling
     // new detections must not erase the very occurrence that can stop it.
     if (!enabled) {
@@ -114,7 +115,26 @@ class WindowsMeetingSession {
   hold() {
     if (!this.isWindows) return;
     this.detector.hold();
+    this.deferred.clear();
   }
-  stop() { if (this.isWindows) { this.enabled = false; this.detector.reset(); } }
+  // A meeting confirmed while another recording ran or was about to start.
+  // Windows reports a meeting once, when it is confirmed, so main.js looks at
+  // it again once nothing is recorded (nextDeferred).
+  defer(evt) {
+    if (this.isWindows && evt?.windowsMeeting && typeof evt.meetingKey === 'string') this.deferred.set(evt.meetingKey, evt.app_id);
+  }
+  // The start of one deferred meeting that is on now. One that is out of
+  // sight keeps waiting; one that is over is dropped.
+  nextDeferred() {
+    if (!this.isWindows) return null;
+    for (const [key, appId] of this.deferred) {
+      const { state, evt } = this.detector.ongoing?.(key, appId) || { state: 'gone' };
+      if (state === 'waiting') continue;
+      this.deferred.delete(key);
+      if (state === 'on' && this.enabled && this.activeApps.has(evt.app_id)) return evt;
+    }
+    return null;
+  }
+  stop() { if (this.isWindows) { this.enabled = false; this.detector.reset(); this.deferred.clear(); } }
 }
 module.exports = { WindowsMeetingSession };

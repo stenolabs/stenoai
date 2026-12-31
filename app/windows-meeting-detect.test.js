@@ -218,3 +218,23 @@ test('a stop by hand holds the call apps with the microphone open until they hav
   send(26000, duplex('zoom.exe', 400)); d.hold(); d.unhold();
   assert.equal(d.isHeld('zoom.exe:500'), false);
 });
+
+test('a meeting waiting to be offered again is on, waiting or gone', () => {
+  const { snapshot, duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  let at = 0;
+  const d = new WindowsMeetingDetector({ now: () => at });
+  const send = (time, rows) => { at = time; d.accept(snapshot(rows)); };
+  const tab = duplex('chrome.exe', 7), zoom = duplex('zoom.exe', 200);
+  send(0, [...zoom, ...tab]); send(4000, [...zoom, ...tab]);
+  const state = (key, id) => d.ongoing(key, id).state;
+  assert.equal(state('zoom.exe:200', 'windows:zoom.exe:200:1'), 'on');
+  assert.equal(state('zoom.exe:200', 'windows:zoom.exe:200:9'), 'gone', 'another occurrence');
+  d.suspend();
+  assert.equal(state('zoom.exe:200', 'windows:zoom.exe:200:1'), 'waiting', 'an outage shows nothing');
+  // Zoom drops out for a moment; Chrome only plays audio now.
+  send(6000, tab.filter(s => s.direction === 'render'));
+  assert.equal(state('zoom.exe:200', 'windows:zoom.exe:200:1'), 'waiting');
+  assert.equal(state('chrome.exe:family', 'windows:chrome.exe:family:2'), 'gone');
+  send(8000, zoom);
+  assert.equal(state('zoom.exe:200', 'windows:zoom.exe:200:1'), 'on');
+});

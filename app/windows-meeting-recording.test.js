@@ -461,3 +461,41 @@ test('after a stop by hand, the same call does not start again when its audio pr
   assert.deepEqual(evaluated, ['windows:zoom.exe:100:1', 'windows:zoom.exe:300:3']);
 });
 
+test('a meeting that begins while another is still being recorded is offered once that recording ends', async () => {
+  const { duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  const h = harness();
+  const { send, evaluated } = liveDetection(h);
+  h.MEETING_END_AUTOSTOP_GRACE_MS = 10000; h.mainWindow = null; h.setTimeout = () => 0;
+  await send(0, duplex('ms-teams.exe', 100)); await send(4000, duplex('ms-teams.exe', 100));
+  // Its recording runs.
+  h.systemAudioRecordingActive = true;
+  h.autoStartedSession = { windowsMeeting: true, app_id: 'windows:ms-teams.exe:100:1', meetingKey: 'ms-teams.exe:100',
+    pid: 100, recordingId: '1', recording: true };
+  // Teams ends, Zoom begins right after: the real start handler finds a recording running.
+  h.evaluateMicStart = h.realEvaluateMicStart;
+  for (let time = 6000; time <= 70000; time += 2000) await send(time, duplex('zoom.exe', 200));
+  // The Teams end is detected and its recording stopped automatically.
+  for (let time = 72000; time <= 128000; time += 2000) await send(time, duplex('zoom.exe', 200));
+  h.systemAudioRecordingActive = false; h.clearAutoStartedSession();
+  evaluated.length = 0;
+  h.evaluateMicStart = async evt => { evaluated.push(evt.app_id); };
+  await send(130000, duplex('zoom.exe', 200)); await new Promise(setImmediate);
+  assert.deepEqual(evaluated, ['windows:zoom.exe:200:2'], 'the Zoom meeting that is still on is offered now');
+  await send(132000, duplex('zoom.exe', 200)); await new Promise(setImmediate);
+  assert.deepEqual(evaluated, ['windows:zoom.exe:200:2'], 'and only once');
+});
+
+test('a Windows meeting dropped because another unattended start was pending is looked at again later', async () => {
+  const h = harness(), deferred = [];
+  const evt = { app_id: 'windows:zoom.exe:200:2', meetingKey: 'zoom.exe:200', windowsMeeting: true, detectionKind: 'native', confidence: 'high' };
+  h.micActiveApps.add(evt.app_id);
+  Object.assign(h, {
+    lastNotifiedAt: new Map(), MIC_NOTIFICATION_DEBOUNCE_MS: 60000, sendDebugLog() {}, humanizeAppName: () => 'Zoom',
+    getCalendarEventForNow: async () => null, isCalendarEventInProgress: () => false, msUntilEventStart: () => null,
+  });
+  h.autoStarts.begin = () => null;
+  h.windowsMeetings.defer = e => deferred.push(e.app_id);
+  await h.evaluateMicStart(evt);
+  assert.deepEqual(deferred, [evt.app_id]);
+  assert.equal(h.lastNotifiedAt.has(evt.app_id), false, 'the debounce does not hold back the second look');
+});

@@ -51,6 +51,18 @@ class WindowsMeetingDetector {
   hold() { for (const process of this.capturing) this.held.set(process, null); }
   unhold() { this.held.clear(); }
   isHeld(meetingKey) { return typeof meetingKey === 'string' && this.held.has(meetingKey.split(':')[0]); }
+  // A meeting that was not acted on when it began: 'on' with its start event
+  // while the last snapshot shows it, 'waiting' while it is out of sight but
+  // not over (an outage, or absent for less than a meeting end), else 'gone'
+  // (ended, replaced by a new occurrence, or held). A browser with its
+  // microphone closed is gone: its other tabs play audio of every kind.
+  ongoing(meetingKey, appId) {
+    const g = this.groups.get(meetingKey);
+    if (!g?.detected || `windows:${meetingKey}:${g.sequence}` !== appId || this.isHeld(meetingKey)) return { state: 'gone' };
+    if (this.lastAt === null || g.missing !== null) return { state: 'waiting' };
+    if (g.kind === 'browser' && !g.capture) return { state: 'gone' };
+    return { state: 'on', evt: this.event(meetingKey, g, 'start') };
+  }
   accept(e, { allowNewGroups = true } = {}) {
     if (!validateSnapshot(e)) return false;
     const at = this.now();
