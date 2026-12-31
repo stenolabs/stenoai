@@ -328,6 +328,32 @@ test('re-enabling detection freshly confirms a group that became active while di
   assert.deepEqual(events.map(evt => evt.app_name), ['Citrix conferencing', 'Zoom']);
 });
 
+const SETUP_END = '// The mic monitor and the pre-meeting timers stop in will-quit';
+test('config-file: turning detection on again starts the monitor without a second watcher', () => {
+  const h = harness();
+  let enabled = true, watcher, watches = 0, starts = 0, stops = 0;
+  Object.assign(h, {
+    IS_E2E: false, app: { isPackaged: true }, AUTO_DETECT_ENV: 'STENOAI_AUTO_DETECT', rendererShortcutReady: true,
+    sendDebugLog() {}, loadAutoDetectMeetingsEnabled: () => enabled, isAutoDetectSupported: () => true,
+    configJsonPath: () => 'synthetic-config', offeredDetection: null,
+    fs: { watchFile(_file, _options, fn) { watches++; watcher = fn; } },
+    startMicMonitor: () => { starts++; }, stopMicMonitor: () => { stops++; },
+    ipcMain: { handle() {} },
+  });
+  h.autoStartedSession = null;
+  vm.runInContext(section('function disableNewMeetingDetection()', '// Auto-record (#463)') +
+    section('function setupAutoMeetingDetector()', SETUP_END), h);
+  h.setupAutoMeetingDetector();
+  assert.deepEqual([watches, starts, stops], [1, 1, 0]);
+  enabled = false; watcher();
+  assert.equal(h.windowsMeetings.enabled, false);
+  assert.deepEqual([watches, starts, stops], [1, 1, 1]);
+  enabled = true; watcher();
+  assert.equal(h.windowsMeetings.enabled, true);
+  assert.equal(h.micMonitorEndsWithMeeting, false);
+  assert.deepEqual([watches, starts, stops], [1, 2, 1]);
+});
+
 for (const route of ['settings', 'config-file']) test(`${route}: disabled detection keeps only the owned Windows meeting lifecycle`, async () => {
   const { WindowsMeetingDetector } = require('./windows-meeting-detect');
   const { snapshot, duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
@@ -360,8 +386,10 @@ for (const route of ['settings', 'config-file']) test(`${route}: disabled detect
   enabled = false;
   if (route === 'settings') assert.equal((await h.setDetection({}, false)).success, true);
   else {
-    h.windowsMeetings.watchConfig({ watchFile(_file, _options, fn) { watcher = fn; } },
-      'synthetic-config', () => enabled, () => h.disableNewMeetingDetection());
+    // Through the real registration, so the callback main.js passes is tested.
+    Object.assign(h, { fs: { watchFile(_file, _options, fn) { watcher = fn; } }, configJsonPath: () => 'synthetic-config' });
+    vm.runInContext(section('function setupAutoMeetingDetector()', SETUP_END), h);
+    h.setupAutoMeetingDetector();
     watcher();
   }
   assert.equal(h.windowsMeetings.enabled, false);
