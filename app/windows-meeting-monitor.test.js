@@ -36,7 +36,7 @@ function supervisor(platform = 'win32') {
     spawn: (_path, args, options) => {
       const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {};
       child.stderr = new EventEmitter(); child.stdin = new EventEmitter(); child.stdin.end = value => { child.shutdown = value; };
-      child.kill = () => { child.killed = true; }; child.exitCode = null;
+      child.kill = () => { child.killed = true; return true; }; child.exitCode = null;
       child.args = args; child.options = options; children.push(child); return child;
     },
   };
@@ -69,6 +69,41 @@ test('supervisor launches once, frames split lines, and hides the Windows child'
   assert.equal(child.killed, true);
   child.stdout.emit('data', '{"schemaVersion":1,"type":"snapshot"}\n');
   assert.equal(h.lines.length, 1, 'an oversized line tail cannot become another message');
+});
+
+test('a backlog of valid snapshots in one chunk is not an overflow', () => {
+  const h = supervisor(); h.context.startMicMonitor();
+  const child = h.children[0];
+  child.stdout.emit('data', '{"schemaVersion":1,"type":"snapshot"}\n'.repeat(5000));
+  assert.equal(h.lines.length, 5000);
+  assert.equal(child.killed, undefined);
+  assert.equal(h.context.micMonitorProc, child);
+});
+
+test('a helper that cannot be killed after an overflow is replaced', () => {
+  const h = supervisor(); h.context.startMicMonitor();
+  const child = h.children[0];
+  child.kill = () => false;
+  child.stdout.emit('data', 'x'.repeat(200000));
+  assert.equal(h.context.micMonitorProc, null);
+  h.advance(1000);
+  assert.equal(h.children.length, 2);
+  child.stdout.emit('data', '{"schemaVersion":1,"type":"snapshot"}\n');
+  assert.equal(h.lines.length, 0, 'the old helper no longer speaks');
+  child.emit('close', 1, null);
+  h.advance(30000);
+  assert.equal(h.children.length, 2, 'its late close starts no third helper');
+});
+
+test('a silent helper that cannot be killed is replaced by the watchdog', () => {
+  const h = supervisor(); h.context.startMicMonitor();
+  const child = h.children[0];
+  child.kill = () => false;
+  h.advance(20000);
+  assert.equal(h.context.windowsDetector.suspended, true);
+  assert.equal(h.context.micMonitorProc, null);
+  h.advance(1000);
+  assert.equal(h.children.length, 2);
 });
 
 for (const platform of ['darwin', 'linux']) test(`${platform}: spawn error only logs and preserves the original spawn path`, () => {

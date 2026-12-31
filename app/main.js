@@ -9590,7 +9590,9 @@ function startMicMonitor() {
     if (micMonitorProc === proc) micMonitorRespawnDelay = MIC_MONITOR_BACKOFF_BASE_MS;
   }, MIC_MONITOR_HEALTHY_RESET_MS);
 
-  const monitor = windowsMeetings.watch(proc, () => micMonitorProc === proc);
+  // A helper that cannot be killed is let go: its output is ignored from then
+  // on, and the usual restart starts a new one (it exits with Steno anyway).
+  const monitor = windowsMeetings.watch(proc, () => micMonitorProc === proc, () => finish(null, null));
 
   let buf = '';
   proc.stdout.setEncoding('utf8');
@@ -9602,17 +9604,20 @@ function startMicMonitor() {
       return;
     }
     buf += chunk;
-    if (monitor?.overflow(buf.length)) { buf = ''; return; }
     let nl;
     while ((nl = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
+      // The Windows limit is per message: a backlog of valid snapshots that
+      // arrives in one chunk is not an overflow.
+      if (monitor?.overflow(line.length)) { buf = ''; return; }
       // A monitor that was stopped or replaced no longer speaks for the mic.
       if (line && micMonitorProc === proc) {
         monitor?.line(line);
         void handleMicEvent(line);
       }
     }
+    if (monitor?.overflow(buf.length)) buf = '';
   });
   // A last line without its newline, e.g. a stop written just before exiting.
   proc.stdout.on('end', () => {

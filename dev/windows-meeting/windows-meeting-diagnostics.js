@@ -26,16 +26,17 @@ function createObserver({ helper = helperPath(), onSnapshot, onUnavailable = () 
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', chunk => {
       buffer += chunk;
-      if (buffer.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; proc.kill(); return; }
       let end;
       while ((end = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
+        if (line.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; proc.kill(); return; }
         try {
           const snapshot = JSON.parse(line);
           if (!validateSnapshot(snapshot)) throw new Error('invalid-protocol');
           onSnapshot(snapshot); lastLine = performance.now();
         } catch (_) { status.invalidMessages++; onUnavailable('invalid-protocol'); proc.kill(); return; }
       }
+      if (buffer.length > 128 * 1024) { status.invalidMessages++; onUnavailable('invalid-protocol'); buffer = ''; proc.kill(); }
     });
     proc.on('close', () => {
       if (child !== proc) return;
