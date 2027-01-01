@@ -102,7 +102,7 @@ assert.ok(watchdogDeclaration, 'real inactivity watchdog must exist');
 const beginNoteJob = file.statements.find(statement =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'beginNoteJob');
 
-async function start(validationError, running = []) {
+async function start(validationError, running = [], retranscribe = false) {
   let handler;
   const events = [];
   const jobs = new Set(running);
@@ -131,7 +131,7 @@ async function start(validationError, running = []) {
     obsidianSync: { syncNoteBySummaryPath: () => { syncs++; } },
     runPythonScript: async () => '[]',
   });
-  const promise = handler({}, '/synthetic/meeting.md', false, 'Synthetic meeting');
+  const promise = handler({}, '/synthetic/meeting.md', false, 'Synthetic meeting', retranscribe);
   // validateMeetingFilePath is async; let it register the process listeners.
   await new Promise(resolve => setImmediate(resolve));
   return { proc, events, jobs, promise, syncs: () => syncs, expireWatchdog: () => {
@@ -171,13 +171,91 @@ for (const channel of ['stdout', 'stderr']) {
 }
 
 test('a failed re-transcription keeps the general text, whatever its log says', async () => {
-  const { proc, promise, events } = await start();
+  const { proc, promise, events } = await start(undefined, [], true);
   proc.stdout.emit('data', Buffer.from('STREAM_ERROR:Transcription failed: [Errno -3] Temporary failure in name resolution\n'));
   // The backend logs the same error on stderr, without the prefix.
   proc.stderr.emit('data', Buffer.from('ERROR - Transcription failed: [Errno -3] Temporary failure in name resolution\n[Errno -3] Temporary failure in name resolution\n'));
   proc.emit('close', 1);
   assert.equal((await promise).error_code, 'generation_failed');
   assert.ok(events.every(e => e.error_code === 'generation_failed'));
+});
+
+test('a re-transcription that dies while recognising speech is not the AI service', async () => {
+  const { proc, promise, events } = await start(undefined, [], true);
+  proc.stdout.emit('data', Buffer.from('Re-transcribing recording: synthetic.wav\nHEARTBEAT:transcribe:start\n'));
+  proc.stderr.emit('data', Buffer.from('httpx.ConnectError: [Errno 111] Connection refused\n'));
+  proc.emit('close', null, 'SIGKILL');
+  assert.equal((await promise).error_code, 'generation_failed');
+  assert.ok(events.every(e => e.error_code === 'generation_failed'));
+});
+
+test('a re-transcription that hangs while recognising speech is no AI timeout', async () => {
+  const { proc, promise, expireWatchdog } = await start(undefined, [], true);
+  proc.stdout.emit('data', Buffer.from('HEARTBEAT:transcribe:start\n'));
+  expireWatchdog();
+  assert.equal((await promise).error_code, 'generation_failed');
+});
+
+test('what recognition logged does not name a later failure of the notes', async () => {
+  const { proc, promise, events } = await start(undefined, [], true);
+  // Parakeet could not be fetched and Whisper took over.
+  proc.stderr.emit('data', Buffer.from('httpx.ConnectError: [Errno 111] Connection refused\n'));
+  // The pipes are read in no fixed order: stdout's marker first here.
+  proc.stdout.emit('data', Buffer.from('TRANSCRIPTION_COMPLETE:42\nGenerating summary...\n'));
+  proc.stderr.emit('data', Buffer.from('WARNING - retrying the download\nSTENOAI_RECOGNITION_DONE\nERROR - Model returned an empty summary\n'));
+  proc.emit('close', 1);
+  assert.equal((await promise).error_code, 'generation_failed');
+  assert.ok(events.every(e => e.error_code === 'generation_failed'));
+});
+
+test('a failure of the notes logged before stdout says so keeps its cause', async () => {
+  const { proc, promise } = await start(undefined, [], true);
+  proc.stderr.emit('data', Buffer.from('STENOAI_RECOGNITION_DONE\n'));
+  proc.stderr.emit('data', Buffer.from('httpx.ConnectError: [Errno 111] Connection refused\n'));
+  proc.stdout.emit('data', Buffer.from('TRANSCRIPTION_COMPLETE:42\n'));
+  proc.emit('close', 1);
+  assert.equal((await promise).error_code, 'generation_connection_failed');
+});
+
+test('a marker split between two chunks still ends what recognition logged', async () => {
+  const text = 'httpx.ConnectError: [Errno 111] Connection refused\nSTENOAI_RECOGNITION_DONE\nERROR - Model returned an empty summary\n';
+  const start_ = text.indexOf('STENOAI_RECOGNITION_DONE');
+  for (let cut = start_; cut <= start_ + 'STENOAI_RECOGNITION_DONE'.length; cut++) {
+    const { proc, promise } = await start(undefined, [], true);
+    proc.stdout.emit('data', Buffer.from('TRANSCRIPTION_COMPLETE:42\n'));
+    proc.stderr.emit('data', Buffer.from(text.slice(0, cut)));
+    proc.stderr.emit('data', Buffer.from(text.slice(cut)));
+    proc.emit('close', 1);
+    assert.equal((await promise).error_code, 'generation_failed', `cut at ${cut}`);
+  }
+});
+
+test('a re-transcription whose summary hangs is still an AI timeout', async () => {
+  const { proc, promise, expireWatchdog } = await start(undefined, [], true);
+  proc.stdout.emit('data', Buffer.from('TRANSCRIPTION_COMPLETE:42\nGenerating summary...\n'));
+  expireWatchdog();
+  assert.equal((await promise).error_code, 'generation_timeout');
+});
+
+test('plain reprocess keeps what was logged around the marker text', async () => {
+  const { proc, promise } = await start();
+  proc.stderr.emit('data', Buffer.from('httpx.ConnectError: [Errno 111] Connection refused\nSTENOAI_RECOGNITION_DONE\n'));
+  proc.emit('close', 1);
+  assert.equal((await promise).error_code, 'generation_connection_failed');
+});
+
+test('a re-transcription refusal is still named', async () => {
+  const { proc, promise } = await start(undefined, [], true);
+  proc.stdout.emit('data', Buffer.from('STREAM_ERROR:RETRANSCRIBE_WORSE\n'));
+  proc.emit('close', 1);
+  assert.equal((await promise).error_code, 'retranscribe_worse');
+});
+
+test('after speech recognition a re-transcription names the AI service again', async () => {
+  const { proc, promise } = await start(undefined, [], true);
+  proc.stdout.emit('data', Buffer.from('TRANSCRIPTION_COMPLETE:42\nGenerating summary...\nSTREAM_ERROR:Connection refused\n'));
+  proc.emit('close', 1);
+  assert.equal((await promise).error_code, 'generation_connection_failed');
 });
 
 test('OpenAI and Anthropic connection diagnostics survive the stream protocol', async () => {

@@ -95,6 +95,8 @@ class RetranscribeBackupTests(unittest.TestCase):
         res = self._invoke(_ok_transcribe)
 
         self.assertEqual(res.exit_code, 0, res.output)
+        # Recognition and the files are done before the summary starts.
+        self.assertIn("TRANSCRIPTION_COMPLETE:", res.output)
         baks = self._baks()
         self.assertEqual(len(baks), 2, baks)
         note_bak = next(self.note.parent.glob("meet_summary.md.bak-*"))
@@ -120,6 +122,7 @@ class RetranscribeBackupTests(unittest.TestCase):
 
         self.assertNotEqual(res.exit_code, 0)
         self.assertIn("STREAM_ERROR:Transcription failed: boom", res.output)
+        self.assertNotIn("TRANSCRIPTION_COMPLETE:", res.output)
         self.assertEqual(self._baks(), [])
         self.assertEqual(self.note.read_text(), _NOTE)
         self.assertEqual(self.sidecar.read_text(), _SIDECAR)
@@ -135,6 +138,8 @@ class RetranscribeBackupTests(unittest.TestCase):
         self.assertEqual(res.exit_code, 1, res.output)
         self.assertIn("STREAM_ERROR:", res.output)
         self.assertIn("disk full", res.output)
+        # A failed safety copy is no failure of the notes (main.js).
+        self.assertNotIn("TRANSCRIPTION_COMPLETE:", res.output)
         self.assertEqual(self.note.read_text(), _NOTE)
         self.assertEqual(self.sidecar.read_text(), _SIDECAR)
 

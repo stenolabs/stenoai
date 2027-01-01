@@ -5116,6 +5116,16 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # Load user notes from the meeting data
         notes_text = existing_data.get('user_notes')
 
+        if retranscribe:
+            # Recognition and the meeting's own files are done: from here on
+            # a failure is the notes', and the app may name the AI service
+            # as its cause. Before this, a network error or a hang is the
+            # speech model's or the disk's (main.js, reprocess-meeting). Also
+            # on stderr, since the app reads the two pipes in no fixed order
+            # and drops what was logged before the marker.
+            print("STENOAI_RECOGNITION_DONE", file=sys.stderr, flush=True)
+            print(f"TRANSCRIPTION_COMPLETE:{len(transcript)}", flush=True)
+
         print(f"Reprocessing summary for: {session_name}")
         print(f"Transcript length: {len(transcript)} characters")
         if notes_text:
