@@ -39,4 +39,4 @@ function protectFromOllamaMemory(pid, { platform, fs, execFile, log = () => {} }
   });
 }
 
-module.exports = { protectFromOllamaMemory, scopeArguments };
+module.exports = { protectFromOllamaMemory };

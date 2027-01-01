@@ -21,9 +21,11 @@ class OllamaScopeTests(unittest.TestCase):
     def test_the_server_gets_a_scope_and_goes_first(self):
         score, run = self.protect()
         self.assertEqual(score.call_args.args, ("500",))
-        command = run.call_args.args[0]
-        self.assertEqual(command[0], "busctl")
-        self.assertEqual(command[-11:], [
+        # The same call as in app/linux-ollama-scope.js.
+        self.assertEqual(run.call_args.args[0], [
+            "busctl", "--user", "--quiet", "call",
+            "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+            "StartTransientUnit", "ssa(sv)a(sa(sv))",
             "steno-ollama-4242.scope", "fail", "2", "PIDs", "au", "1", "4242",
             "CollectMode", "s", "inactive-or-failed", "0",
         ])
