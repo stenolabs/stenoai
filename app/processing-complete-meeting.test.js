@@ -41,6 +41,7 @@ function complete(meetings, savedSummaryFile) {
     recordingIdAtClose: '1',
     transcriptionFailedMsg: null,
     summarizationCompleted: true,
+    sendSummaryFailure() {},
     mainWindow: { isDestroyed: () => false, webContents: { send: (channel, data) => sent.push({ channel, data }) } },
   });
   callback(JSON.stringify(meetings));
