@@ -14,7 +14,7 @@ vi.mock('@/lib/ipc', () => ({ ipc: () => ({ shell: { openExternal: h.open } }) }
 
 import { UpcomingCard } from './UpcomingCard';
 
-function show() {
+function show(color?: string) {
   return render(
     <UpcomingCard
       event={{
@@ -23,6 +23,7 @@ function show() {
         start: new Date(Date.now() + 3 * 3600e3).toISOString(),
         end: '',
         meeting_url: 'https://meet.example.test/abc',
+        color,
       }}
     />
   );
@@ -54,5 +55,22 @@ describe('UpcomingCard', () => {
     expect(h.start).toHaveBeenCalledTimes(1);
     fireEvent.click(container.firstElementChild!);
     expect(h.start).toHaveBeenCalledTimes(2);
+  });
+
+  it('the bar takes the calendar colour, and a neutral one without it', () => {
+    const bar = (root: HTMLElement) =>
+      root.querySelector<HTMLElement>('[aria-hidden="true"].absolute')!.style.backgroundColor;
+    const plain = show();
+    expect(bar(plain.container)).toBe('var(--border-strong)');
+    plain.unmount();
+    expect(bar(show('#0B8043').container)).toBe('rgb(11, 128, 67)');
+  });
+
+  it('the time of a later meeting is readable: secondary colour, not dimmed', () => {
+    const { container } = show();
+    const title = screen.getByRole('button', { name: 'Start recording: Team sync' });
+    const time = document.getElementById(title.getAttribute('aria-describedby')!)!;
+    expect(time.style.color).toBe('var(--fg-2)');
+    expect(container.firstElementChild!.className).not.toMatch(/\bopacity-/);
   });
 });
