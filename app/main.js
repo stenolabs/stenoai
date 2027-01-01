@@ -11302,7 +11302,8 @@ ipcMain.handle('list-models', async () => {
     // omitted so no badge shows (Windows VRAM/DirectML detection is out of
     // scope — #248). Computed once per Settings-open list() call.
     if (process.platform === 'darwin') {
-      jsonData.total_ram_gb = os.totalmem() / (1024 ** 3);
+      const totalGb = require('./system-memory').totalMemoryGb();
+      if (totalGb !== null) jsonData.total_ram_gb = totalGb;
     }
 
     return {

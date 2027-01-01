@@ -24,7 +24,9 @@ import {
   useSetRemoteOllamaUrl,
   useTestRemoteOllama,
 } from '@/hooks/useAi';
-import { useAutoSummarizeSetting, useSetAutoSummarize } from '@/hooks/useSettings';
+import { useAutoSummarizeSetting, useSetAutoSummarize, useSystemMemory } from '@/hooks/useSettings';
+import { useSummariesDeferred } from '@/hooks/useModels';
+import { lowMemoryMac, memoryLabelGb } from '@/lib/systemMemory';
 import { useOrgSession } from '@/hooks/useOrg';
 import { COMPACT_BTN, COMPACT_TRIGGER, SettingRow } from '../primitives';
 import { CloudProviderConfig } from './CloudProviderConfig';
@@ -135,12 +137,44 @@ export function SummarisationSection() {
           <p className="text-[13px] leading-[1.5]" style={{ color: 'var(--fg-2)', marginBottom: 8 }}>
             {t('settings.ai.summaryModel.description')}
           </p>
+          {current === 'local' && <LocalModelNotices />}
           <ModelList />
         </div>
       )}
     </>
   );
 }
+
+/** On a Mac with little memory, local models may not fit; and after "Set up
+ *  notes later" in setup, no note is written until a model or another
+ *  provider is chosen. */
+function LocalModelNotices() {
+  const memory = useSystemMemory();
+  const deferred = useSummariesDeferred();
+  const lowMemory = lowMemoryMac(memory.data);
+  if (!lowMemory && deferred.data !== true) return null;
+  return (
+    <div className="mb-3 space-y-2" data-local-model-notices>
+      {deferred.data === true && (
+        <p role="note" data-notes-not-set-up className={NOTICE_CLASS} style={NOTICE_STYLE}>
+          {t('settings.ai.notesNotSetUp')}
+        </p>
+      )}
+      {lowMemory && memory.data != null && (
+        <p role="note" data-low-memory-notice className={NOTICE_CLASS} style={NOTICE_STYLE}>
+          {t('settings.ai.lowMemory', { gb: memoryLabelGb(memory.data) })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const NOTICE_CLASS = 'rounded-[10px] border px-3 py-2 text-[13px] leading-[1.5]';
+const NOTICE_STYLE: React.CSSProperties = {
+  borderColor: 'var(--border-subtle)',
+  background: 'var(--surface-sunken)',
+  color: 'var(--fg-1)',
+};
 
 /** Adapter mode has no per-user configuration — the customer's IT
  *  controls the model + API key on the adapter side. This block just

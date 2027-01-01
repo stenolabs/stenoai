@@ -46,6 +46,7 @@ export const settingsKeys = {
   // factory like every other setting rather than two hand-written arrays.
   keepRecordings: () => [...settingsKeys.all, 'keepRecordings'] as const,
   autoSummarize: () => [...settingsKeys.all, 'autoSummarize'] as const,
+  systemMemory: () => [...settingsKeys.all, 'systemMemory'] as const,
   identityMatching: () => [...settingsKeys.all, 'identityMatchingEnabled'] as const,
   obsidianSync: () => [...settingsKeys.all, 'obsidianSync'] as const,
   obsidianVaultPath: () => [...settingsKeys.all, 'obsidianVaultPath'] as const,
@@ -580,6 +581,18 @@ export function useAutoSummarizeSetting() {
   return useQuery({
     queryKey: settingsKeys.autoSummarize(),
     queryFn: async () => unwrap(await ipc().settings.getAutoSummarize()).auto_summarize_enabled,
+  });
+}
+
+/** This computer's memory in GiB, or null when it cannot be read. */
+export function useSystemMemory() {
+  return useQuery({
+    queryKey: settingsKeys.systemMemory(),
+    queryFn: async () => {
+      const res = await ipc().settings.getSystemMemory();
+      return res.success ? res.total_gb : null;
+    },
+    staleTime: Infinity,
   });
 }
 
