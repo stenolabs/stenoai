@@ -2505,7 +2505,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         from src.config import get_config
         gate_config = get_config()
 
-        def _save_transcript_only_note():
+        def _save_transcript_only_note(keep_audio=False):
             nonlocal notes_text
             output_language = recorder._resolve_output_language(
                 gate_config.get_language(),
@@ -2556,7 +2556,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             # already ran.
             _persist_speaker_sidecar(recorder.output_dir, audio_path.stem, transcript_data)
 
-            if not (is_live_transcript or batch_has_gaps) and not gate_config.get_keep_recordings():
+            if not (keep_audio or is_live_transcript or batch_has_gaps) and not gate_config.get_keep_recordings():
                 try:
                     audio_path.unlink()
                 except OSError:
@@ -2573,9 +2573,18 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             return
 
         # Step 2: Stream summary
+        # Creating the summarizer already fails when the AI service is not set up,
+        # or Ollama does not start. That is a failed summary like any other.
+        summarizer_error = None
         if recorder.summarizer is None:
-            recorder.summarizer = OllamaSummarizer()
-        _set_call_context(recorder.summarizer, recorder.output_dir, Path(audio_file).stem)
+            try:
+                recorder.summarizer = OllamaSummarizer()
+            except Exception as e:
+                if keep_existing_note:
+                    raise
+                summarizer_error = e
+        if summarizer_error is None:
+            _set_call_context(recorder.summarizer, recorder.output_dir, Path(audio_file).stem)
 
         from src.config import get_config
         config = get_config()
@@ -2600,10 +2609,13 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
 
             # An early note is already on screen: refine its summary silently
             # (no CHUNK stream replacing what the user is reading).
-            streamed_md, _stream_error = _stream_summary_markdown(
-                recorder.summarizer, text_for_summary, duration_minutes,
-                output_language, notes_text, emit_chunks=early is None,
-            )
+            if summarizer_error is not None:
+                streamed_md, _stream_error = None, summarizer_error
+            else:
+                streamed_md, _stream_error = _stream_summary_markdown(
+                    recorder.summarizer, text_for_summary, duration_minutes,
+                    output_language, notes_text, emit_chunks=early is None,
+                )
             if early is not None and (_stream_error is not None or not streamed_md.strip()):
                 # Keep the early (live-transcript) summary rather than fail a
                 # meeting that already has notes; flag it stale so the note
@@ -2628,14 +2640,21 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 )
                 return
             elif _stream_error is not None:
-                # Surface a summarization failure (e.g. a long-meeting map-reduce
-                # that overflows context) as STREAM_ERROR so the renderer shows
-                # the same "try a smaller model" recommendation it shows for
-                # reprocess — instead of a generic processing failure.
+                # The app classifies this line: for the statistics, and for the
+                # banner on the recording's note when that is open.
                 logger.error(f"Summarization failed: {_stream_error}")
-                err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
-                print(f"STREAM_ERROR:{err_msg}", flush=True)
-                sys.exit(1)
+                err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ').strip()
+                # Some errors (a bare TimeoutError) have no text.
+                print(f"STREAM_ERROR:{err_msg or type(_stream_error).__name__}", flush=True)
+                if keep_existing_note:
+                    sys.exit(1)
+                # The transcript is good: keep it in the note with My notes, and
+                # offer "Generate notes". Not a failed run, or "Try again" would
+                # transcribe a copy into a second note. The recording stays even
+                # with keep_recordings off, as it did when this run failed.
+                print("SUMMARY_DISCARDED", flush=True)
+                _save_transcript_only_note(keep_audio=True)
+                return
 
         print("STREAM_COMPLETE", flush=True)
 

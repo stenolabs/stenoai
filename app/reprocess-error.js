@@ -10,6 +10,15 @@ function classifyReprocessError(error) {
   if (message === 'RETRANSCRIBE_NO_AUDIO') return 'retranscribe_no_audio';
   if (message === 'RETRANSCRIBE_WORSE') return 'retranscribe_worse';
   if (message === 'RETRANSCRIBE_UNLINKED_SEGMENTS') return 'retranscribe_unlinked_segments';
+  // Ollama words a model that does not fit in two ways: "model requires more
+  // system memory (…) than is available (…)", and, when the GPU memory is
+  // short, "model requires 6.9 GiB but only 4.8 GiB are available (after
+  // 512.0 MiB overhead)". Checked before the other causes: its figures can
+  // read like a status code ("401.5 MiB"). A bare "B" needs its space, so
+  // "70B" (parameters) is no size.
+  if (/requires more system memory|\bmodel requires (?:[\d.]+ ?[KMGT]i?B|[\d.]+ B),? but only (?:[\d.]+ ?[KMGT]i?B|[\d.]+ B) (?:is |are )?available\b/i.test(message)) {
+    return 'generation_out_of_memory';
+  }
   if (/^Connection error\.$|No route to host|Connection refused|ConnectError|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|Failed to connect to Ollama|Failed to start Ollama service|Name or service not known|nodename nor servname/i.test(message)) {
     return 'generation_connection_failed';
   }
@@ -20,9 +29,7 @@ function classifyReprocessError(error) {
     return 'generation_auth_failed';
   }
   if (/timed? out|timeout|watchdog/i.test(message)) return 'generation_timeout';
-  if (/requires more system memory|out of memory|\bENOMEM\b/i.test(message)) {
-    return 'generation_out_of_memory';
-  }
+  if (/out of memory|\bENOMEM\b/i.test(message)) return 'generation_out_of_memory';
   if (/reached its output length limit/i.test(message)) return 'generation_truncated';
   if (/is not configured/i.test(message)) return 'generation_not_configured';
   return 'generation_failed';

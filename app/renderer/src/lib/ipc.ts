@@ -1297,7 +1297,8 @@ export interface ProcessingCompleteEvent {
   success: boolean;
   /** The recording this job came from, when it came from one. */
   recordingId?: string | null;
-  /** Fixed reprocess failure code; never raw backend diagnostics. */
+  /** Fixed reprocess failure code; never raw backend diagnostics. Also set with
+   *  success: true when the note was saved but its automatic summary failed. */
   error_code?: string;
   sessionName: string;
   message: string;

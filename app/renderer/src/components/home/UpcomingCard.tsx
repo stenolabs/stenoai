@@ -2,7 +2,6 @@ import * as React from 'react';
 import { Video } from 'lucide-react';
 import type { CalendarEvent } from '@/lib/ipc';
 import { ipc } from '@/lib/ipc';
-import { cn } from '@/lib/utils';
 import { useRecording } from '@/hooks/useRecording';
 import { UI_LOCALE } from '@/lib/locale';
 import { t } from '@/i18n';
@@ -43,16 +42,13 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
     if (meetingUrl) void ipc().shell.openExternal(meetingUrl, event.id);
   };
 
-  // Use the explicit calendar color if provided by the backend, otherwise default to a pleasant blue
-  const color = event.color || '#3B82F6';
+  // The calendar's own colour if the backend sends one, otherwise a neutral
+  // ink: the palette has no accent colour to fall back to.
+  const color = event.color || 'var(--border-strong)';
 
   return (
     <div
-      className={cn(
-        'group relative flex min-h-[44px] cursor-pointer items-center justify-between py-2 transition-colors hover:bg-[color:var(--surface-hover)] -mx-3 px-3 rounded-lg',
-        urgent && 'opacity-100',
-        !urgent && 'opacity-90 hover:opacity-100'
-      )}
+      className="group relative flex min-h-[44px] cursor-pointer items-center justify-between py-2 transition-colors hover:bg-[color:var(--surface-hover)] -mx-3 px-3 rounded-lg"
       // A click on the padding, colour bar or CTA gap still starts the
       // recording; clicks on a button keep that button's own action.
       onClick={(e) => {
@@ -94,7 +90,7 @@ export function UpcomingCard({ event }: UpcomingCardProps) {
         <span
           id={timeId}
           className="flex items-center gap-1.5 text-[11.5px] font-medium"
-          style={{ color: 'var(--fg-muted)' }}
+          style={{ color: 'var(--fg-2)' }}
         >
           {meta.timeRange || meta.primary}
           {relative.urgent && (
