@@ -62,6 +62,7 @@ const path = require('path');
 // carved out of this file (RFC #327, Phase 0); wired once below via factories.
 const { spawn, killProcessTree, createBackendCli, withoutBackendCredentials } = require('./backend-cli');
 const { takeOwnedOllamaPid, writeOllamaPid } = require('./ollama-pid');
+const { protectFromOllamaMemory } = require('./linux-ollama-scope');
 const {
   isEncryptedKeyCleared,
   legacyKeyMigrationAction,
@@ -10547,6 +10548,12 @@ ipcMain.handle('setup-ollama-and-model', async () => {
       sendDebugLog(`$ ${finalOllamaPath} serve`);
       ollamaProcess = spawn(finalOllamaPath, ['serve'], { detached: true, stdio: ['ignore', 'ignore', 'pipe'], env: getOllamaEnv() });
       ollamaPid = ollamaProcess.pid;
+      protectFromOllamaMemory(ollamaPid, {
+        platform: process.platform,
+        fs: require('fs'),
+        execFile: require('child_process').execFile,
+        log: sendDebugLog,
+      });
       // Write PID file so quit handler can find the process
       writeOllamaPid({
         fs: require('fs'),

@@ -9,6 +9,18 @@ from unittest.mock import patch
 
 from src.ollama_manager import get_ollama_env
 
+# The servers below are mocks with made-up PIDs, which must not be moved to a
+# scope: tests/test_ollama_scope.py covers that step.
+_scope = patch("src.ollama_manager._protect_from_ollama_memory")
+
+
+def setUpModule():
+    _scope.start()
+
+
+def tearDownModule():
+    _scope.stop()
+
 
 class GetOllamaEnvMLXMetalPathTests(unittest.TestCase):
     def test_does_not_forward_openai_asr_credential_to_ollama(self):
