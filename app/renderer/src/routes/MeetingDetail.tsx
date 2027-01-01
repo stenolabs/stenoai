@@ -321,6 +321,9 @@ function DetailContent({
   // doesn't flash the transcript-only wording for the common auto-on case.
   const willGenerateNotes = useAutoSummarizeSetting().data ?? true;
   const [retranscribeOpen, setRetranscribeOpen] = React.useState(false);
+  // Where focus goes back when the dialog closes: the card's button. The
+  // menu entry closes with its menu, so there is nothing to return to.
+  const retranscribeReturnRef = React.useRef<HTMLElement | null>(null);
   const generateReport = useGenerateReport();
   const setActiveReport = useSetActiveReport();
   const deleteReport = useDeleteReport();
@@ -1864,7 +1867,10 @@ function DetailContent({
                     className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-[color:var(--surface-hover)] disabled:opacity-50"
                     style={{ color: 'var(--fg-1)' }}
                     data-testid="retranscribe-action"
-                    onClick={() => setRetranscribeOpen(true)}
+                    onClick={() => {
+                      retranscribeReturnRef.current = null;
+                      setRetranscribeOpen(true);
+                    }}
                     disabled={
                       reprocess.isPending ||
                       retranscribe.isPending ||
@@ -2251,7 +2257,10 @@ function DetailContent({
                   </p>
                   <Button
                     className="mt-1"
-                    onClick={() => setRetranscribeOpen(true)}
+                    onClick={(e) => {
+                      retranscribeReturnRef.current = e.currentTarget;
+                      setRetranscribeOpen(true);
+                    }}
                     disabled={reprocess.isPending || retranscribe.isPending}
                   >
                     {t('meeting.retranscribeAction')}
@@ -2326,6 +2335,9 @@ function DetailContent({
                   value={noteDraft}
                   handleRef={editorRef}
                   onStateChange={setSaveState}
+                  // Not while a card above offers the next step: the tip
+                  // would sit on its button. It comes with the first notes.
+                  tipAnchor={!notesNotGenerated}
                 />
               ) : summary ? (
                 <section className="flex flex-col gap-3">
@@ -2495,6 +2507,7 @@ function DetailContent({
       <ConfirmDialog
         open={retranscribeOpen}
         onOpenChange={setRetranscribeOpen}
+        returnFocusRef={retranscribeReturnRef}
         title={t('meeting.retranscribeConfirm.title')}
         description={
           t('meeting.retranscribeConfirm.description') +

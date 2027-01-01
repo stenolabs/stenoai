@@ -35,11 +35,12 @@ export const TIPS: readonly TipDefinition[] = [
     body: () => t('tips.connectActions.body'),
   },
   {
-    // The note's click-to-edit body (routes/InlineNote.tsx renders
-    // data-testid="inline-note"); data-tip-anchor="note-body" also works.
+    // The note's click-to-edit body (routes/InlineNote.tsx). It carries the
+    // anchor only once the note has notes: over a card that offers the next
+    // step (no transcript yet, no notes yet) the tip would cover its button.
     id: 'note-edit',
     matches: (route) => route.startsWith('/meetings/') && route !== '/meetings/processing',
-    anchor: '[data-tip-anchor="note-body"], [data-testid="inline-note"]',
+    anchor: '[data-tip-anchor="note-body"]',
     title: () => t('tips.noteEdit.title'),
     body: () => t('tips.noteEdit.body'),
   },

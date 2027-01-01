@@ -56,3 +56,38 @@ test('a note without a transcript and without its recording offers no Re-transcr
   await expect(page.getByTestId('untranscribed-recording')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Re-transcribe recording' })).toHaveCount(0);
 });
+
+test('on a small window the first-run tip leaves the card alone, and Escape returns focus to it', async ({ launchApp }) => {
+  // The "Edit right in the note" tip points at the note body; over a note
+  // without notes it would sit on this card's button. It waits for the first
+  // real note and is not counted as seen.
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: {
+      STENOAI_E2E_TIPS: '1',
+      STENOAI_E2E_SEED_UNTRANSCRIBED_NOTE: '1',
+      STENOAI_E2E_RECORDING_AVAILABLE: '1',
+      STENOAI_E2E_REPROCESS_PENDING: '1',
+    },
+  });
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.setContentSize(1024, 680);
+  });
+  await open(page);
+  const card = page.getByRole('region', { name: 'No notes yet' });
+  const button = card.getByRole('button', { name: 'Re-transcribe recording' });
+  await expect(button).toBeVisible();
+  // The tip's anchor poll runs every 400 ms.
+  await page.waitForTimeout(1200);
+  await expect(page.getByTestId('first-run-tip')).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('steno-tips-dismissed') ?? '')).not.toContain('note-edit');
+
+  // A real click: nothing lies on top of the button.
+  await button.click();
+  const dialog = page.getByRole('dialog', { name: 'Re-transcribe this recording?' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(button).toBeFocused();
+});
+
