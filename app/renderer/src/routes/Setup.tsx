@@ -432,8 +432,12 @@ function EngineCard({
   tone,
   className,
   hidden,
+  compact = false,
   ...rest
 }: {
+  // A lesser choice: no cover and less padding, so a third card still lets
+  // the step fit the default window.
+  compact?: boolean;
   selected: boolean;
   onSelect: () => void;
   icon: React.ComponentType<{ className?: string }>;
@@ -463,8 +467,8 @@ function EngineCard({
       }}
       {...rest}
     >
-      <CookbookCover seedId={seed} category="everyday" tone={tone} shape="wide" className="h-16 w-full" />
-      <div className="flex flex-1 flex-col gap-1 p-4">
+      {!compact && <CookbookCover seedId={seed} category="everyday" tone={tone} shape="wide" className="h-16 w-full" />}
+      <div className={cn('flex flex-1 flex-col gap-1', compact ? 'px-4 py-3' : 'p-4')}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-[15px] font-medium text-foreground">
             <Icon className="size-4" />
@@ -1290,7 +1294,10 @@ export function Setup() {
       >
         <div className={cn(
           'mx-auto my-auto w-full px-4 sm:px-8',
-          stage === 'you' ? 'max-w-[760px] py-3' : 'max-w-[640px] py-6',
+          stage === 'you'
+            ? 'max-w-[760px] py-3'
+            : // The third choice on a Mac with little memory needs the room.
+              cn('max-w-[640px]', stage === 'engine' && lowMemory ? 'py-3' : 'py-6'),
         )}>
           <header className={cn('text-center', stage === 'you' ? 'mb-3' : 'mb-6')}>
             {stage === 'you' ? (
@@ -1506,6 +1513,7 @@ export function Setup() {
                       meta={t('setup.engine.later.meta')}
                       seed="setup-later"
                       tone="sage"
+                      compact
                     />
                   </div>
 

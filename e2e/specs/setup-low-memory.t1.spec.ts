@@ -66,7 +66,16 @@ test('a Mac with 8 GB suggests Cloud and can set up notes later', async ({ launc
 
   await later.click();
   await expect(later).toHaveAttribute('aria-checked', 'true');
-  await page.getByRole('button', { name: 'Begin setup' }).click();
+  // In the smallest window the step scrolls, and the buttons stay reachable
+  // and uncovered.
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.setContentSize(1024, 680);
+  });
+  const begin = page.getByRole('button', { name: 'Begin setup' });
+  await begin.scrollIntoViewIfNeeded();
+  await expect(begin).toBeInViewport({ ratio: 1 });
+  await begin.click({ trial: true });
+  await begin.click();
   await expect(page.getByRole('heading', { name: "You're ready" })).toBeVisible();
   await expect(page.locator('[data-setup-done]')).toContainText('Once notes are set up in Settings > AI, you can generate them for it.');
   const calls = await ipcCalls(app);
