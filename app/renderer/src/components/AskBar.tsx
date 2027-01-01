@@ -9,7 +9,9 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { renderMarkdown } from '@/lib/markdown';
+import { renderMarkdown, type ChatCitations } from '@/lib/markdown';
+import { turnIndexBySecond } from '@/lib/citations';
+import { parseTranscript } from '@/lib/transcriptSegments';
 import { useAskBar } from '@/lib/askBarContext';
 import {
   useChatSessions,
@@ -213,7 +215,7 @@ export function TranscriptToggle() {
 
 /** Floating composer; recording and question generation have separate lifetimes. */
 export function AskBar({ visible = true }: { visible?: boolean }) {
-  const { activeSummaryFile, activeMeetingName, activeOrgMeeting, transcriptOpen, setTranscriptOpen } = useAskBar();
+  const { activeSummaryFile, activeMeetingName, activeOrgMeeting, transcriptOpen, setTranscriptOpen, openTranscriptAt } = useAskBar();
   const recording = useRecording();
   const recordingActive = recording.status === 'recording' || recording.status === 'paused';
   // Viewing a different saved note keeps that note's context, even while a
@@ -439,6 +441,24 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
     setSessionMenuOpen(false);
   };
 
+  // Times cited in answers about this note link to its transcript. Not while
+  // recording: the dock then shows the live transcript instead.
+  const note = useMeeting(activeSummaryFile ?? undefined).data;
+  const citable = !recordingActive && !activeOrgMeeting && note?.is_diarised ? note.diarised_text : null;
+  const citations = React.useMemo<ChatCitations | null>(() => {
+    if (!activeSummaryFile || !citable) return null;
+    const turns = turnIndexBySecond(parseTranscript(citable, true));
+    return {
+      has: (seconds) => turns.has(seconds),
+      open: (seconds) => {
+        // The transcript opens where the chat panel is, as when the composer
+        // swaps the two the other way round.
+        setExpanded(false);
+        openTranscriptAt(activeSummaryFile, seconds);
+      },
+    };
+  }, [activeSummaryFile, citable, openTranscriptAt]);
+
   // Idle with no meeting in context: nothing to chat about, render nothing.
   if (hidden) return null;
 
@@ -469,6 +489,8 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
             <MessageList
               messages={session?.messages ?? []}
               liveText={showStream ? (activeStream?.text ?? '') : ''}
+              liveCitations={scope === MEETING_SCOPE ? citations : null}
+              citations={citations}
               streaming={showStream}
               onRetry={isStreaming || submitting ? undefined : () => {
                 const last = [...(session?.messages ?? [])].reverse().find((m) => m.role === 'user');
@@ -722,20 +744,23 @@ interface MessageListProps {
   trail?: React.ReactNode;
   /** Ask the latest question again; offered on a failed last answer. */
   onRetry?: () => void;
+  /** Links the times cited in answers about this note, when it has timed turns. */
+  citations: ChatCitations | null;
+  liveCitations: ChatCitations | null;
 }
 
-function MessageList({ messages, liveText, streaming, trail, onRetry }: MessageListProps) {
+function MessageList({ messages, liveText, streaming, trail, onRetry, citations, liveCitations }: MessageListProps) {
   return (
     <div className="flex flex-col gap-3">
       {messages.map((m, i) => (
-        <MessageBubble key={i} message={m} onRetry={i === messages.length - 1 && !streaming ? onRetry : undefined} />
+        <MessageBubble key={i} message={m} citations={m.context === MEETING_SCOPE ? citations : null} onRetry={i === messages.length - 1 && !streaming ? onRetry : undefined} />
       ))}
       {streaming && trail}
       {streaming && (
         <div className="flex justify-start">
           {liveText ? (
             <div className="min-w-0 max-w-[90%] text-sm leading-[1.7] has-[[data-chat-chart]]:w-full" style={{ color: 'var(--fg-1)' }}>
-              {renderMarkdown(liveText)}
+              {renderMarkdown(liveText, liveCitations)}
               <span className="ml-0.5 inline-block h-3.5 w-0.5 animate-pulse align-text-bottom" style={{ background: 'var(--fg-2)' }} />
             </div>
           ) : null}
@@ -745,7 +770,7 @@ function MessageList({ messages, liveText, streaming, trail, onRetry }: MessageL
   );
 }
 
-function MessageBubble({ message, onRetry }: { message: ChatMessage; onRetry?: () => void }) {
+function MessageBubble({ message, citations, onRetry }: { message: ChatMessage; citations: ChatCitations | null; onRetry?: () => void }) {
   const isUser = message.role === 'user';
   const errorCode = isUser ? null : aiErrorCode(message.error);
   return (
@@ -766,10 +791,10 @@ function MessageBubble({ message, onRetry }: { message: ChatMessage; onRetry?: (
           <AgentRecord steps={message.steps} actions={message.actions} />
           {errorCode ? (
             <>
-              {message.content !== aiErrorSavedText(errorCode) && renderMarkdown(message.content)}
+              {message.content !== aiErrorSavedText(errorCode) && renderMarkdown(message.content, citations)}
               <AiErrorNotice code={errorCode} onRetry={onRetry} compact />
             </>
-          ) : renderMarkdown(message.content)}
+          ) : renderMarkdown(message.content, citations)}
         </div>
       )}
     </div>

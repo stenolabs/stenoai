@@ -11,6 +11,11 @@ export interface ActiveOrgMeeting {
   transcript?: string;
 }
 
+export interface TranscriptTarget {
+  summaryFile: string;
+  seconds: number;
+}
+
 interface AskBarContextValue {
   activeSummaryFile: string | null;
   activeMeetingName: string | null;
@@ -21,6 +26,12 @@ interface AskBarContextValue {
   setActiveOrgMeeting: (meeting: ActiveOrgMeeting | null) => void;
   transcriptOpen: boolean;
   setTranscriptOpen: (open: boolean) => void;
+  /** The turn a clicked chat citation points at. Names its note, so it never
+   *  applies to another note's transcript. A new object per click, so clicking
+   *  the same citation again scrolls back to it. */
+  transcriptTarget: TranscriptTarget | null;
+  /** Open the transcript of `summaryFile` at the turn that starts at `seconds`. */
+  openTranscriptAt: (summaryFile: string, seconds: number) => void;
 }
 
 const AskBarContext = React.createContext<AskBarContextValue | null>(null);
@@ -31,11 +42,22 @@ export function AskBarProvider({ children }: { children: React.ReactNode }) {
     name: string | null;
   }>({ summaryFile: null, name: null });
   const [activeOrgMeeting, setActiveOrgMeetingState] = React.useState<ActiveOrgMeeting | null>(null);
-  const [transcriptOpen, setTranscriptOpen] = React.useState(false);
+  const [transcriptOpen, setTranscriptOpenState] = React.useState(false);
+  const [transcriptTarget, setTranscriptTarget] = React.useState<TranscriptTarget | null>(null);
+
+  // Opening or closing the transcript by hand starts at the top again.
+  const setTranscriptOpen = React.useCallback((open: boolean) => {
+    setTranscriptOpenState(open);
+    setTranscriptTarget(null);
+  }, []);
+  const openTranscriptAt = React.useCallback((summaryFile: string, seconds: number) => {
+    setTranscriptOpenState(true);
+    setTranscriptTarget({ summaryFile, seconds });
+  }, []);
 
   React.useEffect(() => {
     if (!active.summaryFile) setTranscriptOpen(false);
-  }, [active.summaryFile]);
+  }, [active.summaryFile, setTranscriptOpen]);
 
   const setActiveMeeting = React.useCallback(
     (summaryFile: string | null, name: string | null) =>
@@ -72,8 +94,10 @@ export function AskBarProvider({ children }: { children: React.ReactNode }) {
       setActiveOrgMeeting,
       transcriptOpen,
       setTranscriptOpen,
+      transcriptTarget,
+      openTranscriptAt,
     }),
-    [active, transcriptOpen, setActiveMeeting, activeOrgMeeting, setActiveOrgMeeting],
+    [active, transcriptOpen, setTranscriptOpen, transcriptTarget, openTranscriptAt, setActiveMeeting, activeOrgMeeting, setActiveOrgMeeting],
   );
 
   return <AskBarContext.Provider value={value}>{children}</AskBarContext.Provider>;

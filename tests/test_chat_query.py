@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from src.chat_query import _saved_meeting_context, build_prompt, run_chat_query, validate_request
+from src.chat_query import CITATION_INSTRUCTIONS, _saved_meeting_context, build_prompt, run_chat_query, validate_request
 
 
 class ChatQueryTests(unittest.TestCase):
@@ -44,6 +44,21 @@ class ChatQueryTests(unittest.TestCase):
                 self.assertIn('Earlier decision', prompt)
                 if scope == 'live':
                     self.assertIn('New decision', prompt)
+
+    def test_citations_are_asked_for_only_with_timed_turns_of_one_meeting(self):
+        timed = '[00:01] [You] Ship Friday.\n\n[1:02:03] [Others] Agreed.'
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'meeting_summary.json'
+            for scope, transcript, expected in (
+                ('meeting', timed, True),
+                ('meeting', '[You] Ship Friday.', False),
+                ('meeting', 'Standup moved to [10:30] tomorrow.', False),
+                ('live', timed, False),
+            ):
+                with self.subTest(scope=scope, transcript=transcript):
+                    file.write_text(json.dumps({'transcript': transcript}), encoding='utf-8')
+                    prompt = build_prompt({'scope': scope, 'file': str(file), 'question': 'When?'}, self.config, Mock(), Mock())
+                    self.assertEqual(CITATION_INSTRUCTIONS in prompt, expected)
 
     def test_notes_use_folder_and_budget(self):
         corpus = Mock(return_value='Saved note evidence')

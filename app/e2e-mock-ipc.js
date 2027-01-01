@@ -380,6 +380,17 @@ const DEMO_MEETINGS = DEMO
 const DEMO_HERO_FILE = 'q1-roadmap-review_summary.md';
 
 const seededMeeting = () => {
+  // A transcript far longer than its panel, one turn every ten seconds.
+  if (process.env.STENOAI_E2E_SEED_DIARISED_EXPORT === 'long') {
+    const pad = (n) => String(n).padStart(2, '0');
+    return {
+      ...SEED_MEETING,
+      transcript: '',
+      is_diarised: true,
+      diarised_text: Array.from({ length: 300 }, (_, i) =>
+        `[${pad(Math.floor(i / 6))}:${pad((i % 6) * 10)}] [${i % 2 ? 'Others' : 'You'}] Turn number ${i}.`).join('\n\n'),
+    };
+  }
   const meeting = process.env.STENOAI_E2E_SEED_DIARISED_EXPORT === '1'
     ? {
         ...SEED_MEETING,

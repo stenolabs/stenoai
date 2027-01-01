@@ -69,6 +69,7 @@
   "chat.general.placeholder": "有什麼想問的…",
   "chat.context.label": "範圍：{{context}}",
   "chat.error": "無法回答，請重試。",
+  "chat.citation.open": "在逐字稿中查看",
   "chat.saveError": "無法儲存這次對話更新，請保持此視窗開啟並重試。",
   "chat.agent.searchedNotes": "已搜尋你的筆記",
   "chat.agent.readNote": "已讀取一則筆記",

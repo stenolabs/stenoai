@@ -5,6 +5,8 @@ import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { useMeeting } from '@/hooks/useMeetings';
 import { parseTranscript, type Segment } from '@/lib/transcriptSegments';
+import { turnIndexBySecond } from '@/lib/citations';
+import { useAskBar, type TranscriptTarget } from '@/lib/askBarContext';
 
 /** Local-meeting wrapper — fetches the meeting JSON, then renders. Kept as
  *  the original API so existing callers don't change. */
@@ -15,6 +17,7 @@ export function TranscriptPanelContent({
   onClose?: () => void;
 }) {
   const meeting = useMeeting(summaryFile);
+  const { transcriptTarget } = useAskBar();
 
   if (meeting.isLoading) {
     return <div className="px-4 py-3 text-sm text-muted-foreground">Loading…</div>;
@@ -25,7 +28,8 @@ export function TranscriptPanelContent({
   const m = meeting.data;
   const isDiarised = !!(m.is_diarised && m.diarised_text);
   const text = isDiarised ? (m.diarised_text ?? '') : (m.transcript ?? '');
-  return <TranscriptBody text={text} isDiarised={isDiarised} />;
+  const target = transcriptTarget?.summaryFile === summaryFile ? transcriptTarget : null;
+  return <TranscriptBody text={text} isDiarised={isDiarised} target={target} />;
 }
 
 /** Org-meeting wrapper — transcript already in memory (came from the
@@ -42,7 +46,16 @@ export function OrgTranscriptPanelContent({ transcript }: { transcript: string }
 }
 
 
-function TranscriptBody({ text, isDiarised }: { text: string; isDiarised: boolean }) {
+function TranscriptBody({
+  text,
+  isDiarised,
+  target = null,
+}: {
+  text: string;
+  isDiarised: boolean;
+  /** The turn a chat citation opened the transcript at. */
+  target?: TranscriptTarget | null;
+}) {
   const segments = React.useMemo(() => parseTranscript(text, isDiarised), [text, isDiarised]);
   const [query, setQuery] = React.useState('');
 
@@ -70,6 +83,25 @@ function TranscriptBody({ text, isDiarised }: { text: string; isDiarised: boolea
     overscan: 8,
   });
 
+  // A search would hide the cited turn, so a citation clears it first; the
+  // scroll then runs on the full list.
+  const targetIndex = React.useMemo(
+    () => (target ? turnIndexBySecond(segments).get(target.seconds) ?? -1 : -1),
+    [segments, target],
+  );
+  const [scrolledTo, setScrolledTo] = React.useState<TranscriptTarget | null>(null);
+  if (target !== scrolledTo) {
+    setScrolledTo(target);
+    if (target) setQuery('');
+  }
+  React.useEffect(() => {
+    if (!target || targetIndex === -1) return;
+    rowVirtualizer.scrollToIndex(targetIndex, { align: 'center' });
+    // Keyboard and screen reader users land in the transcript too.
+    parentRef.current?.focus({ preventScroll: true });
+  }, [target, targetIndex, rowVirtualizer]);
+  const cited = targetIndex === -1 ? null : segments[targetIndex];
+
   if (segments.length === 0) {
     return (
       <div className="px-4 py-3 text-sm text-muted-foreground">No transcript available.</div>
@@ -90,7 +122,7 @@ function TranscriptBody({ text, isDiarised }: { text: string; isDiarised: boolea
         />
       </div>
 
-      <div ref={parentRef} className="min-h-0 flex-1 overflow-auto px-3 pb-3">
+      <div ref={parentRef} tabIndex={-1} className="min-h-0 flex-1 overflow-auto px-3 pb-3 outline-none">
         <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative' }}>
           {rowVirtualizer.getVirtualItems().map((virtualRow) => {
             const segment = filtered[virtualRow.index];
@@ -108,7 +140,7 @@ function TranscriptBody({ text, isDiarised }: { text: string; isDiarised: boolea
                 }}
                 className="py-1"
               >
-                <TranscriptRow segment={segment} highlight={query} />
+                <TranscriptRow segment={segment} highlight={query} cited={segment === cited} />
               </div>
             );
           })}
@@ -118,7 +150,7 @@ function TranscriptBody({ text, isDiarised }: { text: string; isDiarised: boolea
   );
 }
 
-function TranscriptRow({ segment, highlight }: { segment: Segment; highlight: string }) {
+function TranscriptRow({ segment, highlight, cited }: { segment: Segment; highlight: string; cited: boolean }) {
   // Granola-style chat bubbles for every line, including non-diarised
   // (mono / mic-only / bleed-collapsed) recordings. Position (right vs
   // left) and tint do the speaker-attribution work; explicit "You" /
@@ -150,6 +182,8 @@ function TranscriptRow({ segment, highlight }: { segment: Segment; highlight: st
         </span>
       )}
       <div
+        aria-current={cited || undefined}
+        style={cited ? { boxShadow: 'inset 0 0 0 2px var(--fg-1)' } : undefined}
         className={cn(
           'max-w-[78%] rounded-2xl px-3 py-1.5 text-sm leading-[1.5]',
           // Granola-style: olive/sage green for self, neutral grey for

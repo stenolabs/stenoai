@@ -5,6 +5,7 @@ import { parseChatChart } from '@/lib/chatChart';
 import { ChartErrorBoundary } from '@/components/ChartErrorBoundary';
 import yaml, { type EventType, type State } from 'js-yaml';
 import { t } from '@/i18n';
+import { remarkCitations } from '@/lib/citations';
 
 const ChatChart = React.lazy(() => import('@/components/ChatChart'));
 const MarkdownSource = React.createContext('');
@@ -53,7 +54,36 @@ function ChartCodeBlock({ node, children, ...props }: React.ComponentProps<'pre'
 
 const CHART_FENCES = new Set(['steno-chart', 'json', 'chart', '']);
 
-const markdownComponents = { pre: ChartCodeBlock };
+/** Where the times cited in a chat answer lead (see lib/citations.ts). */
+export interface ChatCitations {
+  /** Whether the transcript has exactly this turn. */
+  has: (seconds: number) => boolean;
+  open: (seconds: number) => void;
+}
+
+const Citations = React.createContext<ChatCitations | null>(null);
+
+// Only remarkCitations makes a button: raw HTML is never interpreted. A time
+// the transcript does not have stays the text the model wrote.
+function CitationButton({ children, value }: React.ComponentProps<'button'> & ExtraProps) {
+  const citations = React.useContext(Citations);
+  const seconds = Number(value);
+  if (!citations?.has(seconds)) return <>{children}</>;
+  return (
+    <button
+      type="button"
+      data-testid="chat-citation"
+      className="cursor-pointer border-0 bg-transparent p-0 tabular-nums underline underline-offset-2"
+      style={{ color: 'inherit', font: 'inherit' }}
+      title={t('chat.citation.open')}
+      onClick={() => citations.open(seconds)}
+    >
+      {children}
+    </button>
+  );
+}
+
+const markdownComponents = { pre: ChartCodeBlock, button: CitationButton };
 
 export function stripReasoning(text: string): string {
   if (!text) return text;
@@ -104,17 +134,23 @@ export function NoteMarkdown({ children }: { children: string }) {
  * CommonMark keeps loose lists (blank lines between items) in a single ol,
  * preserves explicit starts and nesting, and handles incomplete streaming text.
  * Raw HTML is never interpreted. GFM retains the existing table support.
+ * With `citations`, a cited transcript time links to its turn.
  */
-export function renderMarkdown(text: string): React.ReactNode {
+export function renderMarkdown(text: string, citations: ChatCitations | null = null): React.ReactNode {
   if (!text) return null;
   const source = normalizeBullets(stripReasoning(text));
   return (
     <MarkdownSource.Provider value={source}>
-      <div className="chat-markdown">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-          {source}
-        </ReactMarkdown>
-      </div>
+      <Citations.Provider value={citations}>
+        <div className="chat-markdown">
+          <ReactMarkdown
+            remarkPlugins={citations ? [remarkGfm, remarkCitations] : [remarkGfm]}
+            components={markdownComponents}
+          >
+            {source}
+          </ReactMarkdown>
+        </div>
+      </Citations.Provider>
     </MarkdownSource.Provider>
   );
 }
