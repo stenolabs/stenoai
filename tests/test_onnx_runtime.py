@@ -35,11 +35,13 @@ class OnnxRuntimeTelemetryTests(unittest.TestCase):
             self.assertEqual([str(p) for p in Path(home).rglob("*") if "icrosoft" in str(p)], [])
 
     def test_the_variable_comes_before_the_import_and_the_call_after(self):
-        # The Windows wheel ignores the variable, so the call has to stay.
+        # The Windows wheel ignores the first variable and needs the second.
+        # Versions before 1.31 know neither, so the call has to stay.
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "onnxruntime.py").write_text(
                 "import os\n"
-                "print('import', os.environ.get('ORT_DISABLE_TELEMETRY'))\n"
+                "print('import', os.environ.get('ORT_DISABLE_TELEMETRY'),"
+                " os.environ.get('ORT_RUNNING_UNIT_TESTS'))\n"
                 "def disable_telemetry_events(): print('disabled')\n",
                 encoding="utf-8",
             )
@@ -47,12 +49,12 @@ class OnnxRuntimeTelemetryTests(unittest.TestCase):
                 "import sys; sys.path[:0] = sys.argv[1:]\n"
                 "import src.onnx_runtime\n"
             )
-            env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+            env = {k: v for k, v in os.environ.items() if k not in ("ORT_DISABLE_TELEMETRY", "ORT_RUNNING_UNIT_TESTS")}
             out = subprocess.run(
                 [sys.executable, "-c", code, folder, str(REPO)],
                 env=env, check=True, timeout=120, capture_output=True, text=True,
             ).stdout
-            self.assertEqual(out.split(), ["import", "1", "disabled"])
+            self.assertEqual(out.split(), ["import", "1", "1" if sys.platform == "win32" else "None", "disabled"])
 
     def test_the_backend_imports_it_only_through_the_wrapper(self):
         sources = [REPO / "simple_recorder.py", *(REPO / "src").rglob("*.py")]
