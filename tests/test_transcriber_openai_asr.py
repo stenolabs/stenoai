@@ -2023,7 +2023,7 @@ class OpenAiAsrTests(unittest.TestCase):
         message = str(raised.exception)
         self.assertNotIn("secret-token", message)
         self.assertNotIn("sk-abcdefgh12345678", message)
-        self.assertEqual(message, "openai-asr HTTP 401")
+        self.assertEqual(message, transcriber_mod._openai_asr_http_message(401))
 
     def test_http_error_drops_configured_non_openai_key_body_entirely(self):
         transcriber = _build_transcriber()
@@ -2042,7 +2042,32 @@ class OpenAiAsrTests(unittest.TestCase):
         message = str(raised.exception)
         self.assertNotIn(configured_key, message)
         self.assertNotIn("other-test-token", message)
-        self.assertEqual(message, "openai-asr HTTP 401")
+        self.assertEqual(message, transcriber_mod._openai_asr_http_message(401))
+
+    def test_a_rejected_key_is_named_and_other_statuses_stay_as_they_were(self):
+        configured_key = "test-provider-credential-123456"
+        for status, expected in [
+            (401, "rejected the API key"),
+            (403, "refused access"),
+            (404, None),
+        ]:
+            transcriber = _build_transcriber()
+            transcriber._openai_asr_api_key = configured_key
+            opener = _FakeOpener([_http_error(status, f"key={configured_key}".encode())])
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                audio = Path(tmp_dir) / "short.wav"
+                _write_pcm_wav(audio, frame_count=16000)
+                with patch("urllib.request.build_opener", return_value=opener):
+                    with self.assertRaises(RuntimeError) as raised:
+                        transcriber._run_openai_asr(audio, language="en")
+            message = str(raised.exception)
+            self.assertNotIn(configured_key, message)
+            self.assertIn(f"openai-asr HTTP {status}", message)
+            if expected:
+                self.assertIn(expected, message)
+                self.assertIn("API key", message)
+            else:
+                self.assertEqual(message, f"openai-asr HTTP {status}")
 
     def test_config_diagnostic_redacts_userinfo_and_query_credentials(self):
         redacted = config_mod._redact_url_credentials(
