@@ -2047,9 +2047,17 @@ class OpenAiAsrTests(unittest.TestCase):
     def test_a_rejected_key_is_named_and_other_statuses_stay_as_they_were(self):
         configured_key = "test-provider-credential-123456"
         for status, expected in [
-            (401, "rejected the API key"),
-            (403, "refused access"),
-            (404, None),
+            (
+                401,
+                "The cloud transcription service rejected the API key (openai-asr HTTP 401). "
+                "Check the key in Settings.",
+            ),
+            (
+                403,
+                "The cloud transcription service refused access (openai-asr HTTP 403). "
+                "Check the API key and that it may use this model.",
+            ),
+            (404, "openai-asr HTTP 404"),
         ]:
             transcriber = _build_transcriber()
             transcriber._openai_asr_api_key = configured_key
@@ -2062,12 +2070,7 @@ class OpenAiAsrTests(unittest.TestCase):
                         transcriber._run_openai_asr(audio, language="en")
             message = str(raised.exception)
             self.assertNotIn(configured_key, message)
-            self.assertIn(f"openai-asr HTTP {status}", message)
-            if expected:
-                self.assertIn(expected, message)
-                self.assertIn("API key", message)
-            else:
-                self.assertEqual(message, f"openai-asr HTTP {status}")
+            self.assertEqual(message, expected)
 
     def test_config_diagnostic_redacts_userinfo_and_query_credentials(self):
         redacted = config_mod._redact_url_credentials(
