@@ -1960,6 +1960,91 @@ def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
     return stale
 
 
+def _audio_identities(paths):
+    """Each recording with what identifies the file: inode, size and mtime."""
+    identities = []
+    for path in paths:
+        st = path.stat()
+        identities.append((path, (st.st_ino, st.st_size, st.st_mtime_ns)))
+    return identities
+
+
+def _speech_letters(transcript: str) -> int:
+    """How much text a transcript holds: letters and digits, without the line
+    labels, the silence sentinel and the "Resumed" separators."""
+    text = _RESUMED_SEPARATOR_RE.sub(' ', transcript or '').replace(_SILENCE_SENTINEL, ' ')
+    return sum(ch.isalnum() for ch in _without_labels(text))
+
+
+def _reason_to_keep_retranscribed_audio(results, old_parts, *,
+                                        segment_appended: bool, sidecar_saved: bool) -> Optional[str]:
+    """Why the recordings of a saved re-transcription must stay, or None.
+
+    Deleting them is the same rule as after processing (keep_recordings off),
+    but a re-transcription replaces a transcript the note already had, and the
+    check that let it (_worse_than_existing) compares only how much text there
+    is. So the recordings stay on anything that could mean the new transcript
+    holds less than the audio does. Keeping is always safe: it only leaves a
+    file the setting says to delete.
+    """
+    from src.config import get_config
+    config = get_config()
+    if getattr(config, '_load_failed', False):
+        return "the settings could not be read"
+    if config.get_keep_recordings():
+        return "Save recordings is on"
+    if any(_batch_has_gaps(result) for result in results):
+        return "the new transcript is missing part of the audio"
+    new_parts = [result.get("diarised_text") or result.get("transcript_text") or ""
+                 for result in results]
+    if any(result.get("audio_too_small") for result in results) or \
+            any(_speech_letters(text) == 0 for text in new_parts):
+        return "a part of the new transcript is silent"
+    # A new engine or language writes the same words a little differently;
+    # clearly less text is a part that went missing. Part by part where the
+    # old transcript splits into the same parts, so a long first recording
+    # cannot hide a short one that lost its words.
+    if len(old_parts) != len(new_parts):
+        if len(new_parts) > 1 and _speech_letters('\n'.join(old_parts)):
+            # No part to hold each new one against: a short one could hide.
+            return "the old transcript does not split into the same parts"
+        old_parts, new_parts = ['\n'.join(old_parts)], ['\n'.join(new_parts)]
+    for old, new in zip(old_parts, new_parts):
+        if _speech_letters(new) < 0.8 * _speech_letters(old):
+            return "the new transcript has clearly less text than the old one"
+    if segment_appended:
+        return "a segment was added while it ran"
+    if not sidecar_saved:
+        return "the speaker analysis was not saved"
+    return None
+
+
+def _remove_retranscribed_recordings(identities) -> None:
+    """Delete the recordings of a saved re-transcription.
+
+    Only files that are still the ones transcribed: if any was replaced under
+    the same name since then, all of them stay. (A file replaced between this check
+    and its deletion is not caught.) The continued segments go
+    first and the first recording last, and the first failure stops it, so
+    the first recording stays while any segment does: a later re-transcribe
+    is then refused for the missing segment instead of running on part of
+    the meeting.
+    """
+    try:
+        if _audio_identities([path for path, _ in identities]) != identities:
+            logger.warning("Keeping recordings: one changed while it was re-transcribed")
+            return
+    except OSError as e:
+        logger.warning(f"Keeping recordings: one could not be checked: {e}")
+        return
+    for path, _ in list(reversed(identities[1:])) + identities[:1]:
+        try:
+            path.unlink()
+        except OSError as e:
+            logger.warning(f"Could not delete a re-transcribed recording, keeping the rest: {e}")
+            return
+
+
 def _without_labels(transcript: str) -> str:
     """The words of a transcript, without the ``[time] [speaker]`` its lines start with."""
     return ' '.join(re.sub(r'(?m)^(?:[ \t]*\[[^\]\n]*\]){1,2}', ' ', transcript).split())
@@ -4905,6 +4990,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 existing_data = json.load(f)
         # What the note held as the run started, see _take_over_newer_transcript.
         transcript_at_start = existing_data.get('transcript') or ''
+        diarised_at_start = existing_data.get('diarised_text') or ''
 
         # The current summary is kept in the reports sidecar before the note is
         # rewritten (#249, below). When that file cannot be read there is no
@@ -4953,6 +5039,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 # available" rather than a generic failure — nothing is written.
                 print("STREAM_ERROR:RETRANSCRIBE_NO_AUDIO", flush=True)
                 sys.exit(1)
+            # Which files were transcribed, so only those are deleted below.
+            audio_at_start = _audio_identities([recording] + continued)
 
             # Keep the Electron inactivity watchdog alive across ASR using the
             # backend's REAL per-chunk progress signal — the same mechanism
@@ -5364,10 +5452,50 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # clusters. Optional, as everywhere: anything going wrong here
             # (an unreadable old sidecar included) keeps the old sidecar and
             # must not turn the saved re-transcription into a failure.
+            sidecar_saved = False
             try:
-                _persist_speaker_sidecar(*_pending_sidecar)
+                # False also when it caught a write error itself; without
+                # speaker clusters there is nothing to save.
+                sidecar_saved = bool(_persist_speaker_sidecar(*_pending_sidecar)) or not (
+                    _pending_sidecar[2].get("speaker_clusters"))
             except Exception as sidecar_err:
                 logger.warning(f"Could not update the speaker analysis: {sidecar_err}")
+            # Saved: the recordings go now, as a processed recording's do.
+            # Nothing here may fail the saved run either.
+            try:
+                # Appended while it ran, also after the note was written: listed
+                # as a new recording, or a new separator beyond the ones this
+                # run wrote. Read from disk, as it is now.
+                if summary_path.suffix == '.md':
+                    on_disk = _parse_meeting_markdown(summary_path)
+                else:
+                    on_disk = json.loads(summary_path.read_text(encoding='utf-8'))
+                segment_appended = (
+                    len(on_disk.get('continued_recordings') or []) != len(continued)
+                    or len(_RESUMED_SEPARATOR_RE.findall(on_disk.get('transcript') or '')) != len(results) - 1
+                )
+                # Anything else that changed its words since this run wrote
+                # them (an older copy synced back, say) keeps them too. A
+                # speaker renamed meanwhile changes only the labels.
+                transcript_changed = _without_labels(on_disk.get('transcript') or '') != \
+                    _without_labels(existing_data.get('transcript') or '')
+                # A .json note keeps its speaker text apart, and an older one
+                # may hold its words only there: held against both, part by
+                # part, so a part that lost its words shows against either.
+                keep = "the note changed after it was saved" if transcript_changed else None
+                for source, old_text in enumerate((transcript_at_start, diarised_at_start)):
+                    if keep or (source == 1 and not _speech_letters(old_text)):
+                        continue
+                    keep = _reason_to_keep_retranscribed_audio(
+                        results, _RESUMED_SEPARATOR_RE.split(old_text),
+                        segment_appended=segment_appended, sidecar_saved=sidecar_saved,
+                    )
+                if keep:
+                    logger.warning(f"Keeping the re-transcribed recordings: {keep}")
+                else:
+                    _remove_retranscribed_recordings(audio_at_start)
+            except Exception as remove_err:
+                logger.warning(f"Could not delete the re-transcribed recordings: {remove_err}")
 
         print("STREAM_COMPLETE", flush=True)
 

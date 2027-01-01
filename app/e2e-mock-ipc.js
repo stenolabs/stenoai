@@ -563,6 +563,7 @@ function install({ ipcMain, noteWrites }) {
   // handlers persist to disk. Mutated by the org-login / org-logout / set-ai
   // mocks so a test can assert the UI reacts to its own actions.
   const state = {
+    keepRecordings: process.env.STENOAI_E2E_KEEP_RECORDINGS === '1',
     language: 'auto',
     autoOpen: { mode: 'off', lead_minutes: 1, providers: [], accepted_only: true },
     provider: 'local', // 'local' | 'remote' | 'cloud' | 'adapter'
@@ -1888,6 +1889,13 @@ function install({ ipcMain, noteWrites }) {
     },
 
     'get-obsidian-sync': async () => ({ success: true, obsidian_sync_enabled: state.obsidianEnabled }),
+    // Save recordings: off by default as in the app. The re-transcribe
+    // confirmation says the recording is deleted while it is off.
+    'get-keep-recordings': async () => ({ success: true, keep_recordings: state.keepRecordings }),
+    'set-keep-recordings': async (_event, enabled) => {
+      state.keepRecordings = !!enabled;
+      return { success: true };
+    },
     'set-obsidian-sync': async (_event, enabled) => {
       state.obsidianEnabled = !!enabled;
       return { success: true, obsidian_sync_enabled: state.obsidianEnabled };

@@ -589,6 +589,8 @@ describe('the regenerate guard', () => {
     expect(box.textContent).not.toContain('discussion_areas');
     expect(within(box).getByText(/This re-runs transcription/).textContent).toBe(
       'This re-runs transcription with your current transcription settings, replacing the transcript and regenerating the summary.' +
+      // Save recordings is not known here, and off is the default.
+      ' Save recordings is off, so the recording will be deleted from this computer once the new transcript is saved, unless the transcript looks incomplete.' +
       ' You edited Key topics. Your edited version stays available as "Standard" with a timestamp, in the menu next to Summary.'
     );
     // The edited version's fate is stated once, not "replaced" and "kept" in

@@ -115,7 +115,7 @@ import { asStringArray } from '@/lib/completionNotification';
 import { pendingTitleRegens, streamCache, type StreamPhase } from '@/lib/meetingDetailState';
 import { useReprocessBridge } from '@/hooks/reprocessBridgeStore';
 import { useRecording } from '@/hooks/useRecording';
-import { useAutoSummarizeSetting } from '@/hooks/useSettings';
+import { useAutoSummarizeSetting, useKeepRecordingsSetting } from '@/hooks/useSettings';
 import type { NoteDraft } from '@/lib/noteDraft';
 import { isEditableNoteFile, noteEditLock } from '@/lib/noteEditability';
 import {
@@ -321,6 +321,9 @@ function DetailContent({
   // doesn't flash the transcript-only wording for the common auto-on case.
   const willGenerateNotes = useAutoSummarizeSetting().data ?? true;
   const [retranscribeOpen, setRetranscribeOpen] = React.useState(false);
+  // With Save recordings off a re-transcription that is saved deletes the
+  // recording (simple_recorder._remove_retranscribed_recordings): say so first.
+  const keepRecordings = useKeepRecordingsSetting();
   const generateReport = useGenerateReport();
   const setActiveReport = useSetActiveReport();
   const deleteReport = useDeleteReport();
@@ -2498,6 +2501,8 @@ function DetailContent({
         title={t('meeting.retranscribeConfirm.title')}
         description={
           t('meeting.retranscribeConfirm.description') +
+          // Also while the setting loads or failed to load: it is off by default.
+          (keepRecordings.data !== true ? ' ' + t('meeting.retranscribeConfirm.removesRecording') : '') +
           // #249: reprocess (which --retranscribe runs through) snapshots the
           // current note as a switchable report before overwriting it, so the
           // edited version is one click away in the menu next to Summary
