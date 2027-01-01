@@ -7796,6 +7796,9 @@ async function processNextInQueue() {
           } catch (_) {}
           // Notify frontend that streaming is done and meeting is saved
           const streamedNoteAtClose = currentProcessingJob.summaryFile;
+          const summaryErrorCode = summarizationStreamError
+            ? classifyReprocessError(summarizationStreamError)
+            : undefined;
           const sendSummaryComplete = (failure = {}) => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('summary-complete', {
@@ -7813,7 +7816,12 @@ async function processNextInQueue() {
           // counts as being processed.
           const sendSummaryFailure = () => {
             if (!summarizationStreamError) return;
-            sendSummaryComplete({ success: false, error_code: classifyReprocessError(summarizationStreamError) });
+            // By the saved file: an import or a Whisper job starts without one.
+            sendSummaryComplete({
+              success: false,
+              summaryFile: savedSummaryFile || streamedNoteAtClose,
+              error_code: summaryErrorCode,
+            });
           };
           // Look up the saved meeting so we can include meetingData in the
           // processing-complete event. The renderer's processing-complete
@@ -7841,6 +7849,7 @@ async function processNextInQueue() {
                     : 'Processing completed successfully',
                   meetingData: processedMeeting,
                   notesGenerated: summarizationCompleted,
+                  error_code: summaryErrorCode,
                   transcriptionFailed: Boolean(transcriptionFailedMsg),
                   transcriptionError: transcriptionFailedMsg || undefined
                 });
@@ -7861,6 +7870,7 @@ async function processNextInQueue() {
                     ? 'Transcription failed; recording preserved (not deleted)'
                     : 'Processing completed successfully',
                   notesGenerated: summarizationCompleted,
+                  error_code: summaryErrorCode,
                   transcriptionFailed: Boolean(transcriptionFailedMsg),
                   transcriptionError: transcriptionFailedMsg || undefined
                 });

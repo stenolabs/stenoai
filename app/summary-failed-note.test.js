@@ -28,14 +28,14 @@ assert.ok(handler, 'the process-streaming close handler must exist');
 
 const NOTE = '/out/weekly_summary.md';
 
-async function run(summarizationStreamError, { list = async () => '[]' } = {}) {
+async function run(summarizationStreamError, { list = async () => '[]', jobFile = NOTE } = {}) {
   const sent = [];
   const events = [];
   const cleared = [];
   const onClose = vm.runInNewContext(`(${handler.arguments[1].getText(file)})`, {
     watchdog: { clear() {} },
     console: { log() {}, error() {} },
-    currentProcessingJob: { audioFile: '/rec/weekly.webm', sessionName: 'Weekly', summaryFile: NOTE },
+    currentProcessingJob: { audioFile: '/rec/weekly.webm', sessionName: 'Weekly', summaryFile: jobFile },
     pendingRecordings: { clearPending: (audioFile) => cleared.push(audioFile) },
     removeRetriedOriginal() {},
     obsidianSync: { syncNoteBySummaryPath() {} },
@@ -69,6 +69,7 @@ test('a failed summary names its cause on the note and the run completes', async
   assert.deepEqual(order, ['summary-complete', 'processing-complete']);
   assert.equal(sent['processing-complete'].success, true);
   assert.equal(sent['processing-complete'].notesGenerated, false);
+  assert.equal(sent['processing-complete'].error_code, 'generation_model_unavailable');
   assert.equal(sent['processing-complete'].summaryFile, NOTE);
   assert.deepEqual(events.map(([name, props]) => [name, props.stage]), [['error_occurred', 'summarization']]);
   assert.doesNotMatch(JSON.stringify([sent, events]), /10\.0\.0\.5/);
@@ -83,9 +84,17 @@ test('the cause waits for the list of notes, and comes also when that fails', as
   assert.equal(failed.sent['summary-complete'].error_code, 'generation_failed');
 });
 
+test('an import, whose job has no note yet, reports the cause for the saved note', async () => {
+  const { sent } = await run('boom', { jobFile: null });
+  assert.equal(sent['summary-complete'].summaryFile, NOTE);
+  const ok = await run(null, { jobFile: null });
+  assert.equal(ok.sent['summary-complete'].summaryFile, null);
+});
+
 test('a finished summary reports no failure', async () => {
   const { sent, events } = await run(null);
   assert.deepEqual(sent['summary-complete'], { success: true, sessionName: 'Weekly', summaryFile: NOTE });
   assert.equal(sent['processing-complete'].notesGenerated, true);
+  assert.equal(sent['processing-complete'].error_code, undefined);
   assert.deepEqual(events, []);
 });

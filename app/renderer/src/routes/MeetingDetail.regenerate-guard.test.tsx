@@ -3,7 +3,7 @@ import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { Meeting } from '@/lib/ipc';
-import { streamCache, pendingTitleRegens } from '@/lib/meetingDetailState';
+import { streamCache, pendingTitleRegens, summaryFailures } from '@/lib/meetingDetailState';
 
 /**
  * The regenerate guard, driven through the REAL MeetingDetail wiring rather
@@ -205,6 +205,7 @@ beforeEach(() => {
   // entry would trip startReprocess's re-entrancy guard in the next one and
   // make a broken guard look like a working one.
   streamCache.clear();
+  summaryFailures.clear();
   pendingTitleRegens.clear();
   h.reprocess = { mutate: vi.fn(), isPending: false };
   h.retranscribe = { mutate: vi.fn(), isPending: false };
@@ -486,6 +487,51 @@ test('a note with no transcript (a recording never processed) offers Re-transcri
   expect(screen.queryByRole('button', { name: 'Generate notes' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /more options/i }));
   expect(screen.getByTestId('retranscribe-action')).toBeTruthy();
+});
+
+test('a note opened after its summary failed names the cause until a new attempt', () => {
+  summaryFailures.set(SUMMARY_FILE, 'generation_not_configured');
+  const pending = makeMeeting({
+    session_info: {
+      name: 'Weekly sync', summary_file: SUMMARY_FILE, date: '2026-07-28T10:00:00', notes_generated: false,
+    },
+    summary: '', key_points: [], action_items: [], discussion_areas: [], participants: [],
+  } as Partial<Meeting>);
+  const first = renderDetail(pending);
+  const banner = screen.getByTestId('reprocess-retry');
+  expect(banner.textContent).toContain('The AI service is not configured.');
+  // Its text points to a button below, which is not there now.
+  expect(screen.queryByTestId('no-notes-yet')).toBeNull();
+  first.unmount();
+
+  const second = renderDetail(pending);
+  fireEvent.click(within(screen.getByTestId('reprocess-retry')).getByRole('button', { name: 'Generate notes' }));
+  expect(h.reprocess.mutate).toHaveBeenCalledTimes(1);
+  second.unmount();
+  streamCache.clear();
+
+  renderDetail(pending);
+  expect(screen.queryByTestId('reprocess-retry')).toBeNull();
+  expect(screen.getByTestId('no-notes-yet')).toBeTruthy();
+});
+
+test('the cause is found by the route when the note resolves to another path', () => {
+  summaryFailures.set('/link/output/quarterly_summary.md', 'generation_connection_failed');
+  const route = '/link/output/quarterly_summary.md';
+  const pending = makeMeeting();
+  pending.session_info.notes_generated = false;
+  const view = renderDetail(pending, route);
+  expect(screen.getByTestId('reprocess-retry').textContent).toContain('Could not reach the AI service.');
+  view.unmount();
+
+  // Hidden while a new attempt runs, and never on a note that has its notes.
+  h.recording.reprocessingSummaryFiles = new Set([SUMMARY_FILE]);
+  const running = renderDetail(pending, route);
+  expect(screen.queryByTestId('reprocess-retry')).toBeNull();
+  running.unmount();
+  h.recording.reprocessingSummaryFiles = new Set();
+  renderDetail(makeMeeting(), route);
+  expect(screen.queryByTestId('reprocess-retry')).toBeNull();
 });
 
 describe('the regenerate guard', () => {

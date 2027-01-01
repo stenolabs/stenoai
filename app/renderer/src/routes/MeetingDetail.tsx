@@ -112,7 +112,7 @@ import {
   useStoredFlag,
 } from '@/components/ReportPropertiesDisclosure';
 import { asStringArray } from '@/lib/completionNotification';
-import { pendingTitleRegens, streamCache, type StreamPhase } from '@/lib/meetingDetailState';
+import { pendingTitleRegens, streamCache, summaryFailures, type StreamPhase } from '@/lib/meetingDetailState';
 import { useReprocessBridge } from '@/hooks/reprocessBridgeStore';
 import { useRecording } from '@/hooks/useRecording';
 import { useAutoSummarizeSetting } from '@/hooks/useSettings';
@@ -433,7 +433,10 @@ function DetailContent({
   const [chunkProgress, setChunkProgress] = React.useState<{ step: number; total: number } | null>(
     null
   );
-  const [reprocessError, setReprocessError] = React.useState<NoteGenerationErrorCode | null>(null);
+  const [reprocessError, setReprocessError] = React.useState<NoteGenerationErrorCode | null>(
+    // By the route: info.summary_file can be a realpath'd variant of it.
+    info.notes_generated === false ? summaryFailures.get(routeSummaryFile) ?? null : null
+  );
   const reprocessFailed = reprocessError !== null;
   // Error-code fallback for the message lookup below. Hoisted out of JSX so the
   // i18n gate does not read the code as user-facing copy.
@@ -714,6 +717,7 @@ function DetailContent({
     setStreamPhase('analyzing');
     setChunkProgress(null);
     setReprocessError(null);
+    summaryFailures.delete(routeSummaryFile);
     streamCache.set(summaryFile, { text: '', phase: 'analyzing' });
     reprocess.mutate(
       { summaryFile, regenTitle: false, name: info.name },
@@ -774,6 +778,7 @@ function DetailContent({
     setStreamPhase('analyzing');
     setChunkProgress(null);
     setReprocessError(null);
+    summaryFailures.delete(routeSummaryFile);
     streamCache.set(summaryFile, { text: '', phase: 'analyzing' });
     retranscribe.mutate(
       { summaryFile, name: info.name },
@@ -2144,7 +2149,8 @@ function DetailContent({
 
       {tab === 'summary' && (
         <>
-          {reprocessFailed && (
+          {/* Not during a new attempt, which the notification can start too. */}
+          {reprocessFailed && streamPhase === 'idle' && !recording.reprocessingSummaryFiles.has(summaryFile) && (
             <section
               className="flex flex-col items-start gap-2 rounded-lg p-4"
               style={{
@@ -2169,7 +2175,7 @@ function DetailContent({
                 <Button
                   className="mt-1"
                   onClick={startReprocess}
-                  disabled={reprocess.isPending || streamPhase !== 'idle'}
+                  disabled={reprocess.isPending || isRecordingThisNote}
                 >
                   {t('meeting.generateNotes')}
                 </Button>
@@ -2315,6 +2321,9 @@ function DetailContent({
                       ))}
                   </div>
                 </section>
+              ) : notesNotGenerated && meeting.transcript && reprocessFailed ? (
+                // The card above has the cause and the button.
+                null
               ) : notesNotGenerated && meeting.transcript ? (
                 <section
                   className="flex flex-col items-start gap-2 rounded-lg p-4"
