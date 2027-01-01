@@ -893,6 +893,7 @@
   "meeting.transcriptFinishing.readNotes.afterStrong": "now, and generate notes when it's done.",
   "meeting.summary": "Summary",
   "meeting.noNotesYet": "No notes yet",
+  "meeting.notTranscribedYet": "This recording was not transcribed. It is still on this computer, so you can transcribe it now.",
   "meeting.noNotesAuto.beforeAction": "This recording was transcribed but notes were not generated automatically. Use the",
   "meeting.noNotesAuto.actionName": "Generate notes",
   "meeting.noNotesAuto.afterAction": "button below to create them, or copy or save the transcript from the actions above.",

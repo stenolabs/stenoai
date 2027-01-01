@@ -115,6 +115,25 @@ const PENDING_MEETING = {
   participants: [],
 };
 
+// A recording the app quit or crashed during: its note was saved without a
+// transcript and its recording is still on disk (pending-recordings.js).
+// Seeded only when STENOAI_E2E_SEED_UNTRANSCRIBED_NOTE=1.
+const UNTRANSCRIBED_MEETING = {
+  session_info: {
+    name: 'Interrupted note',
+    summary_file: 'interrupted_summary.md',
+    processed_at: '2026-07-05T10:00:00Z',
+    duration_seconds: 60,
+    notes_generated: false,
+  },
+  transcript: '',
+  summary: '',
+  key_points: [],
+  action_items: [],
+  discussion_areas: [],
+  participants: [],
+};
+
 // A note imported from a .stenomeeting package. Swift-authored notes carry
 // their body as user_notes and have no generated summary, so the detail view
 // should open directly on My notes. Opt-in to keep every existing T1 seed
@@ -1364,10 +1383,11 @@ function install({ ipcMain, noteWrites }) {
     },
     // Off by default, so the Re-transcribe entry only shows for specs that
     // opt in (note-generation-error.t1's re-transcribe refusal).
-    'recording-available': async () => ({
-      success: true,
-      available: process.env.STENOAI_E2E_RECORDING_AVAILABLE === '1',
-    }),
+    'recording-available': async () => {
+      // Counted so a spec can wait until the check has answered.
+      global.__stenoaiE2eRecordingAvailableCalls = (global.__stenoaiE2eRecordingAvailableCalls || 0) + 1;
+      return { success: true, available: process.env.STENOAI_E2E_RECORDING_AVAILABLE === '1' };
+    },
     // Record every call for the editor guards, including requests held open
     // so the generation-error specs can inject a failure and retry.
     'reprocess-meeting': async (_event, summaryFile, regenerateTitle, sessionName, retranscribe) => {
@@ -1904,6 +1924,9 @@ function install({ ipcMain, noteWrites }) {
       if (process.env.STENOAI_E2E_SEED_PENDING_NOTE === '1') {
         return { success: true, meetings: [PENDING_MEETING] };
       }
+      if (process.env.STENOAI_E2E_SEED_UNTRANSCRIBED_NOTE === '1') {
+        return { success: true, meetings: [UNTRANSCRIBED_MEETING] };
+      }
       if (process.env.STENOAI_E2E_SEED_STALE_NOTE === '1') {
         return { success: true, meetings: [STALE_MEETING] };
       }
@@ -1980,6 +2003,9 @@ function install({ ipcMain, noteWrites }) {
       }
       if (process.env.STENOAI_E2E_SEED_PENDING_NOTE === '1') {
         return { success: true, meeting: applyOverlay(PENDING_MEETING) };
+      }
+      if (process.env.STENOAI_E2E_SEED_UNTRANSCRIBED_NOTE === '1') {
+        return { success: true, meeting: applyOverlay(UNTRANSCRIBED_MEETING) };
       }
       if (process.env.STENOAI_E2E_SEED_STALE_NOTE === '1') {
         return { success: true, meeting: applyOverlay(STALE_MEETING) };

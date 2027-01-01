@@ -1432,6 +1432,19 @@ function DetailContent({
     !backgroundWriterActive &&
     !isRecordingThisNote &&
     Boolean(meeting.transcript);
+  // A recording whose processing never finished (the app quit or crashed,
+  // pending-recordings.js): its note has no transcript, so nothing above
+  // offers a way on. Its recording is still on disk: offer Re-transcribe here,
+  // not only in the menu.
+  const untranscribedRecording =
+    notesNotGenerated &&
+    !transcriptionFailed &&
+    !backgroundWriterActive &&
+    !isRecordingThisNote &&
+    // The same test for a transcript as the no-notes-yet card, so never both.
+    !meeting.transcript &&
+    recordingAvailable.data === true;
+  const untranscribedHeadingId = React.useId();
   const reprocessStreaming = reprocess.isPending || streamPhase !== 'idle';
   const startReprocessRef = React.useRef(startReprocess);
   startReprocessRef.current = startReprocess;
@@ -2213,6 +2226,38 @@ function DetailContent({
             </div>
           ) : (
             <div className="flex flex-col gap-9">
+              {untranscribedRecording && !reprocessFailed && (
+                <section
+                  className="flex flex-col items-start gap-2 rounded-lg p-4"
+                  style={{
+                    background: 'var(--surface-raised)',
+                    border: '1px solid var(--border-subtle, var(--surface-raised))',
+                  }}
+                  aria-labelledby={untranscribedHeadingId}
+                  data-testid="untranscribed-recording"
+                >
+                  <div
+                    id={untranscribedHeadingId}
+                    className="text-[15px] font-medium"
+                    style={{ color: 'var(--fg-1)' }}
+                  >
+                    {t('meeting.noNotesYet')}
+                  </div>
+                  <p
+                    className="text-[14px] leading-[1.6]"
+                    style={{ color: 'var(--fg-2)', maxWidth: '64ch' }}
+                  >
+                    {t('meeting.notTranscribedYet')}
+                  </p>
+                  <Button
+                    className="mt-1"
+                    onClick={() => setRetranscribeOpen(true)}
+                    disabled={reprocess.isPending || retranscribe.isPending}
+                  >
+                    {t('meeting.retranscribeAction')}
+                  </Button>
+                </section>
+              )}
               {transcriptionFailed ? (
                 <section
                   className="flex flex-col gap-2 rounded-lg p-4"
