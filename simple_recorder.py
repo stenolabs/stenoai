@@ -1639,6 +1639,31 @@ def _worse_than_existing(result: dict, existing: str) -> Optional[str]:
     return reason
 
 
+def _much_shorter_than(text: str, existing: str) -> bool:
+    """True when ``text`` holds less than half the letters and digits of a
+    transcript part the note already has.
+
+    Only for a re-transcription whose summary failed: it keeps the note as it
+    was rather than trade a transcript for a fragment ("Yes, okay.", or
+    "Thank you." that Whisper hears in silence) that also has no notes to
+    show for it. The time and speaker in front of a line are not speech.
+    """
+    def speech(transcript: str) -> str:
+        # Neither a "Resumed" separator nor a silent part is speech.
+        return '\n'.join(
+            line for line in (raw.strip() for raw in transcript.splitlines())
+            if line and line != _SILENCE_SENTINEL and not _RESUMED_SEPARATOR_RE.match(line)
+        )
+
+    existing = speech(existing)
+    if not existing:
+        return False
+    found, known = (
+        sum(ch.isalnum() for ch in _without_labels(t)) for t in (speech(text), existing)
+    )
+    return found * 2 < known
+
+
 def _keep_transcript_if_worse(result: dict, existing: str) -> None:
     """End a re-transcription that would trade ``existing`` for less."""
     worse = _worse_than_existing(result, existing)
@@ -4947,6 +4972,9 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 print(f"STREAM_ERROR:The current summary could not be backed up: {e}", flush=True)
                 sys.exit(1)
 
+        # Set by a re-transcription whose text is much shorter than the note's:
+        # if its summary fails too, nothing is saved (below).
+        much_shorter = False
         # Re-transcribe (#266): re-run ASR on the ORIGINAL recording with the
         # CURRENT global engine/model/language settings, then fall through into
         # the normal summarise+rewrite path below so the rewritten note carries a
@@ -5042,21 +5070,25 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 # shorter fragment.
                 if len(old_parts) == 1 + len(continued):
                     _keep_transcript_if_worse(segment_result, old_parts[len(results)])
+                    much_shorter = much_shorter or _much_shorter_than(
+                        segment_result.get("transcript_text") or "", old_parts[len(results)])
                 results.append(segment_result)
             if len(old_parts) != 1 + len(continued):
                 # A separator is missing, so the parts can only be compared
                 # as a whole.
                 coverages = [r["window_coverage"] for r in results if r.get("window_coverage") is not None]
+                whole = "\n".join(
+                    t for t in ((r.get("transcript_text") or "").strip() for r in results)
+                    if t != _SILENCE_SENTINEL
+                )
                 _keep_transcript_if_worse(
                     {
-                        "transcript_text": "\n".join(
-                            t for t in ((r.get("transcript_text") or "").strip() for r in results)
-                            if t != _SILENCE_SENTINEL
-                        ),
+                        "transcript_text": whole,
                         "window_coverage": min(coverages) if coverages else None,
                     },
                     existing_data.get('transcript') or '',
                 )
+                much_shorter = _much_shorter_than(whole, existing_data.get('transcript') or '')
             transcribe_result = results[0]
 
             # Mirror process_streaming's `## Transcript` content exactly:
@@ -5228,7 +5260,15 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ').strip()
             # Some errors (a bare TimeoutError) have no text.
             stream_error_line = f"STREAM_ERROR:{err_msg or type(_stream_error).__name__}"
-            if not retranscribe:
+            # A re-transcription that found much less than the note holds is
+            # not saved without notes either: the note stays as it was, as
+            # after any failed summary. Its transcript may be the better one.
+            # A note whose transcription had failed has only its message.
+            much_shorter = much_shorter and not existing_data.get(
+                'session_info', {}).get('transcription_failed')
+            if not retranscribe or much_shorter:
+                if much_shorter:
+                    logger.info("Re-transcription not saved: its summary failed and it is much shorter than the current transcript")
                 print(stream_error_line, flush=True)
                 sys.exit(1)
             # Printed once the note is saved, as STREAM_COMPLETE is.

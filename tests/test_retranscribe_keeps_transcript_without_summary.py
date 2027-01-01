@@ -10,6 +10,7 @@ stale; a note without one stays without notes. My notes are kept.
 """
 
 import json
+from pathlib import Path
 import os
 import tempfile
 import unittest
@@ -247,6 +248,98 @@ class RetranscribeWithoutNotesTests(unittest.TestCase):
             result = _run(meeting, construct_error=ValueError("not configured"), retranscribe=False)
             self.assertEqual(result.exit_code, 1, result.output)
             meeting.assert_untouched(self)
+
+
+
+LONG_TRANSCRIPT = " ".join(f"word{i}" for i in range(100))
+
+
+class _Saying(FakeTranscriber):
+    """Hears ``texts[stem]`` instead of the usual fresh words."""
+
+    def __init__(self, texts):
+        super().__init__()
+        self.texts = texts
+
+    def transcribe_diarised(self, audio_path, language="en"):
+        result = super().transcribe_diarised(audio_path, language)
+        result["text"] = self.texts.get(Path(audio_path).stem, result["text"])
+        return result
+
+
+class MuchShorterRetranscriptionTests(unittest.TestCase):
+    """A fragment with a failed summary does not replace a real transcript."""
+
+    def _meeting(self, tmp, old_transcript):
+        meeting = _Meeting(tmp)
+        note = meeting.output / "mtg001_summary.md"
+        note.write_text(
+            note.read_text(encoding="utf-8").replace(
+                "The release is scheduled for Friday.", old_transcript),
+            encoding="utf-8")
+        return meeting, note
+
+    def _snapshot(self, meeting):
+        return {p: p.read_text(encoding="utf-8") for p in (
+            meeting.output / "mtg001_summary.md",
+            meeting.transcripts / "mtg001_transcript.txt",
+            meeting.output / "mtg001_speakers.json")}
+
+    def test_a_fragment_keeps_the_note_as_it_was(self):
+        for heard in ("Yes, okay.", "Thank you."):
+            with self.subTest(heard=heard), tempfile.TemporaryDirectory() as tmp:
+                meeting, _ = self._meeting(tmp, LONG_TRANSCRIPT)
+                before = self._snapshot(meeting)
+                result = _run(meeting, transcriber=_Saying({"mtg001": heard}))
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("STREAM_ERROR:No route to host", result.output)
+                self.assertEqual(self._snapshot(meeting), before)
+
+    def test_a_fragment_with_labels_is_compared_without_them(self):
+        old = "\n".join(f"[00:{i:02d}] [Speaker 1] sentence number {i} of the call" for i in range(20))
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, _ = self._meeting(tmp, old)
+            before = self._snapshot(meeting)
+            result = _run(meeting, transcriber=_Saying({"mtg001": "[00:00] [Speaker 1] Yes, okay."}))
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertEqual(self._snapshot(meeting), before)
+
+    def test_separators_and_silent_parts_are_not_speech(self):
+        old = (f"{simple_recorder._SILENCE_SENTINEL}\n\n--- Resumed 10:30 ---\n\nYes.")
+        self.assertFalse(simple_recorder._much_shorter_than("Yes, okay.", old))
+        # Without a separator between them too.
+        self.assertFalse(simple_recorder._much_shorter_than(
+            "Yes, okay.", f"{simple_recorder._SILENCE_SENTINEL}\n\nYes."))
+        self.assertTrue(simple_recorder._much_shorter_than(
+            f"{simple_recorder._SILENCE_SENTINEL}\nYes.", LONG_TRANSCRIPT))
+
+    def test_a_transcript_of_about_the_same_length_is_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, note = self._meeting(tmp, LONG_TRANSCRIPT)
+            heard = " ".join(f"term{i}" for i in range(100))
+            result = _run(meeting, transcriber=_Saying({"mtg001": heard}))
+            self.assertEqual(result.exit_code, 1, result.output)
+            text = note.read_text(encoding="utf-8")
+            self.assertIn("term99", text)
+            self.assertIn("notes_stale: true", text)
+
+    def test_a_fragment_replaces_an_empty_transcript(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp)
+            note = meeting.output / "mtg001_summary.md"
+            note.write_text(UNTRANSCRIBED, encoding="utf-8")
+            result = _run(meeting, transcriber=_Saying({"mtg001": "Yes, okay."}))
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn("Yes, okay.", note.read_text(encoding="utf-8"))
+
+    def test_a_fragment_with_working_notes_is_saved_as_before(self):
+        from tests.test_reprocess_keeps_meeting_on_failure import _working_summarizer
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, note = self._meeting(tmp, LONG_TRANSCRIPT)
+            result = _run(meeting, summarizer=_working_summarizer(),
+                          transcriber=_Saying({"mtg001": "Yes, okay."}))
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("Yes, okay.", note.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
