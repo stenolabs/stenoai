@@ -35,11 +35,12 @@ class FakeWhisperModel:
         self.detected = detected
         self.transcribe_calls = []
 
-    def auto_detect_language(self, media=None):
+    def auto_detect_language(self, media=None, offset_ms=None):
         return self.detected, {}
 
     def transcribe(self, media=None, new_segment_callback=None, **params):
-        self.transcribe_calls.append(params)
+        # The voice detection is the same for every model, see test_whisper_silence.
+        self.transcribe_calls.append({k: v for k, v in params.items() if not k.startswith("vad")})
         return [SimpleNamespace(text=f"from {self.label}", t0=0, t1=100)]
 
 
