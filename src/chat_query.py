@@ -166,6 +166,9 @@ def _load_saved_note(file, load_markdown):
     return load_markdown(path)
 
 
+TRANSCRIPT_HEADER = 'TRANSCRIPT (most recent text):\n'
+
+
 def _saved_meeting_context(note, budget):
     """Keep structured evidence alongside the most recent transcript text."""
     transcript = str(note.get('transcript') or '')
@@ -182,7 +185,7 @@ def _saved_meeting_context(note, budget):
     if len(notes) > notes_budget:
         per_section = max(0, notes_budget - 2 * (len(sections) - 1)) // len(sections)
         notes = '\n\n'.join(section[:per_section] for section in sections) if per_section else ''
-    header = ('\n\n' if notes else '') + 'TRANSCRIPT (most recent text):\n'
+    header = ('\n\n' if notes else '') + TRANSCRIPT_HEADER
     transcript_budget = max(0, budget - len(notes) - len(header))
     if transcript and transcript_budget:
         return notes + header + transcript[-transcript_budget:]
@@ -349,11 +352,14 @@ def build_prompt_parts(data, config, load_note, load_corpus, resolve_language=No
         if not file:
             raise ValueError('Missing note')
         note = _load_saved_note(file, load_note)
-        # Judged by the transcript alone: the user's notes can hold times too.
-        if _TIMED_TURN.search(str(note.get('transcript') or '')):
-            citations = CITATION_INSTRUCTIONS
-            context_budget = max(0, context_budget - len(citations))
+        timed = bool(_TIMED_TURN.search(str(note.get('transcript') or '')))
+        if timed:
+            context_budget = max(0, context_budget - len(CITATION_INSTRUCTIONS))
         context = _saved_meeting_context(note, context_budget)
+        # Judged by the part of the transcript that fits: the user's notes can
+        # hold times too, and an untimed continuation can push the times out.
+        if timed and _TIMED_TURN.search(context.rpartition(TRANSCRIPT_HEADER)[2]):
+            citations = CITATION_INSTRUCTIONS
     elif scope == 'notes':
         context = load_corpus(data.get('folder'), budget=context_budget)
     language = config.get_language()

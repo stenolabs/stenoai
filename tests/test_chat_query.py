@@ -53,9 +53,10 @@ class ChatQueryTests(unittest.TestCase):
                 ('meeting', timed, '', True),
                 ('meeting', '[You] Ship Friday.', '[10:30] [Team] Standup', False),
                 ('meeting', 'Standup moved to [10:30] tomorrow.', '', False),
+                ('meeting', timed + '\n\n' + 'Untimed speech. ' * 5000, '[10:30] [Team] Standup', False),
                 ('live', timed, '', False),
             ):
-                with self.subTest(scope=scope, transcript=transcript):
+                with self.subTest(scope=scope, transcript=transcript[:60]):
                     file.write_text(json.dumps({'transcript': transcript, 'user_notes': user_notes}), encoding='utf-8')
                     prompt = build_prompt({'scope': scope, 'file': str(file), 'question': 'When?'}, self.config, Mock(), Mock())
                     self.assertEqual(CITATION_INSTRUCTIONS in prompt, expected)

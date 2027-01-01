@@ -739,7 +739,7 @@ function SessionDropdown({ sessions, activeId, onPick, onDelete }: SessionDropdo
 /** Whether an answer was based on this saved note. One given while recording
  *  was not: its times count from a recording that had yet to join the note. */
 function readSavedNote(steps?: ChatToolStep[]): boolean {
-  return steps?.some((s) => s.source === 'context' && s.tool === 'meeting') ?? false;
+  return Array.isArray(steps) && steps.some((s) => s?.source === 'context' && s.tool === 'meeting');
 }
 
 interface MessageListProps {

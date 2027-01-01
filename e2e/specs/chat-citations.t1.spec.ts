@@ -64,6 +64,8 @@ test('an answer given while recording has no links in the saved note', async ({ 
   await page.evaluate(() => { window.location.hash = '#/meetings/epsilon_summary.json'; });
   const composer = page.locator('[data-ask-bar]');
   await composer.getByRole('textbox').click();
+  const links = (text: string) => composer.locator('.chat-markdown', { hasText: text }).getByTestId('chat-citation');
+  await expect(links('From meeting')).toHaveCount(1);
   await expect(composer.getByText('From live [40:10].')).toBeVisible();
-  await expect(page.getByTestId('chat-citation')).toHaveCount(1);
+  await expect(links('From live')).toHaveCount(0);
 });
