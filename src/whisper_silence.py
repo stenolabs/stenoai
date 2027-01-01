@@ -9,6 +9,9 @@ Only what holds next to no sound at all is silence here, as on the system channe
 while nobody talks: very quiet speech must not be taken for it. Shorter pauses stay,
 because they tell whisper.cpp where a sentence ends. Nothing is moved closer together
 either: it can lose quiet speech that comes soon after loud speech.
+
+A microphone is never that silent, and faint noise at the start can cost the speech
+after it as well. That is not solved here, but noticed, so that the recording is kept.
 """
 
 import logging
@@ -28,6 +31,12 @@ MAX_SILENCE = 20 * SAMPLE_RATE
 KEPT = 5 * SAMPLE_RATE
 # The level of silence that was dithered: two steps of 16 bits, -84 dBFS.
 _NOTHING = 2
+# In noise, sound is what is three times as loud, and above -60 dBFS. What is above
+# -45 dBFS itself is no faint noise.
+_SOUND = 33
+_MAX_NOISE = 184
+# What is hardly any text, in letters for a second of sound. Speech has 10 to 15.
+_MIN_TEXT = 5
 _WINDOW = SAMPLE_RATE // 10
 _READ_FRAMES = 300 * _WINDOW
 
@@ -137,3 +146,48 @@ def read_first_sounds(source: Path, parts: list[Part]) -> Any:
         if not left:
             break
     return _read(source, stretches)
+
+
+def misses_speech(source: Path, segments: list[dict]) -> bool:
+    """Whether hardly any text came for what follows a long, faintly noisy start.
+
+    The text can also come late, so this is about the first 15 and the first 30 seconds.
+    It may be no speech, such as typing.
+    """
+    import numpy as np
+
+    levels: list[float] = []
+    with wave.open(str(source), 'rb') as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (SAMPLE_RATE, 1, 2):
+            return False
+        while pcm := wav.readframes(_READ_FRAMES):
+            samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32)
+            levels += [
+                float(np.sqrt(np.mean(samples[at:at + _WINDOW] ** 2)))
+                for at in range(0, len(samples), _WINDOW)
+            ]
+    opening = [level for level in levels if level >= _NOTHING][:MAX_SILENCE // _WINDOW]
+    noise = float(np.median(opening)) if opening else 0.0
+    if noise > _MAX_NOISE:
+        return False
+    loud = [level >= max(_SOUND, 3 * noise) for level in levels]
+    # Speech ends the pause, a click or a cough does not.
+    start = next((
+        at for at in range(len(loud))
+        if loud[at] and sum(loud[at:at + 10]) >= 5 and sum(loud[at:at + 50]) >= 20
+    ), 0)
+    if sum(level >= _NOTHING for level in levels[:start]) * _WINDOW <= MAX_SILENCE:
+        return False
+
+    def lacks_text(last: int) -> bool:
+        seconds = sum(loud[start:last]) / 10
+        texts = set()  # each once: whisper.cpp repeats what it makes up
+        for one in segments:
+            inside = min(one["end"], last / 10) - max(one["start"], start / 10)
+            if inside >= 1 or 2 * inside > one["end"] - one["start"]:
+                texts.add(one["text"])
+        # A Chinese or Japanese character stands for about three letters.
+        letters = sum(3 if ord(letter) >= 0x2E80 else 1 for text in texts for letter in text)
+        return letters < _MIN_TEXT * seconds
+
+    return lacks_text(start + 150) or lacks_text(start + 300)

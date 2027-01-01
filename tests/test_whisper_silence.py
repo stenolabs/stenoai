@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src.transcriber import WhisperTranscriber
-from src.whisper_silence import Part, read_first_sounds, read_part, split_at_silence
+from src.whisper_silence import Part, misses_speech, read_first_sounds, read_part, split_at_silence
 
 SPEECH = Path(__file__).resolve().parents[1] / "src" / "data" / "lead_in_de.wav"
 RATE = 16000
@@ -27,6 +27,16 @@ def speech():
 
 
 SECONDS = len(speech()) / RATE
+
+
+def write(folder, *parts):
+    path = Path(folder) / "recording.wav"
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(RATE)
+        wf.writeframes(np.concatenate(parts).tobytes())
+    return path
 
 
 class FakeWhisper:
@@ -172,6 +182,89 @@ class WhisperSilenceTests(unittest.TestCase):
             self.assertLogs("src.whisper_silence", "WARNING"):
             self.run_on(model, silence(40), speech(), language="de")
         self.assertEqual(model.heard, [40 + SECONDS])
+
+
+class MissesSpeechTests(unittest.TestCase):
+    SENTENCE = "Laut Polizei wird der Fahrer des Fahrzeugs gesucht."
+
+    def unheard(self, text, *parts, start=40, end=None):
+        """With this text from ``start`` to ``end``."""
+        end = end or sum(map(len, parts)) / RATE
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, *parts)
+            return misses_speech(path, [{"text": text, "start": start, "end": end}])
+
+    def noise(self, seconds, level=10):  # -70 dBFS
+        return (np.random.default_rng(1).normal(size=int(seconds * RATE)) * level).astype("<i2")
+
+    def test_hardly_any_text_after_a_noisy_start(self):
+        for level in (4, 10, 18, 60):  # -78 to -55 dBFS
+            parts = (self.noise(40, level), speech())
+            self.assertTrue(self.unheard("Vielen Dank.", *parts))
+            self.assertFalse(self.unheard(self.SENTENCE, *parts))
+
+    def test_a_click_does_not_hide_the_noisy_start(self):
+        for length, before, after in ((.1, 15, 15), (.1, 19.5, 1.5), (.5, 15, 15), (.5, 25, 65)):
+            click = np.full(int(length * RATE), 5000, dtype="<i2")
+            parts = (self.noise(before), click, self.noise(after), speech())
+            self.assertTrue(self.unheard("Vielen Dank.", *parts, start=before + after))
+            self.assertFalse(self.unheard(self.SENTENCE, *parts, start=before + after))
+
+    def test_the_noise_may_follow_silence(self):
+        self.assertTrue(self.unheard("Vielen Dank.", silence(30), self.noise(25), speech(), start=55))
+
+    def test_text_that_comes_late_or_for_the_noise_does_not_count(self):
+        parts = (self.noise(40), *[speech()] * 8)
+        self.assertTrue(self.unheard(self.SENTENCE * 8, *parts, start=70))
+        self.assertTrue(self.unheard(self.SENTENCE * 8, *parts, start=56))
+        self.assertTrue(self.unheard(self.SENTENCE * 8, *parts, start=0, end=40.3))
+        self.assertFalse(self.unheard(self.SENTENCE * 8, *parts))
+
+    def test_a_repeated_phrase_counts_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, self.noise(40), *[speech()] * 3)
+            thanks = [{"text": "Untertitelung des ZDF, 2020", "start": at, "end": at + 4} for at in range(40, 60, 4)]
+            self.assertTrue(misses_speech(path, thanks))
+
+    def test_a_chinese_sentence_is_shorter(self):
+        self.assertFalse(self.unheard("警方正在寻找这辆汽车的司机请联系我们", self.noise(40), speech()))
+
+    def test_other_recordings_are_not_kept(self):
+        for parts in (
+            (speech(),),
+            (self.noise(15), speech()),
+            (self.noise(60),),
+            (speech(), self.noise(40), speech()),
+            (silence(40), speech()),
+            (self.noise(40, level=400), speech()),  # not faint
+        ):
+            self.assertFalse(self.unheard("Vielen Dank.", *parts))
+        typing = np.full(10 * RATE, 1000, dtype="<i2")
+        parts = (self.noise(40), *[speech()] * 2, self.noise(30), typing)
+        self.assertFalse(self.unheard(self.SENTENCE * 2, *parts, end=46))
+
+    def test_a_failed_check_costs_no_transcript(self):
+        transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+        for failing in ("_convert_to_16khz", "misses_speech"):
+            target = f"src.transcriber.{'WhisperTranscriber.' * failing.startswith('_')}{failing}"
+            with patch(target, side_effect=MemoryError("full")), \
+                self.assertLogs("src.transcriber", "WARNING"), tempfile.TemporaryDirectory() as tmp:
+                self.assertFalse(transcriber._whisper_missed_speech(write(tmp, speech()), {}))
+
+    def test_it_looks_at_the_recording_and_not_at_the_raised_noise(self):
+        transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+        transcriber.backend = "whisper.cpp"
+        with tempfile.TemporaryDirectory() as tmp:
+            raised = Path(tmp) / "raised.wav"
+            write(tmp, self.noise(40)).rename(raised)
+            path = write(tmp, self.noise(40), speech())
+            thanks = {"text": "Vielen Dank.", "segments": [{"text": "Vielen Dank.", "start": 30, "end": 47}]}
+            with patch.object(transcriber, "_preprocess_audio", return_value=(raised, False)), \
+                patch.object(transcriber, "_run_backend", side_effect=lambda *_: dict(thanks)) as run:
+                self.assertTrue(transcriber.transcribe_audio(path)["unheard_audio"])
+                self.assertEqual(run.call_args.args[0], raised)
+                transcriber.backend = "parakeet-tdt-v3"
+                self.assertNotIn("unheard_audio", transcriber.transcribe_audio(path))
 
 
 class OriginalTimesTests(unittest.TestCase):
