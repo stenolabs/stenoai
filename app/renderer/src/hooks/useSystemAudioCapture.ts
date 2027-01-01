@@ -417,6 +417,7 @@ export function useSystemAudioCapture() {
             if (!loopbackSupportedRef.current) throw LOOPBACK_OFF;
             // Bypasses getDisplayMedia — see lib/linuxLoopbackStream.ts.
             const linuxLoopback = await startLinuxLoopbackStream({
+              followsCall,
               // pw-record died: the track is already closed.
               onEnded: ({ code, signal }) => {
                 appendDebugLog(`[linux-loopback] capture ended (code=${code}, signal=${signal})`);

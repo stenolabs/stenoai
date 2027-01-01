@@ -31,7 +31,8 @@ test('stops only its own capture', async () => {
   vi.stubGlobal('MediaStreamTrackGenerator', class {
     writable = { getWriter: () => ({ close: async () => {} }) };
   });
-  const { stop } = await startLinuxLoopbackStream();
+  const { stop } = await startLinuxLoopbackStream({ followsCall: true });
+  expect(h.start).toHaveBeenCalledWith({ followsCall: true });
   await stop();
   expect(h.stop.mock.calls).toEqual([[7]]);
 });

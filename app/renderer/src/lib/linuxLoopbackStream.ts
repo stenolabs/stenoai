@@ -24,6 +24,8 @@ export interface LinuxLoopbackStream {
 }
 
 export interface LinuxLoopbackOptions {
+  /** No microphone is picked in Settings: the recording uses the one of a call. */
+  followsCall?: boolean;
   /** Called when pw-record dies on its own, after the track has been closed.
    *  Not called on a normal stop(). */
   onEnded?: (detail: { code: number | null; signal: string | null }) => void;
@@ -36,10 +38,10 @@ export interface LinuxLoopbackOptions {
  * doesn't use getDisplayMedia.
  */
 export async function startLinuxLoopbackStream(
-  { onEnded }: LinuxLoopbackOptions = {},
+  { followsCall = false, onEnded }: LinuxLoopbackOptions = {},
 ): Promise<LinuxLoopbackStream> {
   const bridge = ipc();
-  const result = await bridge.recording.startLinuxLoopback();
+  const result = await bridge.recording.startLinuxLoopback({ followsCall });
   if (!result.success) {
     throw new Error(result.error || 'Linux loopback capture failed to start');
   }
