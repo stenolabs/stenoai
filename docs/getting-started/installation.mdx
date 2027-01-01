@@ -6,7 +6,7 @@ description: "Download and install Steno on macOS. The setup takes about five mi
 ## Requirements
 
 - macOS 14.4 (Sonoma) or later, on Apple Silicon (M1 or newer) -- Intel Macs are not supported since v0.4.0; the last release with Intel support is [v0.3.8](https://github.com/stenolabs/stenoai/releases/tag/v0.3.8)
-- 8GB RAM minimum for transcription and for notes written by a cloud service or your own Ollama server. Notes written on the Mac itself need 16GB.
+- 8GB RAM minimum for transcription and for notes written by a cloud service or your own Ollama server. For notes written on the Mac itself, 16GB is recommended: with 8GB only the smaller build of a model runs, and summaries can fail.
 - ~11GB free disk space for the default models
 
 ## Install Steno
@@ -49,7 +49,7 @@ Setup has three short steps, then you're ready to record.
   <Step title="How Steno thinks">
     Choose where the AI that writes your notes runs:
 
-    - **On this computer**: private and free. About a 7.5 GB download. On a Mac with 8GB of memory Steno selects nothing here, suggests Cloud and also offers **Set up notes later**, which downloads no model: recordings get a transcript, and you choose where notes are written in Settings > AI. If you choose this option anyway, Steno downloads the smaller 4.3 GB build, which may still run out of memory.
+    - **On this computer**: private and free. About a 7.5 GB download. On a Mac with 8GB of memory Steno selects nothing here, suggests Cloud and also offers **Set up notes later**, which downloads no notes model: recordings get a transcript, and you choose where notes are written in Settings > AI. If you choose this option anyway, Steno downloads the smaller 4.3 GB build, which may still run out of memory.
     - **Cloud**: sends text to your summarization provider. The transcription choice on the first screen controls where Steno sends audio. Pick one of three cards:
       - **OpenRouter**, or **Anthropic or OpenAI** (a toggle chooses which): bring your own API key. See [Get an API key](/getting-started/api-key).
       - **LiteLLM**: use your organisation's gateway. Enter its URL and optional virtual key, load its models, pick one and test the connection. See [Use LiteLLM with Steno](/getting-started/litellm).

@@ -11,7 +11,10 @@ import type { ElectronApplication, Page } from '@playwright/test';
  *     (no setup-ollama-and-model call) and Settings > AI then says notes are
  *     not set up, next to the memory notice;
  *   - local can still be chosen, and its download is the smaller GGUF build;
- *   - the step fits the default window with the third card.
+ *   - the step fits the default window with the third card;
+ *   - with nothing chosen, the arrow keys move from the focused card;
+ *   - after "later", the default model can be selected in Settings > AI, which
+ *     sets the notes up.
  * A Mac with 16 GB keeps the old screen: local preselected, no notice, no
  * third card. The backend side (GGUF pull on 8 GB) is in setup-model-reuse.t2,
  * and in tests/test_low_memory_mac.py.
@@ -65,15 +68,45 @@ test('a Mac with 8 GB suggests Cloud and can set up notes later', async ({ launc
   await expect(later).toHaveAttribute('aria-checked', 'true');
   await page.getByRole('button', { name: 'Begin setup' }).click();
   await expect(page.getByRole('heading', { name: "You're ready" })).toBeVisible();
+  await expect(page.locator('[data-setup-done]')).toContainText('Once notes are set up in Settings > AI, you can generate them for it.');
   const calls = await ipcCalls(app);
   expect(calls).toContain('defer-summaries');
   expect(calls).not.toContain('setup-ollama-and-model');
+  // Local, so a cloud key connected earlier sends nothing out.
+  expect(calls).toContain('set-ai-provider');
 
   await page.evaluate(() => {
     window.location.hash = '#/settings?tab=ai';
   });
   await expect(page.locator('[data-notes-not-set-up]')).toBeVisible();
   await expect(page.locator('[data-low-memory-notice]')).toContainText('This Mac has 8 GB of memory');
+  // The configured default is not a choice yet: it can be selected, and that
+  // sets the notes up.
+  await expect(page.getByText('Selected', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Select', exact: true }).first().click();
+  await expect(page.locator('[data-notes-not-set-up]')).toHaveCount(0);
+  expect(await ipcCalls(app)).toContain('set-model');
+});
+
+test('with nothing chosen on 8 GB, the arrow keys start from the focused card', async ({ launchApp }) => {
+  const { page } = await launchApp(mac('8'));
+  await toEngineStep(page);
+  const local = page.getByRole('radio', { name: /On this computer/ });
+  await expect(local).toBeEnabled();
+  await local.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('radio', { name: /Cloud/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(local).toHaveAttribute('aria-checked', 'false');
+});
+
+test('with nothing chosen on 8 GB, ArrowLeft wraps to the last card', async ({ launchApp }) => {
+  const { page } = await launchApp(mac('8'));
+  await toEngineStep(page);
+  const local = page.getByRole('radio', { name: /On this computer/ });
+  await expect(local).toBeEnabled();
+  await local.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('radio', { name: /Set up notes later/ })).toHaveAttribute('aria-checked', 'true');
 });
 
 test('a Mac with 8 GB can still choose a local model, the smaller build', async ({ launchApp }) => {

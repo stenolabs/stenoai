@@ -13,9 +13,12 @@ import {
   useModels,
   usePullModel,
   useSetCurrentModel,
+  useSummariesDeferred,
   useSwitchToFasterBuild,
 } from '@/hooks/useModels';
 import { ModelCard, formatModelSize, isDefaultModel } from '../model-card';
+import { useSystemMemory } from '@/hooks/useSettings';
+import { lowMemoryMac } from '@/lib/systemMemory';
 import { modelMayExceedMemory } from '../model-memory';
 
 // Attribution icon for the local Ollama model list -- matched by prefix
@@ -36,6 +39,8 @@ export function ModelList() {
   const current = useCurrentModel();
   const setCurrent = useSetCurrentModel();
   const pull = usePullModel();
+  const summariesDeferred = useSummariesDeferred();
+  const systemMemory = useSystemMemory();
   const [showDeprecated, setShowDeprecated] = React.useState(false);
   // Backs two distinct triggers that both end in "confirm, then delete one or
   // more tags": the automatic post-switch offer to remove the now-redundant
@@ -97,8 +102,16 @@ export function ModelList() {
   const active = sorted.filter((m) => !m.deprecated);
   const deprecated = sorted.filter((m) => m.deprecated);
 
+  // After "Set up notes later" the configured model is only the default,
+  // not a choice: it must stay selectable, or the notes could never be set
+  // up with it.
+  const deferred = isLocal && summariesDeferred.data === true;
+  // On a Mac with too little memory the model runs from its GGUF build. One
+  // that has only the larger build installed must be able to fetch it.
+  const lowMemory = isLocal && lowMemoryMac(systemMemory.data);
+
   const renderCard = (m: (typeof sorted)[number]) => {
-    const isCurrent = m.name === current.data;
+    const isCurrent = m.name === current.data && !deferred && !(lowMemory && !m.installed);
     // On Apple Silicon, an uninstalled model is pulled straight to its NVFP4
     // sibling (matching what first-run setup's pull_target already does) --
     // config.json still ends up with the canonical GGUF id via models.set()

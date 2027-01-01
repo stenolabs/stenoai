@@ -443,8 +443,10 @@ def _low_memory_runtime_tag(model_name: str, installed: List[str]) -> str:
     if gguf is None or not is_low_memory_mac():
         return model_name
 
+    # Exactly as _ensure_model_available matches, so a tag counted here as
+    # installed is not then downloaded again.
     def present(tag):
-        return any(name == tag or name.startswith(tag + '-') for name in installed)
+        return tag in installed
 
     if present(model_name) and not present(gguf):
         return model_name

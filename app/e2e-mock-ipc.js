@@ -1872,9 +1872,10 @@ function install({ ipcMain, noteWrites }) {
       state.summariesDeferred = true;
       return { success: true };
     },
-    // Choosing a model ends "Set up notes later", as the backend's set-model does.
+    // Choosing a local model ends "Set up notes later", as the backend's
+    // set-model does; one on the user's own server does not.
     'set-model': async (_event, name) => {
-      state.summariesDeferred = false;
+      if (state.provider === 'local') state.summariesDeferred = false;
       return { success: true, model: name };
     },
 

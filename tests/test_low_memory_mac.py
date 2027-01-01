@@ -45,6 +45,17 @@ class IsLowMemoryMacTests(unittest.TestCase):
             real = total_memory_gib()
             self.assertTrue(real is None or real > 0)
 
+    def test_a_figure_that_is_not_a_size_reads_as_unknown(self):
+        from src.config import is_low_memory_mac, total_memory_gib
+        for value in ("0", "-1", "-inf", "nan", "inf"):
+            with mock.patch.dict(os.environ, {"STENOAI_E2E": "1", "STENOAI_E2E_TOTAL_MEMORY_GB": value}):
+                self.assertIsNone(total_memory_gib(), value)
+        with mock.patch.dict(os.environ, {"STENOAI_E2E": ""}), \
+                mock.patch("src.config.os.sysconf", return_value=-1), \
+                mock.patch("src.config.is_apple_silicon", return_value=True):
+            self.assertIsNone(total_memory_gib())
+            self.assertFalse(is_low_memory_mac())
+
 
 class LowMemoryRuntimeTagTests(unittest.TestCase):
     def _tag(self, installed, total=8.0, name="gemma4:e2b-nvfp4"):
@@ -61,7 +72,22 @@ class LowMemoryRuntimeTagTests(unittest.TestCase):
 
     def test_only_nvfp4_installed_is_kept_so_nothing_is_downloaded(self):
         self.assertEqual(self._tag(["gemma4:e2b-nvfp4"]), "gemma4:e2b-nvfp4")
-        self.assertEqual(self._tag(["gemma4:e2b-nvfp4-extra"]), "gemma4:e2b-nvfp4")
+
+    def test_tags_match_exactly_as_the_summarizer_does(self):
+        # A look-alike tag is not the build: counting it would pull NVFP4 again.
+        self.assertEqual(self._tag(["gemma4:e2b-nvfp4-extra"]), "gemma4:e2b-it-qat")
+
+    def test_the_summarizer_downloads_nothing_when_only_nvfp4_is_installed(self):
+        from src.summarizer import OllamaSummarizer
+        summarizer = OllamaSummarizer.__new__(OllamaSummarizer)
+        summarizer.model_name = "gemma4:e2b-nvfp4"
+        listed = mock.Mock(models=[mock.Mock(model="gemma4:e2b-nvfp4")])
+        a, b = _low(8.0)
+        with a, b, mock.patch("src.summarizer.ollama.list", return_value=listed), \
+                mock.patch("src.summarizer.ollama.pull") as pull:
+            self.assertTrue(summarizer._ensure_model_available())
+        pull.assert_not_called()
+        self.assertEqual(summarizer.model_name, "gemma4:e2b-nvfp4")
 
     def test_enough_memory_is_unchanged(self):
         self.assertEqual(self._tag([], total=16.0), "gemma4:e2b-nvfp4")
@@ -128,6 +154,14 @@ class SummariesDeferredTests(unittest.TestCase):
         self.assertEqual(json.loads(got.output), {"summaries_deferred": True})
         runner.invoke(cli, ["set-model", "gemma4:e2b-it-qat"])
         self.assertFalse(self.config.get_summaries_deferred())
+
+    def test_a_model_on_the_users_own_server_keeps_it_deferred(self):
+        from simple_recorder import cli
+        self.config.set_summaries_deferred(True)
+        self.config.set_ai_provider("remote")
+        result = CliRunner().invoke(cli, ["set-model", "qwen3.5:9b"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertTrue(self.config.get_summaries_deferred())
 
     def test_notes_are_written_only_when_not_deferred_on_local(self):
         from simple_recorder import _notes_generated_automatically

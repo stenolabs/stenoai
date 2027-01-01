@@ -7085,8 +7085,9 @@ def set_model(model_name):
 
     success = config.set_model(model_name)
     # Choosing a local model ends "notes set up later": setup and Settings
-    # call this once the model is there.
-    if success and config.get_summaries_deferred():
+    # call this once the model is there. A model on the user's own Ollama
+    # server does not: switching back to local would then download unasked.
+    if success and config.get_ai_provider() == "local" and config.get_summaries_deferred():
         success = config.set_summaries_deferred(False)
 
     if success:

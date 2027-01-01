@@ -511,13 +511,18 @@ def total_memory_gib() -> Optional[float]:
         override = os.environ.get("STENOAI_E2E_TOTAL_MEMORY_GB")
         if override:
             try:
-                return float(override)
+                value = float(override)
             except ValueError:
                 return None
+            return value if math.isfinite(value) and value > 0 else None
     try:
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 3
+        page_size, pages = os.sysconf("SC_PAGE_SIZE"), os.sysconf("SC_PHYS_PAGES")
     except (AttributeError, ValueError, OSError):
         return None
+    # sysconf answers -1 when it cannot tell.
+    if page_size <= 0 or pages <= 0:
+        return None
+    return page_size * pages / 1024 ** 3
 
 
 def is_low_memory_mac() -> bool:

@@ -102,7 +102,7 @@ import {
   useSetupSpeech,
 } from '@/routes/setup/SetupSpeech';
 import { CloudAsrConsentDialog } from '@/routes/settings/ai/OpenAiAsrConfig';
-import { whisperKeys } from '@/hooks/useModels';
+import { modelsKeys, whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
 import { canSeparateSpeakers, cn, isMac, SPEAKER_MODELS_SIZE, SUMMARY_MODEL_SIZE } from '@/lib/utils';
 
@@ -711,7 +711,9 @@ export function Setup() {
     // The organisation sets the provider, so any other choice would be refused.
     setEngineStep('keep');
   }
-  const summaryMode = engineStep === 'choose' ? chosenMode : engineStep;
+  // Nothing shows as chosen until the memory is known: on a Mac with too
+  // little, local is not preselected.
+  const summaryMode = engineStep === 'choose' ? (memoryPending ? null : chosenMode) : engineStep;
   const setSummaryMode = (mode: SummaryMode) => {
     setEngineStep('choose');
     setChosenMode(mode);
@@ -1009,9 +1011,13 @@ export function Setup() {
         if (!connected) throw new Error(t('setup.ollama.connectFirst'));
         setStatus('ollama', 'done', t('setup.ollama.connectedTo', { provider: PROVIDER_NAME[cloudProvider] }));
       } else if (summaryMode === 'later') {
-        // The saved provider stays; while it is the local one, no note is
-        // written and nothing is downloaded until a model is chosen.
+        // Local, so no note is written and nothing is downloaded until a
+        // model or provider is chosen. A cloud key connected on the Cloud
+        // card, or a provider that could not be read, must not keep sending
+        // transcripts out.
+        await setAiProvider.mutateAsync('local');
         const res = await ipc().settings.deferSummaries();
+        void queryClient.invalidateQueries({ queryKey: modelsKeys.summariesDeferred() });
         if (!res.success) throw new Error(t('setup.stepFailed'));
         setStatus('ollama', 'done', t('setup.ollama.later'));
       } else {
@@ -1246,7 +1252,11 @@ export function Setup() {
     if (engineStep === 'keep' || choicesPending) return;
     e.preventDefault();
     const modes: SummaryMode[] = lowMemory ? ['local', 'cloud', 'later'] : ['local', 'cloud'];
-    const at = summaryMode === null || summaryMode === 'keep' ? -1 : modes.indexOf(summaryMode);
+    // From the chosen card, or with none chosen from the focused one (Tab
+    // lands on Local), as radio buttons move.
+    const focused = (document.activeElement as HTMLElement | null)?.dataset.engine as SummaryMode | undefined;
+    const from = summaryMode !== null && summaryMode !== 'keep' ? summaryMode : focused;
+    const at = from ? modes.indexOf(from) : -1;
     const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
     const next = modes[at === -1 ? 0 : (at + step + modes.length) % modes.length];
     setSummaryMode(next);
@@ -1858,7 +1868,9 @@ export function Setup() {
                 {done && (
                   <Panel className="mb-4 p-6 text-center" data-setup-done>
                     <div className="mb-1 font-serif text-[20px] text-foreground">{t('setup.done.cardTitle')}</div>
-                    <Muted className="mx-auto mb-5 max-w-[420px] text-[13px]">{t('setup.done.cardBody')}</Muted>
+                    <Muted className="mx-auto mb-5 max-w-[420px] text-[13px]">
+                      {summaryMode === 'later' ? t('setup.done.cardBodyLater') : t('setup.done.cardBody')}
+                    </Muted>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <Button size="lg" onClick={() => void startFirstNote()}>
                         <Mic aria-hidden="true" />
