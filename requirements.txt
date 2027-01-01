@@ -47,7 +47,7 @@ onnxruntime>=1.17,<1.33
 # batch pipeline AND as the user-selectable engine for languages
 # Parakeet can't speak (Chinese, Japanese, Korean, Arabic, Hindi, …).
 # Cross-platform — Windows wheels are published.
-pywhispercpp>=1.5.0,<1.6
+pywhispercpp>=1.5.3,<1.6
 # >=0.5.0: the chat() `think` param (used to disable reasoning channels for
 # summarization) was introduced in ollama-python 0.5.0; older versions raise
 # TypeError on it, which the streaming path would swallow into an empty summary.

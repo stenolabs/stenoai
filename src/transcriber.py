@@ -56,6 +56,7 @@ from src.speaker_suggestions import (
     determine_recording_type,
 )
 from src.subprocess_env import credential_free_env
+from src.whisper_vad import first_speech_ms, vad_arguments
 
 logger = logging.getLogger(__name__)
 
@@ -3561,46 +3562,6 @@ class WhisperTranscriber:
             pass
         return audio_filepath, None
 
-    @staticmethod
-    def _whisper_vad_model() -> Optional[str]:
-        from src.silero_vad import _resolve_model_path
-
-        try:
-            return str(_resolve_model_path("ggml-silero-v6.2.0.bin"))
-        except FileNotFoundError as e:
-            logger.warning("Transcribing without voice detection: %s", e)
-            return None
-
-    @staticmethod
-    def _first_speech_ms(wav_path: Path) -> Optional[int]:
-        """Where speech starts in a 16 kHz mono WAV, or None if none was found."""
-        import wave
-
-        try:
-            import numpy as np
-
-            from src.silero_vad import VAD_SAMPLE_RATE, SileroProcessor, SpeechEnd
-
-            vad = SileroProcessor()
-            with wave.open(str(wav_path), 'rb') as wf:
-                if (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) != (VAD_SAMPLE_RATE, 1, 2):
-                    return None
-                while True:
-                    pcm = wf.readframes(30 * VAD_SAMPLE_RATE)
-                    samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.0
-                    # An end, not a start: a click starts a run as well, but only
-                    # one long enough to be speech ends with an event.
-                    for event in vad.process(samples) if pcm else vad.flush():
-                        if isinstance(event, SpeechEnd):
-                            return event.start_timestamp_samples * 1000 // VAD_SAMPLE_RATE
-                    if not pcm:
-                        return None
-                    if len(samples) == 30 * VAD_SAMPLE_RATE:
-                        _emit_heartbeat(0, 0)  # total unknown
-        except Exception as e:
-            logger.warning("Could not look for the first speech: %s", e)
-            return None
-
     def _run_whisper_cpp(self, audio_filepath: Path, language: str) -> dict:
         """Call into pywhispercpp on the converted 16 kHz mono WAV.
 
@@ -3611,10 +3572,7 @@ class WhisperTranscriber:
         whisper.cpp is known to emit canned phrases like ``"Thank you."``
         repeatedly on silent input.
 
-        Silence is cut out before decoding (whisper.cpp's own VAD, which maps the
-        times back to the recording). Without that, 30 seconds of it, such as the
-        channel of a caller who joins late, could cost nearly all the speech that
-        followed, and always cost invented phrases.
+        Silence is cut out before decoding, see ``src.whisper_vad``.
         """
         # Detection always runs on the main model; a pinned language may not
         # need it at all (#660), so it is loaded only on this path or as the
@@ -3636,7 +3594,7 @@ class WhisperTranscriber:
                     # whisper.cpp looks at 30 seconds only. If those are silent, it
                     # says English, and the speech is then translated into it.
                     detection_result, _ = self.model.auto_detect_language(
-                        media=str(converted_path), offset_ms=self._first_speech_ms(converted_path) or 0,
+                        media=str(converted_path), offset_ms=first_speech_ms(converted_path) or 0,
                     )
                     if detection_result and len(detection_result) >= 1:
                         detected_language = detection_result[0]
@@ -3680,16 +3638,19 @@ class WhisperTranscriber:
                     transcribe_kwargs["new_segment_callback"] = _on_segment
             except (TypeError, ValueError):
                 pass
-            # Set on every call: the model keeps the parameters of the last one.
-            vad_model = self._whisper_vad_model()
-            segments = decoder.transcribe(
-                **transcribe_kwargs, vad=vad_model is not None, vad_model_path=vad_model or "",
-            )
-            # whisper.cpp reports a VAD that did not load the same way as silence,
-            # and the caller may delete the audio of a silent recording.
-            if vad_model and not segments and self._first_speech_ms(converted_path) is not None:
-                logger.warning("No speech left after whisper.cpp's VAD; transcribing without it")
-                segments = decoder.transcribe(**transcribe_kwargs, vad=False, vad_model_path="")
+            vad = vad_arguments()
+            segments = decoder.transcribe(**transcribe_kwargs, **vad)
+            if vad and segments:
+                self._whisper_vad_works = True
+            elif (
+                vad and not getattr(self, "_whisper_vad_works", False)
+                and first_speech_ms(converted_path) is not None
+            ):
+                # whisper.cpp reports a model it could not load as silence, and
+                # the audio of a silent recording may be deleted. Not once it has
+                # worked: whisper.cpp would then put in times of that earlier run.
+                logger.warning("Nothing left after the voice detection; transcribing without it")
+                segments = decoder.transcribe(**transcribe_kwargs, vad=False)
 
             # Dedup whisper.cpp loop hallucinations: 5+ consecutive identical
             # segments. Preserved from the historical whisper code path.

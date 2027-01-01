@@ -1,5 +1,6 @@
 """whisper.cpp decodes speech only: silence is cut out, and not listened to for the language."""
 
+import importlib.util
 import tempfile
 import unittest
 import wave
@@ -10,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src.transcriber import WhisperTranscriber
+from src.whisper_vad import MIN_SPEECH_MS, vad_arguments
 
 SPEECH = Path(__file__).resolve().parents[1] / "src" / "data" / "lead_in_de.wav"
 RATE = 16000
@@ -32,11 +34,16 @@ class FakeWhisper:
 
 
 class WhisperSilenceTests(unittest.TestCase):
-    def run_on(self, model, *parts, language="auto"):
+    @staticmethod
+    def transcriber(model):
         transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
         transcriber.model = model
         transcriber.model_size = "large-v3-turbo"
         transcriber.backend = "whisper.cpp"
+        return transcriber
+
+    def run_on(self, model, *parts, language="auto", transcriber=None):
+        transcriber = transcriber or self.transcriber(model)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "audio.wav"
             with wave.open(str(path), "wb") as wf:
@@ -72,24 +79,41 @@ class WhisperSilenceTests(unittest.TestCase):
         self.assertIsNone(result["text"])
         self.assertEqual(len(model.calls), 1)
 
-    def test_whisper_gets_the_bundled_voice_detection_model(self):
+    def test_silence_is_cut_out_but_short_words_are_kept(self):
+        arguments = {"vad": True, "vad_model_path": "model.bin"}
         model = FakeWhisper()
-        self.run_on(model, self.speech(), language="de")
-        self.assertIs(model.calls[0]["vad"], True)
-        self.assertTrue(Path(model.calls[0]["vad_model_path"]).is_file())
+        with patch("src.transcriber.vad_arguments", return_value=arguments):
+            self.run_on(model, self.speech(), language="de")
+        self.assertEqual(model.calls, [{"language": "de", **arguments}])
 
-    def test_speech_is_not_lost_when_voice_detection_fails(self):
+    @unittest.skipUnless(importlib.util.find_spec("_pywhispercpp"), "pywhispercpp is not installed")
+    def test_the_bundled_model_is_used_and_short_words_count(self):
+        arguments = vad_arguments()
+        self.assertTrue(Path(arguments["vad_model_path"]).is_file())
+        self.assertEqual(arguments["vad_params"].min_speech_duration_ms, MIN_SPEECH_MS)
+
+    def test_speech_is_not_lost_when_voice_detection_does_not_load(self):
         model = FakeWhisper(heard=["", "Guten Tag"])
-        result = self.run_on(model, self.speech(), self.silence(1), language="de")
+        with patch("src.transcriber.vad_arguments", return_value={"vad": True}):
+            result = self.run_on(model, self.speech(), self.silence(1), language="de")
         self.assertEqual(result["text"], "Guten Tag")
         self.assertEqual([call["vad"] for call in model.calls], [True, False])
 
-    def test_a_missing_voice_detection_model_does_not_stop_the_transcription(self):
+    def test_voice_detection_that_has_worked_is_believed(self):
+        model = FakeWhisper(heard=["Guten Tag", ""])
+        with patch("src.transcriber.vad_arguments", return_value={"vad": True}):
+            transcriber = self.transcriber(model)
+            self.run_on(model, self.speech(), self.silence(1), language="de", transcriber=transcriber)
+            result = self.run_on(model, self.speech(), self.silence(1), language="de", transcriber=transcriber)
+        self.assertIsNone(result["text"])
+        self.assertEqual(len(model.calls), 2)
+
+    def test_a_missing_model_does_not_stop_the_transcription(self):
         model = FakeWhisper()
-        with patch("src.silero_vad._resolve_model_path", side_effect=FileNotFoundError("gone")):
+        with patch("src.whisper_vad._resolve_model_path", side_effect=FileNotFoundError("gone")):
             result = self.run_on(model, self.speech(), language="de")
         self.assertEqual(result["text"], "Guten Tag")
-        self.assertIs(model.calls[0]["vad"], False)
+        self.assertEqual(model.calls, [{"language": "de"}])
 
 
 if __name__ == "__main__":
