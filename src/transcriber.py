@@ -197,6 +197,26 @@ OPENAI_ASR_SOCKET_TIMEOUT_SECONDS = 300
 # but it must still have a finite in-memory bound. Read one byte past the
 # limit so chunked responses and responses without Content-Length fail closed.
 OPENAI_ASR_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+
+def _openai_asr_http_message(status: int) -> str:
+    """The error a failed cloud transcription request reports, note included.
+
+    A rejected key is the usual cause of 401 and 403 and the one the person
+    can fix, so those name it. Nothing from the response is used: its body
+    can echo the key.
+    """
+    if status == 401:
+        return (
+            "The cloud transcription service rejected the API key (openai-asr HTTP 401). "
+            "Check the key in Settings."
+        )
+    if status == 403:
+        return (
+            "The cloud transcription service refused access (openai-asr HTTP 403). "
+            "Check the API key and that it may use this model."
+        )
+    return f"openai-asr HTTP {status}"
 # Providers round timestamps differently. A quarter-second leeway accepts
 # normal frame rounding while rejecting a segment from another request/chunk.
 OPENAI_ASR_TIMESTAMP_TOLERANCE_SECONDS = 0.25
@@ -2916,7 +2936,7 @@ class WhisperTranscriber:
         class _HttpStatusError(RuntimeError):
             def __init__(self, status: int):
                 self.status = status
-                super().__init__(f"openai-asr HTTP {status}")
+                super().__init__(_openai_asr_http_message(status))
 
         def _do_request(
             response_format: str,
