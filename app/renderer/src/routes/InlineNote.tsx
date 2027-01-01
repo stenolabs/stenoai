@@ -88,6 +88,8 @@ interface InlineNoteProps {
   value: NoteDraft;
   handleRef: React.Ref<InlineEditorHandle>;
   onStateChange: (state: InlineSaveState) => void;
+  /** Whether the first-run "edit right in the note" tip may point here. */
+  tipAnchor?: boolean;
 }
 
 /**
@@ -98,7 +100,7 @@ interface InlineNoteProps {
  * coalesced). Nothing main would refuse is ever sent: the draft is validated
  * first and the offending field is marked with the reason.
  */
-export function InlineNote({ summaryFile, cacheKey, value, handleRef, onStateChange }: InlineNoteProps) {
+export function InlineNote({ summaryFile, cacheKey, value, handleRef, onStateChange, tipAnchor = true }: InlineNoteProps) {
   const { mutateAsync } = useAutosaveNote();
 
   // Seeded once. A restored draft keeps only the sections the user changed.
@@ -280,6 +282,7 @@ export function InlineNote({ summaryFile, cacheKey, value, handleRef, onStateCha
       ref={rootRef}
       className="flex flex-col gap-9"
       data-testid="inline-note"
+      data-tip-anchor={tipAnchor ? 'note-body' : undefined}
       onBlur={onBlurNote}
       onKeyDown={onKeyDownNote}
     >

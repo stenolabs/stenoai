@@ -737,3 +737,58 @@ describe('describeEditedSections', () => {
     expect(describeEditedSections('summary' as unknown as string[])).toEqual([]);
   });
 });
+
+const untranscribedNote = () => makeMeeting({
+  session_info: {
+    name: 'Weekly sync', summary_file: SUMMARY_FILE, date: '2026-07-28T10:00:00', notes_generated: false,
+  },
+  summary: '', key_points: [], action_items: [], discussion_areas: [], participants: [], transcript: '',
+} as Partial<Meeting>);
+
+test('a failed re-transcription of a note without a transcript keeps Re-transcribe on the card', async () => {
+  h.recordingAvailable = { data: true };
+  renderDetail(untranscribedNote());
+  fireEvent.click(screen.getByRole('button', { name: 'Re-transcribe recording' }));
+  await clickConfirm(/^Re-transcribe$/);
+  expect(h.retranscribe.mutate).toHaveBeenCalledTimes(1);
+  const options = h.retranscribe.mutate.mock.calls[0][1] as { onError: (e: unknown) => void };
+  await act(async () => options.onError(new Error('Synthetic failure')));
+  const banner = screen.getByTestId('reprocess-retry');
+  // Generate notes needs a transcript, so the banner offers none.
+  expect(within(banner).queryByRole('button')).toBeNull();
+  const card = screen.getByTestId('untranscribed-recording');
+  expect(within(card).getByRole('button', { name: 'Re-transcribe recording' })).toBeTruthy();
+});
+
+test('a refused re-transcription does not offer the same attempt again', async () => {
+  const { ResultError } = await import('@/lib/result');
+  h.recordingAvailable = { data: true };
+  renderDetail(untranscribedNote());
+  fireEvent.click(screen.getByRole('button', { name: 'Re-transcribe recording' }));
+  await clickConfirm(/^Re-transcribe$/);
+  const options = h.retranscribe.mutate.mock.calls[0][1] as { onError: (e: unknown) => void };
+  await act(async () => options.onError(new ResultError('Synthetic refusal', 'retranscribe_no_audio')));
+  expect(screen.getByTestId('reprocess-retry')).toBeTruthy();
+  expect(screen.queryByTestId('untranscribed-recording')).toBeNull();
+});
+
+describe('the first-run editing tip', () => {
+  const anchor = () => screen.getByTestId('inline-note').getAttribute('data-tip-anchor');
+
+  test('points at a note with notes', () => {
+    renderDetail(makeMeeting());
+    expect(anchor()).toBe('note-body');
+  });
+
+  test('not at a note whose card offers Re-transcribe', () => {
+    h.recordingAvailable = { data: true };
+    renderDetail(untranscribedNote());
+    expect(screen.getByTestId('untranscribed-recording')).toBeTruthy();
+    expect(anchor()).toBeNull();
+  });
+
+  test('not at an empty note', () => {
+    renderDetail(makeMeeting({ summary: '', key_points: [], action_items: [], discussion_areas: [] }));
+    expect(anchor()).toBeNull();
+  });
+});

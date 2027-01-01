@@ -20,6 +20,11 @@ export interface ConfirmDialogProps {
   destructive?: boolean;
   onConfirm: () => void | Promise<void>;
   isPending?: boolean;
+  /**
+   * The control to focus again when the dialog closes. Opened without a
+   * Dialog trigger, Radix has none to return to and focus falls to the page.
+   */
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 export function ConfirmDialog({
@@ -32,6 +37,7 @@ export function ConfirmDialog({
   destructive,
   onConfirm,
   isPending,
+  returnFocusRef,
 }: ConfirmDialogProps) {
   const [busy, setBusy] = React.useState(false);
   const pending = busy || isPending;
@@ -58,6 +64,12 @@ export function ConfirmDialog({
         data-pending={pending || undefined}
         closeDisabled={pending}
         className="max-w-md"
+        onCloseAutoFocus={(event) => {
+          const target = returnFocusRef?.current;
+          if (!target || !target.isConnected) return;
+          event.preventDefault();
+          target.focus();
+        }}
       >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
