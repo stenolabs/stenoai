@@ -12,7 +12,9 @@ class WindowsMeetingSession {
     timers = { setTimeout, clearTimeout, setInterval, clearInterval }, detector, timing } = {}) {
     Object.assign(this, { platform, enabled, getSession, getRecordingId, activeApps, clearRecording, log, now, timers });
     this.deferred = new Map(); // meetingKey -> app_id
-    this.detector = detector || new WindowsMeetingDetector({ onEvent, now, timing });
+    this.detector = detector || new WindowsMeetingDetector({
+      onEvent, now, timing, isOwned: (key) => this.getSession()?.meetingKey === key,
+    });
   }
   get isWindows() { return this.platform() === 'win32'; }
   watchConfig(fs, file, readEnabled, changed) {

@@ -26,8 +26,8 @@ function validateSnapshot(e) {
 }
 
 class WindowsMeetingDetector {
-  constructor({ now = () => performance.now(), onEvent = () => {}, timing = TIMING } = {}) {
-    this.now = now; this.onEvent = onEvent; this.timing = timing;
+  constructor({ now = () => performance.now(), onEvent = () => {}, timing = TIMING, isOwned = () => false } = {}) {
+    this.now = now; this.onEvent = onEvent; this.timing = timing; this.isOwned = isOwned;
     this.groups = new Map(); this.lastAt = null; this.sequence = 0;
     // Call apps (not browsers) with an active capture session in the last snapshot.
     this.capturing = new Set();
@@ -48,8 +48,21 @@ class WindowsMeetingDetector {
   // microphone open are held until they have closed it for HOLD_RELEASE_MS.
   // Browsers are left out: one browser is one group whatever its PIDs, so its
   // call already starts nothing new.
-  hold() { for (const process of this.capturing) this.held.set(process, null); }
+  // A call that was on then ends for good once it has been gone that long
+  // (endAfter), so that the next one in the same process, or the same browser,
+  // is a new meeting.
+  hold() {
+    for (const process of this.capturing) this.held.set(process, null);
+    for (const g of this.groups.values()) g.stopped = true;
+  }
   unhold() { this.held.clear(); }
+  // How long a meeting must be gone before it is over. The full time protects a
+  // recording from being cut off, which a call whose recording was stopped by
+  // hand no longer needs, unless it has been given a recording again.
+  endAfter(key, g) {
+    return g.stopped && !this.isOwned(key)
+      ? Math.min(this.timing.end, this.timing.release ?? HOLD_RELEASE_MS) : this.timing.end;
+  }
   isHeld(meetingKey) { return typeof meetingKey === 'string' && this.held.has(meetingKey.split(':')[0]); }
   // A meeting that was not acted on when it began: 'on' with its start event
   // while the last snapshot shows it, 'waiting' while it is out of sight but
@@ -102,12 +115,13 @@ class WindowsMeetingDetector {
         if (g.since === null) g.since = at;
         if (!g.detected && at - g.since >= this.timing.start) {
           g.detected = true;
+          if (this.isHeld(key)) g.stopped = true;
           changes.push([key, g, 'start']);
         }
       } else if (!g.detected) this.groups.delete(key);
       else {
         if (g.missing === null) g.missing = at;
-        if (at - g.missing >= this.timing.end) {
+        if (at - g.missing >= this.endAfter(key, g)) {
           changes.push([key, g, 'stop']); this.groups.delete(key);
         }
       }
