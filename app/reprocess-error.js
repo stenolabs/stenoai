@@ -19,6 +19,20 @@ function classifyReprocessError(error) {
   if (/requires more system memory|\bmodel requires (?:[\d.]+ ?[KMGT]i?B|[\d.]+ B),? but only (?:[\d.]+ ?[KMGT]i?B|[\d.]+ B) (?:is |are )?available\b/i.test(message)) {
     return 'generation_out_of_memory';
   }
+  // A connect attempt that timed out never reached the service: a wrong
+  // address, a firewall or a host that is off, not a slow model. It reads as
+  // a connection failure, whichever way it is worded, so it is checked
+  // before the timeouts below. 10060 is Windows' "Connection timed out", in
+  // the system language; ETIMEDOUT is 110 on Linux and 60 on macOS; httpx
+  // says ConnectTimeout, urllib3 ConnectTimeoutError ("Connection to <host>
+  // timed out"). A read that timed out stays a timeout (below), also when the
+  // socket gave ETIMEDOUT while reading.
+  if (
+    /\[(?:WinError|Errno) (?:10060|110|60)\]|\bConnection timed out\b|\bConnection to \S+ timed out\b|\bConnect(?:ion)?Timeout(?:Error)?\b/i.test(message) &&
+    !/\b(?:Read|Write|Pool)Timeout\b/i.test(message)
+  ) {
+    return 'generation_connection_failed';
+  }
   // Windows words these in the system language ("[WinError 10061] Es konnte
   // keine Verbindung hergestellt werden, ..."), so its error number counts:
   // 10061 refused, 10065/10064 host and 10051/10050 network unreachable or
@@ -34,8 +48,7 @@ function classifyReprocessError(error) {
   if (/rejected the (request|api key)|\b(401|403)\b|unauthorized|authenticationerror/i.test(message)) {
     return 'generation_auth_failed';
   }
-  // 10060 is Windows' "Connection timed out", in the system language.
-  if (/timed? out|timeout|watchdog|\[(?:WinError|Errno) 10060\]/i.test(message)) return 'generation_timeout';
+  if (/timed? out|timeout|watchdog/i.test(message)) return 'generation_timeout';
   if (/out of memory|\bENOMEM\b/i.test(message)) return 'generation_out_of_memory';
   if (/reached its output length limit/i.test(message)) return 'generation_truncated';
   if (/is not configured/i.test(message)) return 'generation_not_configured';
