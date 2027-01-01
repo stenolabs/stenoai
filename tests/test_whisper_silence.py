@@ -1,0 +1,191 @@
+"""whisper.cpp gets no long silence, and its times are those of the recording."""
+
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+
+from src.transcriber import WhisperTranscriber
+from src.whisper_silence import Part, read_first_sounds, read_part, split_at_silence
+
+SPEECH = Path(__file__).resolve().parents[1] / "src" / "data" / "lead_in_de.wav"
+RATE = 16000
+
+
+def silence(seconds):
+    return np.zeros(int(seconds * RATE), dtype="<i2")
+
+
+def speech():
+    with wave.open(str(SPEECH), "rb") as wf:
+        assert (wf.getframerate(), wf.getnchannels()) == (RATE, 1)
+        return np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2")
+
+
+SECONDS = len(speech()) / RATE
+
+
+class FakeWhisper:
+    """Hears one segment from ``t0`` to ``t1`` in all that it gets."""
+
+    def __init__(self, t0=0.0, t1=1.0):
+        self.segment = SimpleNamespace(text="Guten Tag", t0=t0 * 100, t1=t1 * 100)
+        self.told_from = None  # seconds of audio for the language
+        self.heard = []  # the same for the text, per call
+        self.whole_files = 0
+
+    def _seconds(self, media):
+        if isinstance(media, np.ndarray):
+            assert media.dtype == np.float32 and np.abs(media).max() <= 1
+            return len(media) / RATE
+        self.whole_files += 1
+        with wave.open(media, "rb") as wf:
+            return wf.getnframes() / RATE
+
+    def auto_detect_language(self, media=None):
+        self.told_from = self._seconds(media)
+        return ("de", 0.9), {}
+
+    def transcribe(self, media=None, language=None, new_segment_callback=None):
+        self.heard.append(self._seconds(media))
+        return [self.segment]
+
+
+class WhisperSilenceTests(unittest.TestCase):
+    def run_on(self, model, *parts, language="auto"):
+        transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+        transcriber.model = model
+        transcriber.model_size = "large-v3-turbo"
+        transcriber.backend = "whisper.cpp"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audio.wav"
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(RATE)
+                wf.writeframes(np.concatenate(parts).tobytes())
+            with patch.object(transcriber, "_whisper_decoder_for", return_value=model):
+                result = transcriber._run_whisper_cpp(path, language)
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+        return result
+
+    def test_long_silence_is_left_out_for_the_language_and_the_text(self):
+        model = FakeWhisper(t0=0, t1=5 + SECONDS)
+        result = self.run_on(model, silence(40), speech(), silence(30))
+        self.assertAlmostEqual(model.told_from, SECONDS, delta=0.5)
+        self.assertAlmostEqual(model.heard[0], 5 + SECONDS + 5, delta=0.5)
+        self.assertEqual(len(model.heard), 1)
+        self.assertAlmostEqual(result["segments"][0]["start"], 40, delta=0.5)
+        self.assertAlmostEqual(result["segments"][0]["end"], 40 + SECONDS, delta=0.5)
+        self.assertEqual(result["duration_seconds"], 70 + SECONDS)
+
+    def test_what_a_long_silence_separates_is_transcribed_one_by_one(self):
+        loudest = float(np.abs(speech().astype(float)).max())
+        quiet = (speech() * (40 / loudest)).astype("<i2")  # mostly below -70 dBFS
+        model = FakeWhisper(t0=6, t1=7)
+        with patch("src.transcriber._emit_heartbeat") as beat:
+            result = self.run_on(model, speech(), silence(40), quiet, silence(25), speech())
+        self.assertEqual(beat.call_count, 3)
+        self.assertAlmostEqual(model.told_from, 3 * SECONDS, delta=2)
+        self.assertEqual(len(model.heard), 3)
+        for seconds, expected in zip(model.heard, (SECONDS + 5, SECONDS + 10, SECONDS + 5)):
+            self.assertAlmostEqual(seconds, expected, delta=1.5)
+        starts = [segment["start"] for segment in result["segments"]]
+        self.assertAlmostEqual(starts[1], SECONDS + 41, delta=1.5)
+        self.assertAlmostEqual(starts[2], 2 * SECONDS + 66, delta=1.5)
+        self.assertEqual(result["text"], "Guten Tag Guten Tag Guten Tag")
+
+    def test_whisper_hears_the_recording_unchanged(self):
+        sound = np.arange(-20000, 20000, dtype="<i2")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audio.wav"
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(RATE)
+                wf.writeframes(np.concatenate((silence(40), *[sound] * 40, silence(40))).tobytes())
+            (part,) = split_at_silence(path)
+            heard = read_part(path, part)
+            told = read_first_sounds(path, [part])
+        self.assertEqual((heard.dtype, len(told)), (np.float32, 30 * RATE))
+        expected = np.concatenate((silence(5), *[sound] * 40, silence(5)))
+        np.testing.assert_array_equal(heard * 32768, expected)
+        np.testing.assert_array_equal(told * 32768, expected[5 * RATE:35 * RATE])
+
+    def test_other_pauses_are_left_alone(self):
+        model = FakeWhisper()
+        self.run_on(model, silence(15), speech(), silence(19), speech(), silence(15), language="de")
+        self.assertEqual(model.heard, [49 + 2 * SECONDS])
+        self.assertEqual(model.whole_files, 1)
+
+    def test_a_pause_of_exactly_the_limit_is_left_alone_wherever_it_is(self):
+        sound = np.full(RATE // 10, 1000, dtype="<i2")
+        for lead in (0, 7, 121):  # in seconds, the last would not add up
+            model = FakeWhisper()
+            self.run_on(model, *[sound] * lead, sound, silence(20), sound, language="de")
+            self.assertEqual(model.whole_files, 1)
+
+    def test_nothing_is_made_up_for_a_silent_recording(self):
+        dither = np.random.default_rng(1).integers(-1, 2, 40 * RATE).astype("<i2")
+        for silent in (silence(40), dither):
+            model = FakeWhisper()
+            result = self.run_on(model, silent)
+            self.assertEqual((result["text"], result["segments"], model.heard), (None, [], []))
+
+    def test_a_recording_that_is_very_quiet_throughout_is_transcribed(self):
+        loudest = float(np.abs(speech().astype(float)).max())
+        model = FakeWhisper()
+        result = self.run_on(model, (speech() * (20 / loudest)).astype("<i2"), language="de")
+        self.assertEqual(model.heard, [SECONDS])
+        self.assertEqual(result["text"], "Guten Tag")
+
+    def test_a_file_without_audio_is_broken_rather_than_silent(self):
+        model = FakeWhisper()
+        self.run_on(model, silence(0), language="de")
+        self.assertEqual(model.heard, [0])
+
+    def test_a_file_that_was_cut_off_is_transcribed_up_to_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audio.wav"
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(RATE)
+                wf.writeframes(np.concatenate((silence(40), speech(), silence(10))).tobytes())
+            whole = path.read_bytes()
+            path.write_bytes(whole[:-9 * 2 * RATE])
+            (part,) = split_at_silence(path)
+            self.assertAlmostEqual(len(read_part(path, part)) / RATE, 5 + SECONDS + 1, delta=0.5)
+
+    def test_the_language_is_told_from_a_second_at_least(self):
+        model = FakeWhisper()
+        self.run_on(model, silence(40), np.full(10, 1000, dtype="<i2"))
+        self.assertEqual(model.told_from, 1)
+
+    def test_a_file_that_cannot_be_read_goes_to_whisper_as_it_is(self):
+        model = FakeWhisper()
+        with patch("src.whisper_silence._sounds", side_effect=OSError("gone")), \
+            self.assertLogs("src.whisper_silence", "WARNING"):
+            self.run_on(model, silence(40), speech(), language="de")
+        self.assertEqual(model.heard, [40 + SECONDS])
+
+
+class OriginalTimesTests(unittest.TestCase):
+    PART = Part(95 * RATE, 109 * RATE, 100 * RATE, 104 * RATE)
+
+    def test_times_are_shifted(self):
+        self.assertEqual(self.PART.original_times(6, 8), (101, 103))
+        # 8.04 * 16000 is not a whole number.
+        self.assertEqual(self.PART.original_times(8.04, 9), (103.04, 104))
+
+    def test_a_segment_does_not_reach_into_the_silence(self):
+        self.assertEqual(self.PART.original_times(0, 14), (100, 104))
+        self.assertEqual(self.PART.original_times(11, 12), (104, 104))
+
+
+if __name__ == "__main__":
+    unittest.main()

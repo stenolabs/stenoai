@@ -56,6 +56,7 @@ from src.speaker_suggestions import (
     determine_recording_type,
 )
 from src.subprocess_env import credential_free_env
+from src.whisper_silence import read_first_sounds, read_part, split_at_silence
 
 logger = logging.getLogger(__name__)
 
@@ -3589,7 +3590,8 @@ class WhisperTranscriber:
         the decoder toward that language. Loop-hallucination dedup (runs
         of 5+ identical segments) preserved from the whisper-era code —
         whisper.cpp is known to emit canned phrases like ``"Thank you."``
-        repeatedly on silent input.
+        repeatedly on silent input. Long silence is therefore left out,
+        see ``src.whisper_silence``.
         """
         # Detection always runs on the main model; a pinned language may not
         # need it at all (#660), so it is loaded only on this path or as the
@@ -3602,13 +3604,20 @@ class WhisperTranscriber:
         cleanup_converted = converted_path != audio_filepath
 
         try:
+            parts = split_at_silence(converted_path)
+            if parts == []:
+                logger.info("The recording is silent; nothing to transcribe")
+                return {"text": None, "segments": [], "duration_seconds": duration_seconds,
+                        "detected_language": None, "detected_language_probability": None}
+
             resolved_language = language
             detected_language = None
             detected_language_probability = None
 
             if language == "auto":
                 try:
-                    detection_result, _ = self.model.auto_detect_language(media=str(converted_path))
+                    media = read_first_sounds(converted_path, parts) if parts else str(converted_path)
+                    detection_result, _ = self.model.auto_detect_language(media=media)
                     if detection_result and len(detection_result) >= 1:
                         detected_language = detection_result[0]
                         resolved_language = detected_language
@@ -3630,7 +3639,7 @@ class WhisperTranscriber:
             decoder = self._whisper_decoder_for(routing_language)
             if decoder is None:
                 raise RuntimeError("whisper.cpp model not loaded")
-            transcribe_kwargs = {"media": str(converted_path)}
+            transcribe_kwargs = {}
             if resolved_language and resolved_language != "auto":
                 transcribe_kwargs["language"] = resolved_language
             # Per-segment heartbeat: keeps the Electron inactivity watchdog
@@ -3651,7 +3660,14 @@ class WhisperTranscriber:
                     transcribe_kwargs["new_segment_callback"] = _on_segment
             except (TypeError, ValueError):
                 pass
-            segments = decoder.transcribe(**transcribe_kwargs)
+            # Each segment with the part it is from.
+            segments: list = []
+            for part in parts or [None]:
+                media = read_part(converted_path, part) if part else str(converted_path)
+                segments.extend((s, part) for s in decoder.transcribe(media=media, **transcribe_kwargs) or [])
+                del media  # before the next one is read
+                if part:
+                    _emit_heartbeat(len(segments), 0)  # also for a part without text
 
             # Dedup whisper.cpp loop hallucinations: 5+ consecutive identical
             # segments. Preserved from the historical whisper code path.
@@ -3659,9 +3675,9 @@ class WhisperTranscriber:
                 deduped: list = []
                 i = 0
                 while i < len(segments):
-                    text = segments[i].text.strip()
+                    text = segments[i][0].text.strip()
                     run_end = i + 1
-                    while run_end < len(segments) and segments[run_end].text.strip() == text:
+                    while run_end < len(segments) and segments[run_end][0].text.strip() == text:
                         run_end += 1
                     if run_end - i >= 5 and text:
                         # Log the count, not the text: dropped segments are
@@ -3677,12 +3693,17 @@ class WhisperTranscriber:
                         "detected_language": detected_language,
                         "detected_language_probability": detected_language_probability}
 
-            transcript = " ".join(s.text.strip() for s in segments)
+            def times(segment, part):
+                start, end = segment.t0 / 100.0, segment.t1 / 100.0
+                return part.original_times(start, end) if part else (start, end)
+
+            transcript = " ".join(s.text.strip() for s, _ in segments)
             return {
                 "text": transcript.strip() or None,
                 "segments": [
-                    {"text": s.text.strip(), "start": s.t0 / 100.0, "end": s.t1 / 100.0}
-                    for s in segments if s.text.strip()
+                    {"text": s.text.strip(), "start": start, "end": end}
+                    for s, part in segments if s.text.strip()
+                    for start, end in [times(s, part)]
                 ],
                 "duration_seconds": duration_seconds,
                 "detected_language": detected_language,
