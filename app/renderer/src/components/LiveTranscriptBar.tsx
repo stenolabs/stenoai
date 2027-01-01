@@ -13,6 +13,10 @@ import { useLiveTranscriptOpen } from '@/hooks/liveTranscriptOpenStore';
 import { formatElapsed } from '@/lib/utils';
 import { t } from '@/i18n';
 
+// How far from the end still counts as reading along: a new row, or the
+// second-frame settle below, can leave the view a few pixels short of it.
+const FOLLOW_TOLERANCE_PX = 32;
+
 // Format a segment's start offset (seconds since recording start): MM:SS under
 // an hour, H:MM:SS beyond it. The live pipeline already emits per-segment
 // `start` on every LIVE_SEG, so this is a pure render of data we already have.
@@ -79,16 +83,42 @@ export function LiveTranscriptBar() {
   // were browsing past matches and a jump to the new tail would yank the
   // viewport away from what they were reading. They get the new segment
   // automatically once they clear the query.
+  //
+  // Likewise while they have scrolled up to read something earlier: only a
+  // view that was at the end follows new text. Scrolling back to the end
+  // picks it up again, and opening the panel or clearing the search starts
+  // at the end as before.
   const tailText = allSegments[allSegments.length - 1]?.text ?? '';
   const filtering = query.trim().length > 0;
+  const followRef = React.useRef(true);
+  const lastScrollTopRef = React.useRef(0);
+  const onBodyScroll = React.useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const top = el.scrollTop;
+    // Only a move up stops following. Our own jump to the end also fires this
+    // event, and by then a new row may have grown the list past the
+    // tolerance; that must not count as the user leaving the end.
+    if (el.scrollHeight - top - el.clientHeight <= FOLLOW_TOLERANCE_PX) followRef.current = true;
+    else if (top < lastScrollTopRef.current) followRef.current = false;
+    lastScrollTopRef.current = top;
+  }, []);
+  React.useEffect(() => {
+    if (!open || filtering) return;
+    followRef.current = true;
+    lastScrollTopRef.current = bodyRef.current?.scrollTop ?? 0;
+  }, [open, filtering]);
   React.useEffect(() => {
     if (filtering) return;
     if (!open) return;
+    if (!followRef.current) return;
     let second = 0;
     const first = requestAnimationFrame(() => {
       const el = bodyRef.current;
-      if (!el) return;
+      if (!el || !followRef.current) return;
       el.scrollTop = el.scrollHeight;
+      // Measured from here, so a move up that the browser reports in the
+      // same scroll event as this jump still counts as one.
+      lastScrollTopRef.current = el.scrollTop;
       // A row rendered for the first time replaces its reserved intrinsic
       // height with its real one, which can grow the scroller a few pixels
       // *after* the assignment above clamped to the old maximum - leaving the
@@ -96,7 +126,10 @@ export function LiveTranscriptBar() {
       // once that layout has settled.
       second = requestAnimationFrame(() => {
         const node = bodyRef.current;
-        if (node) node.scrollTop = node.scrollHeight;
+        if (node && followRef.current) {
+          node.scrollTop = node.scrollHeight;
+          lastScrollTopRef.current = node.scrollTop;
+        }
       });
     });
     return () => {
@@ -202,6 +235,7 @@ export function LiveTranscriptBar() {
             page without crowding the notes area above. */}
         <div
           ref={bodyRef}
+          onScroll={onBodyScroll}
           className="mv-live-body scrollbar-clean overflow-auto px-3 pb-2"
         >
           <LiveTranscriptBodyState
