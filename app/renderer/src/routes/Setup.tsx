@@ -62,7 +62,7 @@ import {
 } from '@/hooks/useSettings';
 import {
   aiKeys,
-  useAiProvider,
+  useSetupAiProvider,
   useSetAiProvider,
   useSetCloudApiKey,
   useSetCloudModel,
@@ -675,7 +675,7 @@ export function Setup() {
   // Its cloud, remote or organisation provider is kept ('keep') and can be
   // switched in Settings. Otherwise the user chooses here. Null until the saved
   // provider has been read (anew, not from the cache): nothing is selected then.
-  const savedAi = useAiProvider({ refetchOnMount: 'always' });
+  const savedAi = useSetupAiProvider();
   const saved = savedAi.isSuccess && savedAi.isFetchedAfterMount ? savedAi.data : undefined;
   const [engineStep, setEngineStep] = React.useState<'keep' | 'choose' | null>(null);
   const [chosenMode, setChosenMode] = React.useState<SummaryMode | null>('local');

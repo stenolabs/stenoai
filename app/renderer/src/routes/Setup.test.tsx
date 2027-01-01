@@ -66,7 +66,7 @@ async function openEngineStage(
   cached?: string,
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } }),
 ) {
-  if (cached) client.setQueryData(aiKeys.provider(), { ai_provider: cached, cloud_provider: 'openai' });
+  if (cached) client.setQueryData(aiKeys.setupProvider(), { ai_provider: cached, cloud_provider: 'openai' });
   render(<QueryClientProvider client={client}><Setup /></QueryClientProvider>);
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
   await screen.findByRole('button', { name: 'Begin setup' });
@@ -79,6 +79,14 @@ const finish = async () => {
   await waitFor(() => expect(begin().disabled).toBe(false));
   fireEvent.click(begin());
   await screen.findByRole('button', { name: 'Continue to app' });
+};
+// The organisation session ends, and main.js restores the earlier provider.
+// Both namespaces are refreshed, as useOrg does.
+const signOut = async (client: QueryClient, provider: string) => {
+  h.provider = provider;
+  h.signedIn = false;
+  await client.invalidateQueries({ queryKey: orgKeys.all });
+  await client.invalidateQueries({ queryKey: aiKeys.all });
 };
 const changes = () => h.calls.filter((c) => /^ai\.set|^setup\.ollamaAndModel/.test(c));
 
@@ -108,16 +116,31 @@ describe('the summary provider in setup', () => {
     expect(changes()).toEqual([]);
   });
 
-  it.each(['local', 'cloud'])('works as before on a new install, choosing %s', async (choice) => {
+  it('preselects and downloads the local model on a new install', async () => {
     await openEngineStage();
     await waitFor(() => expect(engines()).toEqual(['local*', 'cloud']));
-    if (choice === 'cloud') {
-      fireEvent.click(screen.getByRole('radio', { name: /^Cloud/ }));
-      expect(begin().disabled).toBe(true);
-      fireEvent.click(screen.getByRole('radio', { name: /On this computer/ }));
-    }
     await finish();
     expect(changes()).toEqual(['ai.setProvider:local', 'setup.ollamaAndModel']);
+  });
+
+  it('sets up a cloud service on a new install without a download', async () => {
+    const client = await openEngineStage();
+    await waitFor(() => expect(engines()).toEqual(['local*', 'cloud']));
+    fireEvent.click(screen.getByRole('radio', { name: /^Cloud/ }));
+    expect(begin().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Paste your API key'), { target: { value: 'sk-or-test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    await finish();
+    expect(h.provider).toBe('cloud');
+    // Nor is a half-filled entry left for the chat to take for the setting.
+    expect(client.getQueryData(aiKeys.provider())).toBeUndefined();
+    expect(h.calls).not.toContain('setup.ollamaAndModel');
+  });
+
+  it('does not leave what it read in the cache the rest of the app uses', async () => {
+    const client = await openEngineStage();
+    await waitFor(() => expect(engines()).toEqual(['local*', 'cloud']));
+    expect(client.getQueryData(aiKeys.provider())).toBeUndefined();
   });
 
   it('goes by the provider saved now, not by a cached one', async () => {
@@ -143,24 +166,29 @@ describe('the summary provider in setup', () => {
     ['local', ['local', 'cloud'], true],
   ])('downloads nothing unasked when the organisation gives back %s', async (back, cards, mustChoose) => {
     h.provider = 'adapter';
+    h.signedIn = true;
     const client = await openEngineStage();
+    await waitFor(() => expect(client.getQueryData(orgKeys.status())).toMatchObject({ signedIn: true }));
     await waitFor(() => expect(engines()).toEqual(['keep*']));
-    h.provider = back;
-    await client.invalidateQueries({ queryKey: aiKeys.all });
+    await signOut(client, back);
     await waitFor(() => expect(engines()).toEqual(cards));
+    // The card names the provider that is kept, which is no longer the organisation.
+    if (!mustChoose) {
+      await waitFor(() => expect(screen.getByRole('radio', { name: /^Keep current/ }).textContent).not.toMatch(/organisation/i));
+    }
     await waitFor(() => expect(begin().disabled).toBe(mustChoose));
     expect(changes()).toEqual([]);
   });
 
   it('goes back to the choice on a retry after the organisation gave back local', async () => {
     h.provider = 'adapter';
+    h.signedIn = true;
     h.speechReady = false;
     const client = await openEngineStage();
     await waitFor(() => expect(engines()).toEqual(['keep*']));
     fireEvent.click(begin());
     await screen.findByRole('button', { name: 'Try again' });
-    h.provider = 'local';
-    await client.invalidateQueries({ queryKey: aiKeys.all });
+    await signOut(client, 'local');
     // Until the sign-out is on screen, a retry still keeps the setting.
     await waitFor(() => {
       const retry = screen.queryByRole('button', { name: 'Try again' });
@@ -208,7 +236,7 @@ describe('the summary provider in setup', () => {
     await waitFor(() => expect(client.getQueryData(orgKeys.status())).toMatchObject({ signedIn: false }));
     await act(async () => {
       client.setQueryData(orgKeys.status(), { signedIn: true, everSignedIn: true });
-      client.setQueryData(aiKeys.provider(), { ai_provider: 'local', cloud_provider: 'openai' });
+      client.setQueryData(aiKeys.setupProvider(), { ai_provider: 'local', cloud_provider: 'openai' });
       answer();
     });
     await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('radio', { name: /On this computer/ }).disabled).toBe(false));
@@ -261,8 +289,8 @@ describe('the summary provider in setup', () => {
     h.provider = 'cloud';
     let answer = () => {};
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    client.setQueryData(aiKeys.provider(), { ai_provider: 'cloud', cloud_provider: 'openai' });
-    await client.fetchQuery({ queryKey: aiKeys.provider(), queryFn: () => Promise.reject(new Error('mock')) }).catch(() => {});
+    client.setQueryData(aiKeys.setupProvider(), { ai_provider: 'cloud', cloud_provider: 'openai' });
+    await client.fetchQuery({ queryKey: aiKeys.setupProvider(), queryFn: () => Promise.reject(new Error('mock')) }).catch(() => {});
     h.readProvider = new Promise((resolve) => { answer = resolve; });
     await openEngineStage(undefined, client);
     expect(screen.queryByRole('alert')).toBeNull();
