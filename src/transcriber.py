@@ -3562,6 +3562,14 @@ class WhisperTranscriber:
             pass
         return audio_filepath, None
 
+    @staticmethod
+    def _fresh_whisper_decoder(decoder):
+        """The same model again: whisper.cpp keeps the times of the last voice
+        detection, and puts them into a transcription without one."""
+        import multiprocessing
+
+        return WhisperCppModel(str(decoder.model_path), n_threads=max(1, multiprocessing.cpu_count() - 2))
+
     def _run_whisper_cpp(self, audio_filepath: Path, language: str) -> dict:
         """Call into pywhispercpp on the converted 16 kHz mono WAV.
 
@@ -3640,17 +3648,16 @@ class WhisperTranscriber:
                 pass
             vad = vad_arguments()
             segments = decoder.transcribe(**transcribe_kwargs, **vad)
-            if vad and segments:
-                self._whisper_vad_works = True
+            if segments:
+                decoder.vad_has_worked = True
             elif (
-                vad and not getattr(self, "_whisper_vad_works", False)
+                vad.get("vad") and not getattr(decoder, "vad_has_worked", False)
                 and first_speech_ms(converted_path) is not None
             ):
                 # whisper.cpp reports a model it could not load as silence, and
-                # the audio of a silent recording may be deleted. Not once it has
-                # worked: whisper.cpp would then put in times of that earlier run.
+                # the audio of a silent recording may be deleted.
                 logger.warning("Nothing left after the voice detection; transcribing without it")
-                segments = decoder.transcribe(**transcribe_kwargs, vad=False)
+                segments = self._fresh_whisper_decoder(decoder).transcribe(**transcribe_kwargs)
 
             # Dedup whisper.cpp loop hallucinations: 5+ consecutive identical
             # segments. Preserved from the historical whisper code path.

@@ -93,11 +93,12 @@ class WhisperSilenceTests(unittest.TestCase):
         self.assertEqual(arguments["vad_params"].min_speech_duration_ms, MIN_SPEECH_MS)
 
     def test_speech_is_not_lost_when_voice_detection_does_not_load(self):
-        model = FakeWhisper(heard=["", "Guten Tag"])
-        with patch("src.transcriber.vad_arguments", return_value={"vad": True}):
+        model, fresh = FakeWhisper(heard=[""]), FakeWhisper()
+        with patch("src.transcriber.vad_arguments", return_value={"vad": True}), \
+            patch.object(WhisperTranscriber, "_fresh_whisper_decoder", return_value=fresh):
             result = self.run_on(model, self.speech(), self.silence(1), language="de")
         self.assertEqual(result["text"], "Guten Tag")
-        self.assertEqual([call["vad"] for call in model.calls], [True, False])
+        self.assertEqual((model.calls, fresh.calls), ([{"language": "de", "vad": True}], [{"language": "de"}]))
 
     def test_voice_detection_that_has_worked_is_believed(self):
         model = FakeWhisper(heard=["Guten Tag", ""])
@@ -113,7 +114,7 @@ class WhisperSilenceTests(unittest.TestCase):
         with patch("src.whisper_vad._resolve_model_path", side_effect=FileNotFoundError("gone")):
             result = self.run_on(model, self.speech(), language="de")
         self.assertEqual(result["text"], "Guten Tag")
-        self.assertEqual(model.calls, [{"language": "de"}])
+        self.assertEqual(model.calls, [{"language": "de", "vad": False}])
 
 
 if __name__ == "__main__":

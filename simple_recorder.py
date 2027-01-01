@@ -3087,7 +3087,7 @@ def onnx_selftest_cmd():
 
         # Without it Whisper still transcribes, but loses speech after silence.
         from src.whisper_vad import vad_arguments
-        if not vad_arguments():
+        if not vad_arguments()["vad"]:
             raise RuntimeError("the voice detection model for whisper.cpp is missing")
 
         # Long-file windowing self-check. The actual ASR weights (670 MB)

@@ -24,8 +24,9 @@ _READ_SECONDS = 30
 def vad_arguments() -> dict:
     """The arguments that make pywhispercpp's ``transcribe`` cut out silence.
 
-    Empty if the model is missing. whisper.cpp does not say if it could not load
-    it: that looks like a silent recording.
+    Turned off if the model is missing: pywhispercpp keeps the arguments of the
+    call before. whisper.cpp does not say if it could not load it: that looks
+    like a silent recording.
     """
     try:
         import _pywhispercpp as pw
@@ -36,7 +37,7 @@ def vad_arguments() -> dict:
         return {"vad": True, "vad_model_path": path, "vad_params": params}
     except Exception as e:
         logger.warning("Transcribing without voice detection: %s", e)
-        return {}
+        return {"vad": False}
 
 
 def first_speech_ms(wav_path: Path) -> Optional[int]:
