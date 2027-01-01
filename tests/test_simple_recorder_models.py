@@ -29,7 +29,7 @@ class ListModelsMlxEnrichmentTests(unittest.TestCase):
         # The NVFP4 blob is a different (larger) download than the GGUF
         # entry's own 'size' -- shown separately so the UI doesn't claim the
         # GGUF size while the NVFP4 tag is what's actually installed/pulled.
-        self.assertEqual(e2b_entry["mlx_size"], "6.5GB")
+        self.assertEqual(e2b_entry["mlx_size"], "7.5GB")
         self.assertNotEqual(e2b_entry["mlx_size"], e2b_entry["size"])
         # Only the NVFP4 tag is in the fake `ollama.list()` response above --
         # the GGUF blob itself was never pulled. It must still report as

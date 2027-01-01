@@ -904,8 +904,8 @@ class Config:
     # fresh pull) what "Select" will actually download. Keyed by the NVFP4
     # tag, not the GGUF id, matching how it's looked up in list_models().
     _MLX_SIZES = {
-        "gemma4:e2b-nvfp4": "6.5GB",
-        "gemma4:e4b-nvfp4": "8.8GB",
+        "gemma4:e2b-nvfp4": "7.5GB",
+        "gemma4:e4b-nvfp4": "9.5GB",
         "gemma4:12b-nvfp4": "7.7GB",
     }
 
