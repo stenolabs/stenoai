@@ -89,7 +89,7 @@ class _OnnxSilero:
     bundled anyway for onnx-asr."""
 
     def __init__(self, model_path: Optional[Path] = None):
-        import onnxruntime as ort  # local import: keep module-level light
+        from src.onnx_runtime import ort  # local import: keep module-level light
         # CPUExecutionProvider is fine — the model is tiny and CoreML
         # provider for such a small graph adds more overhead than it saves.
         sess_opts = ort.SessionOptions()
