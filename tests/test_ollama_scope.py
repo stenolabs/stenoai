@@ -23,7 +23,10 @@ class OllamaScopeTests(unittest.TestCase):
         self.assertEqual(score.call_args.args, ("500",))
         command = run.call_args.args[0]
         self.assertEqual(command[0], "busctl")
-        self.assertEqual(command[-8:], ["steno-ollama-4242.scope", "fail", "1", "PIDs", "au", "1", "4242", "0"])
+        self.assertEqual(command[-11:], [
+            "steno-ollama-4242.scope", "fail", "2", "PIDs", "au", "1", "4242",
+            "CollectMode", "s", "inactive-or-failed", "0",
+        ])
 
     def test_busctl_does_not_load_the_bundles_libraries(self):
         _, run = self.protect(frozen=True, env={"LD_LIBRARY_PATH": "/bundle", "LD_LIBRARY_PATH_ORIG": ""})

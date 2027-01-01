@@ -28,7 +28,9 @@ test('Ollama gets its own scope and is the first to be killed', () => {
   protectFromOllamaMemory(4242, deps);
   assert.deepEqual(calls.written, [['/proc/4242/oom_score_adj', '500']]);
   assert.equal(calls.run[0][0], 'busctl');
-  assert.deepEqual(calls.run[0][1].slice(-8), ['steno-ollama-4242.scope', 'fail', '1', 'PIDs', 'au', '1', '4242', '0']);
+  assert.deepEqual(calls.run[0][1].slice(-11), [
+    'steno-ollama-4242.scope', 'fail', '2', 'PIDs', 'au', '1', '4242', 'CollectMode', 's', 'inactive-or-failed', '0',
+  ]);
   assert.deepEqual(calls.logged, []);
 });
 

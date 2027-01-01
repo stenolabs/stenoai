@@ -20,7 +20,9 @@ function scopeArguments(pid) {
     '--user', '--quiet', 'call',
     'org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager',
     'StartTransientUnit', 'ssa(sv)a(sa(sv))',
-    `steno-ollama-${pid}.scope`, 'fail', '1', 'PIDs', 'au', '1', String(pid), '0',
+    `steno-ollama-${pid}.scope`, 'fail', '2', 'PIDs', 'au', '1', String(pid),
+    // Otherwise a scope that ran out of memory stays listed as failed.
+    'CollectMode', 's', 'inactive-or-failed', '0',
   ];
 }
 
@@ -32,7 +34,7 @@ function protectFromOllamaMemory(pid, { platform, fs, execFile, log = () => {} }
   } catch (e) {
     log(`Could not mark Ollama for the OOM killer: ${e.message}`);
   }
-  execFile('busctl', scopeArguments(pid), { env: withoutBackendCredentials(process.env), timeout: 5000 }, (error) => {
+  execFile('busctl', scopeArguments(pid), { env: withoutBackendCredentials(process.env), timeout: 2000 }, (error) => {
     if (error) log(`Could not give Ollama its own systemd scope: ${error.message}`);
   });
 }

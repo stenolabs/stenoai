@@ -381,9 +381,10 @@ def _protect_from_ollama_memory(pid: int) -> None:
                 'busctl', '--user', '--quiet', 'call',
                 'org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager',
                 'StartTransientUnit', 'ssa(sv)a(sa(sv))',
-                f'steno-ollama-{pid}.scope', 'fail', '1', 'PIDs', 'au', '1', str(pid), '0',
+                f'steno-ollama-{pid}.scope', 'fail', '2', 'PIDs', 'au', '1', str(pid),
+                'CollectMode', 's', 'inactive-or-failed', '0',
             ],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True,
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=True,
         )
     except (OSError, subprocess.SubprocessError) as e:
         logger.debug(f"Could not give Ollama its own systemd scope: {e}")
