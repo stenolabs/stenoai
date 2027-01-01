@@ -9,8 +9,9 @@ export const aiKeys = {
   provider: () => [...aiKeys.all, 'provider'] as const,
 };
 
-export function useAiProvider() {
+export function useAiProvider(options: { refetchOnMount?: 'always' } = {}) {
   return useQuery({
+    ...options,
     queryKey: aiKeys.provider(),
     queryFn: async () => unwrap(await ipc().ai.getProvider()),
   });
