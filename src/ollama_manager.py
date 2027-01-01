@@ -353,6 +353,42 @@ def _clear_pid() -> None:
 OLLAMA_EXIT_GRACE_SECONDS = 5
 
 
+def _protect_from_ollama_memory(pid: int) -> None:
+    """Linux: when memory runs out, lose the AI model rather than the whole app.
+
+    systemd stops every process of a unit once the kernel killed one of them for
+    lack of memory, and Ollama would run in the unit of the app. It gets a scope
+    of its own and is marked as the first to go; model processes started later
+    inherit both. Best effort, see app/linux-ollama-scope.js, which does the
+    same for the server Electron starts.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        Path(f"/proc/{pid}/oom_score_adj").write_text("500", encoding="utf-8")
+    except OSError as e:
+        logger.debug(f"Could not mark Ollama for the OOM killer: {e}")
+    env = credential_free_env()
+    if getattr(sys, "frozen", False):
+        # busctl is the system's: it must not load the bundle's libraries.
+        env.pop('LD_LIBRARY_PATH', None)
+        original = env.pop('LD_LIBRARY_PATH_ORIG', '')
+        if original:
+            env['LD_LIBRARY_PATH'] = original
+    try:
+        subprocess.run(
+            [
+                'busctl', '--user', '--quiet', 'call',
+                'org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager',
+                'StartTransientUnit', 'ssa(sv)a(sa(sv))',
+                f'steno-ollama-{pid}.scope', 'fail', '1', 'PIDs', 'au', '1', str(pid), '0',
+            ],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.debug(f"Could not give Ollama its own systemd scope: {e}")
+
+
 def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
     """
     Start the Ollama server if not already running.
@@ -428,6 +464,7 @@ def start_ollama_server(wait: bool = True, timeout: int = 30) -> bool:
             previous_pid_text = _read_pid_text()
             proc = subprocess.Popen([str(ollama_binary), 'serve'], **popen_kwargs)
             _write_pid(proc.pid, ollama_binary)
+            _protect_from_ollama_memory(proc.pid)
 
             if not wait:
                 return True
