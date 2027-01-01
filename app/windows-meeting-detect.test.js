@@ -238,3 +238,62 @@ test('a meeting waiting to be offered again is on, waiting or gone', () => {
   send(8000, zoom);
   assert.equal(state('zoom.exe:200', 'windows:zoom.exe:200:1'), 'on');
 });
+
+test('after a stop by hand, the next call in the same process or browser is a new meeting', () => {
+  const { snapshot, duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  for (const [process, key] of [['ms-teams.exe', 'ms-teams.exe:200'], ['chrome.exe', 'chrome.exe:family']]) {
+    let at = 0; const events = [];
+    const d = new WindowsMeetingDetector({ now: () => at, onEvent: evt => events.push(evt) });
+    const send = (time, rows) => { at = time; d.accept(snapshot(rows)); };
+    const call = process === 'chrome.exe' ? duplex(process, 100) : duplex(process, 200).map(s => ({ ...s, pid: 200 }));
+    send(0, call); send(4000, call);
+    d.hold();
+    send(6000, call);
+    for (at = 8000; at <= 20000; at += 2000) send(at, []);
+    send(26000, call); send(30000, call);
+    assert.deepEqual(events.map(e => [e.event, e.app_id, e.held === true]), [
+      ['start', `windows:${key}:1`, false], ['stop', `windows:${key}:1`, false], ['start', `windows:${key}:2`, false],
+    ]);
+  }
+});
+
+test('the call whose recording was stopped by hand starts nothing while it goes on', () => {
+  const { snapshot, duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  let at = 0; const events = [];
+  const d = new WindowsMeetingDetector({ now: () => at, onEvent: evt => events.push(evt) });
+  const send = (time, rows, healthy = true) => { at = time; d.accept(snapshot(rows, healthy)); };
+  const call = duplex('ms-teams.exe', 200).map(s => ({ ...s, pid: 200 }));
+  const muted = call.filter(s => s.direction === 'render');
+  send(0, call); send(4000, call); d.hold();
+  // A dropout shorter than the hold.
+  send(6000, []); send(12000, []); send(14000, call); send(20000, call);
+  // Microphone closed for much longer than the hold, the others still audible.
+  for (let t = 22000; t <= 90000; t += 2000) send(t, muted);
+  send(92000, call); send(98000, call);
+  // The helper is gone for two minutes, then reports a dropout.
+  send(100000, []); d.suspend(); send(220000, []); send(226000, call); send(232000, call);
+  // Unhealthy snapshots are no evidence of an end either.
+  for (let t = 234000; t <= 260000; t += 2000) send(t, [], false);
+  send(262000, call); send(268000, call);
+  assert.deepEqual(events.map(e => e.event), ['start']);
+});
+
+test('a meeting still takes the full time to end without a stop by hand, or with a recording of its own', () => {
+  const { snapshot, duplex } = require('../dev/windows-meeting/windows-meeting-simulator');
+  const call = duplex('ms-teams.exe', 200).map(s => ({ ...s, pid: 200 }));
+  for (const stopped of [false, true]) {
+    let at = 0; const events = [];
+    const session = { windowsMeeting: true, meetingKey: 'ms-teams.exe:200' };
+    const { WindowsMeetingSession } = require('./windows-meeting-session');
+    const w = new WindowsMeetingSession({
+      platform: () => 'win32', now: () => at, getSession: () => stopped ? session : null, onEvent: evt => events.push(evt),
+    });
+    const send = (time, rows) => { at = time; w.accept(snapshot(rows)); };
+    send(0, call); send(4000, call);
+    if (stopped) w.hold();
+    for (let t = 6000; t < 66000; t += 2000) send(t, []);
+    assert.deepEqual(events.map(e => e.event), ['start']);
+    send(66000, []);
+    assert.deepEqual(events.map(e => e.event), ['start', 'stop']);
+  }
+});
