@@ -92,19 +92,28 @@ async function main() {
     await until('reported when it changed', () => reported.at(-1) === 'StenoWebcam');
     await capture.stop();
 
-    // With Auto detect, the microphone is that of the call only until it is over.
+    // With Auto detect, the microphone is that of the call only until it is over,
+    // whether it was the default one at first or not.
     await until('that recording ended', () => !recordsWith('steno_app'));
-    await setDefault('steno_mic_webcam');
-    record('steno_app', 'steno_mic_webcam');
-    await until('the recording has the microphone of the call', () => recordsWith('steno_app') === 'steno_mic_webcam');
-    capture = await startLoopbackCapture({ isOwn, onCallMicrophone, followsCall: true });
-    capture.stdout.resume();
-    await sleep(1500);
-    await setDefault('steno_mic_headset');
-    await sleep(2000);
-    if (recordsWith('steno_app') !== 'steno_mic_webcam') throw new Error('the recording left the microphone of the call');
-    secondCall.kill();
-    await until('it uses the default one after the call', () => recordsWith('steno_app') === 'steno_mic_headset');
+    let current = secondCall;
+    for (const first of ['steno_mic_webcam', 'steno_mic_headset']) {
+      await setDefault(first);
+      const followed = record('steno_app', 'steno_mic_webcam');
+      await until('the recording has the microphone of the call', () => recordsWith('steno_app') === 'steno_mic_webcam');
+      capture = await startLoopbackCapture({ isOwn, onCallMicrophone, followsCall: true });
+      capture.stdout.resume();
+      await sleep(1500);
+      await setDefault('steno_mic_headset');
+      await sleep(2000);
+      if (recordsWith('steno_app') !== 'steno_mic_webcam') throw new Error('the recording left the microphone of the call');
+      current.kill();
+      await until('it uses the default one after the call', () => recordsWith('steno_app') === 'steno_mic_headset');
+      await capture.stop();
+      followed.kill();
+      await until('that recording ended', () => !recordsWith('steno_app'));
+      current = record('Discord', 'steno_mic_webcam');
+      await until('the next call', async () => await getCallMicrophone(isOwn) === 'StenoWebcam');
+    }
   } finally {
     for (const child of children) child.kill();
     await capture?.stop();

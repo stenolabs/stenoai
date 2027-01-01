@@ -17,23 +17,30 @@ const { propsOf } = require('./linux-loopback-outputs');
 
 /**
  * `update` takes the graph whenever it changed. `setHeld(false)` lets the streams
- * there are follow the default again, `setHeld(true)` takes that back.
+ * follow the default microphone, `setHeld(true)` takes that back.
  *
  * @param {(app: object) => boolean} o.isOwn true for Steno's own streams
  * @param {(text: string) => void} [o.onLog]
  */
 function keepChosenMicrophone({ isOwn, onLog = () => {}, execFile = childProcess.execFile }) {
-  const kept = new Map(); // serial of a stream -> { id, microphone }
+  const streams = new Map(); // serial -> { id, microphone }
   let held = true;
 
-  function run(args) {
+  // One after the other, so that the latest wish wins.
+  const queue = [];
+  function runNext() {
     const options = { env: withoutBackendCredentials(process.env), timeout: 5000, killSignal: 'SIGKILL' };
-    execFile('pw-metadata', args, options, (error) => {
-      if (error) onLog(`could not keep the chosen microphone: ${error.message}`);
+    execFile('pw-metadata', queue[0], options, (error) => {
+      if (error) onLog(`could not set the microphone to record with: ${error.message}`);
+      queue.shift();
+      if (queue.length > 0) runNext();
     });
   }
-  const keep = ({ id, microphone }) => run(['--', String(id), 'target.object', microphone, 'Spa:String']);
-  const release = ({ id }) => run(['-d', String(id), 'target.object']);
+  function apply({ id, microphone }) {
+    // -1 is the default one. Without an entry, the stream's own target counts.
+    queue.push(['--', String(id), 'target.object', ...(held ? [microphone, 'Spa:String'] : ['-1', 'Spa:Id'])]);
+    if (queue.length === 1) runNext();
+  }
 
   return {
     update(graph) {
@@ -49,18 +56,17 @@ function keepChosenMicrophone({ isOwn, onLog = () => {}, execFile = childProcess
         // PipeWire gives the id of a stream that is gone to the next one.
         found.set(props['object.serial'] ?? stream.id, { id: stream.id, microphone: String(props['target.object']) });
       }
-      for (const serial of kept.keys()) if (!found.has(serial)) kept.delete(serial);
+      for (const serial of streams.keys()) if (!found.has(serial)) streams.delete(serial);
       for (const [serial, stream] of found) {
-        if (kept.has(serial)) continue;
-        kept.set(serial, stream);
-        // Also when not held: opened for a call that is yet to be reported.
-        keep(stream);
+        if (streams.has(serial)) continue;
+        streams.set(serial, stream);
+        apply(stream);
       }
     },
     setHeld(value) {
       if (value === held) return;
       held = value;
-      for (const stream of kept.values()) (held ? keep : release)(stream);
+      for (const stream of streams.values()) apply(stream);
     },
   };
 }

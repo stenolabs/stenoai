@@ -56,13 +56,35 @@ test('the microphone of a call is let go when the call is over', () => {
   setHeld(true);
   assert.equal(calls.length, 1);
   setHeld(false);
-  assert.deepEqual(calls.at(-1), ['pw-metadata', '-d', '10', 'target.object']);
+  assert.deepEqual(calls.at(-1), ['pw-metadata', '--', '10', 'target.object', '-1', 'Spa:Id']);
+  // The level meter opens one after a pause.
+  apply(stream(11));
+  assert.deepEqual(calls.at(-1), ['pw-metadata', '--', '11', 'target.object', '-1', 'Spa:Id']);
+  apply({ id: 11, info: null });
   // The next call uses the same one.
   setHeld(true);
   assert.deepEqual(calls.at(-1), ['pw-metadata', '--', '10', 'target.object', 'usb-mic', 'Spa:String']);
   apply({ id: 10, info: null });
   setHeld(false);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
+});
+
+test('the latest wish wins', () => {
+  const graph = createGraph();
+  const started = [];
+  const chosen = keepChosenMicrophone({
+    isOwn: () => true,
+    execFile: (_file, args, _options, done) => started.push({ target: args[3], done }),
+  });
+  graph.apply([CLIENT, stream(10)]);
+  chosen.update(graph);
+  chosen.setHeld(false);
+  chosen.setHeld(true);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(started.length, i + 1);
+    started[i].done(null);
+  }
+  assert.deepEqual(started.map((s) => s.target), ['usb-mic', '-1', 'usb-mic']);
 });
 
 test('only streams of Steno that asked for a microphone', () => {
