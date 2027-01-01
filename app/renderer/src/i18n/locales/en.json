@@ -910,6 +910,7 @@
   "meeting.unshare": "Unshare",
   "meeting.retranscribeConfirm.title": "Re-transcribe this recording?",
   "meeting.retranscribeConfirm.description": "This re-runs transcription with your current transcription settings, replacing the transcript and regenerating the summary.",
+  "meeting.retranscribeConfirm.removesRecording": "Save recordings is off, so the recording will be deleted from this computer once the new transcript is saved, unless the transcript looks incomplete.",
   "meeting.retranscribeConfirm.action": "Re-transcribe",
   "meeting.noteViewAria": "Note view",
   "meeting.generatingEllipsis": "Generating…",
