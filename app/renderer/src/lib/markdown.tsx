@@ -69,13 +69,15 @@ function CitationButton({ children, value }: React.ComponentProps<'button'> & Ex
   const citations = React.useContext(Citations);
   const seconds = Number(value);
   if (!citations?.has(seconds)) return <>{children}</>;
+  const label = t('chat.citation.open', { time: String(children) });
   return (
     <button
       type="button"
       data-testid="chat-citation"
       className="cursor-pointer border-0 bg-transparent p-0 tabular-nums underline underline-offset-2"
       style={{ color: 'inherit', font: 'inherit' }}
-      title={t('chat.citation.open')}
+      title={label}
+      aria-label={label}
       onClick={() => citations.open(seconds)}
     >
       {children}

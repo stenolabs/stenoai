@@ -3126,6 +3126,10 @@ function install({ ipcMain, noteWrites }) {
         const finish = () => {
           if (event.sender.isDestroyed()) return;
           if (documents) event.sender.send('query-tool-step', { queryId, step: contextStep });
+          // Which context the answer read decides whether its times are links (AskBar).
+          else if (process.env.STENOAI_E2E_SEED_DIARISED_EXPORT === 'long') {
+            event.sender.send('query-tool-step', { queryId, step: { id: 'context', source: 'context', connection: '', tool: request.scope, title: null } });
+          }
           event.sender.send('query-chunk', { queryId, chunk: reply });
           event.sender.send('query-done', { queryId, success: true });
         };

@@ -49,14 +49,14 @@ class ChatQueryTests(unittest.TestCase):
         timed = '[00:01] [You] Ship Friday.\n\n[1:02:03] [Others] Agreed.'
         with tempfile.TemporaryDirectory() as directory:
             file = Path(directory) / 'meeting_summary.json'
-            for scope, transcript, expected in (
-                ('meeting', timed, True),
-                ('meeting', '[You] Ship Friday.', False),
-                ('meeting', 'Standup moved to [10:30] tomorrow.', False),
-                ('live', timed, False),
+            for scope, transcript, user_notes, expected in (
+                ('meeting', timed, '', True),
+                ('meeting', '[You] Ship Friday.', '[10:30] [Team] Standup', False),
+                ('meeting', 'Standup moved to [10:30] tomorrow.', '', False),
+                ('live', timed, '', False),
             ):
                 with self.subTest(scope=scope, transcript=transcript):
-                    file.write_text(json.dumps({'transcript': transcript}), encoding='utf-8')
+                    file.write_text(json.dumps({'transcript': transcript, 'user_notes': user_notes}), encoding='utf-8')
                     prompt = build_prompt({'scope': scope, 'file': str(file), 'question': 'When?'}, self.config, Mock(), Mock())
                     self.assertEqual(CITATION_INSTRUCTIONS in prompt, expected)
 

@@ -31,18 +31,39 @@ test('a cited time opens the transcript at that turn', async ({ launchApp }) => 
   await expect(cited).toHaveText('Turn number 241.');
   await expect(cited).toBeInViewport();
 
-  // Back to the chat, then a second citation after a search in the transcript.
-  await transcript.getByPlaceholder('Search transcript').fill('number 3');
-  await expect(cited).toHaveCount(0);
+  // Back to the chat. With the transcript opened over it by hand, a citation
+  // reached by keyboard clears the search that would hide its turn.
+  const search = transcript.getByPlaceholder('Search transcript');
+  const toggle = page.getByTestId('transcript-toggle');
   await composer.getByRole('textbox').click();
   await expect(transcript).toHaveCount(0);
-  await citations.last().click();
-  await expect(cited).toHaveText('Turn number 299.');
-  await expect(cited).toBeInViewport();
-
-  // Opened by hand, the transcript starts at the top with nothing marked.
-  await page.getByTestId('transcript-toggle').click();
-  await page.getByTestId('transcript-toggle').click();
+  await toggle.click();
   await expect(transcript.getByText('Turn number 0.', { exact: true })).toBeInViewport();
   await expect(cited).toHaveCount(0);
+  await search.fill('number 3');
+  await citations.last().press('Enter');
+  await expect(search).toHaveValue('');
+  await expect(cited).toHaveText('Turn number 299.');
+  await expect(cited).toBeInViewport();
+  await expect(transcript.getByRole('region', { name: 'Transcript' })).toBeFocused();
+});
+
+test('an answer given while recording has no links in the saved note', async ({ launchApp }) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_SEED_MEETING: '1', STENOAI_E2E_SEED_DIARISED_EXPORT: 'long' },
+  });
+  const answer = (tool: string) => ({
+    role: 'assistant' as const, content: `From ${tool} [40:10].`, ts: 1, context: '__meeting__',
+    steps: [{ id: 'context', source: 'context' as const, connection: '', tool, title: null }],
+  });
+  await page.evaluate((messages) => window.stenoai.chat.save({ sessions: [{
+    id: 's', name: 'Saved chat', summaryFile: 'epsilon_summary.json', messages, createdAt: 1, updatedAt: 1,
+  }] }), [answer('live'), answer('meeting')]);
+  await page.reload();
+  await page.evaluate(() => { window.location.hash = '#/meetings/epsilon_summary.json'; });
+  const composer = page.locator('[data-ask-bar]');
+  await composer.getByRole('textbox').click();
+  await expect(composer.getByText('From live [40:10].')).toBeVisible();
+  await expect(page.getByTestId('chat-citation')).toHaveCount(1);
 });

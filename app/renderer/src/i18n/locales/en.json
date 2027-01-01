@@ -69,7 +69,7 @@
   "chat.general.placeholder": "Ask anything…",
   "chat.context.label": "Context: {{context}}",
   "chat.error": "Unable to answer. Please try again.",
-  "chat.citation.open": "Show in transcript",
+  "chat.citation.open": "Show {{time}} in transcript",
   "chat.saveError": "Could not save this chat update. Keep this window open and try again.",
   "chat.saveRetry": "Try again",
   "chat.saveDismiss": "Dismiss",

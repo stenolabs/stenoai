@@ -3,6 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { Search as SearchIcon } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { t } from '@/i18n';
 import { useMeeting } from '@/hooks/useMeetings';
 import { parseTranscript, type Segment } from '@/lib/transcriptSegments';
 import { turnIndexBySecond } from '@/lib/citations';
@@ -94,8 +95,12 @@ function TranscriptBody({
     setScrolledTo(target);
     if (target) setQuery('');
   }
+  // Once per click: a transcript that changes later must not scroll away from
+  // what the user is reading or take the focus from the search.
+  const shownRef = React.useRef<TranscriptTarget | null>(null);
   React.useEffect(() => {
-    if (!target || targetIndex === -1) return;
+    if (!target || targetIndex === -1 || shownRef.current === target) return;
+    shownRef.current = target;
     rowVirtualizer.scrollToIndex(targetIndex, { align: 'center' });
     // Keyboard and screen reader users land in the transcript too.
     parentRef.current?.focus({ preventScroll: true });
@@ -122,7 +127,13 @@ function TranscriptBody({
         />
       </div>
 
-      <div ref={parentRef} tabIndex={-1} className="min-h-0 flex-1 overflow-auto px-3 pb-3 outline-none">
+      <div
+        ref={parentRef}
+        role="region"
+        aria-label={t('askBar.transcript.title')}
+        tabIndex={0}
+        className="min-h-0 flex-1 overflow-auto px-3 pb-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[color:var(--focus-ring)]"
+      >
         <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative' }}>
           {rowVirtualizer.getVirtualItems().map((virtualRow) => {
             const segment = filtered[virtualRow.index];

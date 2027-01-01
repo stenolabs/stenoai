@@ -13,24 +13,21 @@ function toSeconds(time: string): number {
 }
 
 /**
- * The index of the turn that starts at each second. A second is left out when
- * it does not name one passage: a resumed recording counts from 00:00 again,
- * so the same time can stand for two different moments. Neighbouring turns in
- * the same second are one passage, and its first turn is used.
+ * The index of the turn that starts at each second. A second with more than
+ * one turn is left out: a resumed recording counts from 00:00 again, so the
+ * same time can stand for two different moments.
  */
 export function turnIndexBySecond(segments: readonly Segment[]): Map<number, number> {
-  const first = new Map<number, number>();
-  const last = new Map<number, number>();
-  const ambiguous = new Set<number>();
+  const turns = new Map<number, number>();
+  const repeated = new Set<number>();
   segments.forEach((segment, index) => {
     if (!segment.timestamp) return;
     const seconds = toSeconds(segment.timestamp);
-    if (!first.has(seconds)) first.set(seconds, index);
-    else if (last.get(seconds) !== index - 1) ambiguous.add(seconds);
-    last.set(seconds, index);
+    if (turns.has(seconds)) repeated.add(seconds);
+    turns.set(seconds, index);
   });
-  ambiguous.forEach((seconds) => first.delete(seconds));
-  return first;
+  repeated.forEach((seconds) => turns.delete(seconds));
+  return turns;
 }
 
 interface MarkdownNode {

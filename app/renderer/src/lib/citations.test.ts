@@ -11,12 +11,10 @@ describe('turnIndexBySecond', () => {
     expect(turns('[00:05] [You] a\n\n[1:00:05] [Others] b')).toEqual([[5, 0], [3605, 1]]);
   });
 
-  test('neighbouring turns in one second are one passage', () => {
-    expect(turns('[00:05] [You] a\n\n[00:05] [Others] b')).toEqual([[5, 0]]);
-  });
-
   test('a time a resumed recording repeats names no passage', () => {
     expect(turns('[00:05] [You] a\n\n[00:09] [You] b\n\n[00:05] [Others] c')).toEqual([[9, 1]]);
+    // The first recording can end at the very second the next one starts with.
+    expect(turns('[00:05] [You] a\n\n--- Resumed 10:30 ---\n\n[00:05] [Others] b')).toEqual([]);
   });
 
   test('a transcript without times has none', () => {

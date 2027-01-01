@@ -29,7 +29,7 @@ import { t } from '@/i18n';
 import { AgentRecord, LiveAgentTrail, actionRecords } from '@/components/chat/ChatAgentTrail';
 import { FolderScopePicker, GENERAL_SCOPE, MEETING_SCOPE, ORG_SHARED_SCOPE } from '@/components/FolderScopePicker';
 import { boundedChatHistory } from '@/lib/chat';
-import type { ChatRequest } from '@/lib/ipc';
+import type { ChatRequest, ChatToolStep } from '@/lib/ipc';
 import { buildTranscriptBundle } from '@/lib/transcriptBundle';
 import { aiErrorCode, aiErrorSavedText } from '@/lib/aiError';
 import { AiErrorNotice } from '@/components/chat/AiErrorNotice';
@@ -489,7 +489,7 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
             <MessageList
               messages={session?.messages ?? []}
               liveText={showStream ? (activeStream?.text ?? '') : ''}
-              liveCitations={scope === MEETING_SCOPE ? citations : null}
+              liveCitations={readSavedNote(activeStream?.steps) ? citations : null}
               citations={citations}
               streaming={showStream}
               onRetry={isStreaming || submitting ? undefined : () => {
@@ -736,6 +736,12 @@ function SessionDropdown({ sessions, activeId, onPick, onDelete }: SessionDropdo
 // Message list + bubbles
 // ---------------------------------------------------------------------------
 
+/** Whether an answer was based on this saved note. One given while recording
+ *  was not: its times count from a recording that had yet to join the note. */
+function readSavedNote(steps?: ChatToolStep[]): boolean {
+  return steps?.some((s) => s.source === 'context' && s.tool === 'meeting') ?? false;
+}
+
 interface MessageListProps {
   messages: ChatMessage[];
   liveText: string;
@@ -753,7 +759,7 @@ function MessageList({ messages, liveText, streaming, trail, onRetry, citations,
   return (
     <div className="flex flex-col gap-3">
       {messages.map((m, i) => (
-        <MessageBubble key={i} message={m} citations={m.context === MEETING_SCOPE ? citations : null} onRetry={i === messages.length - 1 && !streaming ? onRetry : undefined} />
+        <MessageBubble key={i} message={m} citations={readSavedNote(m.steps) ? citations : null} onRetry={i === messages.length - 1 && !streaming ? onRetry : undefined} />
       ))}
       {streaming && trail}
       {streaming && (
