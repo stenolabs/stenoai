@@ -160,7 +160,9 @@ function classifySummarizationStreamError(message) {
   // Ollama's own server error when a model doesn't fit in available RAM,
   // e.g. "model requires more system memory (10.5 GiB) than is available
   // (8.0 GiB)" -- distinct from model_unavailable (the model IS installed).
-  if (/requires more system memory/i.test(msg)) return 'insufficient_memory';
+  // Short on GPU memory it says "model requires 6.9 GiB but only 4.8 GiB are
+  // available (after 512.0 MiB overhead)" instead.
+  if (/requires more system memory|\bmodel requires (?:[\d.]+ ?[KMGT]i?B|[\d.]+ B),? but only (?:[\d.]+ ?[KMGT]i?B|[\d.]+ B) (?:is |are )?available\b/i.test(msg)) return 'insufficient_memory';
   if (/too long to summarize even after chunking/i.test(msg)) return 'context_overflow';
   // Deliberately matches just "returned (an) empty result/response/summary/
   // report" with no trailing anchor (e.g. NOT "...after retry") -- anchoring

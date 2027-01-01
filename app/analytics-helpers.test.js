@@ -266,6 +266,22 @@ test('classifySummarizationStreamError catches Ollama dying mid-stream and runni
     classifySummarizationStreamError('model requires more system memory (10.5 GiB) than is available (8.0 GiB)'),
     'insufficient_memory',
   );
+  assert.strictEqual(
+    classifySummarizationStreamError('model requires 6.9 GiB but only 4.8 GiB are available (after 512.0 MiB overhead)'),
+    'insufficient_memory',
+  );
+  assert.strictEqual(
+    classifySummarizationStreamError('model requires 4 GPUs but only 2 are available'),
+    'unknown',
+  );
+  assert.strictEqual(
+    classifySummarizationStreamError('model requires 6.9 GiB but only 0 B are available (after 512.0 MiB overhead)'),
+    'insufficient_memory',
+  );
+  assert.strictEqual(
+    classifySummarizationStreamError('model requires 6.9 GiB of disk space but only 4.8 GiB are available'),
+    'unknown',
+  );
 });
 
 test('classifySummarizationStreamError never leaks raw third-party/opaque text -- unmatched messages fall to unknown', () => {
