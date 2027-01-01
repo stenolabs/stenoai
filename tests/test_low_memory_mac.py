@@ -163,6 +163,34 @@ class SummariesDeferredTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertTrue(self.config.get_summaries_deferred())
 
+    def test_set_model_writes_the_model_and_the_end_of_deferred_in_one_save(self):
+        from simple_recorder import cli
+        self.config.set_model("gemma4:e2b-it-qat")
+        self.config.set_summaries_deferred(True)
+        saves = []
+        real_save = self.config._save
+
+        def save():
+            saves.append((self.config._config.get("model"), self.config._config.get("summaries_deferred")))
+            return real_save()
+
+        with mock.patch.object(self.config, "_save", side_effect=save):
+            result = CliRunner().invoke(cli, ["set-model", "qwen3.5:9b"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(saves, [("qwen3.5:9b", False)])
+
+    def test_a_failed_save_changes_neither_on_disk(self):
+        from src.config import Config
+        from simple_recorder import cli
+        self.config.set_model("gemma4:e2b-it-qat")
+        self.config.set_summaries_deferred(True)
+        with mock.patch.object(self.config, "_save", return_value=False):
+            result = CliRunner().invoke(cli, ["set-model", "qwen3.5:9b"])
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        on_disk = Config(config_path=self.config.config_path)
+        self.assertEqual(on_disk.get_model(), "gemma4:e2b-it-qat")
+        self.assertTrue(on_disk.get_summaries_deferred())
+
     def test_notes_are_written_only_when_not_deferred_on_local(self):
         from simple_recorder import _notes_generated_automatically
         self.config.set_auto_summarize_enabled(True)

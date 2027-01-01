@@ -1886,7 +1886,7 @@ function install({ ipcMain, noteWrites }) {
 
     // Memory for the low-memory Mac notices; STENOAI_E2E_TOTAL_MEMORY_GB sets
     // it, as for the real handler (system-memory.js).
-    'get-system-memory': async () => ({ success: true, total_gb: mockTotalMemoryGb() }),
+    'get-system-memory': async () => ({ success: true, total_gb: mockTotalMemoryGb(), apple_silicon: true }),
     'get-summaries-deferred': async () => ({ success: true, summaries_deferred: state.summariesDeferred }),
     'defer-summaries': async () => {
       state.summariesDeferred = true;
@@ -1895,9 +1895,13 @@ function install({ ipcMain, noteWrites }) {
     // Choosing a local model ends "Set up notes later", as the backend's
     // set-model does; one on the user's own server does not.
     'set-model': async (_event, name) => {
+      state.model = name;
       if (state.provider === 'local') state.summariesDeferred = false;
       return { success: true, model: name };
     },
+    // The chosen model, as set-model left it; the catalog stays in DEFAULTS.
+    'get-current-model': async () => ({ success: true, model: state.model }),
+    'list-models': async () => ({ ...DEFAULTS['list-models'], current_model: state.model }),
 
     // Caller recognition row: macOS-shaped and stateful like the toggle above.
     // set answers with the whole settings shape, as main does, since the
@@ -2974,6 +2978,7 @@ function install({ ipcMain, noteWrites }) {
         },
       },
     },
+    // get-current-model lives in MOCKS (reads what set-model stored).
     'get-current-model': { success: true, model: 'gemma4:e2b-it-qat' },
     // get-queue-status lives in MOCKS (stateful recording machine) — its idle
     // shape is identical to the static default that used to sit here.

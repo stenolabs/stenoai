@@ -3322,7 +3322,7 @@ def defer_summaries_cmd():
     """"Set up notes later" in first-run setup: record and transcribe now,
     choose where notes are written in Settings. Downloads nothing and keeps
     the provider; while it is the local one, no note is written (see
-    Config.notes_generated_automatically)."""
+    _notes_generated_automatically)."""
     from src.config import get_config
     ok = get_config().set_summaries_deferred(True)
     print(json.dumps({"success": bool(ok)}))
@@ -7102,12 +7102,14 @@ def set_model(model_name):
         print(f"Supported models: {', '.join(config.SUPPORTED_MODELS.keys())}")
         print(f"Setting anyway (make sure it's installed with 'ollama pull {model_name}')")
 
-    success = config.set_model(model_name)
     # Choosing a local model ends "notes set up later": setup and Settings
     # call this once the model is there. A model on the user's own Ollama
     # server does not: switching back to local would then download unasked.
-    if success and config.get_ai_provider() == "local" and config.get_summaries_deferred():
-        success = config.set_summaries_deferred(False)
+    # Both are written in one save, so a failure leaves neither changed.
+    success = config.set_model(
+        model_name,
+        end_deferred=config.get_ai_provider() == "local" and config.get_summaries_deferred(),
+    )
 
     if success:
         print(f"SUCCESS: Model set to {model_name}")

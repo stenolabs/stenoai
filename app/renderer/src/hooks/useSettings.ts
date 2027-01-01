@@ -584,13 +584,16 @@ export function useAutoSummarizeSetting() {
   });
 }
 
-/** This computer's memory in GiB, or null when it cannot be read. */
+/**
+ * This Apple Silicon Mac's memory in GiB, for the low-memory notices; null
+ * on any other computer, an Intel Mac included, and when it cannot be read.
+ */
 export function useSystemMemory() {
   return useQuery({
     queryKey: settingsKeys.systemMemory(),
     queryFn: async () => {
       const res = await ipc().settings.getSystemMemory();
-      return res.success ? res.total_gb : null;
+      return res.success && res.apple_silicon === true ? res.total_gb : null;
     },
     staleTime: Infinity,
   });

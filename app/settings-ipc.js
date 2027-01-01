@@ -24,7 +24,7 @@
  *   - updatesComeFromSystem  whether something else updates it, not Steno
  */
 
-const { totalMemoryGb } = require('./system-memory');
+const { totalMemoryGb, isAppleSilicon } = require('./system-memory');
 
 function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended, updatesComeFromSystem }) {
   ipcMain.handle('get-keep-recordings', async () => {
@@ -62,7 +62,9 @@ function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstal
   // Memory for the low-memory Mac notices (setup, Settings > AI).
   ipcMain.handle('get-system-memory', async () => {
     const totalGb = totalMemoryGb();
-    return totalGb === null ? { success: false, error: 'unknown' } : { success: true, total_gb: totalGb };
+    return totalGb === null
+      ? { success: false, error: 'unknown' }
+      : { success: true, total_gb: totalGb, apple_silicon: isAppleSilicon() };
   });
 
   ipcMain.handle('get-summaries-deferred', async () => {

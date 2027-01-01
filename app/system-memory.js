@@ -17,4 +17,10 @@ function totalMemoryGb(env = process.env, totalmem = os.totalmem) {
   return totalmem() / 1024 ** 3;
 }
 
-module.exports = { totalMemoryGb };
+// The notices are about Apple Silicon Macs only, as on the backend
+// (src/config.py is_low_memory_mac): an Intel Mac keeps its setup.
+function isAppleSilicon(platform = process.platform, arch = process.arch) {
+  return platform === 'darwin' && arch === 'arm64';
+}
+
+module.exports = { totalMemoryGb, isAppleSilicon };

@@ -1580,12 +1580,13 @@ class Config:
         """Get the configured model name."""
         return self._config.get("model", self.DEFAULT_MODEL)
 
-    def set_model(self, model_name: str) -> bool:
+    def set_model(self, model_name: str, end_deferred: bool = False) -> bool:
         """
         Set the model to use for summarization.
 
         Args:
             model_name: Name of the model (e.g., "llama3.1:8b")
+            end_deferred: Also clear "notes set up later", in the same save.
 
         Returns:
             True if saved successfully, False otherwise
@@ -1595,6 +1596,8 @@ class Config:
             logger.warning(f"Model {model_name} not in supported list, but allowing anyway")
 
         self._config["model"] = model_name
+        if end_deferred:
+            self._config["summaries_deferred"] = False
         return self._save()
 
     # --- Report templates ---------------------------------------------------

@@ -107,7 +107,9 @@ export function ModelList() {
   // up with it.
   const deferred = isLocal && summariesDeferred.data === true;
   // On a Mac with too little memory the model runs from its GGUF build. One
-  // that has only the larger build installed must be able to fetch it.
+  // that has only the larger build installed must be able to fetch it. When
+  // Ollama could not be asked (it only starts on demand), Select stays
+  // offered: pulling a model that is already there downloads nothing.
   const lowMemory = isLocal && lowMemoryMac(systemMemory.data);
 
   const renderCard = (m: (typeof sorted)[number]) => {

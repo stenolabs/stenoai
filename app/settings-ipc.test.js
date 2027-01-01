@@ -210,5 +210,6 @@ test('get-system-memory answers with the memory in GiB', async () => {
   const res = await handlers['get-system-memory']();
   assert.strictEqual(res.success, true);
   assert.ok(res.total_gb > 0);
+  assert.strictEqual(res.apple_silicon, process.platform === 'darwin' && process.arch === 'arm64');
   assert.strictEqual(calls.py.length, 0);
 });

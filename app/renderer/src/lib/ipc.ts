@@ -934,7 +934,7 @@ export type GetWhisperModelResponse = Result<{ whisper_model: string; supported_
 export type GetKeepRecordingsResponse = Result<{ keep_recordings: boolean }>;
 
 export type GetAutoSummarizeResponse = Result<{ auto_summarize_enabled: boolean }>;
-export type GetSystemMemoryResponse = Result<{ total_gb: number }>;
+export type GetSystemMemoryResponse = Result<{ total_gb: number; apple_silicon: boolean }>;
 export type GetSummariesDeferredResponse = Result<{ summaries_deferred: boolean }>;
 
 // `supported` is false where an update asks for the administrator password (a
