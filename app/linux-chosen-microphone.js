@@ -17,7 +17,8 @@ const { propsOf } = require('./linux-loopback-outputs');
 
 /**
  * `update` takes the graph whenever it changed. `setHeld(false)` lets the streams
- * follow the default microphone, `setHeld(true)` takes that back.
+ * follow the default microphone, `setHeld(true)` takes that back. `stop()` drops
+ * what has not been set yet.
  *
  * @param {(app: object) => boolean} o.isOwn true for Steno's own streams
  * @param {(text: string) => void} [o.onLog]
@@ -26,20 +27,31 @@ function keepChosenMicrophone({ isOwn, onLog = () => {}, execFile = childProcess
   const streams = new Map(); // serial -> { id, microphone }
   let held = true;
 
-  // One after the other, so that the latest wish wins.
-  const queue = [];
+  // One after the other, each with what is wanted by then. PipeWire reuses ids, so
+  // nothing may be set any more for a stream that is gone.
+  const pending = new Set(); // serials
+  let running = false;
   function runNext() {
-    const options = { env: withoutBackendCredentials(process.env), timeout: 5000, killSignal: 'SIGKILL' };
-    execFile('pw-metadata', queue[0], options, (error) => {
-      if (error) onLog(`could not set the microphone to record with: ${error.message}`);
-      queue.shift();
-      if (queue.length > 0) runNext();
-    });
+    if (running) return;
+    for (const serial of pending) {
+      pending.delete(serial);
+      if (!streams.has(serial)) continue;
+      const { id, microphone } = streams.get(serial);
+      // -1 is the default one. Without an entry, the stream's own target counts.
+      const target = held ? [microphone, 'Spa:String'] : ['-1', 'Spa:Id'];
+      const options = { env: withoutBackendCredentials(process.env), timeout: 5000, killSignal: 'SIGKILL' };
+      running = true;
+      execFile('pw-metadata', ['--', String(id), 'target.object', ...target], options, (error) => {
+        running = false;
+        if (error) onLog(`could not set the microphone to record with: ${error.message}`);
+        runNext();
+      });
+      return;
+    }
   }
-  function apply({ id, microphone }) {
-    // -1 is the default one. Without an entry, the stream's own target counts.
-    queue.push(['--', String(id), 'target.object', ...(held ? [microphone, 'Spa:String'] : ['-1', 'Spa:Id'])]);
-    if (queue.length === 1) runNext();
+  function apply(serial) {
+    pending.add(serial);
+    runNext();
   }
 
   return {
@@ -60,13 +72,16 @@ function keepChosenMicrophone({ isOwn, onLog = () => {}, execFile = childProcess
       for (const [serial, stream] of found) {
         if (streams.has(serial)) continue;
         streams.set(serial, stream);
-        apply(stream);
+        apply(serial);
       }
     },
     setHeld(value) {
       if (value === held) return;
       held = value;
-      for (const stream of streams.values()) apply(stream);
+      for (const serial of streams.keys()) apply(serial);
+    },
+    stop() {
+      streams.clear();
     },
   };
 }

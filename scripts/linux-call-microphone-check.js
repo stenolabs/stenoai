@@ -55,6 +55,7 @@ async function setDefault(microphone) {
 
 async function main() {
   let capture = null;
+  const defaultBefore = pactl('get-default-source');
   try {
     addMicrophone('steno_mic_webcam', 'StenoWebcam');
     addMicrophone('steno_mic_headset', 'StenoHeadset');
@@ -117,6 +118,8 @@ async function main() {
   } finally {
     for (const child of children) child.kill();
     await capture?.stop();
+    // None, or a virtual one of PipeWire's own, cannot be set.
+    try { pactl('set-default-source', defaultBefore); } catch { /* nothing to restore */ }
     for (const id of modules.reverse()) pactl('unload-module', id);
   }
   console.log('PASS: the microphone of a call is found.');

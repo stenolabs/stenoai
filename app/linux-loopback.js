@@ -156,6 +156,7 @@ function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError, onLog
   const stopFollowing = () => {
     others?.stop();
     microphone?.stop();
+    chosen?.stop();
     silence?.stop();
   };
   proc.once('exit', stopFollowing);

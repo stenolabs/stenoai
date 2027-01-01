@@ -69,22 +69,39 @@ test('the microphone of a call is let go when the call is over', () => {
   assert.equal(calls.length, 4);
 });
 
-test('the latest wish wins', () => {
+/** pw-metadata that answers only when told to. */
+function slowKeeper() {
   const graph = createGraph();
   const started = [];
   const chosen = keepChosenMicrophone({
     isOwn: () => true,
-    execFile: (_file, args, _options, done) => started.push({ target: args[3], done }),
+    execFile: (_file, args, _options, done) => started.push({ id: args[1], target: args[3], done }),
   });
-  graph.apply([CLIENT, stream(10)]);
-  chosen.update(graph);
+  return { chosen, started, apply: (...list) => { graph.apply(list); chosen.update(graph); } };
+}
+
+test('the latest wish wins', () => {
+  const { chosen, started, apply } = slowKeeper();
+  apply(CLIENT, stream(10));
   chosen.setHeld(false);
+  started[0].done(null);
   chosen.setHeld(true);
-  for (let i = 0; i < 3; i++) {
-    assert.equal(started.length, i + 1);
-    started[i].done(null);
-  }
+  assert.equal(started.length, 2);
+  started[1].done(null);
+  started[2].done(null);
   assert.deepEqual(started.map((s) => s.target), ['usb-mic', '-1', 'usb-mic']);
+});
+
+test('nothing is set for a stream that is gone, or after the recording', () => {
+  const { chosen, started, apply } = slowKeeper();
+  apply(CLIENT, stream(10), stream(11), stream(12));
+  apply({ id: 11, info: null });
+  started[0].done(null);
+  assert.deepEqual(started.map((s) => s.id), ['10', '12']);
+  chosen.setHeld(false);
+  chosen.stop();
+  started[1].done(null);
+  assert.equal(started.length, 2);
 });
 
 test('only streams of Steno that asked for a microphone', () => {
