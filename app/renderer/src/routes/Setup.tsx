@@ -62,6 +62,7 @@ import {
 } from '@/hooks/useSettings';
 import {
   aiKeys,
+  useSetupAiProvider,
   useSetAiProvider,
   useSetCloudApiKey,
   useSetCloudModel,
@@ -71,6 +72,7 @@ import {
   useSetBedrockRegion,
   useSetCloudApiUrl,
 } from '@/hooks/useAi';
+import { useOrgSession } from '@/hooks/useOrg';
 import { ipc, type CloudProvider } from '@/lib/ipc';
 import { connectionTarget, isConnectionCurrent, latestOnlyRunner } from '@/lib/setupConnection';
 import { unwrap } from '@/lib/result';
@@ -425,6 +427,8 @@ function EngineCard({
   meta,
   seed,
   tone,
+  className,
+  hidden,
   ...rest
 }: {
   selected: boolean;
@@ -436,6 +440,7 @@ function EngineCard({
   seed: string;
   tone: 'sage' | 'sky';
 } & Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onSelect'>) {
+  if (hidden) return null;
   return (
     <button
       type="button"
@@ -447,6 +452,7 @@ function EngineCard({
         'motion-safe:transition-[box-shadow,border-color,transform] motion-safe:duration-200',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         selected ? 'border-foreground' : 'border-[color:var(--border-subtle)] hover:border-[color:var(--border-strong)]',
+        className,
       )}
       style={{
         background: 'var(--surface-raised)',
@@ -665,7 +671,44 @@ export function Setup() {
   // (privacy + free, slower); 'cloud' wires up an API key (no download)
   // and the third install step only saves the choice.
   type SummaryMode = 'local' | 'cloud';
-  const [summaryMode, setSummaryMode] = React.useState<SummaryMode>('local');
+  // Setup also opens for an existing install whose transcription is not ready.
+  // Its cloud, remote or organisation provider is kept ('keep') and can be
+  // switched in Settings. Otherwise the user chooses here. Null until the saved
+  // provider has been read (anew, not from the cache): nothing is selected then.
+  const savedAi = useSetupAiProvider();
+  const saved = savedAi.isSuccess && savedAi.isFetchedAfterMount ? savedAi.data : undefined;
+  const [engineStep, setEngineStep] = React.useState<'keep' | 'choose' | null>(null);
+  const [chosenMode, setChosenMode] = React.useState<SummaryMode | null>('local');
+  const signedIn = useOrgSession().data?.signedIn === true;
+  const unreadable = savedAi.isError && savedAi.isFetchedAfterMount;
+  const [sawOrg, setSawOrg] = React.useState(false);
+  if (signedIn && !sawOrg) setSawOrg(true);
+  if (saved?.ai_provider === 'local' && engineStep !== 'choose') {
+    setEngineStep('choose');
+    // After an organisation signed out, local is not preselected, so that
+    // nothing is downloaded unasked.
+    if (engineStep === 'keep' || sawOrg || signedIn) setChosenMode(null);
+  } else if (saved && engineStep !== 'keep' && (engineStep === null || saved.ai_provider === 'adapter')) {
+    setEngineStep('keep');
+  } else if (unreadable && signedIn && engineStep !== 'keep') {
+    // The organisation sets the provider, so any other choice would be refused.
+    setEngineStep('keep');
+  }
+  const summaryMode = engineStep === 'choose' ? chosenMode : engineStep;
+  const setSummaryMode = (mode: SummaryMode) => {
+    setEngineStep('choose');
+    setChosenMode(mode);
+  };
+  const readFailed = engineStep === null && unreadable;
+  const choicesPending = engineStep === null && (!unreadable || savedAi.isFetching);
+  const keptProviderName =
+    signedIn || savedAi.data?.ai_provider === 'adapter'
+      ? t('settings.ai.provider.organisation.label')
+      : savedAi.data?.ai_provider === 'remote'
+        ? t('settings.ai.provider.privateServer.label')
+        : savedAi.data
+          ? PROVIDER_NAME[savedAi.data.cloud_provider]
+          : '';
   const [cloudProvider, setCloudProviderState] = React.useState<CloudProvider>('openrouter');
   // Which side of the "Anthropic or OpenAI" toggle the shared card opens on.
   const [lastKeyed, setLastKeyed] = React.useState<KeyedProvider>('anthropic');
@@ -716,7 +759,7 @@ export function Setup() {
     if (cloudProvider === 'custom') return apiUrl.trim().length > 0;
     return true;
   })();
-  const canBegin = summaryMode === 'local' || connected;
+  const canBegin = summaryMode === 'cloud' ? connected : summaryMode !== null;
 
   const setStatus = (id: StepId, s: StepStatus, detail?: string) => {
     statusRef.current = { ...statusRef.current, [id]: s };
@@ -938,7 +981,9 @@ export function Setup() {
     // Always re-run on retry (the choice or key may have changed).
     setStatus('ollama', 'running', '');
     try {
-      if (summaryMode === 'cloud') {
+      if (summaryMode === 'keep') {
+        setStatus('ollama', 'done', keptProviderName);
+      } else if (summaryMode === 'cloud') {
         setStatus('ollama', 'running', t('setup.ollama.savingCloud'));
         await setAiProvider.mutateAsync('cloud');
         ipc().analytics.track('ai_provider_selected', { provider: 'cloud' });
@@ -966,6 +1011,7 @@ export function Setup() {
 
   const runSetup = async () => {
     const choice = savedSpeech;
+    if (summaryMode === null) setStage('engine'); // a retry after the sign-out above
     if (!choice || !canBegin || setupRunning.current) return;
     setupRunning.current = true;
     setStage('ready');
@@ -1022,7 +1068,7 @@ export function Setup() {
         (googleStatus.success && googleStatus.connected) ||
         (outlookStatus.success && outlookStatus.connected);
       ipc().analytics.track('onboarding_completed', {
-        ai_provider: summaryMode,
+        ai_provider: summaryMode === 'keep' ? (savedAi.data?.ai_provider ?? 'adapter') : (summaryMode ?? 'local'),
         calendar_connected: Boolean(calendarConnected),
       });
 
@@ -1091,6 +1137,10 @@ export function Setup() {
         ) : undefined,
     },
   ];
+
+  if (summaryMode === 'keep') {
+    Object.assign(steps[2], { description: t('setup.engine.keep.meta'), icon: Check });
+  }
 
   if (canSeparateSpeakers && includeSpeakers) {
     steps.splice(2, 0, {
@@ -1163,6 +1213,7 @@ export function Setup() {
   // Keyboard for the Local / Cloud radio group: arrows move the choice.
   const onEngineKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    if (engineStep === 'keep' || choicesPending) return;
     e.preventDefault();
     const next: SummaryMode = summaryMode === 'local' ? 'cloud' : 'local';
     setSummaryMode(next);
@@ -1328,15 +1379,39 @@ export function Setup() {
             {stage === 'engine' && (
               <>
                 <div data-setup-summary-chooser>
+                  {readFailed && (
+                    <div role="alert" className="mb-4 flex items-center justify-between gap-3 text-[13px]">
+                      {t('setup.engine.readFailed')}
+                      <Button variant="outline" disabled={savedAi.isFetching} onClick={() => void savedAi.refetch()}>
+                        {t('setup.retry')}
+                      </Button>
+                    </div>
+                  )}
                   <div
                     role="radiogroup"
                     aria-label={t('setup.engine.groupLabel')}
                     className="grid grid-cols-1 gap-3 sm:grid-cols-2"
                     onKeyDown={onEngineKeyDown}
                   >
+                    {engineStep === 'keep' && (
+                      <EngineCard
+                        data-engine="keep"
+                        className="sm:col-span-2"
+                        selected
+                        onSelect={() => {}}
+                        icon={Check}
+                        title={t('setup.engine.keep.title')}
+                        line={keptProviderName}
+                        meta={t('setup.engine.keep.meta')}
+                        seed="setup-keep"
+                        tone="sky"
+                      />
+                    )}
                     <EngineCard
                       data-engine="local"
-                      tabIndex={summaryMode === 'local' ? 0 : -1}
+                      hidden={engineStep === 'keep'}
+                      disabled={choicesPending}
+                      tabIndex={summaryMode === 'local' || summaryMode === null ? 0 : -1}
                       selected={summaryMode === 'local'}
                       onSelect={() => setSummaryMode('local')}
                       icon={HardDrive}
@@ -1348,6 +1423,8 @@ export function Setup() {
                     />
                     <EngineCard
                       data-engine="cloud"
+                      hidden={engineStep === 'keep'}
+                      disabled={choicesPending}
                       tabIndex={summaryMode === 'cloud' ? 0 : -1}
                       selected={summaryMode === 'cloud'}
                       onSelect={() => setSummaryMode('cloud')}
@@ -1693,11 +1770,11 @@ export function Setup() {
                       size="lg"
                       onClick={runSetup}
                       disabled={running || !canBegin}
-                      title={!canBegin ? t('setup.cloud.connectFirstTitle') : undefined}
+                      title={summaryMode === 'cloud' && !canBegin ? t('setup.cloud.connectFirstTitle') : undefined}
                     >
                       {t('setup.begin')}
                     </Button>
-                    {!canBegin && (
+                    {summaryMode === 'cloud' && !canBegin && (
                       <Muted className="text-[12px]">
                         {cloudProvider === 'litellm'
                           ? t('setup.cloud.litellm.testToContinue')

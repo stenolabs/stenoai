@@ -7,12 +7,30 @@ import { modelsKeys } from '@/hooks/useModels';
 export const aiKeys = {
   all: ['ai'] as const,
   provider: () => [...aiKeys.all, 'provider'] as const,
+  setupProvider: () => [...aiKeys.provider(), 'setup'] as const,
 };
+
+const readAiProvider = async () => unwrap(await ipc().ai.getProvider());
 
 export function useAiProvider() {
   return useQuery({
     queryKey: aiKeys.provider(),
-    queryFn: async () => unwrap(await ipc().ai.getProvider()),
+    queryFn: readAiProvider,
+  });
+}
+
+/**
+ * The provider as setup needs it: read anew each time setup opens, and cached
+ * on its own. Setup also opens for a moment on launch, and what it read then
+ * must not pass for current elsewhere. Below provider(), so that whatever
+ * refreshes that one (a change, an organisation sign-in or sign-out) also
+ * refreshes this one.
+ */
+export function useSetupAiProvider() {
+  return useQuery({
+    queryKey: aiKeys.setupProvider(),
+    queryFn: readAiProvider,
+    refetchOnMount: 'always',
   });
 }
 
@@ -23,10 +41,10 @@ export function useSetAiProvider() {
     onMutate: async (p) => {
       await qc.cancelQueries({ queryKey: aiKeys.provider() });
       const previous = qc.getQueryData(aiKeys.provider());
-      qc.setQueryData(aiKeys.provider(), (old: Record<string, unknown> | undefined) => ({
-        ...old,
-        ai_provider: p,
-      }));
+      // With nothing read yet there is nothing to update: an entry of only this
+      // field would pass for the whole setting, e.g. without the saved key.
+      qc.setQueryData(aiKeys.provider(), (old: Record<string, unknown> | undefined) =>
+        old && { ...old, ai_provider: p });
       return { previous };
     },
     onError: (_err, _p, ctx) => {

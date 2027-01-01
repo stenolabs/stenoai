@@ -258,6 +258,42 @@ for (const [toggleName, providerId, model] of [
   });
 }
 
+// Setup also opens for an existing install whose transcription is not ready.
+for (const [provider, name] of [
+  ['cloud', 'OpenAI'],
+  ['remote', 'Private Server'],
+  ['adapter', 'Organisation'],
+] as const) {
+  test(`a configured ${provider} provider is kept without a download`, async ({ launchApp }) => {
+    const { app, page } = await launchApp({
+      mockIpc: true,
+      env: { STENOAI_E2E_MOCK_PARAKEET_INSTALLED: '1' },
+    });
+    await page.evaluate(async (p) => {
+      const { stenoai } = window as unknown as {
+        stenoai: {
+          ai: { setProvider: (p: string) => Promise<unknown> };
+          org: { login: (url: string, email: string, password: string) => Promise<unknown> };
+        };
+      };
+      if (p === 'adapter') await stenoai.org.login('https://org.example', 'user@example.com', 'test');
+      else await stenoai.ai.setProvider(p);
+    }, provider);
+    await page.reload();
+    await openSetup(page);
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    const keep = page.getByRole('radio', { name: /Keep current setting/ });
+    await expect(keep).toBeChecked();
+    await expect(keep).toContainText(name);
+    await expect(page.locator('[data-engine]')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Begin setup' }).click();
+    await expect(page.getByRole('heading', { name: "You're ready" })).toBeVisible();
+    expect(await getProvider(page)).toMatchObject({ ai_provider: provider });
+    expect(await app.evaluate(() => (global as unknown as { __mockIpcCalls: string[] }).__mockIpcCalls))
+      .not.toContain('setup-ollama-and-model');
+  });
+}
+
 test('the ready state offers to start a first note', async ({ launchApp }) => {
   const { app, page } = await launchApp({
     mockIpc: true,
