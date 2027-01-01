@@ -9712,6 +9712,8 @@ function startMicMonitor() {
 // Flatpak, every client of this sandbox carries our app ID.
 function isOwnLinuxAudioStream(stream) {
   if (isFlatpakInstall()) return stream.portalAppId === process.env.FLATPAK_ID;
+  // Another app's sandbox can hold an executable of the same name.
+  if (stream.portalAppId) return false;
   if (stream.binary && stream.binary === path.basename(process.execPath)) return true;
   if (stream.pid === null) return false;
   if (stream.pid === activeLinuxLoopback?.proc?.pid) return true;
@@ -13683,7 +13685,7 @@ let lastLinuxLoopbackId = 0;
 // Serialises start/stop — see createSerialQueue in ./linux-loopback.js for why.
 const queueLinuxLoopback = createSerialQueue();
 
-ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
+ipcMain.handle('start-linux-loopback', (_event, { followsCall = false } = {}) => queueLinuxLoopback(async () => {
   try {
     // Reclaim an unstopped prior capture, same as open-system-audio-file above
     // — and not a rare race: a renderer reload remounts useSystemAudioCapture
@@ -13708,6 +13710,7 @@ ipcMain.handle('start-linux-loopback', () => queueLinuxLoopback(async () => {
       onSilentCall: () => showSilentCallNotice(isRecording),
       isPaused: () => !isRecording() || recordingRuntimeState.isPaused,
       isOwn: isOwnLinuxAudioStream,
+      followsCall: followsCall === true,
     });
     // Chunks of any size: the renderer cuts them into equal blocks.
     capture.stdout.on('data', (chunk) => mainWindow?.webContents.send('linux-loopback-chunk', chunk));

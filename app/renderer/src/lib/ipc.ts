@@ -1565,7 +1565,7 @@ export interface StenoaiBridge {
     /** Linux-only: starts a pw-record subprocess in main capturing the default
      *  sink's monitor (see app/linux-loopback.js). PCM arrives via
      *  on.linuxLoopbackChunk, not through getDisplayMedia. */
-    startLinuxLoopback: RequestFn<[], Result<{ id: number; sampleRate: number; channels: number }>>;
+    startLinuxLoopback: RequestFn<[options?: { followsCall: boolean }], Result<{ id: number; sampleRate: number; channels: number }>>;
     /** With an id, stops only that capture and leaves a newer one running. */
     stopLinuxLoopback: RequestFn<[id?: number], Result<Record<string, never>>>;
     /** Linux-only: the label of the microphone the call that is on uses, or null

@@ -151,7 +151,7 @@ const stenoai = {
     // Linux-only loopback path (see app/linux-loopback.js) — starts a
     // pw-record subprocess in main and streams PCM back via
     // on.linuxLoopbackChunk instead of going through getDisplayMedia.
-    startLinuxLoopback: () => invoke('start-linux-loopback'),
+    startLinuxLoopback: (options) => invoke('start-linux-loopback', options),
     stopLinuxLoopback: (id) => invoke('stop-linux-loopback', id),
     getCallMicrophone: () => invoke('get-call-microphone'),
     reportCaptureError: (message, name, phase) => send('recording-capture-error', message, name, phase),

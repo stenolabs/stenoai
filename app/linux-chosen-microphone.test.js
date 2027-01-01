@@ -24,12 +24,12 @@ function keeper(error = null) {
   const graph = createGraph();
   const calls = [];
   const logged = [];
-  const { update } = keepChosenMicrophone({
+  const { update, setHeld } = keepChosenMicrophone({
     isOwn: (app) => app.binary === 'steno',
     onLog: (text) => logged.push(text),
     execFile: (file, args, _options, done) => { calls.push([file, ...args]); done(error); },
   });
-  return { calls, logged, apply: (...list) => { graph.apply(list); update(graph); } };
+  return { calls, logged, setHeld, apply: (...list) => { graph.apply(list); update(graph); } };
 }
 
 test('a chosen microphone is set again by name, once per stream', () => {
@@ -45,10 +45,24 @@ test('a chosen microphone is set again by name, once per stream', () => {
 
 test('a later stream with the number of an old one is handled again', () => {
   const { calls, apply } = keeper();
-  apply(CLIENT, stream(10));
-  apply({ id: 10, info: null });
-  apply(stream(10));
+  apply(CLIENT, stream(10, { 'object.serial': 100 }));
+  apply({ id: 10, info: null }, stream(10, { 'object.serial': 101 }));
   assert.equal(calls.length, 2);
+});
+
+test('the microphone of a call is let go when the call is over', () => {
+  const { calls, apply, setHeld } = keeper();
+  apply(CLIENT, stream(10));
+  setHeld(true);
+  assert.equal(calls.length, 1);
+  setHeld(false);
+  assert.deepEqual(calls.at(-1), ['pw-metadata', '-d', '10', 'target.object']);
+  // The next call uses the same one.
+  setHeld(true);
+  assert.deepEqual(calls.at(-1), ['pw-metadata', '--', '10', 'target.object', 'usb-mic', 'Spa:String']);
+  apply({ id: 10, info: null });
+  setHeld(false);
+  assert.equal(calls.length, 3);
 });
 
 test('only streams of Steno that asked for a microphone', () => {

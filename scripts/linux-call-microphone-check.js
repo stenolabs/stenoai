@@ -10,7 +10,8 @@ const { execFileSync, spawn } = require('child_process');
 const { startLoopbackCapture } = require('../app/linux-loopback');
 const { getCallMicrophone } = require('../app/linux-call-microphone');
 
-const WAIT_MS = 10_000;
+// Longer than a call is waited for to come back (END_MS).
+const WAIT_MS = 20_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const pactl = (...args) => execFileSync('pactl', args, { encoding: 'utf8' }).trim();
 const isOwn = (app) => app.binary === 'steno_app';
@@ -47,6 +48,11 @@ async function until(what, isTrue) {
   console.log(what);
 }
 
+async function setDefault(microphone) {
+  pactl('set-default-source', microphone);
+  await until(`${microphone} is the default`, () => pactl('get-default-source') === microphone);
+}
+
 async function main() {
   let capture = null;
   try {
@@ -56,28 +62,49 @@ async function main() {
     const call = record('Discord', 'steno_mic_headset');
     await until('found at the start', async () => await getCallMicrophone(isOwn) === 'StenoHeadset');
 
-    const reported = [];
-    capture = await startLoopbackCapture({ isOwn, onCallMicrophone: (label) => reported.push(label) });
-    capture.stdout.resume();
     // The microphone in use is the default one, and then no longer: WirePlumber
-    // would move the recording along.
-    pactl('set-default-source', 'steno_mic_webcam');
+    // moves a recording along, as it does with this other app.
+    await setDefault('steno_mic_webcam');
     const recording = record('steno_app', 'steno_mic_webcam');
+    record('other_app', 'steno_mic_webcam');
+    for (const app of ['steno_app', 'other_app']) {
+      await until(`${app} has its microphone`, () => recordsWith(app) === 'steno_mic_webcam');
+    }
+    const reported = [];
+    const onCallMicrophone = (label) => reported.push(label);
+    capture = await startLoopbackCapture({ isOwn, onCallMicrophone });
+    capture.stdout.resume();
     await until('reported during a recording', () => reported.at(-1) === 'StenoHeadset');
-    await until('the recording has its microphone', () => recordsWith('steno_app') === 'steno_mic_webcam');
     await sleep(1000);
-    pactl('set-default-source', 'steno_mic_headset');
-    await sleep(2000);
+    await setDefault('steno_mic_headset');
+    await until('the other app was moved along', () => recordsWith('other_app') === 'steno_mic_headset');
+    await sleep(1000);
     if (recordsWith('steno_app') !== 'steno_mic_webcam') throw new Error('the recording left its microphone');
     console.log('the recording kept its microphone');
     // WirePlumber must not have remembered the microphone for the next recording.
     recording.kill();
     await until('the recording ended', () => !recordsWith('steno_app'));
-    record('steno_app');
+    const next = record('steno_app');
     await until('the next one uses the default microphone', () => recordsWith('steno_app') === 'steno_mic_headset');
+    next.kill();
     call.kill();
-    record('Discord', 'steno_mic_webcam');
+    const secondCall = record('Discord', 'steno_mic_webcam');
     await until('reported when it changed', () => reported.at(-1) === 'StenoWebcam');
+    await capture.stop();
+
+    // With Auto detect, the microphone is that of the call only until it is over.
+    await until('that recording ended', () => !recordsWith('steno_app'));
+    await setDefault('steno_mic_webcam');
+    record('steno_app', 'steno_mic_webcam');
+    await until('the recording has the microphone of the call', () => recordsWith('steno_app') === 'steno_mic_webcam');
+    capture = await startLoopbackCapture({ isOwn, onCallMicrophone, followsCall: true });
+    capture.stdout.resume();
+    await sleep(1500);
+    await setDefault('steno_mic_headset');
+    await sleep(2000);
+    if (recordsWith('steno_app') !== 'steno_mic_webcam') throw new Error('the recording left the microphone of the call');
+    secondCall.kill();
+    await until('it uses the default one after the call', () => recordsWith('steno_app') === 'steno_mic_headset');
   } finally {
     for (const child of children) child.kill();
     await capture?.stop();
