@@ -322,6 +322,9 @@ function DetailContent({
   // doesn't flash the transcript-only wording for the common auto-on case.
   const willGenerateNotes = useAutoSummarizeSetting().data ?? true;
   const [retranscribeOpen, setRetranscribeOpen] = React.useState(false);
+  // Where focus goes back when the dialog closes: the card's button. The
+  // menu entry closes with its menu, so there is nothing to return to.
+  const retranscribeReturnRef = React.useRef<HTMLElement | null>(null);
   const generateReport = useGenerateReport();
   const setActiveReport = useSetActiveReport();
   const deleteReport = useDeleteReport();
@@ -1886,7 +1889,10 @@ function DetailContent({
                     className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-[color:var(--surface-hover)] disabled:opacity-50"
                     style={{ color: 'var(--fg-1)' }}
                     data-testid="retranscribe-action"
-                    onClick={() => setRetranscribeOpen(true)}
+                    onClick={() => {
+                      retranscribeReturnRef.current = null;
+                      setRetranscribeOpen(true);
+                    }}
                     disabled={
                       reprocess.isPending ||
                       retranscribe.isPending ||
@@ -2201,7 +2207,9 @@ function DetailContent({
               >
                 {noteGenerationErrorMessage(reprocessErrorCode)}
               </p>
-              {!isRetranscribeError(reprocessErrorCode) && (
+              {/* Generating notes needs a transcript; without one the card
+                  below offers Re-transcribe again instead. */}
+              {!isRetranscribeError(reprocessErrorCode) && Boolean(meeting.transcript) && (
                 <Button
                   className="mt-1"
                   onClick={startReprocess}
@@ -2249,7 +2257,11 @@ function DetailContent({
             </div>
           ) : (
             <div className="flex flex-col gap-9">
-              {untranscribedRecording && !reprocessFailed && (
+              {/* Also after a failed attempt: the banner above says what went
+                  wrong, and Re-transcribe stays the way on. Not after a
+                  refusal (no usable recording, say two files of one name):
+                  trying again would be refused the same way. */}
+              {untranscribedRecording && !(reprocessFailed && isRetranscribeError(reprocessErrorCode)) && (
                 <section
                   className="flex flex-col items-start gap-2 rounded-lg p-4"
                   style={{
@@ -2274,7 +2286,10 @@ function DetailContent({
                   </p>
                   <Button
                     className="mt-1"
-                    onClick={() => setRetranscribeOpen(true)}
+                    onClick={(e) => {
+                      retranscribeReturnRef.current = e.currentTarget;
+                      setRetranscribeOpen(true);
+                    }}
                     disabled={reprocess.isPending || retranscribe.isPending}
                   >
                     {t('meeting.retranscribeAction')}
@@ -2349,6 +2364,10 @@ function DetailContent({
                   value={noteDraft}
                   handleRef={editorRef}
                   onStateChange={setSaveState}
+                  // Not while a card above offers the next step (the tip
+                  // would sit on its button), nor over an empty note. It
+                  // comes with the first notes.
+                  tipAnchor={!notesNotGenerated && hasStructuredNote}
                 />
               ) : summary ? (
                 <section className="flex flex-col gap-3">
@@ -2521,6 +2540,7 @@ function DetailContent({
       <ConfirmDialog
         open={retranscribeOpen}
         onOpenChange={setRetranscribeOpen}
+        returnFocusRef={retranscribeReturnRef}
         title={t('meeting.retranscribeConfirm.title')}
         description={
           t('meeting.retranscribeConfirm.description') +

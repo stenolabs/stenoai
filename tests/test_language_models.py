@@ -7,11 +7,11 @@ main model whenever it can't be used.
 """
 
 import json
+import shutil
 import sys
 import tempfile
 import types
 import unittest
-import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -44,13 +44,9 @@ class FakeWhisperModel:
 
 
 def _make_wav(tmp_dir: str) -> Path:
-    path = Path(tmp_dir) / "audio.wav"
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(16000)
-        wf.writeframes(b"\x00\x00" * 16000)
-    return path
+    # Not silence: whisper.cpp is not asked about that.
+    speech = Path(__file__).resolve().parents[1] / "src" / "data" / "lead_in_en.wav"
+    return Path(shutil.copy(speech, Path(tmp_dir) / "audio.wav"))
 
 
 def _build_transcriber(main_model) -> WhisperTranscriber:
