@@ -350,14 +350,14 @@ export function Sidebar({
               data-testid="sidebar-search-trigger"
               onClick={() => palette.open()}
               className="flex h-[30px] w-full items-center rounded-md border-0 px-[10px] pl-[30px] text-left text-[13px] outline-none transition-colors hover:shadow-[inset_0_0_0_1px_hsl(var(--border))] focus-visible:shadow-[inset_0_0_0_1px_hsl(var(--border))]"
-              style={{ background: 'rgba(27,27,25,0.04)', color: 'var(--fg-muted)', fontFamily: 'var(--font-sans)' }}
+              style={{ background: 'var(--surface-active)', color: 'var(--fg-2)', fontFamily: 'var(--font-sans)' }}
               aria-label={t('sidebar.searchNotes')}
             >
               {t('sidebar.search')}
             </button>
             <span
               className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded px-1.5 py-px text-[11px] tabular-nums tracking-[0.02em]"
-              style={{ color: 'var(--fg-muted)', background: 'rgba(27,27,25,0.04)', fontFamily: 'var(--font-sans)' }}
+              style={{ color: 'var(--fg-2)', background: 'var(--surface-active)', fontFamily: 'var(--font-sans)' }}
             >
               {searchShortcutHint}
             </span>
@@ -402,7 +402,7 @@ export function Sidebar({
               <Inbox className="size-[14px]" />
               <span className="flex-1 truncate">{t('sidebar.allNotes')}</span>
               {totalMeetings > 0 && (
-                <span className="text-xs tabular-nums" style={{ color: 'var(--fg-muted)' }}>
+                <span className="text-xs tabular-nums" style={{ color: 'var(--fg-2)' }}>
                   {totalMeetings}
                 </span>
               )}
@@ -556,7 +556,7 @@ export function Sidebar({
                       onClick={() => navigate(`/folders/${encodeURIComponent(folder.id)}`)}
                     >
                       <span className="flex-1 truncate">{folder.name}</span>
-                      <span className="text-xs tabular-nums" style={{ color: 'var(--fg-muted)' }}>
+                      <span className="text-xs tabular-nums" style={{ color: 'var(--fg-2)' }}>
                         {folder.meetings.length}
                       </span>
                     </button>
