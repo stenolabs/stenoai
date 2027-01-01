@@ -45,6 +45,8 @@ if (!globalThis.localStorage) {
   });
 }
 
+type JobEvent = { summaryFile: string; success: boolean; error_code?: string };
+
 const h = vi.hoisted(() => {
   const noop = () => () => {};
   return {
@@ -63,6 +65,8 @@ const h = vi.hoisted(() => {
     clear: vi.fn(),
     navigate: vi.fn(),
     noop,
+    summaryComplete: null as ((event: JobEvent) => void) | null,
+    processingComplete: null as ((event: JobEvent) => void) | null,
   };
 });
 
@@ -133,9 +137,15 @@ vi.mock('@/lib/ipc', () => ({
     app: { platform: 'darwin' },
     on: {
       summaryChunk: h.noop,
-      summaryComplete: h.noop,
+      summaryComplete: (cb: NonNullable<typeof h.summaryComplete>) => {
+        h.summaryComplete = cb;
+        return () => {};
+      },
       summaryDiscarded: h.noop,
-      processingComplete: h.noop,
+      processingComplete: (cb: NonNullable<typeof h.processingComplete>) => {
+        h.processingComplete = cb;
+        return () => {};
+      },
       noteUpdated: h.noop,
       processingProgress: h.noop,
     },
@@ -515,8 +525,11 @@ test('a note opened after its summary failed names the cause until a new attempt
   expect(screen.getByTestId('no-notes-yet')).toBeTruthy();
 });
 
-test('the cause is found by the route when the note resolves to another path', () => {
-  summaryFailures.set('/link/output/quarterly_summary.md', 'generation_connection_failed');
+test.each([
+  ['the route', '/link/output/quarterly_summary.md'],
+  ['the resolved path', SUMMARY_FILE],
+])('the cause is found by %s when the two differ', (_label, key) => {
+  summaryFailures.set(key, 'generation_connection_failed');
   const route = '/link/output/quarterly_summary.md';
   const pending = makeMeeting();
   pending.session_info.notes_generated = false;
@@ -525,13 +538,44 @@ test('the cause is found by the route when the note resolves to another path', (
   view.unmount();
 
   // Hidden while a new attempt runs, and never on a note that has its notes.
-  h.recording.reprocessingSummaryFiles = new Set([SUMMARY_FILE]);
+  h.recording.reprocessingSummaryFiles = new Set([key]);
   const running = renderDetail(pending, route);
   expect(screen.queryByTestId('reprocess-retry')).toBeNull();
   running.unmount();
   h.recording.reprocessingSummaryFiles = new Set();
-  renderDetail(makeMeeting(), route);
+  const finished = renderDetail(makeMeeting(), route);
   expect(screen.queryByTestId('reprocess-retry')).toBeNull();
+  finished.unmount();
+
+  // An attempt started elsewhere reports under either path. A failure before any
+  // text only sends the closing event; a success clears the cause for good.
+  vi.useFakeTimers();
+  try {
+    const open = renderDetail(pending, route);
+    act(() => h.processingComplete?.({ summaryFile: key, success: false, error_code: 'generation_not_configured' }));
+    expect(screen.getByTestId('reprocess-retry').textContent).toContain('The AI service is not configured.');
+    // A saved transcript whose summary failed is a success that carries the cause.
+    act(() => {
+      h.summaryComplete?.({ summaryFile: key, success: false, error_code: 'generation_connection_failed' });
+      h.processingComplete?.({ summaryFile: key, success: true, error_code: 'generation_connection_failed' });
+      vi.advanceTimersByTime(500);
+    });
+    expect(screen.getByTestId('reprocess-retry').textContent).toContain('Could not reach the AI service.');
+    act(() => {
+      h.summaryComplete?.({ summaryFile: key, success: true });
+      h.processingComplete?.({ summaryFile: key, success: true });
+      vi.advanceTimersByTime(500);
+    });
+    expect(screen.queryByTestId('reprocess-retry')).toBeNull();
+    open.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // A new attempt forgets it under both paths.
+  renderDetail(pending, route);
+  fireEvent.click(within(screen.getByTestId('reprocess-retry')).getByRole('button', { name: 'Generate notes' }));
+  expect(summaryFailures.size).toBe(0);
 });
 
 describe('the regenerate guard', () => {
