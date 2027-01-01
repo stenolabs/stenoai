@@ -56,7 +56,7 @@ from src.speaker_suggestions import (
     determine_recording_type,
 )
 from src.subprocess_env import credential_free_env
-from src.whisper_vad import first_speech_ms, vad_arguments
+from src.whisper_silence import original_times, shorten_silence
 
 logger = logging.getLogger(__name__)
 
@@ -3562,24 +3562,6 @@ class WhisperTranscriber:
             pass
         return audio_filepath, None
 
-    @staticmethod
-    def _fresh_whisper_decoder(decoder):
-        """The same model again: whisper.cpp keeps the times of the last voice
-        detection, and puts them into a transcription without one."""
-        import multiprocessing
-
-        return WhisperCppModel(str(decoder.model_path), n_threads=max(1, multiprocessing.cpu_count() - 2))
-
-    @staticmethod
-    def _free_whisper_decoder(decoder):
-        """Its callback holds on to it, and with it to 1.7 GB."""
-        try:
-            import _pywhispercpp as pw
-
-            pw.assign_new_segment_callback(decoder._params, None)
-        except Exception as e:  # the transcript is worth more than the memory
-            logger.warning("Could not free the second whisper decoder: %s", e)
-
     def _run_whisper_cpp(self, audio_filepath: Path, language: str) -> dict:
         """Call into pywhispercpp on the converted 16 kHz mono WAV.
 
@@ -3588,9 +3570,8 @@ class WhisperTranscriber:
         the decoder toward that language. Loop-hallucination dedup (runs
         of 5+ identical segments) preserved from the whisper-era code —
         whisper.cpp is known to emit canned phrases like ``"Thank you."``
-        repeatedly on silent input.
-
-        Silence is cut out before decoding, see ``src.whisper_vad``.
+        repeatedly on silent input. Long silence is therefore shortened
+        first, see ``src.whisper_silence``.
         """
         # Detection always runs on the main model; a pinned language may not
         # need it at all (#660), so it is loaded only on this path or as the
@@ -3600,20 +3581,24 @@ class WhisperTranscriber:
             raise RuntimeError("whisper.cpp model not loaded")
 
         converted_path, duration_seconds = self._convert_to_16khz(audio_filepath)
-        cleanup_converted = converted_path != audio_filepath
+        temp_paths = [converted_path] if converted_path != audio_filepath else []
 
         try:
+            speech_path, parts = shorten_silence(converted_path, MIN_RMS_THRESHOLD)
+            if parts:
+                temp_paths.append(speech_path)
+            elif parts is not None:
+                logger.info("The recording is silent; nothing to transcribe")
+                return {"text": None, "segments": [], "duration_seconds": duration_seconds,
+                        "detected_language": None, "detected_language_probability": None}
+
             resolved_language = language
             detected_language = None
             detected_language_probability = None
 
             if language == "auto":
                 try:
-                    # whisper.cpp looks at 30 seconds only. If those are silent, it
-                    # says English, and the speech is then translated into it.
-                    detection_result, _ = self.model.auto_detect_language(
-                        media=str(converted_path), offset_ms=first_speech_ms(converted_path) or 0,
-                    )
+                    detection_result, _ = self.model.auto_detect_language(media=str(speech_path))
                     if detection_result and len(detection_result) >= 1:
                         detected_language = detection_result[0]
                         resolved_language = detected_language
@@ -3635,7 +3620,7 @@ class WhisperTranscriber:
             decoder = self._whisper_decoder_for(routing_language)
             if decoder is None:
                 raise RuntimeError("whisper.cpp model not loaded")
-            transcribe_kwargs = {"media": str(converted_path)}
+            transcribe_kwargs = {"media": str(speech_path)}
             if resolved_language and resolved_language != "auto":
                 transcribe_kwargs["language"] = resolved_language
             # Per-segment heartbeat: keeps the Electron inactivity watchdog
@@ -3656,22 +3641,7 @@ class WhisperTranscriber:
                     transcribe_kwargs["new_segment_callback"] = _on_segment
             except (TypeError, ValueError):
                 pass
-            vad = vad_arguments()
-            segments = decoder.transcribe(**transcribe_kwargs, **vad)
-            if vad.get("vad") and segments:
-                decoder.vad_has_worked = True
-            elif (
-                vad.get("vad") and not getattr(decoder, "vad_has_worked", False)
-                and first_speech_ms(converted_path) is not None
-            ):
-                # whisper.cpp reports a model it could not load as silence, and
-                # the audio of a silent recording may be deleted.
-                logger.warning("Nothing left after the voice detection; transcribing without it")
-                fresh = self._fresh_whisper_decoder(decoder)
-                try:
-                    segments = fresh.transcribe(**transcribe_kwargs)
-                finally:
-                    self._free_whisper_decoder(fresh)
+            segments = decoder.transcribe(**transcribe_kwargs)
 
             # Dedup whisper.cpp loop hallucinations: 5+ consecutive identical
             # segments. Preserved from the historical whisper code path.
@@ -3697,23 +3667,25 @@ class WhisperTranscriber:
                         "detected_language": detected_language,
                         "detected_language_probability": detected_language_probability}
 
+            def times(segment):
+                start, end = segment.t0 / 100.0, segment.t1 / 100.0
+                return original_times(parts, start, end) if parts else (start, end)
+
             transcript = " ".join(s.text.strip() for s in segments)
             return {
                 "text": transcript.strip() or None,
                 "segments": [
-                    {"text": s.text.strip(), "start": s.t0 / 100.0, "end": s.t1 / 100.0}
+                    {"text": s.text.strip(), "start": start, "end": end}
                     for s in segments if s.text.strip()
+                    for start, end in [times(s)]
                 ],
                 "duration_seconds": duration_seconds,
                 "detected_language": detected_language,
                 "detected_language_probability": detected_language_probability,
             }
         finally:
-            if cleanup_converted and converted_path.exists():
-                try:
-                    converted_path.unlink()
-                except Exception:
-                    pass
+            for path in temp_paths:
+                _unlink_temporary_audio(path, "whisper.cpp")
 
     # ------------------------------------------------------------------
     # Public batch API (back-compat with the whisper-era surface).

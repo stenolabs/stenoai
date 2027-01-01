@@ -7,11 +7,11 @@ main model whenever it can't be used.
 """
 
 import json
+import shutil
 import sys
 import tempfile
 import types
 import unittest
-import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -35,23 +35,18 @@ class FakeWhisperModel:
         self.detected = detected
         self.transcribe_calls = []
 
-    def auto_detect_language(self, media=None, offset_ms=None):
+    def auto_detect_language(self, media=None):
         return self.detected, {}
 
     def transcribe(self, media=None, new_segment_callback=None, **params):
-        # The voice detection is the same for every model, see test_whisper_silence.
-        self.transcribe_calls.append({k: v for k, v in params.items() if not k.startswith("vad")})
+        self.transcribe_calls.append(params)
         return [SimpleNamespace(text=f"from {self.label}", t0=0, t1=100)]
 
 
 def _make_wav(tmp_dir: str) -> Path:
-    path = Path(tmp_dir) / "audio.wav"
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(16000)
-        wf.writeframes(b"\x00\x00" * 16000)
-    return path
+    # Not silence: whisper.cpp is not asked about that.
+    speech = Path(__file__).resolve().parents[1] / "src" / "data" / "lead_in_en.wav"
+    return Path(shutil.copy(speech, Path(tmp_dir) / "audio.wav"))
 
 
 def _build_transcriber(main_model) -> WhisperTranscriber:

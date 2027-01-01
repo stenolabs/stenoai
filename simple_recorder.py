@@ -3085,11 +3085,6 @@ def onnx_selftest_cmd():
         if sys.platform != "darwin":
             import onnx_asr  # noqa: F401
 
-        # Without it Whisper still transcribes, but loses speech after silence.
-        from src.whisper_vad import vad_arguments
-        if not vad_arguments()["vad"]:
-            raise RuntimeError("the voice detection model for whisper.cpp is missing")
-
         # Long-file windowing self-check. The actual ASR weights (670 MB)
         # aren't in CI, so we can't recognise real audio here — but we CAN
         # prove the manual windowing in _parakeet_onnx.transcribe_file slices

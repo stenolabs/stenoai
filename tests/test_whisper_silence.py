@@ -1,6 +1,5 @@
-"""whisper.cpp decodes speech only: silence is cut out, and not listened to for the language."""
+"""whisper.cpp gets no long silence, and its times are those of the recording."""
 
-import importlib.util
 import tempfile
 import unittest
 import wave
@@ -10,146 +9,148 @@ from unittest.mock import patch
 
 import numpy as np
 
+from src import whisper_silence
 from src.transcriber import WhisperTranscriber
-from src.whisper_vad import vad_arguments
+from src.whisper_silence import Part, original_times
 
 SPEECH = Path(__file__).resolve().parents[1] / "src" / "data" / "lead_in_de.wav"
 RATE = 16000
 
 
-class FakeWhisper:
-    def __init__(self, heard=("Guten Tag",)):
-        self.heard = list(heard)
-        self.calls = []
-        self.offset_ms = None
+def silence(seconds):
+    return np.zeros(int(seconds * RATE), dtype="<i2")
 
-    def auto_detect_language(self, media=None, offset_ms=None):
-        self.offset_ms = offset_ms
+
+def speech():
+    with wave.open(str(SPEECH), "rb") as wf:
+        assert (wf.getframerate(), wf.getnchannels()) == (RATE, 1)
+        return np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2")
+
+
+SECONDS = len(speech()) / RATE
+
+
+class FakeWhisper:
+    """Hears one segment from ``t0`` to ``t1``."""
+
+    def __init__(self, t0=0.0, t1=1.0):
+        self.segment = SimpleNamespace(text="Guten Tag", t0=t0 * 100, t1=t1 * 100)
+        self.heard = []  # seconds of audio, per call
+        self.files = []
+
+    def _listen(self, media):
+        self.files.append(Path(media))
+        with wave.open(media, "rb") as wf:
+            self.heard.append(wf.getnframes() / RATE)
+
+    def auto_detect_language(self, media=None):
+        self._listen(media)
         return ("de", 0.9), {}
 
-    def transcribe(self, media=None, new_segment_callback=None, **params):
-        self.calls.append(params)
-        text = self.heard.pop(0)
-        return [SimpleNamespace(text=text, t0=0, t1=100)] if text else []
+    def transcribe(self, media=None, language=None, new_segment_callback=None):
+        self._listen(media)
+        return [self.segment]
 
 
 class WhisperSilenceTests(unittest.TestCase):
-    @staticmethod
-    def transcriber(model):
+    def run_on(self, model, *parts, language="auto"):
         transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
         transcriber.model = model
         transcriber.model_size = "large-v3-turbo"
         transcriber.backend = "whisper.cpp"
-        return transcriber
-
-    def run_on(self, model, *parts, language="auto", transcriber=None):
-        transcriber = transcriber or self.transcriber(model)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "audio.wav"
             with wave.open(str(path), "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(RATE)
-                for part in parts:
-                    wf.writeframes(part.astype("<i2").tobytes())
+                wf.writeframes(np.concatenate(parts).tobytes())
             with patch.object(transcriber, "_whisper_decoder_for", return_value=model):
-                return transcriber._run_whisper_cpp(path, language)
+                result = transcriber._run_whisper_cpp(path, language)
+            self.assertTrue(path.exists())
+        self.assertFalse([file for file in model.files if file.exists()])
+        return result
 
-    @staticmethod
-    def silence(seconds):
-        return np.zeros(int(seconds * RATE))
+    def test_long_silence_is_shortened_for_the_language_and_the_text(self):
+        model = FakeWhisper(t0=0, t1=5 + SECONDS)
+        result = self.run_on(model, silence(40), speech(), silence(30))
+        self.assertEqual(len(model.heard), 2)
+        for seconds in model.heard:
+            self.assertAlmostEqual(seconds, 5 + SECONDS + 5, delta=0.5)
+        self.assertAlmostEqual(result["segments"][0]["start"], 40, delta=0.5)
+        self.assertAlmostEqual(result["segments"][0]["end"], 40 + SECONDS, delta=0.5)
+        self.assertEqual(result["duration_seconds"], 70 + SECONDS)
 
-    @staticmethod
-    def speech():
-        with wave.open(str(SPEECH), "rb") as wf:
-            assert (wf.getframerate(), wf.getnchannels()) == (RATE, 1)
-            return np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2")
-
-    @classmethod
-    def short_word(cls):
-        """160 ms of speech, too short for the detector's default of 250."""
-        return cls.speech()[int(0.8 * RATE):RATE]
-
-    def test_the_language_is_detected_where_speech_starts(self):
-        click = np.zeros(RATE)
-        click[:400] = 20000
+    def test_other_pauses_are_left_alone(self):
         model = FakeWhisper()
-        self.run_on(model, self.silence(5), click, self.silence(34), self.speech(), self.silence(1))
-        self.assertAlmostEqual(model.offset_ms, 40_000, delta=700)
+        self.run_on(model, silence(15), speech(), silence(19), speech(), silence(15), language="de")
+        self.assertEqual(model.heard, [49 + 2 * SECONDS])
+        self.assertEqual(model.files[0].name, "audio.wav")
 
-    def test_a_silent_recording_is_looked_at_from_the_start(self):
-        model = FakeWhisper(heard=[""])
-        result = self.run_on(model, self.silence(40))
-        self.assertEqual(model.offset_ms, 0)
-        self.assertIsNone(result["text"])
-        self.assertEqual(len(model.calls), 1)
+    def test_quiet_speech_and_noise_are_no_silence(self):
+        noise = np.random.default_rng(1).normal(size=40 * RATE)
+        loudest = float(np.sqrt(np.mean(speech().astype(float) ** 2)))
+        for quiet in (speech() * (33 / loudest), noise * 33):  # -60 dBFS
+            quiet = quiet.astype("<i2")
+            model = FakeWhisper(t0=11, t1=12)
+            result = self.run_on(model, silence(40), quiet, silence(40), language="de")
+            self.assertAlmostEqual(model.heard[0], 10 + len(quiet) / RATE, delta=1.5)
+            self.assertAlmostEqual(result["segments"][0]["start"], 46, delta=1.5)
 
-    def test_silence_is_cut_out_with_the_arguments_for_it(self):
-        arguments = {"vad": True, "vad_model_path": "model.bin"}
+    def test_a_pause_of_exactly_the_limit_is_left_alone_wherever_it_is(self):
+        sound = np.full(RATE // 10, 1000, dtype="<i2")
+        for lead in (0, 7, 121):  # in seconds, the last would not add up
+            model = FakeWhisper()
+            self.run_on(model, *[sound] * lead, sound, silence(20), sound, language="de")
+            self.assertEqual(model.files[0].name, "audio.wav")
+
+    def test_nothing_is_made_up_for_a_silent_recording(self):
         model = FakeWhisper()
-        with patch("src.transcriber.vad_arguments", return_value=arguments):
-            self.run_on(model, self.speech(), language="de")
-        self.assertEqual(model.calls, [{"language": "de", **arguments}])
+        result = self.run_on(model, silence(40))
+        self.assertEqual((result["text"], result["segments"], model.heard), (None, [], []))
 
-    def test_the_bundled_model_is_used_and_short_words_count(self):
-        bindings = SimpleNamespace(
-            whisper_vad_default_params=lambda: SimpleNamespace(min_speech_duration_ms=250)
-        )
-        with patch.dict("sys.modules", {"_pywhispercpp": bindings}):
-            arguments = vad_arguments()
-        self.assertTrue(arguments["vad"])
-        self.assertTrue(Path(arguments["vad_model_path"]).is_file())
-        self.assertEqual(arguments["vad_params"].min_speech_duration_ms, 100)
+    def test_a_file_without_audio_is_broken_rather_than_silent(self):
+        model = FakeWhisper()
+        self.run_on(model, silence(0), language="de")
+        self.assertEqual(model.heard, [0])
 
-    @unittest.skipUnless(importlib.util.find_spec("_pywhispercpp"), "pywhispercpp is not installed")
-    def test_the_installed_bindings_take_the_arguments(self):
-        self.assertEqual(vad_arguments()["vad_params"].min_speech_duration_ms, 100)
+    def test_a_full_disk_costs_no_transcript(self):
+        model = FakeWhisper()
+        targets = []
 
-    def test_a_short_word_counts_as_speech(self):
-        model, fresh = FakeWhisper(heard=[""]), FakeWhisper()
-        with patch("src.transcriber.vad_arguments", return_value={"vad": True}), \
-            patch.object(WhisperTranscriber, "_fresh_whisper_decoder", return_value=fresh), \
-            patch.object(WhisperTranscriber, "_free_whisper_decoder"):
-            result = self.run_on(model, self.silence(40), self.short_word(), self.silence(1))
+        def full(_wav, _parts, target):
+            targets.append(Path(target))
+            raise OSError("No space left on device")
+
+        with patch.object(whisper_silence, "_copy", side_effect=full), \
+            self.assertLogs("src.whisper_silence", "WARNING"):
+            result = self.run_on(model, silence(40), speech(), language="de")
+        self.assertEqual(model.heard, [40 + SECONDS])
         self.assertEqual(result["text"], "Guten Tag")
-        self.assertAlmostEqual(model.offset_ms, 40_000, delta=200)
+        self.assertEqual([target.exists() for target in targets], [False])
 
-    def test_longer_speech_says_more_about_the_language_than_a_short_sound(self):
-        model = FakeWhisper()
-        self.run_on(model, self.silence(5), self.short_word(), self.silence(35), self.speech(), self.silence(1))
-        self.assertAlmostEqual(model.offset_ms, 40_200, delta=700)
 
-    def test_a_decoder_that_cannot_be_freed_costs_no_transcript(self):
-        bindings = SimpleNamespace()
-        with patch.dict("sys.modules", {"_pywhispercpp": bindings}), \
-            self.assertLogs("src.transcriber", "WARNING"):
-            WhisperTranscriber._free_whisper_decoder(SimpleNamespace(_params=None))
+class OriginalTimesTests(unittest.TestCase):
+    # Sound from 40 to 50 and from 100 to 104, with five seconds kept around each.
+    PARTS = [
+        Part(*(seconds * RATE for seconds in part))
+        for part in ((35, 55, 40, 50, 0), (95, 109, 100, 104, 20))
+    ]
 
-    def test_speech_is_not_lost_when_voice_detection_does_not_load(self):
-        model, fresh = FakeWhisper(heard=[""]), FakeWhisper()
-        with patch("src.transcriber.vad_arguments", return_value={"vad": True}), \
-            patch.object(WhisperTranscriber, "_fresh_whisper_decoder", return_value=fresh), \
-            patch.object(WhisperTranscriber, "_free_whisper_decoder") as free:
-            result = self.run_on(model, self.speech(), self.silence(1), language="de")
-        self.assertEqual(result["text"], "Guten Tag")
-        self.assertEqual((model.calls, fresh.calls), ([{"language": "de", "vad": True}], [{"language": "de"}]))
-        free.assert_called_once_with(fresh)
+    def check(self, start, end, expected):
+        self.assertEqual(original_times(self.PARTS, start, end), expected)
 
-    def test_voice_detection_that_has_worked_is_believed(self):
-        model = FakeWhisper(heard=["Guten Tag", ""])
-        with patch("src.transcriber.vad_arguments", return_value={"vad": True}):
-            transcriber = self.transcriber(model)
-            self.run_on(model, self.speech(), self.silence(1), language="de", transcriber=transcriber)
-            result = self.run_on(model, self.speech(), self.silence(1), language="de", transcriber=transcriber)
-        self.assertIsNone(result["text"])
-        self.assertEqual(len(model.calls), 2)
+    def test_each_part_has_its_own_shift(self):
+        self.check(6, 14, (41, 49))
+        self.check(26, 28, (101, 103))
 
-    def test_a_missing_model_does_not_stop_the_transcription(self):
-        model = FakeWhisper()
-        with patch("src.whisper_vad._resolve_model_path", side_effect=FileNotFoundError("gone")):
-            result = self.run_on(model, self.speech(), language="de")
-        self.assertEqual(result["text"], "Guten Tag")
-        self.assertEqual(model.calls, [{"language": "de", "vad": False}])
+    def test_a_segment_does_not_reach_across_the_silence(self):
+        self.check(14, 29, (100, 104))  # starts where the one before ended
+        self.check(5, 26, (40, 50))  # ends where the next one starts
+
+    def test_a_segment_in_the_silence_counts_for_the_sound_next_to_it(self):
+        self.check(16, 18, (50, 50))
+        self.check(22, 24, (100, 100))
 
 
 if __name__ == "__main__":
