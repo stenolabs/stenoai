@@ -44,6 +44,7 @@ function load({ queue, unreadable = false }) {
       : pendingRecordings,
     IMPORT_AUDIO_EXTENSIONS: ['wav'],
     resolveRecordingsDir: () => recordingsDir,
+    summaryFileForAudio: () => path.join(dir, 'meeting_summary.md'),
     copyImportIntoRecordings: async (from) => { fs.copyFileSync(from, copy); return copy; },
     addToProcessingQueue: (audioFile, sessionName, notesFile) => {
       queued.push({ audioFile, sessionName, notesFile });
@@ -136,3 +137,26 @@ test('when neither marker can be read the original is kept', async () => {
     assert.equal(fs.existsSync(pendingRecordings.markerPath(t.original)), true);
   } finally { t.cleanup(); }
 });
+
+for (const [what, { notesOnNote = true, note }, kept] of [
+  ['notes cleared on the note of the failed recording do not come back', { note: '---\ntitle: "Weekly"\n---\n\n## Transcript\n\nlive\n' }, null],
+  ['notes still on the note go along', { note: '---\ntitle: "Weekly"\n---\n\n## User Notes\n\ntyped\n' }, 'typed'],
+  ['a note that never had the notes does not drop them', { notesOnNote: false, note: '---\ntitle: "Weekly"\n---\n\n## Transcript\n\nlive\n' }, 'typed'],
+  ['a missing note does not drop the notes', {}, 'typed'],
+  ['a note that is not whole does not drop the notes', { note: '' }, 'typed'],
+]) {
+  test(what, async () => {
+    const t = load({
+      queue: (audioFile, sessionName, notesFile) => pendingRecordings.markPending(audioFile, {
+        sessionName, notesText: notesFile ? fs.readFileSync(notesFile, 'utf-8') : undefined,
+      }),
+    });
+    try {
+      pendingRecordings.markPending(t.original, { sessionName: 'Weekly', notesText: 'typed', notesOnNote });
+      if (note !== undefined) fs.writeFileSync(t.sandbox.summaryFileForAudio(), note);
+      assert.equal((await t.sandbox.handler({}, t.original, 'Weekly')).success, true);
+      assert.equal(pendingRecordings.pendingNotes(t.copy), kept);
+      assert.equal(fs.existsSync(pendingRecordings.markerPath(t.original)), false);
+    } finally { t.cleanup(); }
+  });
+}

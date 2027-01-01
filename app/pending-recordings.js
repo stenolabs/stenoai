@@ -26,6 +26,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { splitFrontmatter } = require('./frontmatter');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
 const { safeSessionStem } = require('./notes-file');
 
@@ -43,8 +44,9 @@ function markerPath(audioFile) {
  * wrote its note; left out, the marker keeps the notes it already has.
  * `queued` says the recording reached the processing queue (Stop handed it
  * over, or an import or Try again queued it), so its draft is gone.
+ * `notesOnNote` says the recording's own note was written with these notes.
  */
-function markPending(audioFile, { sessionName = null, appendTo = null, notesText, queued = false, retryOf } = {}) {
+function markPending(audioFile, { sessionName = null, appendTo = null, notesText, queued = false, notesOnNote = false, retryOf } = {}) {
   if (!audioFile) return false;
   let notes = notesText;
   // The earlier recordings a Try again copy stands for (retriedOriginals);
@@ -76,6 +78,7 @@ function markPending(audioFile, { sessionName = null, appendTo = null, notesText
       temp,
       JSON.stringify({
         sessionName, appendTo, notesText: notes, ...(queued ? { queued: true } : {}),
+        ...(notesOnNote ? { notesOnNote: true } : {}),
         ...(originals.length ? { retryOf: originals } : {}), markedAt: new Date().toISOString(),
       }),
       'utf-8',
@@ -99,6 +102,21 @@ function pendingNotes(audioFile) {
     return typeof notesText === 'string' ? notesText : null;
   } catch (_) {
     return undefined;
+  }
+}
+
+/**
+ * Whether the user has cleared the typed notes of `audioFile` on its note: the
+ * note was written with them and has none now. False in doubt, also when the
+ * note or the marker cannot be read just now. Never throws.
+ */
+function notesCleared(audioFile, summaryFile) {
+  try {
+    if (!readMarker(markerPath(audioFile)).notesOnNote) return false;
+    const raw = fs.readFileSync(summaryFile, 'utf-8');
+    return splitFrontmatter(raw).frontmatter !== null && !parseMeetingMarkdown(raw, summaryFile).user_notes;
+  } catch (_) {
+    return false;
   }
 }
 
@@ -402,4 +420,4 @@ function newest() {
   };
 }
 
-module.exports = { markerPath, markPending, clearPending, pendingNotes, retriedOriginals, settleDraft, surfaceUnprocessed };
+module.exports = { markerPath, markPending, clearPending, pendingNotes, notesCleared, retriedOriginals, settleDraft, surfaceUnprocessed };
