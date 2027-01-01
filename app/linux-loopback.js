@@ -16,6 +16,7 @@ const { withoutBackendCredentials } = require('./backend-cli');
 const { createMixer } = require('./linux-loopback-mixer');
 const { followCallOutputs } = require('./linux-loopback-outputs');
 const { watchCallMicrophone } = require('./linux-call-microphone');
+const { keepChosenMicrophone } = require('./linux-chosen-microphone');
 const { watchForSilentCall } = require('./linux-silent-call');
 
 // PipeWire's tools need the session env (XDG_RUNTIME_DIR), not Steno's credentials.
@@ -127,7 +128,8 @@ function loopbackArgs({ sampleRate, channels, raw = false, output }) {
 // (see linux-loopback-outputs.js), as raw interleaved PCM in whole frames on
 // stdout. onCallMicrophone reports the microphone of a call, also when it changes
 // (see linux-call-microphone.js), onSilentCall a call nothing is heard of (see
-// linux-silent-call.js), not counted while isPaused.
+// linux-silent-call.js), not counted while isPaused. The microphone of isOwn
+// stays the chosen one (see linux-chosen-microphone.js).
 // Resolves only once pw-record has actually spawned — otherwise a spawn error
 // surfaces after the IPC handler already reported success, leaving the
 // recording with a dead system channel. stop() SIGTERMs and awaits exit.
@@ -143,6 +145,7 @@ function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError, onLog
   let others = null;
   const microphone = onCallMicrophone && watchCallMicrophone({ isOwn, onChange: onCallMicrophone });
   const silence = onSilentCall && watchForSilentCall({ isOwn, sampleRate, channels, isPaused, onSilent: onSilentCall });
+  const chosen = isOwn && keepChosenMicrophone({ isOwn, onLog });
   const stopFollowing = () => {
     others?.stop();
     microphone?.stop();
@@ -165,6 +168,7 @@ function startLoopbackCapture({ sampleRate = 48000, channels = 2, onError, onLog
       others = followCallOutputs({
         pid: proc.pid, env, record, addSource: mixer.addSource, isOwn, onLog,
         onGraph: (graph) => {
+          chosen?.update(graph);
           microphone?.update(graph);
           silence?.update(graph);
         },

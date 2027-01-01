@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Checks against a REAL PipeWire session that the microphone a call uses is
-// found, at the start of a recording and when it changes during one.
+// found, at the start of a recording and when it changes during one, and that
+// the recording stays on the microphone chosen for it.
 //
 // Usage: node scripts/linux-call-microphone-check.js
 // Run by scripts/linux-loopback-session-check.sh.
@@ -21,11 +22,21 @@ const addMicrophone = (name, description) => modules.push(pactl(
   'channel_map=front-left,front-right', `sink_properties=device.description=${description}`,
 ));
 const record = (app, microphone) => {
-  const args = [`--property=application.process.binary=${app}`, `--device=${microphone}`, '--raw', '/dev/null'];
+  const args = [
+    `--property=application.process.binary=${app}`, ...(microphone ? [`--device=${microphone}`] : []),
+    '--raw', '/dev/null',
+  ];
   const child = spawn('parecord', args, { stdio: 'ignore' });
   children.push(child);
   return child;
 };
+
+/** The name of the microphone this app records with. */
+function recordsWith(app) {
+  const list = (kind) => JSON.parse(execFileSync('pactl', ['--format=json', 'list', kind], { encoding: 'utf8' }));
+  const stream = list('source-outputs').find((s) => s.properties['application.process.binary'] === app);
+  return stream && list('sources').find((s) => s.index === stream.source)?.name;
+}
 
 async function until(what, isTrue) {
   const end = Date.now() + WAIT_MS;
@@ -48,8 +59,22 @@ async function main() {
     const reported = [];
     capture = await startLoopbackCapture({ isOwn, onCallMicrophone: (label) => reported.push(label) });
     capture.stdout.resume();
-    record('steno_app', 'steno_mic_webcam');
+    // The microphone in use is the default one, and then no longer: WirePlumber
+    // would move the recording along.
+    pactl('set-default-source', 'steno_mic_webcam');
+    const recording = record('steno_app', 'steno_mic_webcam');
     await until('reported during a recording', () => reported.at(-1) === 'StenoHeadset');
+    await until('the recording has its microphone', () => recordsWith('steno_app') === 'steno_mic_webcam');
+    await sleep(1000);
+    pactl('set-default-source', 'steno_mic_headset');
+    await sleep(2000);
+    if (recordsWith('steno_app') !== 'steno_mic_webcam') throw new Error('the recording left its microphone');
+    console.log('the recording kept its microphone');
+    // WirePlumber must not have remembered the microphone for the next recording.
+    recording.kill();
+    await until('the recording ended', () => !recordsWith('steno_app'));
+    record('steno_app');
+    await until('the next one uses the default microphone', () => recordsWith('steno_app') === 'steno_mic_headset');
     call.kill();
     record('Discord', 'steno_mic_webcam');
     await until('reported when it changed', () => reported.at(-1) === 'StenoWebcam');
