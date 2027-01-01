@@ -101,7 +101,7 @@ import {
 import { CloudAsrConsentDialog } from '@/routes/settings/ai/OpenAiAsrConfig';
 import { whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
-import { canSeparateSpeakers, cn, isMac, SPEAKER_MODELS_SIZE } from '@/lib/utils';
+import { canSeparateSpeakers, cn, isMac, SPEAKER_MODELS_SIZE, SUMMARY_MODEL_SIZE } from '@/lib/utils';
 
 // One queue for every mount of the setup page: left and opened again while a
 // test runs, the next test still waits for it.
@@ -996,7 +996,7 @@ export function Setup() {
         // configured and is re-running the wizard to switch back.
         await setAiProvider.mutateAsync('local');
         ipc().analytics.track('ai_provider_selected', { provider: 'local' });
-        setStatus('ollama', 'running', t('setup.ollama.downloading'));
+        setStatus('ollama', 'running', t('setup.ollama.downloading', { size: SUMMARY_MODEL_SIZE }));
         await ollamaStep.mutateAsync();
         setOllamaProgress(null);
         setStatus('ollama', 'done', t('setup.ollama.installed'));
@@ -1127,7 +1127,7 @@ export function Setup() {
       id: 'ollama',
       title: t('setup.ollama.title'),
       description:
-        summaryMode === 'cloud' ? t('setup.ollama.descriptionCloud') : t('setup.ollama.descriptionLocal'),
+        summaryMode === 'cloud' ? t('setup.ollama.descriptionCloud') : t('setup.ollama.descriptionLocal', { size: SUMMARY_MODEL_SIZE }),
       icon: summaryMode === 'cloud' ? Cloud : Zap,
       status: statuses.ollama,
       detail: details.ollama,
@@ -1417,7 +1417,7 @@ export function Setup() {
                       icon={HardDrive}
                       title={t('setup.engine.local.title')}
                       line={t('setup.engine.local.line')}
-                      meta={t('setup.engine.local.meta')}
+                      meta={t('setup.engine.local.meta', { size: SUMMARY_MODEL_SIZE })}
                       seed="setup-local"
                       tone="sage"
                     />
