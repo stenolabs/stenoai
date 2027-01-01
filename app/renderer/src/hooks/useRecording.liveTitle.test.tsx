@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ProcessingCompleteEvent } from '@/lib/ipc';
+import { summaryFailures } from '@/lib/meetingDetailState';
 import {
   noteManualRename,
   parkLiveTitle,
@@ -589,4 +590,22 @@ describe('live title applied at processing-complete', () => {
     expect(h.update).toHaveBeenCalledTimes(1);
     expect(useLiveDraftStore.getState().drafts.Note?.recordingId).toBe('rec-new');
   });
+});
+
+test('a failed summary is remembered for its note until notes are generated', () => {
+  summaryFailures.clear();
+  window.location.hash = '#/meetings/processing';
+  renderHook(() => useRecordingProcessingEffects(), { wrapper });
+  const finish = (extra: Partial<ProcessingCompleteEvent>) => act(() => {
+    h.onComplete?.({ success: true, sessionName: 'Note', summaryFile: 'a_summary.md', message: '', ...extra });
+  });
+
+  finish({ notesGenerated: false, error_code: 'generation_connection_failed' });
+  expect(summaryFailures.get('a_summary.md')).toBe('generation_connection_failed');
+  expect(window.location.hash).toBe('#/meetings/a_summary.md');
+  // A template report is not the missing summary.
+  finish({ report: true });
+  expect(summaryFailures.get('a_summary.md')).toBe('generation_connection_failed');
+  finish({ notesGenerated: true });
+  expect(summaryFailures.has('a_summary.md')).toBe(false);
 });

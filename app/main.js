@@ -7688,10 +7688,11 @@ async function processNextInQueue() {
               });
             }
           } else if (line === 'SUMMARY_DISCARDED') {
-            // The model stopped at its length limit, so the streamed text is
-            // not kept. Not 'note-updated': the job still owns the note (it
-            // may write a template report), so the view has to stay busy.
-            sendDebugLog('Summary cut off at the length limit; discarding the streamed text');
+            // The summary failed or stopped at the model's length limit, so the
+            // streamed text is not kept. Not 'note-updated': the job still owns
+            // the note (it may write a template report), so the view has to stay
+            // busy.
+            sendDebugLog('Summary failed or cut off at the length limit; discarding the streamed text');
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('summary-discarded', {
                 sessionName: currentProcessingJob.sessionName,
@@ -7777,6 +7778,15 @@ async function processNextInQueue() {
           // Its note is written: the recording no longer waits.
           pendingRecordings.clearPending(currentProcessingJob.audioFile);
           removeRetriedOriginal(currentProcessingJob);
+          // The summary failed, but the note is saved with its transcript.
+          if (summarizationStreamError) {
+            trackEvent('error_occurred', {
+              error_type: 'processing_queue',
+              stage: 'summarization',
+              reason: 'summary_failed',
+              summarization_reason: classifySummarizationStreamError(summarizationStreamError),
+            });
+          }
           const sessionNameAtClose = currentProcessingJob.sessionName;
           const recordingIdAtClose = currentProcessingJob.recordingId;
           // Mirror the finished note into an Obsidian vault when sync is on
@@ -7789,13 +7799,34 @@ async function processNextInQueue() {
             }
           } catch (_) {}
           // Notify frontend that streaming is done and meeting is saved
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('summary-complete', {
-              success: true,
-              sessionName: sessionNameAtClose,
-              summaryFile: currentProcessingJob.summaryFile
+          const streamedNoteAtClose = currentProcessingJob.summaryFile;
+          const summaryErrorCode = summarizationStreamError
+            ? classifyReprocessError(summarizationStreamError)
+            : undefined;
+          const sendSummaryComplete = (failure = {}) => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('summary-complete', {
+                success: true,
+                sessionName: sessionNameAtClose,
+                summaryFile: streamedNoteAtClose,
+                ...failure,
+              });
+            }
+          };
+          if (!summarizationStreamError) sendSummaryComplete();
+          // A failed summary is named on its note, if that is open, as for a
+          // failed "Generate notes". Together with processing-complete: the
+          // "Generate notes" offered there does nothing while the note still
+          // counts as being processed.
+          const sendSummaryFailure = () => {
+            if (!summarizationStreamError) return;
+            // By the saved file: an import or a Whisper job starts without one.
+            sendSummaryComplete({
+              success: false,
+              summaryFile: savedSummaryFile || streamedNoteAtClose,
+              error_code: summaryErrorCode,
             });
-          }
+          };
           // Look up the saved meeting so we can include meetingData in the
           // processing-complete event. The renderer's processing-complete
           // handler navigates to /meetings/<file> only when meetingData is
@@ -7810,6 +7841,7 @@ async function processNextInQueue() {
               const processedMeeting = savedSummaryFile
                 ? allMeetings.find(m => isSameNoteFile(m.session_info?.summary_file, savedSummaryFile))
                 : undefined;
+              sendSummaryFailure();
               if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('processing-complete', {
                   success: true,
@@ -7821,6 +7853,7 @@ async function processNextInQueue() {
                     : 'Processing completed successfully',
                   meetingData: processedMeeting,
                   notesGenerated: summarizationCompleted,
+                  error_code: summaryErrorCode,
                   transcriptionFailed: Boolean(transcriptionFailedMsg),
                   transcriptionError: transcriptionFailedMsg || undefined
                 });
@@ -7830,6 +7863,7 @@ async function processNextInQueue() {
               console.error('Error fetching processed meeting:', error);
               // Fall back to firing without meetingData — frontend will
               // refresh the list but skip the auto-navigation.
+              sendSummaryFailure();
               if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('processing-complete', {
                   success: true,
@@ -7840,6 +7874,7 @@ async function processNextInQueue() {
                     ? 'Transcription failed; recording preserved (not deleted)'
                     : 'Processing completed successfully',
                   notesGenerated: summarizationCompleted,
+                  error_code: summaryErrorCode,
                   transcriptionFailed: Boolean(transcriptionFailedMsg),
                   transcriptionError: transcriptionFailedMsg || undefined
                 });

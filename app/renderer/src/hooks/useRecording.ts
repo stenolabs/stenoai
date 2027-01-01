@@ -18,7 +18,8 @@ import {
 } from './liveDraftStore';
 import { navigate, routeFromHash } from '@/lib/router';
 import { composeShareBody, pickTranscriptForShare } from '@/routes/MeetingDetail';
-import { streamCache } from '@/lib/meetingDetailState';
+import { streamCache, summaryFailures } from '@/lib/meetingDetailState';
+import { noteGenerationErrorCode } from '@/lib/noteGenerationError';
 import {
   classifyCompletionNotification,
   meetingAlreadyHasNotes,
@@ -541,6 +542,7 @@ export function useRecordingEvents() {
         if (summaryFile) {
           // `name` here is only the processing-badge label (reprocess never
           // passes it to the CLI, so it can't blank the note's title).
+          summaryFailures.delete(summaryFile);
           void ipc().meetings.reprocess(summaryFile, false, name ?? '').catch(() => {
             // Reprocess failure surfaces via its own STREAM_ERROR/processing
             // path; nothing to recover here.
@@ -706,6 +708,9 @@ export function useRecordingProcessingEffects() {
       const finishedSummaryFile =
         data.meetingData?.session_info.summary_file ?? data.summaryFile ?? null;
       if (data.success && finishedSummaryFile) {
+        // Before the navigation below, which opens the note that shows it.
+        if (data.error_code) summaryFailures.set(finishedSummaryFile, noteGenerationErrorCode(data.error_code));
+        else if (!data.report) summaryFailures.delete(finishedSummaryFile);
         const currentRoute = routeFromHash(window.location.hash);
         const finishedMeetingRoute = `/meetings/${encodeURIComponent(finishedSummaryFile)}`;
         // #bug1 lets an auto-detected recording run with the window HIDDEN

@@ -192,7 +192,7 @@ class OllamaTests(unittest.TestCase):
 
 class NewRecordingTests(unittest.TestCase):
     def _run(self, error, placeholder=None, keep_recordings=True, keep_existing_note=False,
-             report=None, edited=None):
+             report=None, edited=None, no_summarizer=False):
         from click.testing import CliRunner
         import simple_recorder
         from simple_recorder import MeetingPipeline
@@ -233,6 +233,8 @@ class NewRecordingTests(unittest.TestCase):
             return {"transcript_text": "Ship it on Friday.", "duration_seconds": 60}
 
         recorder.transcribe_audio = _transcribe
+        if no_summarizer:
+            recorder.summarizer = None
         config = mock.Mock()
         config.get_language.return_value = "en"
         config.get_keep_recordings.return_value = keep_recordings
@@ -244,10 +246,11 @@ class NewRecordingTests(unittest.TestCase):
             mock.patch.dict("os.environ", {"STENOAI_USER_DATA_DIR": tmp.name}),
             mock.patch("simple_recorder.MeetingPipeline", return_value=recorder),
             mock.patch("src.config.get_config", return_value=config),
+            mock.patch("simple_recorder.OllamaSummarizer", side_effect=error),
         ):
             if keep_existing_note:
                 # As full-reprocess calls it; not a CLI option.
-                with self.assertRaises(SystemExit) as ctx:
+                with self.assertRaises((SystemExit, RuntimeError)) as ctx:
                     simple_recorder.process_streaming.callback(
                         str(audio), "Weekly", None, None, None, keep_existing_note=True)
                 result = ctx.exception
@@ -323,11 +326,48 @@ class NewRecordingTests(unittest.TestCase):
         self.assertEqual(note.read_text(encoding="utf-8"), original)
         self.assertTrue(self.audio.exists())
 
-    def test_other_failures_still_exit_non_zero(self):
-        result, note = self._run(RuntimeError("boom"))
-        self.assertEqual(result.exit_code, 1, result.output)
-        self.assertNotIn("SUMMARY_DISCARDED", result.output)
-        self.assertFalse(note.exists())
+    def test_a_failed_summary_keeps_the_transcript_and_the_recording(self):
+        for no_summarizer in (False, True):
+            with self.subTest(no_summarizer=no_summarizer):
+                result, note = self._run(
+                    RuntimeError("model not\nfound"), keep_recordings=False, no_summarizer=no_summarizer)
+                self.assertEqual(result.exit_code, 0, result.output)
+                # The cause for the app, the half summary off the screen, then the note.
+                self.assertRegex(
+                    result.output,
+                    r"(?ms)^STREAM_ERROR:model not found$.*^SUMMARY_DISCARDED$.*^SUMMARY_SKIPPED$.*^SAVED:")
+                self.assertNotRegex(result.output, r"(?m)^STREAM_COMPLETE$")
+                text = note.read_text(encoding="utf-8")
+                self.assertIn("notes_generated: false", text)
+                self.assertIn("Ship it on Friday.", text)
+                self.assertIn("Typed by hand", text)
+                self.assertNotIn("Half a sent", text)
+                self.assertTrue(self.audio.exists())
+
+    def test_an_error_without_text_is_named_by_its_type(self):
+        result, _note = self._run(TimeoutError())
+        self.assertRegex(result.output, r"(?m)^STREAM_ERROR:TimeoutError$")
+
+    def test_a_failed_summary_replaces_the_live_text_of_the_instant_note(self):
+        placeholder = '---\ntitle: "Launch plan"\nprocessing: true\n---\n\n## Transcript\n\nlive text\n'
+        result, note = self._run(RuntimeError("boom"), placeholder=placeholder)
+        self.assertEqual(result.exit_code, 0, result.output)
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("Ship it on Friday.", text)
+        self.assertNotIn("live text", text)
+        self.assertNotIn("processing:", text)
+        self.assertIn('title: "Launch plan"', text)
+
+    def test_a_failed_summary_while_retranscribing_still_fails_the_run(self):
+        original = '---\ntitle: "Weekly"\n---\n\n## Summary\n\nOriginal.\n'
+        result, note = self._run(RuntimeError("boom"), placeholder=original, keep_existing_note=True)
+        self.assertEqual(result.code, 1)
+        self.assertEqual(note.read_text(encoding="utf-8"), original)
+
+        result, note = self._run(
+            RuntimeError("no key"), placeholder=original, keep_existing_note=True, no_summarizer=True)
+        self.assertEqual(str(result), "no key")
+        self.assertEqual(note.read_text(encoding="utf-8"), original)
 
 
 if __name__ == "__main__":

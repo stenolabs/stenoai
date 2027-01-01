@@ -61,6 +61,7 @@ import {
 import { UI_LOCALE, SYSTEM_HOUR12 } from '@/lib/locale';
 import {
   keepNoteGenerationCause,
+  noteGenerationErrorCode,
   noteGenerationErrorFromResult,
   noteGenerationErrorMessage,
   isRetranscribeError,
@@ -112,7 +113,7 @@ import {
   useStoredFlag,
 } from '@/components/ReportPropertiesDisclosure';
 import { asStringArray } from '@/lib/completionNotification';
-import { pendingTitleRegens, streamCache, type StreamPhase } from '@/lib/meetingDetailState';
+import { pendingTitleRegens, streamCache, summaryFailures, type StreamPhase } from '@/lib/meetingDetailState';
 import { useReprocessBridge } from '@/hooks/reprocessBridgeStore';
 import { useRecording } from '@/hooks/useRecording';
 import { useAutoSummarizeSetting } from '@/hooks/useSettings';
@@ -433,7 +434,11 @@ function DetailContent({
   const [chunkProgress, setChunkProgress] = React.useState<{ step: number; total: number } | null>(
     null
   );
-  const [reprocessError, setReprocessError] = React.useState<NoteGenerationErrorCode | null>(null);
+  const [reprocessError, setReprocessError] = React.useState<NoteGenerationErrorCode | null>(
+    info.notes_generated === false
+      ? summaryFailures.get(routeSummaryFile) ?? summaryFailures.get(summaryFile) ?? null
+      : null
+  );
   const reprocessFailed = reprocessError !== null;
   // Error-code fallback for the message lookup below. Hoisted out of JSX so the
   // i18n gate does not read the code as user-facing copy.
@@ -570,7 +575,16 @@ function DetailContent({
       // summaryFile (the plain recording pipeline may emit none). Mirrors how the
       // chunk/progress handlers above guard on summaryFile.
       if (e.summaryFile) {
-        if (e.summaryFile !== summaryFile) return;
+        if (e.summaryFile !== summaryFile) {
+          // Started from the "Transcript ready" message, which knows the note
+          // by its route. That run does not stream here, but its result counts.
+          if (e.summaryFile === routeSummaryFile && !e.report) {
+            setReprocessError(
+              e.success && !e.error_code ? null : noteGenerationErrorCode(e.error_code)
+            );
+          }
+          return;
+        }
       } else if (e.sessionName !== sessionName) {
         return;
       }
@@ -629,7 +643,7 @@ function DetailContent({
       offProgress();
       offNoteUpdated();
     };
-  }, [info.name, summaryFile, qc]);
+  }, [info.name, summaryFile, routeSummaryFile, qc]);
 
   // Non-Standard templates only — the locked `standard` template drives the
   // structured summary, not an on-demand report.
@@ -697,7 +711,7 @@ function DetailContent({
       backgroundWriterActive ||
       // Started elsewhere, for example from the "Transcript ready" message.
       // Counts a new title as well.
-      (!ignoreQueue && recording.reprocessingSummaryFiles.has(summaryFile)) ||
+      (!ignoreQueue && reprocessingThisNote) ||
       reprocess.isPending ||
       streamPhase !== 'idle' ||
       cached?.phase === 'analyzing' ||
@@ -714,6 +728,8 @@ function DetailContent({
     setStreamPhase('analyzing');
     setChunkProgress(null);
     setReprocessError(null);
+    summaryFailures.delete(routeSummaryFile);
+    summaryFailures.delete(summaryFile);
     streamCache.set(summaryFile, { text: '', phase: 'analyzing' });
     reprocess.mutate(
       { summaryFile, regenTitle: false, name: info.name },
@@ -774,6 +790,8 @@ function DetailContent({
     setStreamPhase('analyzing');
     setChunkProgress(null);
     setReprocessError(null);
+    summaryFailures.delete(routeSummaryFile);
+    summaryFailures.delete(summaryFile);
     streamCache.set(summaryFile, { text: '', phase: 'analyzing' });
     retranscribe.mutate(
       { summaryFile, name: info.name },
@@ -1372,6 +1390,10 @@ function DetailContent({
   // which collides for two default-"Note" notes); a recording on a *different*
   // note leaves this note's CTA untouched.
   const recording = useRecording();
+  // info.summary_file is the realpath; the route can go through a symlink.
+  const reprocessingThisNote =
+    recording.reprocessingSummaryFiles.has(summaryFile) ||
+    recording.reprocessingSummaryFiles.has(routeSummaryFile);
   const exportMeeting = useExportMeetingPackage();
   const isRecordingThisNote =
     recording.status !== 'idle' &&
@@ -2004,7 +2026,7 @@ function DetailContent({
             disabled={
               titleRegening ||
               reprocess.isPending ||
-              recording.reprocessingSummaryFiles.has(summaryFile) ||
+              reprocessingThisNote ||
               streamPhase !== 'idle' ||
               isEditingTitle
             }
@@ -2157,7 +2179,8 @@ function DetailContent({
 
       {tab === 'summary' && (
         <>
-          {reprocessFailed && (
+          {/* Not during a new attempt, which the notification can start too. */}
+          {reprocessFailed && streamPhase === 'idle' && !reprocessingThisNote && (
             <section
               className="flex flex-col items-start gap-2 rounded-lg p-4"
               style={{
@@ -2182,7 +2205,7 @@ function DetailContent({
                 <Button
                   className="mt-1"
                   onClick={startReprocess}
-                  disabled={reprocess.isPending || streamPhase !== 'idle'}
+                  disabled={reprocess.isPending || isRecordingThisNote}
                 >
                   {t('meeting.generateNotes')}
                 </Button>
@@ -2360,6 +2383,9 @@ function DetailContent({
                       ))}
                   </div>
                 </section>
+              ) : notesNotGenerated && meeting.transcript && reprocessFailed ? (
+                // The card above has the cause and the button.
+                null
               ) : notesNotGenerated && meeting.transcript ? (
                 <section
                   className="flex flex-col items-start gap-2 rounded-lg p-4"
