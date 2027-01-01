@@ -683,9 +683,9 @@ export function useRecordingProcessingEffects() {
       // stale until the user navigates away and back.
       const completedSummaryFile =
         data.summaryFile ?? data.meetingData?.session_info.summary_file;
-      const completedMeetingStem = data.success
-        ? meetingStemFromSummaryFile(completedSummaryFile)
-        : null;
+      // Also after a failed run: a re-transcription whose notes could not be
+      // written still saved its new transcript and speaker clusters.
+      const completedMeetingStem = meetingStemFromSummaryFile(completedSummaryFile);
       if (completedMeetingStem) {
         void refreshSpeakerSuggestions(qc, completedMeetingStem);
       }

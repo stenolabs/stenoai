@@ -633,23 +633,8 @@ class RetranscribeFailureTests(unittest.TestCase):
             self.assertIn("STREAM_ERROR:synthetic engine crash", result.output)
             meeting.assert_untouched(self)
 
-    def test_failed_summary_keeps_the_transcript_and_sidecar(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            meeting = _Meeting(tmp)
-            summarizer = _failing_summarizer()
-            result = meeting.run(
-                simple_recorder.reprocess,
-                [str(meeting.output / "mtg001_summary.md"), "--retranscribe"],
-                FakeTranscriber(), summarizer,
-            )
-            self.assertEqual(result.exit_code, 1, result.output)
-            self.assertIn("No route to host", result.output)
-            self.assertNotIn("STREAM_COMPLETE", result.output)
-            summarizer.summarize_transcript_streaming.assert_called()
-            # The note and its sidecar keep their content; the run's safety
-            # copies are the only new files a failed summary may leave.
-            for path, text in meeting.files.items():
-                self.assertEqual(path.read_text(encoding="utf-8"), text, f"{path.name} changed")
+    # A failed summary after a successful re-transcription keeps the new
+    # transcript: see test_retranscribe_keeps_transcript_without_summary.py.
 
 
 if __name__ == "__main__":
