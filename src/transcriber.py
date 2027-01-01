@@ -3573,9 +3573,12 @@ class WhisperTranscriber:
     @staticmethod
     def _free_whisper_decoder(decoder):
         """Its callback holds on to it, and with it to 1.7 GB."""
-        import _pywhispercpp as pw
+        try:
+            import _pywhispercpp as pw
 
-        pw.assign_new_segment_callback(decoder._params, None)
+            pw.assign_new_segment_callback(decoder._params, None)
+        except Exception as e:  # the transcript is worth more than the memory
+            logger.warning("Could not free the second whisper decoder: %s", e)
 
     def _run_whisper_cpp(self, audio_filepath: Path, language: str) -> dict:
         """Call into pywhispercpp on the converted 16 kHz mono WAV.

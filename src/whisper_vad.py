@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Optional
 
 from src._heartbeat import _emit_heartbeat
-from src.silero_vad import VAD_SAMPLE_RATE, SileroProcessor, SpeechEnd, _resolve_model_path
+from src.silero_vad import (
+    DEFAULT_MIN_SPEECH_MS,
+    VAD_SAMPLE_RATE,
+    SileroProcessor,
+    SpeechEnd,
+    _resolve_model_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +47,16 @@ def vad_arguments() -> dict:
 
 
 def first_speech_ms(wav_path: Path) -> Optional[int]:
-    """Where speech starts in a 16 kHz mono WAV, None if none was found."""
+    """Where speech starts in a 16 kHz mono WAV, None if none was found.
+
+    A run as short as a word counts only if nothing longer follows: it may as
+    well be a noise, and the language is detected from here.
+    """
+    short = None
     try:
         import numpy as np
 
-        vad = SileroProcessor()
+        vad = SileroProcessor(min_speech_ms=MIN_SPEECH_MS)
         with wave.open(str(wav_path), 'rb') as wf:
             if (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) != (VAD_SAMPLE_RATE, 1, 2):
                 return None
@@ -56,9 +67,15 @@ def first_speech_ms(wav_path: Path) -> Optional[int]:
                 # long enough to be speech ends with an event.
                 for event in vad.process(samples) if pcm else vad.flush():
                     if isinstance(event, SpeechEnd):
-                        return event.start_timestamp_samples * 1000 // VAD_SAMPLE_RATE
+                        start, end = (
+                            at * 1000 // VAD_SAMPLE_RATE
+                            for at in (event.start_timestamp_samples, event.end_timestamp_samples)
+                        )
+                        if end - start >= DEFAULT_MIN_SPEECH_MS:
+                            return start
+                        short = start if short is None else short
                 if not pcm:
-                    return None
+                    return short
                 if len(samples) == _READ_SECONDS * VAD_SAMPLE_RATE:
                     _emit_heartbeat(0, 0)  # total unknown
     except Exception as e:
