@@ -26,6 +26,9 @@ test('a note without a transcript offers Re-transcribe while its recording is th
   await open(page);
   const card = page.getByRole('region', { name: 'No notes yet' });
   await expect(card).toBeVisible();
+  await expect(card).toContainText(
+    'This recording was not transcribed. It is still on this computer, so you can transcribe it now.',
+  );
   const button = card.getByRole('button', { name: 'Re-transcribe recording' });
   await button.focus();
   await page.keyboard.press('Enter');

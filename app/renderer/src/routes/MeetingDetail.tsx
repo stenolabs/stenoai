@@ -2243,6 +2243,12 @@ function DetailContent({
                   >
                     {t('meeting.noNotesYet')}
                   </div>
+                  <p
+                    className="text-[14px] leading-[1.6]"
+                    style={{ color: 'var(--fg-2)', maxWidth: '64ch' }}
+                  >
+                    {t('meeting.notTranscribedYet')}
+                  </p>
                   <Button
                     className="mt-1"
                     onClick={() => setRetranscribeOpen(true)}
