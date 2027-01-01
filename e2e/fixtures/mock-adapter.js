@@ -20,7 +20,8 @@
 //   POST   /uploads/presign      -> { upload_url: <self>/s3/<key>, s3_key }
 //   PUT    /s3/:key              -> 200 (accepts the uploaded bytes)
 //   POST   /ai/chat              -> { answer } (echoes the question deterministically)
-//   POST   /ai/chat/stream       -> NDJSON chunk + done ("mock-org-stream: reply <n>")
+//   POST   /ai/chat/stream       -> NDJSON chunk + done ("mock-org-stream: reply <n>"),
+//                                    or a failure set with setChatStreamFailure
 const http = require('http');
 
 const b64url = (obj) =>
@@ -50,7 +51,7 @@ const json = (res, status, body) => {
  * @param {object} [opts.policy] override the /policy response.
  * @param {boolean} [opts.failS3Put] start with the S3 PUT returning 500 (used
  *   to exercise the upload-failure path). Toggle at runtime via setFailS3Put.
- * @returns {Promise<{ url: string, close: () => Promise<void>, s3Puts: () => number, policyFetches: () => number, setFailS3Put: (v: boolean) => void }>}
+ * @returns {Promise<{ url: string, close: () => Promise<void>, s3Puts: () => number, policyFetches: () => number, setFailS3Put: (v: boolean) => void, setChatStreamFailure: (f: { status?: number, errorLine?: string } | null) => void }>}
  */
 function startMockAdapter(opts = {}) {
   const policy = opts.policy || { auto_share_default: true, shared_notes_enabled: true };
@@ -61,6 +62,9 @@ function startMockAdapter(opts = {}) {
   let s3PutCount = 0;
   let policyFetchCount = 0;
   let failS3Put = Boolean(opts.failS3Put);
+  // { status } answers the stream with that HTTP status, { errorLine } sends an
+  // error line with that code. Never 401 (see the header comment).
+  let chatStreamFailure = null;
   let baseUrl = '';
 
   return new Promise((resolve, reject) => {
@@ -145,7 +149,14 @@ function startMockAdapter(opts = {}) {
         }
 
         if (method === 'POST' && url === '/ai/chat/stream') {
+          if (chatStreamFailure?.status) {
+            return json(res, chatStreamFailure.status, { detail: 'mock: adapter detail that must not be shown' });
+          }
           res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+          if (chatStreamFailure?.errorLine) {
+            res.write(`${JSON.stringify({ type: 'error', code: chatStreamFailure.errorLine, message: 'mock: raw error text' })}\n`);
+            return res.end(`${JSON.stringify({ type: 'done' })}\n`);
+          }
           res.write(`${JSON.stringify({ type: 'chunk', text: `mock-org-stream: reply ${++streamSeq}` })}\n`);
           return res.end(`${JSON.stringify({ type: 'done' })}\n`);
         }
@@ -165,6 +176,10 @@ function startMockAdapter(opts = {}) {
         policyFetches: () => policyFetchCount,
         setFailS3Put: (v) => {
           failS3Put = Boolean(v);
+        },
+        setChatStreamFailure: (f) => {
+          if (f?.status === 401) throw new Error('mock adapter: a 401 would sign the app out');
+          chatStreamFailure = f || null;
         },
       });
     });
