@@ -26,6 +26,10 @@ export const canSeparateSpeakers = isMac || isLinux;
 
 /** What the models for it add up to (src/speaker_onnx.py on Linux). */
 export const SPEAKER_MODELS_SIZE = isMac ? '250 MB' : '150 MB';
+// What first-run setup downloads for local notes: the default summary model
+// (Config.DEFAULT_MODEL in src/config.py), which Apple Silicon pulls as its
+// NVFP4 build (Config._MLX_SIZES). Keep in step with both.
+export const SUMMARY_MODEL_SIZE = isMac ? '6.5 GB' : '4.3 GB';
 
 /**
  * Render a keyboard shortcut for the current platform. Pass mac glyphs and a
