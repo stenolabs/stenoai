@@ -60,3 +60,15 @@ test('a tip steps aside while a dialog is open', async ({ launchApp }) => {
   await page.keyboard.press('Escape');
   await expect(tip).toBeVisible();
 });
+
+test('a note with notes shows the editing tip at its body', async ({ launchApp }) => {
+  const { page } = await launchApp({
+    mockIpc: true,
+    env: { ...env, STENOAI_E2E_SEED_MEETING: '1', STENOAI_E2E_EDIT_MARKDOWN: '1' },
+  });
+  await page.evaluate(() => { window.location.hash = `#/meetings/${encodeURIComponent('epsilon_summary.md')}`; });
+  await expect(page.getByTestId('inline-note')).toBeVisible();
+  const tip = page.getByTestId('first-run-tip');
+  await expect(tip).toHaveAttribute('data-tip-id', 'note-edit');
+  await expect(tip).toBeVisible();
+});

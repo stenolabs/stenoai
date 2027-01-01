@@ -38,6 +38,16 @@ test('a note without a transcript offers Re-transcribe while its recording is th
   await expect.poll(() => app.evaluate(() => (globalThis as any).__reprocessTest.calls)).toBe(1);
   expect(await app.evaluate(() => (globalThis as any).__stenoaiE2eReprocessCalls.map((c: any) => c.retranscribe)))
     .toEqual([true]);
+  // The card gives way to the progress view while it runs.
+  await expect(page.getByTestId('untranscribed-recording')).toHaveCount(0);
+
+  // A failed attempt says so, offers no Generate notes (there is no transcript
+  // to write notes from) and keeps Re-transcribe on the card.
+  await app.evaluate(() =>
+    (globalThis as any).__reprocessTest.finish({ success: false, error: 'Synthetic failure' }));
+  await expect(page.getByTestId('reprocess-retry')).toBeVisible();
+  await expect(page.getByTestId('reprocess-retry').getByRole('button')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Re-transcribe recording' })).toBeEnabled();
 });
 
 test('a note without a transcript and without its recording offers no Re-transcribe', async ({ launchApp }) => {

@@ -2184,7 +2184,9 @@ function DetailContent({
               >
                 {noteGenerationErrorMessage(reprocessErrorCode)}
               </p>
-              {!isRetranscribeError(reprocessErrorCode) && (
+              {/* Generating notes needs a transcript; without one the card
+                  below offers Re-transcribe again instead. */}
+              {!isRetranscribeError(reprocessErrorCode) && Boolean(meeting.transcript) && (
                 <Button
                   className="mt-1"
                   onClick={startReprocess}
@@ -2232,7 +2234,11 @@ function DetailContent({
             </div>
           ) : (
             <div className="flex flex-col gap-9">
-              {untranscribedRecording && !reprocessFailed && (
+              {/* Also after a failed attempt: the banner above says what went
+                  wrong, and Re-transcribe stays the way on. Not after a
+                  refusal (no usable recording, say two files of one name):
+                  trying again would be refused the same way. */}
+              {untranscribedRecording && !(reprocessFailed && isRetranscribeError(reprocessErrorCode)) && (
                 <section
                   className="flex flex-col items-start gap-2 rounded-lg p-4"
                   style={{
@@ -2335,9 +2341,10 @@ function DetailContent({
                   value={noteDraft}
                   handleRef={editorRef}
                   onStateChange={setSaveState}
-                  // Not while a card above offers the next step: the tip
-                  // would sit on its button. It comes with the first notes.
-                  tipAnchor={!notesNotGenerated}
+                  // Not while a card above offers the next step (the tip
+                  // would sit on its button), nor over an empty note. It
+                  // comes with the first notes.
+                  tipAnchor={!notesNotGenerated && hasStructuredNote}
                 />
               ) : summary ? (
                 <section className="flex flex-col gap-3">
