@@ -4080,7 +4080,12 @@ ipcMain.handle('clear-state', async () => {
 ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, regenerateTitle, sessionName, retranscribe) => {
   let errorCode = 'generation_failed';
   let endNoteJob = null;
+  // Set once speech recognition failed (re-transcribe): the backend's log
+  // then names that error again, and a network error in it (the speech
+  // model's download) must not turn into advice about the AI service.
+  let transcriptionFailed = false;
   const rememberError = (error) => {
+    if (transcriptionFailed) return;
     const classified = classifyReprocessError(error);
     if (classified !== 'generation_failed') errorCode = classified;
   };
@@ -4176,6 +4181,7 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
             const errMsg = line.slice('STREAM_ERROR:'.length);
             streamFailed = true;
             rememberError(errMsg);
+            if (errMsg.startsWith('Transcription failed: ')) transcriptionFailed = true;
             sendDebugLog(`❌ Reprocess stream error: ${errMsg}`);
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('summary-complete', { success: false, sessionName, summaryFile, error_code: errorCode });

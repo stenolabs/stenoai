@@ -10,6 +10,11 @@ function classifyReprocessError(error) {
   if (message === 'RETRANSCRIBE_NO_AUDIO') return 'retranscribe_no_audio';
   if (message === 'RETRANSCRIBE_WORSE') return 'retranscribe_worse';
   if (message === 'RETRANSCRIBE_UNLINKED_SEGMENTS') return 'retranscribe_unlinked_segments';
+  // Speech recognition failed while transcribing again (simple_recorder
+  // reprocess --retranscribe): not the AI service, so none of the causes
+  // below, even where its text names a network error (a speech model that
+  // could not be downloaded).
+  if (message.startsWith('Transcription failed: ')) return 'generation_failed';
   // Ollama words a model that does not fit in two ways: "model requires more
   // system memory (…) than is available (…)", and, when the GPU memory is
   // short, "model requires 6.9 GiB but only 4.8 GiB are available (after

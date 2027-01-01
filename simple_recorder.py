@@ -4979,7 +4979,10 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                     err_msg = str(
                         segment_result.get("error") or "transcription failed"
                     ).replace('\n', ' ').replace('\r', ' ')
-                    print(f"STREAM_ERROR:{err_msg}", flush=True)
+                    # The prefix tells the app that speech recognition failed,
+                    # not the AI service: a network error here is the speech
+                    # model's download (reprocess-error.js).
+                    print(f"STREAM_ERROR:Transcription failed: {err_msg}", flush=True)
                     sys.exit(1)
                 if segment_result.get("audio_too_small"):
                     # The "transcript" would be the transcriber's message.

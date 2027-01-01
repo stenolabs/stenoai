@@ -119,7 +119,7 @@ class RetranscribeBackupTests(unittest.TestCase):
         res = self._invoke(_failed_transcribe)
 
         self.assertNotEqual(res.exit_code, 0)
-        self.assertIn("STREAM_ERROR:boom", res.output)
+        self.assertIn("STREAM_ERROR:Transcription failed: boom", res.output)
         self.assertEqual(self._baks(), [])
         self.assertEqual(self.note.read_text(), _NOTE)
         self.assertEqual(self.sidecar.read_text(), _SIDECAR)

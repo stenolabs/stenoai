@@ -67,6 +67,12 @@ const cases = [
   ['CUDA error: out of memory', 'generation_out_of_memory'],
   ['The model reached its output length limit before the text was finished', 'generation_truncated'],
   ['Remote Ollama URL is not configured.', 'generation_not_configured'],
+  // A re-transcription whose speech recognition failed: no advice about the
+  // AI service, whatever network error the speech model's download met.
+  ['Transcription failed: [Errno -3] Temporary failure in name resolution', 'generation_failed'],
+  ['Transcription failed: [WinError 10061] Es konnte keine Verbindung hergestellt werden', 'generation_failed'],
+  ['Transcription failed: Connection refused', 'generation_failed'],
+  ['Transcription failed: model requires 6.9 GiB but only 4.8 GiB are available', 'generation_failed'],
   ['RETRANSCRIBE_NO_AUDIO', 'retranscribe_no_audio'],
   ['RETRANSCRIBE_WORSE', 'retranscribe_worse'],
   ['RETRANSCRIBE_UNLINKED_SEGMENTS', 'retranscribe_unlinked_segments'],
@@ -163,6 +169,16 @@ for (const channel of ['stdout', 'stderr']) {
     assert.equal(events[0].error_code, 'generation_model_unavailable');
   });
 }
+
+test('a failed re-transcription keeps the general text, whatever its log says', async () => {
+  const { proc, promise, events } = await start();
+  proc.stdout.emit('data', Buffer.from('STREAM_ERROR:Transcription failed: [Errno -3] Temporary failure in name resolution\n'));
+  // The backend logs the same error on stderr, without the prefix.
+  proc.stderr.emit('data', Buffer.from('ERROR - Transcription failed: [Errno -3] Temporary failure in name resolution\n[Errno -3] Temporary failure in name resolution\n'));
+  proc.emit('close', 1);
+  assert.equal((await promise).error_code, 'generation_failed');
+  assert.ok(events.every(e => e.error_code === 'generation_failed'));
+});
 
 test('OpenAI and Anthropic connection diagnostics survive the stream protocol', async () => {
   const { proc, promise, events } = await start();
