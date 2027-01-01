@@ -19,7 +19,13 @@ function classifyReprocessError(error) {
   if (/requires more system memory|\bmodel requires (?:[\d.]+ ?[KMGT]i?B|[\d.]+ B),? but only (?:[\d.]+ ?[KMGT]i?B|[\d.]+ B) (?:is |are )?available\b/i.test(message)) {
     return 'generation_out_of_memory';
   }
-  if (/^Connection error\.$|No route to host|Connection refused|ConnectError|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|Failed to connect to Ollama|Failed to start Ollama service|Name or service not known|nodename nor servname/i.test(message)) {
+  // Windows words these in the system language ("[WinError 10061] Es konnte
+  // keine Verbindung hergestellt werden, ..."), so its error number counts:
+  // 10061 refused, 10065/10064 host and 10051/10050 network unreachable or
+  // down, 11001 to 11004 a name that does not resolve (Python says
+  // "getaddrinfo failed" there). httpx's async client reports a refused
+  // localhost on every address as "All connection attempts failed".
+  if (/^Connection error\.$|No route to host|Network is unreachable|Connection refused|ConnectError|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|Failed to connect to Ollama|Failed to start Ollama service|\bHost is down\b|\bNetwork is down\b|EHOSTDOWN|ENETDOWN|All connection attempts failed|Name or service not known|nodename nor servname|failure in name resolution|No address associated with (?:host|node)name|getaddrinfo failed|\[(?:WinError|Errno) (?:10061|10065|10064|10051|10050|1100[1-4])\]/i.test(message)) {
     return 'generation_connection_failed';
   }
   if (/Failed to ensure model .* is available|could not find model|model\b[^\r\n]*\bnot found/i.test(message)) {
@@ -28,7 +34,8 @@ function classifyReprocessError(error) {
   if (/rejected the (request|api key)|\b(401|403)\b|unauthorized|authenticationerror/i.test(message)) {
     return 'generation_auth_failed';
   }
-  if (/timed? out|timeout|watchdog/i.test(message)) return 'generation_timeout';
+  // 10060 is Windows' "Connection timed out", in the system language.
+  if (/timed? out|timeout|watchdog|\[(?:WinError|Errno) 10060\]/i.test(message)) return 'generation_timeout';
   if (/out of memory|\bENOMEM\b/i.test(message)) return 'generation_out_of_memory';
   if (/reached its output length limit/i.test(message)) return 'generation_truncated';
   if (/is not configured/i.test(message)) return 'generation_not_configured';
