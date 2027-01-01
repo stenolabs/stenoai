@@ -55,7 +55,7 @@ Cloud models are off by default. If you work with confidential recordings, use a
 </Accordion>
 
 <Accordion title="How much disk space do the models require?">
-The default setup (Parakeet + `gemma4:e2b-it-qat`) requires approximately 7GB. The largest model (`gpt-oss:20b`) requires ~14GB. Ollama models are stored in `~/.ollama/models/`.
+The default setup on Apple Silicon (Parakeet + `gemma4:e2b-it-qat`) requires approximately 10GB: about 2.5GB for Parakeet and 7.5GB for the summary model. The largest model (`gpt-oss:20b`) requires ~14GB. Ollama models are stored in `~/.ollama/models/`.
 </Accordion>
 
 <Accordion title="Can I delete models I no longer use?">
@@ -63,5 +63,5 @@ Yes. Run `ollama rm [model-name]` in Terminal to remove a model and free the dis
 </Accordion>
 
 <Accordion title="My Mac has 8GB RAM -- which model should I use?">
-Stick with `gemma4:e2b-it-qat` (the default) -- it has the smallest footprint of the curated lineup. The larger models need more RAM to hold the model weights, so on an 8GB Mac they are more likely to cause swapping, which slows both summarization and the rest of your system.
+Use a cloud provider or your own Ollama server for notes. macOS gives the graphics chip only part of the memory, and on an 8GB Mac the default model does not fit, so summaries fail after the download. Transcription still runs on the Mac. Local notes need 16GB.
 </Accordion>
