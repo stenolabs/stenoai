@@ -2,22 +2,20 @@
 
 whisper.cpp reads 30 seconds at a time. If they are silent, it can lose nearly all
 the speech that follows, and writes "Thank you." instead. It also takes silence for
-English, and then translates the speech into it. Long silence is therefore shortened
-before it gets the audio, and the times are mapped back to the recording.
+English, and then translates the speech into it. What a long silence separates is
+therefore transcribed one by one, without the silence.
 
 Only what holds next to no sound at all is silence here, as on the system channel
-while nobody talks. whisper.cpp copes with a noisy pause, and quiet speech must not
-be taken for one. Shorter pauses stay as well: they tell it where a sentence ends,
-and quiet speech can get lost next to loud speech.
+while nobody talks: very quiet speech must not be taken for it. Shorter pauses stay,
+because they tell whisper.cpp where a sentence ends. Nothing is moved closer together
+either: it can lose quiet speech that comes soon after loud speech.
 """
 
 import logging
-import os
-import tempfile
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from src._heartbeat import _emit_heartbeat
 
@@ -28,32 +26,42 @@ SAMPLE_RATE = 16000
 MAX_SILENCE = 20 * SAMPLE_RATE
 # What stays of a longer one, before and after the sound.
 KEPT = 5 * SAMPLE_RATE
+# The level of silence that was dithered: two steps of 16 bits, -84 dBFS.
+_NOTHING = 2
 _WINDOW = SAMPLE_RATE // 10
 _READ_FRAMES = 300 * _WINDOW
 
 
 @dataclass(frozen=True)
 class Part:
-    """A stretch of the recording that was kept."""
+    """A stretch of the recording with sound in it."""
 
     start: int
     end: int
     sound_start: int
     sound_end: int
-    offset: int  # where it starts in the shortened audio
+
+    def original_times(self, start: float, end: float) -> tuple[float, float]:
+        """The times in the recording of a segment of this part, in seconds.
+
+        whisper.cpp may have a segment reach into the silence around the sound.
+        """
+        placed = (round(at * SAMPLE_RATE) + self.start for at in (start, end))
+        first, last = (min(max(at, self.sound_start), self.sound_end) for at in placed)
+        return first / SAMPLE_RATE, last / SAMPLE_RATE
 
 
-def _sounds(wav: wave.Wave_read, min_rms: float) -> list[tuple[int, int]]:
-    """Where there is sound. Silence up to ``MAX_SILENCE`` counts as well."""
+def _sounds(wav: wave.Wave_read) -> tuple[list[tuple[int, int]], int]:
+    """Where there is sound, and the length. Silence up to ``MAX_SILENCE`` counts as well."""
     import numpy as np
 
     found: list[tuple[int, int]] = []
     at = 0
     while pcm := wav.readframes(_READ_FRAMES):
-        samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.0
+        samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32)
         for first in range(0, len(samples), _WINDOW):
             window = samples[first:first + _WINDOW]
-            if np.sqrt(np.mean(window * window)) < min_rms:
+            if np.sqrt(np.mean(window * window)) < _NOTHING:
                 continue
             start = at + first
             end = start + len(window)
@@ -62,85 +70,70 @@ def _sounds(wav: wave.Wave_read, min_rms: float) -> list[tuple[int, int]]:
             found.append((start, end))
         at += len(samples)
         _emit_heartbeat(0, 0)  # total unknown
-    return found
+    return found, at
 
 
-def _parts(sounds: list[tuple[int, int]], length: int) -> list[Part]:
-    parts: list[Part] = []
-    offset = 0
-    for number, (sound_start, sound_end) in enumerate(sounds):
-        start, end = sound_start - KEPT, sound_end + KEPT
-        if number == 0 and sound_start <= MAX_SILENCE:
-            start = 0
-        if number == len(sounds) - 1 and length - sound_end <= MAX_SILENCE:
-            end = length
-        parts.append(Part(start, end, sound_start, sound_end, offset))
-        offset += end - start
-    return parts
+def split_at_silence(source: Path) -> Optional[list[Part]]:
+    """The parts of a 16 kHz mono WAV between its long silences.
 
-
-def _copy(wav: wave.Wave_read, parts: list[Part], target: str) -> None:
-    with wave.open(target, 'wb') as out:
-        out.setnchannels(1)
-        out.setsampwidth(2)
-        out.setframerate(SAMPLE_RATE)
-        for part in parts:
-            wav.setpos(part.start)
-            left = part.end - part.start
-            while left > 0 and (pcm := wav.readframes(min(left, _READ_FRAMES))):
-                out.writeframes(pcm)
-                left -= len(pcm) // 2
-
-
-def shorten_silence(source: Path, min_rms: float) -> tuple[Path, Optional[list[Part]]]:
-    """Copy a 16 kHz mono WAV without its long silence, to a temp file.
-
-    Returns the file to transcribe and what it holds: nothing if the recording is
-    silent. Without a copy it returns the source and None, because nothing was cut
-    or that failed.
+    None if there is no long silence or the file cannot be read: it is then
+    transcribed in one go. No parts at all if it is silent from start to end.
     """
-    target = None
     try:
         with wave.open(str(source), 'rb') as wav:
             if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (SAMPLE_RATE, 1, 2):
-                return source, None
-            length = wav.getnframes()
+                return None
+            # A file that was cut off is shorter than it says.
+            sounds, length = _sounds(wav)
             if not length:
-                return source, None  # broken rather than silent
-            sounds = _sounds(wav, min_rms)
-            if not sounds:
-                return source, []
-            parts = _parts(sounds, length)
-            if len(parts) == 1 and (parts[0].start, parts[0].end) == (0, length):
-                return source, None
-            fd, target = tempfile.mkstemp(prefix="stenoai_silence_", suffix=".wav")
-            os.close(fd)
-            _copy(wav, parts, target)
-            return Path(target), parts
+                return None  # broken rather than silent
     except Exception as e:
         logger.warning("Transcribing with all the silence: %s", e)
-        if target:
-            from src.transcriber import _unlink_temporary_audio
+        return None
+    parts = []
+    for sound_start, sound_end in sounds:
+        start = 0 if sound_start <= MAX_SILENCE else sound_start - KEPT
+        end = length if length - sound_end <= MAX_SILENCE else sound_end + KEPT
+        parts.append(Part(start, end, sound_start, sound_end))
+    if len(parts) == 1 and (parts[0].start, parts[0].end) == (0, length):
+        return None
+    return parts
 
-            _unlink_temporary_audio(Path(target), "whisper.cpp")
-        return source, None
+
+def _read(source: Path, stretches: list[tuple[int, int]]) -> Any:
+    """These stretches in a row, as whisper.cpp takes them."""
+    import numpy as np
+
+    # At least a second, whisper.cpp is not made for a few samples.
+    length = max(sum(end - start for start, end in stretches), SAMPLE_RATE)
+    audio = np.zeros(length, dtype=np.float32)
+    at = 0
+    with wave.open(str(source), 'rb') as wav:
+        for start, end in stretches:
+            wav.setpos(start)
+            stop = at + end - start
+            while at < stop:  # in pieces, a part can be hours long
+                samples = np.frombuffer(wav.readframes(min(stop - at, _READ_FRAMES)), dtype='<i2')
+                if not len(samples):
+                    raise EOFError("The audio ends early")
+                audio[at:at + len(samples)] = samples
+                at += len(samples)
+    audio /= 32768.0
+    return audio
 
 
-def original_times(parts: list[Part], start: float, end: float) -> tuple[float, float]:
-    """The times in the recording of a segment of the shortened audio, in seconds.
+def read_part(source: Path, part: Part) -> Any:
+    return _read(source, [(part.start, part.end)])
 
-    whisper.cpp may start a segment where the one before ended, or end it where the
-    next one starts, so that it reaches across a silence. It then counts for the
-    part that it has more sound of, and only for as long as there is sound.
-    """
-    def placed(part: Part) -> tuple[float, float]:
-        shift = part.start - part.offset
-        return round(start * SAMPLE_RATE) + shift, round(end * SAMPLE_RATE) + shift
 
-    def sound(part: Part) -> float:
-        first, last = placed(part)
-        return min(last, part.sound_end) - max(first, part.sound_start)
-
-    part = max(parts, key=sound)
-    first, last = (min(max(at, part.sound_start), part.sound_end) for at in placed(part))
-    return first / SAMPLE_RATE, last / SAMPLE_RATE
+def read_first_sounds(source: Path, parts: list[Part]) -> Any:
+    """Up to 30 seconds without the long silence, to tell the language from."""
+    left = 30 * SAMPLE_RATE
+    stretches = []
+    for part in parts:
+        end = min(part.sound_end, part.sound_start + left)
+        stretches.append((part.sound_start, end))
+        left -= end - part.sound_start
+        if not left:
+            break
+    return _read(source, stretches)

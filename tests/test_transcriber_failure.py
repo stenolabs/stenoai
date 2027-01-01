@@ -253,7 +253,7 @@ class WhisperHeartbeatTests(unittest.TestCase):
                 wf.setframerate(16000)
                 wf.writeframes(b"\x00\x00" * 16000)
             # The recording is silent, and would not be transcribed at all.
-            with patch("src.transcriber.shorten_silence", return_value=(audio, None)):
+            with patch("src.transcriber.split_at_silence", return_value=None):
                 transcriber._run_whisper_cpp(audio, language="en")
 
         self.assertEqual(beats, [(1, 0), (2, 0)])
