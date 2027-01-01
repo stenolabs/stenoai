@@ -128,6 +128,80 @@ export function hasNotesContent(input: NotesPdfInput): boolean {
   );
 }
 
+// From this many columns on, a report table is set smaller and tighter.
+const DENSE_COLUMNS = 6;
+// What the column minimums of a table may take of the 170mm between the page
+// margins. The rest goes to the columns with the most text; without it, a
+// column of prose beside many short ones runs over dozens of pages.
+const COLUMN_MINIMUMS_MM = 170 * 0.7;
+// No single word, such as a link, claims more than this for its column.
+const COLUMN_MINIMUM_MAX_MM = 35;
+
+/**
+ * Estimates in mm how wide `cell` must be to keep its longest word whole, in the
+ * type sizes of `.report td`. A wrong guess only costs a word break: the cells
+ * can always break anywhere, so the table never leaves the page.
+ */
+function longestWordMm(cell: Element, dense: boolean): number {
+  const isHeader = cell.tagName === 'TH';
+  const wide = cell.querySelector('code, strong') ? 1.1 : 1;
+  const text = cell.textContent ?? '';
+  let longest = 0;
+  // Headers are set in capitals, which makes "ß" two letters wide.
+  for (const word of (isHeader ? text.toUpperCase() : text).split(/[ \t\n]+|(?<=-)/)) {
+    let width = 0;
+    // Glyph widths of Inter, as multiples of a lower-case letter.
+    for (const char of word) {
+      if (isHeader) width += 1.2; // letter-spaced capitals
+      else if (/[mwMW@%]/.test(char)) width += 1.6 * wide;
+      else if (/\p{Lu}/u.test(char)) width += 1.3 * wide;
+      else if (/[\d&+=€]/.test(char)) width += 1.15 * wide;
+      else if (/[iljtfrI.,:;/|']/.test(char)) width += 0.6 * wide;
+      else width += 1.05 * wide;
+    }
+    longest = Math.max(longest, width);
+  }
+  return dense ? longest * 1.5 + 3.3 : longest * 1.75 + 6.5;
+}
+
+/**
+ * Gives each column of a report table a minimum width that fits its longest
+ * word. Without one, the browser squeezes a narrow column beside prose to one
+ * letter per line. Where the minimums would take too much of the page, the
+ * widest are cut to what is left, evenly.
+ */
+function fitReportTables(contentHtml: string): string {
+  if (!contentHtml.includes('<table')) return contentHtml;
+  const { body } = new DOMParser().parseFromString(contentHtml, 'text/html');
+  for (const table of body.querySelectorAll('table')) {
+    const head = Array.from(table.rows[0]?.cells ?? []);
+    const dense = head.length >= DENSE_COLUMNS;
+    if (dense) table.classList.add('dense');
+    const widths = head.map(() => 0);
+    for (const row of table.rows) {
+      Array.from(row.cells).forEach((cell, i) => {
+        widths[i] = Math.max(widths[i] ?? 0, longestWordMm(cell, dense));
+      });
+    }
+    let room = COLUMN_MINIMUMS_MM;
+    let limit = COLUMN_MINIMUM_MAX_MM;
+    const ascending = widths.map((width) => Math.min(width, limit)).sort((a, b) => a - b);
+    for (const [i, width] of ascending.entries()) {
+      const share = room / (ascending.length - i);
+      if (width > share) {
+        limit = share;
+        break;
+      }
+      room -= width;
+    }
+    head.forEach((cell, i) => {
+      // Set one property, not the attribute: it may hold the column's alignment.
+      cell.style.minWidth = `${Math.min(widths[i], limit).toFixed(1)}mm`;
+    });
+  }
+  return body.innerHTML;
+}
+
 function heading(index: number, label: string): string {
   const n = String(index).padStart(2, '0');
   return `<h2><span class="idx">${n}</span>${escapeHtml(label)}</h2>`;
@@ -155,7 +229,7 @@ export function buildNotesHtml(
       options,
       kicker: name,
       body: `  <section class="report" dir="auto">
-${reportHtml}
+${fitReportTables(reportHtml)}
   </section>`,
     });
   }
@@ -487,11 +561,13 @@ function renderDocument(parts: DocumentParts): string {
   .report td {
     padding-block: 2mm; padding-inline: 0 3mm; border-bottom: 0.5pt solid var(--rule); vertical-align: top;
   }
-  /* Words stay whole while their column has an even share of the 170mm between
-     the margins; only longer ones (a link, a hash) break, so the table never
-     leaves the page. 'anywhere' would squeeze a narrow column beside prose to
-     one letter per line. */
-  .report th, .report td { overflow-wrap: break-word; max-width: calc(170mm / sibling-count()); }
+  /* fitReportTables gives the columns their minimum widths. */
+  .report th, .report td { overflow-wrap: anywhere; }
+  .report table.dense { font-size: 7.75pt; }
+  .report .dense th { font-size: 6pt; letter-spacing: 0.06em; }
+  .report .dense code { font-size: 7pt; padding-inline: 0.5mm; }
+  .report .dense th, .report .dense td { padding-inline: 0 1.5mm; }
+  .report .dense th + th, .report .dense td + td { padding-inline-start: 1.5mm; }
   .report hr { border: none; border-top: 0.5pt solid var(--rule); margin: 6mm 0; }
   .report input[type='checkbox'] { margin-block: 0; margin-inline: 0 2mm; }
   /* A report that opens with YAML frontmatter puts its properties first, as

@@ -239,6 +239,36 @@ const SEED_FRONTMATTER_REPORT = {
   created_at: '2026-06-19T13:00:00Z',
 };
 
+// Tables that are hard to fit on a page, attached instead when
+// STENOAI_E2E_SEED_REPORT=tables (notes-pdf-export T1): prose and a link beside
+// short columns, eight columns with one of prose, twelve of unbroken code.
+const seedTable = (rows) =>
+  [rows[0], rows[0].map((_, i) => (i === rows[0].length - 1 ? '---:' : '---')), ...rows.slice(1)]
+    .map((row) => `| ${row.join(' | ')} |`)
+    .join('\n');
+const SEED_PROSE = 'The team agreed on the next steps for each region. '.repeat(8).trim();
+const SEED_TABLES_REPORT = {
+  id: 'rep_e2e_tables',
+  template_id: 'tpl_e2e_tables',
+  template_name: 'Table Report',
+  model: 'mock-model',
+  content: [
+    '## Tables',
+    seedTable([
+      ['Name', 'Text', 'No'],
+      ['Alexandra', SEED_PROSE, '119'],
+      ['Kim', `https://example.com/?token=${'a1b2'.repeat(40)}`, '7'],
+    ]),
+    seedTable([
+      ['No', 'Owner', 'Area', 'Status', 'Due', 'Risk', 'Notes', 'Cost'],
+      ['1', 'Kim', 'Installation', 'open', 'Friday', 'low', SEED_PROSE, '1200'],
+      ['2', 'Alexandra', 'Purchasing', 'done', 'Monday', 'high', SEED_PROSE, '80'],
+    ]),
+    seedTable([Array(12).fill('No'), Array(12).fill(`\`${'W'.repeat(13)}\``)]),
+  ].join('\n\n'),
+  created_at: '2026-06-19T13:00:00Z',
+};
+
 // Mutable so the stateful set-active-report mock below persists the pill
 // switch across the invalidate → get-meeting refetch, like the real sidecar.
 let seedActiveReport = null;
@@ -361,6 +391,9 @@ const seededMeeting = () => {
     : SEED_MEETING;
   if (process.env.STENOAI_E2E_SEED_REPORT === 'frontmatter') {
     return { ...meeting, reports: [withReportEdits(SEED_FRONTMATTER_REPORT)], active_report: seedActiveReport };
+  }
+  if (process.env.STENOAI_E2E_SEED_REPORT === 'tables') {
+    return { ...meeting, reports: [withReportEdits(SEED_TABLES_REPORT)], active_report: seedActiveReport };
   }
   return process.env.STENOAI_E2E_SEED_REPORT === '1'
     ? { ...meeting, reports: [withReportEdits(SEED_REPORT)], active_report: seedActiveReport }
