@@ -457,7 +457,8 @@ function EngineCard({
       className={cn(
         'group flex flex-col overflow-hidden rounded-[16px] border text-left',
         'motion-safe:transition-[box-shadow,border-color,transform] motion-safe:duration-200',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        // An outline, not a ring: the inline shadow below would hide a ring.
+        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
         selected ? 'border-foreground' : 'border-[color:var(--border-subtle)] hover:border-[color:var(--border-strong)]',
         className,
       )}
