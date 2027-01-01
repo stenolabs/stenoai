@@ -3570,6 +3570,13 @@ class WhisperTranscriber:
 
         return WhisperCppModel(str(decoder.model_path), n_threads=max(1, multiprocessing.cpu_count() - 2))
 
+    @staticmethod
+    def _free_whisper_decoder(decoder):
+        """Its callback holds on to it, and with it to 1.7 GB."""
+        import _pywhispercpp as pw
+
+        pw.assign_new_segment_callback(decoder._params, None)
+
     def _run_whisper_cpp(self, audio_filepath: Path, language: str) -> dict:
         """Call into pywhispercpp on the converted 16 kHz mono WAV.
 
@@ -3648,7 +3655,7 @@ class WhisperTranscriber:
                 pass
             vad = vad_arguments()
             segments = decoder.transcribe(**transcribe_kwargs, **vad)
-            if segments:
+            if vad.get("vad") and segments:
                 decoder.vad_has_worked = True
             elif (
                 vad.get("vad") and not getattr(decoder, "vad_has_worked", False)
@@ -3657,7 +3664,11 @@ class WhisperTranscriber:
                 # whisper.cpp reports a model it could not load as silence, and
                 # the audio of a silent recording may be deleted.
                 logger.warning("Nothing left after the voice detection; transcribing without it")
-                segments = self._fresh_whisper_decoder(decoder).transcribe(**transcribe_kwargs)
+                fresh = self._fresh_whisper_decoder(decoder)
+                try:
+                    segments = fresh.transcribe(**transcribe_kwargs)
+                finally:
+                    self._free_whisper_decoder(fresh)
 
             # Dedup whisper.cpp loop hallucinations: 5+ consecutive identical
             # segments. Preserved from the historical whisper code path.

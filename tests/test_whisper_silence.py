@@ -95,10 +95,12 @@ class WhisperSilenceTests(unittest.TestCase):
     def test_speech_is_not_lost_when_voice_detection_does_not_load(self):
         model, fresh = FakeWhisper(heard=[""]), FakeWhisper()
         with patch("src.transcriber.vad_arguments", return_value={"vad": True}), \
-            patch.object(WhisperTranscriber, "_fresh_whisper_decoder", return_value=fresh):
+            patch.object(WhisperTranscriber, "_fresh_whisper_decoder", return_value=fresh), \
+            patch.object(WhisperTranscriber, "_free_whisper_decoder") as free:
             result = self.run_on(model, self.speech(), self.silence(1), language="de")
         self.assertEqual(result["text"], "Guten Tag")
         self.assertEqual((model.calls, fresh.calls), ([{"language": "de", "vad": True}], [{"language": "de"}]))
+        free.assert_called_once_with(fresh)
 
     def test_voice_detection_that_has_worked_is_believed(self):
         model = FakeWhisper(heard=["Guten Tag", ""])
