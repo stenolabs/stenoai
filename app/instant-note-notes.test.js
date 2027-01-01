@@ -118,7 +118,7 @@ const queueFn = (function find(node) {
 })(file);
 assert.ok(queueFn, 'queueSystemAudioRecording must exist');
 
-function handoff({ stopNotes, draft, engine = 'parakeet' }) {
+function handoff({ stopNotes, draft, engine = 'parakeet', syncFails = false }) {
   const dir = tempDir();
   const outputDir = path.join(dir, 'output');
   const recordingsDir = path.join(dir, 'recordings');
@@ -136,7 +136,10 @@ function handoff({ stopNotes, draft, engine = 'parakeet' }) {
   const sandbox = {
     fs, path, os, pendingRecordings, userNotesFilePath, takeDraft,
     instantNoteNotes: new Map([[note, stopNotes]]),
-    syncInstantNoteNotes: (...args) => sync()(...args),
+    syncInstantNoteNotes: (...args) => {
+      if (syncFails) throw new Error('disk full');
+      return sync()(...args);
+    },
     sendDebugLog: (m) => { debugLog.push(m); },
     trackEvent() {},
     lastClosedSysAudio: null,
@@ -197,3 +200,22 @@ test('the handoff updates the instant note after a switch away from Parakeet', a
     assert.ok(fs.readFileSync(t.note, 'utf-8').endsWith('## User Notes\n\nAsk Dana about the budget\n'));
   } finally { t.cleanup(); }
 });
+
+for (const [what, options, before, expected] of [
+  ['it had them from Stop', { draft: 'Ask Dana' }, null, true],
+  ['the handoff put them there', {}, null, true],
+  ['they were cleared between Stop and the handoff', { draft: 'Ask Dana' }, (t) => fs.writeFileSync(t.note, instantNote('')), true],
+  ['the note could not take the ones typed last', { syncFails: true }, null, false],
+  ['the note is gone', {}, (t) => fs.rmSync(t.note), false],
+  ['the note was edited before it got the ones typed last', {}, (t) => fs.writeFileSync(t.note, instantNote('')), false],
+]) {
+  test(`the job knows whether the note had its notes: ${what}`, async () => {
+    const t = handoff({ stopNotes: 'Ask Dana', draft: 'Ask Dana about the budget', ...options });
+    try {
+      before?.(t);
+      const r = await t.run();
+      assert.equal(r.success, true, r.error);
+      assert.equal(t.queued[0][7].notesOnNote, expected);
+    } finally { t.cleanup(); }
+  });
+}

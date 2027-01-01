@@ -49,6 +49,7 @@ function handler(t, queued, { copy } = {}) {
     fs, path, os, crypto, pendingRecordings,
     IMPORT_AUDIO_EXTENSIONS: ['wav'],
     resolveRecordingsDir: () => t.recordingsDir,
+    summaryFileForAudio: (audio) => `${audio}_summary.md`,
     copyImportIntoRecordings: copy || (async (from) => { fs.copyFileSync(from, t.copy); return t.copy; }),
     addToProcessingQueue: (...args) => { queued.push(args); return true; },
     storageGate: createStorageGate(),

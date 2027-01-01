@@ -2033,7 +2033,7 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
         return None
     configured_language = config.get_language()
     text = snapshot.text_for_note
-    streamed_md, error = None, None
+    streamed_md, error, summary_notes = None, None, None
     output_language = configured_language
     try:
         if recorder.summarizer is None:
@@ -2043,9 +2043,10 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
             configured_language, None, transcript_text=text,
         )
         duration_minutes = int(snapshot.duration_seconds / 60) if snapshot.duration_seconds else 0
+        summary_notes = refresh_notes()
         streamed_md, error = _stream_summary_markdown(
             recorder.summarizer, text, duration_minutes, output_language,
-            refresh_notes(), emit_chunks=True,
+            summary_notes, emit_chunks=True,
         )
     except Exception as e:
         error = e
@@ -2104,6 +2105,7 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
         'streamed_md': streamed_md,
         'session_name': session_name,
         'title_generated': title_generated,
+        'summary_has_notes': bool(summary_notes),
     }
 
 
@@ -2116,6 +2118,9 @@ class ReprocessTranscriptionFailed(Exception):
 @click.argument('audio_file', default='')
 @click.option('--name', '-n', default='Recording', help='Session name')
 @click.option('--notes', default=None, help='Path to user notes file')
+@click.option('--notes-on-note', 'notes_on_note', is_flag=True, default=False,
+              help='The placeholder note was written with these notes: if it has '
+                   'none now, the user cleared them.')
 @click.option('--live-transcript', 'live_transcript', default=None,
               help='Path to the live transcript captured during recording, '
                    'used as a fallback if batch transcription returns empty (#207)')
@@ -2129,7 +2134,7 @@ class ReprocessTranscriptionFailed(Exception):
                    "note's Transcript section, the note is marked notes_stale, "
                    'and no summary/title generation runs.')
 def process_streaming(audio_file, name, notes, live_transcript, append_to, early_summary=False,
-                      keep_existing_note=False):
+                      keep_existing_note=False, notes_on_note=False):
     """Process audio with streaming summary output.
 
     Transcribes audio, then streams the summary as CHUNK: prefixed lines
@@ -2172,7 +2177,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             recorder.output_dir / f"{Path(audio_file).stem}_summary.md"
         )
 
-        placeholder_had_notes = False
+        placeholder_had_notes = bool(notes_on_note)
+        early_notes = None
 
         def _refresh_edited_notes(current):
             nonlocal placeholder_had_notes
@@ -2184,6 +2190,9 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                     # Cleared by the user while the recording was processed,
                     # unless the note just could not be read.
                     on_disk = _read_note_edits(placeholder_note)
+                    content = placeholder_note.read_text(encoding='utf-8')
+                    if split_frontmatter(content).frontmatter is None:
+                        return current  # not a whole note
                     if on_disk and (placeholder_had_notes or on_disk['user_notes']):
                         placeholder_had_notes = True
                         return on_disk['user_notes'] or None
@@ -2254,10 +2263,17 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # never rewrites a note wholesale).
         early = None
         if early_summary and live_snapshot is not None and not append_to:
+            def _refresh_early_notes():
+                nonlocal early_notes, notes_text
+                notes_text = early_notes = _refresh_edited_notes(notes_text)
+                return early_notes
+
             early = _write_early_note(
                 recorder, Path(audio_file), name, live_snapshot,
-                lambda: _refresh_edited_notes(notes_text), _refresh_edited_title,
+                _refresh_early_notes, _refresh_edited_title,
             )
+            if early is not None and early_notes:
+                placeholder_had_notes = True  # the early note has them now
 
         # Step 1: Transcribe. HEARTBEAT: lines are a liveness signal for the
         # Electron inactivity watchdog — without them a long transcription is
@@ -2561,7 +2577,10 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         )
 
         notes_stale = False
-        if early is not None and is_live_transcript:
+        # My notes may have been edited or cleared during the transcription.
+        notes_text = _refresh_edited_notes(notes_text)
+        early_has_cleared_notes = early is not None and early['summary_has_notes'] and not notes_text
+        if early is not None and is_live_transcript and not early_has_cleared_notes:
             # The batch pass was unusable and fell back to the same live
             # transcript the early summary was made from: that summary already
             # covers it, so don't summarise the same text twice.

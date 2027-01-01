@@ -3793,7 +3793,9 @@ ipcMain.handle('process-recording', storageGate.work(async (event, audioFile, se
     // unlinks the source after a successful transcribe (keep_recordings
     // defaults off), so queueing the user's original path would delete it.
     const queuedFile = await copyImportIntoRecordings(realAudioFile);
-    const notesText = inRecordings ? pendingRecordings.pendingNotes(realAudioFile) : null;
+    // Not the ones the user has cleared on the recording's note since.
+    const notesText = inRecordings && !pendingRecordings.notesCleared(realAudioFile, summaryFileForAudio(realAudioFile))
+      ? pendingRecordings.pendingNotes(realAudioFile) : null;
     let notesFile = null;
     if (typeof notesText === 'string') {
       try {
@@ -7571,6 +7573,7 @@ async function processNextInQueue() {
     if (currentProcessingJob.notesFile
       && (currentProcessingJob.appendTo || fs.existsSync(currentProcessingJob.notesFile))) {
       processArgs.push('--notes', currentProcessingJob.notesFile);
+      if (currentProcessingJob.notesOnNote) processArgs.push('--notes-on-note');
     }
     // Live-transcript fallback (#207): hand Python the live transcript snapshot
     // so it can rescue the meeting if the batch transcription comes back empty.
@@ -8198,7 +8201,7 @@ function removeRetriedOriginal(job) {
   return removed;
 }
 
-function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId, { retryOf = [] } = {}) {
+function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId, { retryOf = [], notesOnNote = false } = {}) {
   // Until a run writes its note, the recording waits (pending-recordings.js),
   // and its marker keeps the job's typed notes (else the ones it has).
   let notesText;
@@ -8206,10 +8209,10 @@ function addToProcessingQueue(audioFile, sessionName, notesFile, liveTranscriptF
     if (notesFile) notesText = fs.readFileSync(notesFile, 'utf-8');
   } catch (_) { /* keep what the marker has */ }
   const marked = pendingRecordings.markPending(audioFile, {
-    sessionName, appendTo: appendTo || null, notesText, queued: true,
+    sessionName, appendTo: appendTo || null, notesText, queued: true, notesOnNote,
     ...(retryOf.length ? { retryOf } : {}),
   });
-  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null, retryOf });
+  processingQueue.push({ audioFile, sessionName, notesFile, liveTranscriptFile, appendTo, summaryFile, recordingId: recordingId || null, retryOf, notesOnNote });
   updateOrgBackupDue(appendTo, summaryFile || summaryFileForAudio(audioFile));
   console.log(`📋 Added to processing queue: ${sessionName} (Queue size: ${processingQueue.length})`);
   processNextInQueue();
@@ -13940,9 +13943,13 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     const instantNote = currentRecordingAppendTarget ? undefined : summaryFileForAudio(audioFilePath);
     const stopNotes = instantNoteNotes.get(instantNote);
     instantNoteNotes.delete(instantNote);
+    // The note has had all of the draft. Only then does a note without notes
+    // say that the user cleared them, whenever that happens from here on.
+    let notesOnNote = false;
     if (stopNotes !== undefined && draftNotes !== undefined) {
       try {
         const done = syncInstantNoteNotes(instantNote, stopNotes, draftNotes);
+        notesOnNote = done === 'same' || done === 'updated';
         if (done !== 'same') sendDebugLog(`[instant-stop] notes at handoff: ${done}`);
       } catch (e) {
         sendDebugLog(`[instant-stop] could not update the instant note's notes: ${e.message}`);
@@ -13978,7 +13985,7 @@ async function queueSystemAudioRecording(audioFilePath, sessionName) {
     // can be told apart from a later recording with the same name.
     const recordingId = lastClosedSysAudio && lastClosedSysAudio.filePath === audioFilePath
       ? lastClosedSysAudio.recordingId : null;
-    addToProcessingQueue(audioFilePath, actualSessionName, notesPath, liveTranscriptFile, appendTo, jobSummaryFile, recordingId);
+    addToProcessingQueue(audioFilePath, actualSessionName, notesPath, liveTranscriptFile, appendTo, jobSummaryFile, recordingId, { notesOnNote });
 
     // recording_stopped is NOT tracked here -- stop-recording-ui already
     // fires it (with the real duration_bucket) for every stop. This handler
