@@ -14,7 +14,10 @@ import type { ElectronApplication, Page } from '@playwright/test';
  *   - the step fits the default window with the third card;
  *   - with nothing chosen, the arrow keys move from the focused card;
  *   - after "later", the default model can be selected in Settings > AI, which
- *     sets the notes up.
+ *     sets the notes up;
+ *   - an NVFP4 build an earlier version pulled (STENOAI_E2E_MOCK_UNUSED_NVFP4)
+ *     shows as the MLX model and can be deleted, but Select pulls the GGUF
+ *     build and no faster-build switch is offered.
  * A Mac with 16 GB keeps the old screen: local preselected, no notice, no
  * third card. The backend side (GGUF pull on 8 GB) is in setup-model-reuse.t2,
  * and in tests/test_low_memory_mac.py.
@@ -136,6 +139,44 @@ test('a Mac with 8 GB can still choose a local model, the smaller build', async 
   const calls = await ipcCalls(app);
   expect(calls).toContain('setup-ollama-and-model');
   expect(calls).not.toContain('defer-summaries');
+});
+
+test('on 8 GB an unused NVFP4 build can be deleted, and is not offered to run', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    ...mac('8'),
+    env: { ...mac('8').env, STENOAI_E2E_MOCK_UNUSED_NVFP4: 'gemma4:e4b-it-qat' },
+  });
+  await page.evaluate(() => {
+    window.location.hash = '#/settings?tab=ai';
+  });
+  const aiSection = page.locator('[data-settings-tab="ai"]');
+  const card = aiSection.locator('div.rounded-\\[8px\\]', { hasText: 'gemma4:e4b-it-qat' });
+  await expect(card).toBeVisible();
+  await expect(card.getByText('MLX model')).toBeVisible();
+  // Not a faster build to switch to, and not the model in use.
+  await expect(card.getByText('Faster build available')).toHaveCount(0);
+  await expect(card.getByText('Selected', { exact: true })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Select', exact: true })).toBeVisible();
+  // A model without a leftover build has no delete button.
+  const other = aiSection.locator('div.rounded-\\[8px\\]', { hasText: 'gemma4:12b-it-qat' });
+  await expect(other).toBeVisible();
+  await expect(other.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+
+  await card.getByRole('button', { name: 'Delete model' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('gemma4:e4b-nvfp4 (9.5 GB)');
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect
+    .poll(() => app.evaluate(() => (global as unknown as { __mockDeletedModels?: string[] }).__mockDeletedModels ?? []))
+    .toEqual(['gemma4:e4b-nvfp4']);
+  await expect(card.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+  await expect(card.getByText('MLX model')).toHaveCount(0);
+
+  // Select downloads the GGUF build, never the NVFP4 one.
+  await card.getByRole('button', { name: 'Select', exact: true }).click();
+  await expect
+    .poll(() => app.evaluate(() => (global as unknown as { __mockPulledModels?: string[] }).__mockPulledModels ?? []))
+    .toEqual(['gemma4:e4b-it-qat']);
 });
 
 test('a Mac with 16 GB keeps local preselected, with no notice', async ({ launchApp }) => {

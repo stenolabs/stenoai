@@ -583,6 +583,10 @@ function install({ ipcMain, noteWrites }) {
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
     callerIdEnabled: false, // caller recognition (opt-in, macOS)
     summariesDeferred: false, // "Set up notes later" in setup (config summaries_deferred)
+    // STENOAI_E2E_MOCK_UNUSED_NVFP4=<model id>: that model's NVFP4 build is
+    // installed but unused, as list-models reports it on a Mac with too
+    // little memory for it. delete-model removes it.
+    unusedNvfp4: process.env.STENOAI_E2E_MOCK_UNUSED_NVFP4 || '',
     obsidianEnabled: !!process.env.STENOAI_E2E_OBSIDIAN_VAULT,
     obsidianVaultPath: process.env.STENOAI_E2E_OBSIDIAN_VAULT || '',
     transcriptionEngine: process.env.STENOAI_E2E_MOCK_ENGINE || 'parakeet',
@@ -1905,7 +1909,28 @@ function install({ ipcMain, noteWrites }) {
     // catalog stays the local one in DEFAULTS: a remote server's models are
     // not mocked.
     'get-current-model': async () => ({ success: true, model: state.model }),
-    'list-models': async () => ({ ...DEFAULTS['list-models'], current_model: state.model, provider: state.provider }),
+    'list-models': async () => {
+      const listed = { ...DEFAULTS['list-models'], current_model: state.model, provider: state.provider };
+      const unused = state.unusedNvfp4 && listed.supported_models[state.unusedNvfp4];
+      if (!unused) return listed;
+      return {
+        ...listed,
+        supported_models: {
+          ...listed.supported_models,
+          [state.unusedNvfp4]: { ...unused, unused_mlx_tag: state.unusedNvfp4.replace(/-it-qat$/, '-nvfp4'), unused_mlx_size: '9.5GB' },
+        },
+      };
+    },
+    // The tags Settings pulled and deleted, for the spec to read.
+    'pull-model': async (_event, name) => {
+      (global.__mockPulledModels ||= []).push(name);
+      return { success: true };
+    },
+    'delete-model': async (_event, name) => {
+      (global.__mockDeletedModels ||= []).push(name);
+      if (state.unusedNvfp4 && name === state.unusedNvfp4.replace(/-it-qat$/, '-nvfp4')) state.unusedNvfp4 = '';
+      return { success: true };
+    },
 
     // Caller recognition row: macOS-shaped and stateful like the toggle above.
     // set answers with the whole settings shape, as main does, since the

@@ -176,20 +176,27 @@ export function ModelList() {
       const tags: string[] = [];
       if (m.ggufInstalled) tags.push(m.name);
       if (m.mlxInstalled && m.mlxTag) tags.push(m.mlxTag);
+      if (m.unusedMlxTag) tags.push(m.unusedMlxTag);
       if (tags.length === 0) return;
       const label =
         tags.length > 1 ? t('settings.ai.deleteModel.multiLabel', { name: m.name }) : tags[0];
+      // With the unused NVFP4 build, its own size counts too: sizeLabel is
+      // the GGUF one's there.
+      const deleteSizeLabel =
+        m.unusedMlxTag && m.unusedMlxSizeGb !== undefined
+          ? formatModelSize(m.unusedMlxSizeGb + (m.ggufInstalled ? (m.size_gb ?? 0) : 0))
+          : sizeLabel;
       setDeleteCandidate({
         tags,
         description:
           tags.length > 1
             ? t('settings.ai.deleteModel.description.other', {
                 label,
-                size: sizeLabel ?? t('settings.ai.unknownSize'),
+                size: deleteSizeLabel ?? t('settings.ai.unknownSize'),
               })
             : t('settings.ai.deleteModel.description.one', {
                 label,
-                size: sizeLabel ?? t('settings.ai.unknownSize'),
+                size: deleteSizeLabel ?? t('settings.ai.unknownSize'),
               }),
       });
     };
@@ -210,11 +217,14 @@ export function ModelList() {
         downloadBytesPerSecond={pull.bytesPerSecond[pullTarget]}
         onSelect={onSelect}
         onCancelDownload={() => pull.cancel(pullTarget)}
-        isInstalled={Boolean(m.installed)}
+        // An unused NVFP4 build only needs its delete button and the "MLX
+        // model" badge: Select still pulls the GGUF build, and no faster-build
+        // switch is offered.
+        isInstalled={Boolean(m.installed) || Boolean(m.unusedMlxTag)}
         onDeleteModel={onDeleteModel}
         ggufInstalled={Boolean(m.ggufInstalled)}
-        fasterBuildTag={m.installed ? m.mlxTag : undefined}
-        fasterBuildInstalled={Boolean(m.mlxInstalled)}
+        fasterBuildTag={m.installed ? m.mlxTag : m.unusedMlxTag}
+        fasterBuildInstalled={Boolean(m.mlxInstalled) || Boolean(m.unusedMlxTag)}
         fasterBuildState={isFasterBuildActive ? fasterBuild.state : 'idle'}
         fasterBuildProgress={isFasterBuildActive ? fasterBuild.progress : undefined}
         fasterBuildBytesPerSecond={isFasterBuildActive ? fasterBuild.bytesPerSecond : undefined}

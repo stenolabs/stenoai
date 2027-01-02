@@ -128,6 +128,45 @@ class LowMemoryCliTests(unittest.TestCase):
             self.assertNotIn("mlx_tag", entry)
 
 
+    def _listed(self, gb, installed):
+        from simple_recorder import cli
+        a, b = _low(gb)
+        models = mock.Mock(models=[mock.Mock(model=name) for name in installed])
+        with a, b, mock.patch("ollama.list", return_value=models):
+            result = CliRunner().invoke(cli, ["list-models"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        return json.loads(result.output)["supported_models"]
+
+    def test_list_models_reports_an_unused_nvfp4_build_for_deleting(self):
+        entry = self._listed(8.0, ["gemma4:e4b-nvfp4"])["gemma4:e4b-it-qat"]
+        self.assertEqual(entry["unused_mlx_tag"], "gemma4:e4b-nvfp4")
+        self.assertEqual(entry["unused_mlx_size"], "9.5GB")
+        # Not installed, not offered to run: Select pulls the GGUF build.
+        self.assertFalse(entry["installed"])
+        self.assertNotIn("mlx_tag", entry)
+        self.assertNotIn("mlx_installed", entry)
+
+    def test_the_only_build_of_the_configured_model_is_not_unused(self):
+        # It is what runs (_low_memory_runtime_tag), so it is not offered for deleting.
+        with mock.patch("src.config.Config.get_model", return_value="gemma4:e4b-it-qat"):
+            entry = self._listed(8.0, ["gemma4:e4b-nvfp4"])["gemma4:e4b-it-qat"]
+        self.assertNotIn("unused_mlx_tag", entry)
+
+    def test_a_longer_tag_is_not_taken_for_the_nvfp4_build(self):
+        entry = self._listed(8.0, ["gemma4:e4b-nvfp4-extra"])["gemma4:e4b-it-qat"]
+        self.assertNotIn("unused_mlx_tag", entry)
+
+    def test_list_models_reports_no_unused_build_that_is_not_there(self):
+        for entry in self._listed(8.0, ["gemma4:e4b-it-qat"]).values():
+            self.assertNotIn("unused_mlx_tag", entry)
+
+    def test_with_enough_memory_an_nvfp4_build_is_used_as_before(self):
+        entry = self._listed(16.0, ["gemma4:e4b-nvfp4"])["gemma4:e4b-it-qat"]
+        self.assertNotIn("unused_mlx_tag", entry)
+        self.assertEqual(entry["mlx_tag"], "gemma4:e4b-nvfp4")
+        self.assertTrue(entry["installed"])
+
+
 class SummariesDeferredTests(unittest.TestCase):
     def setUp(self):
         from src.config import Config

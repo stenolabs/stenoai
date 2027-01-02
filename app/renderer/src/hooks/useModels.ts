@@ -88,6 +88,8 @@ export function useModels() {
         mlxInstalled: info.mlx_installed,
         mlxSizeGb: parseSizeGb(info.mlx_size),
         ggufInstalled: info.gguf_installed,
+        unusedMlxTag: info.unused_mlx_tag,
+        unusedMlxSizeGb: parseSizeGb(info.unused_mlx_size),
       }));
       return { models, current: raw.current_model, provider: raw.provider, totalRamGb: raw.total_ram_gb };
     },

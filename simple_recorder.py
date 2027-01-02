@@ -7026,7 +7026,8 @@ def list_models():
         from src.config import is_apple_silicon, is_low_memory_mac, Config
         # With too little memory for NVFP4 the GGUF build is what runs, so
         # Settings offers and downloads that one.
-        apple_silicon = provider == "local" and is_apple_silicon() and not is_low_memory_mac()
+        low_memory = provider == "local" and is_low_memory_mac()
+        apple_silicon = provider == "local" and is_apple_silicon() and not low_memory
         for model_id, info in models.items():
             # Match exactly, or where Ollama appended extra detail after the tag
             # e.g. "deepseek-r1:14b" matches "deepseek-r1:14b-qwen-distill-q4_K_M"
@@ -7059,6 +7060,20 @@ def list_models():
                     # "Select" re-offered.
                     if info['mlx_installed']:
                         info['installed'] = True
+            elif low_memory:
+                # An NVFP4 build an earlier version pulled here is not used
+                # (the GGUF build runs), but it takes space: reported apart,
+                # so Settings can delete it and never selects or pulls it.
+                # Not the configured model's when it is the only build: that
+                # one still runs (_low_memory_runtime_tag). Matched exactly,
+                # as it is deleted by that name.
+                mlx_tag = Config._MLX_EQUIVALENTS.get(model_id)
+                in_use = model_id == current_model and not gguf_installed
+                if mlx_tag and mlx_tag in installed_names and not in_use:
+                    info['unused_mlx_tag'] = mlx_tag
+                    unused_size = Config._MLX_SIZES.get(mlx_tag)
+                    if unused_size:
+                        info['unused_mlx_size'] = unused_size
         result = {
             "current_model": current_model,
             "supported_models": models,
