@@ -368,7 +368,7 @@ class TranscribeDiarisedFailureTests(unittest.TestCase):
             mic = _make_audio_file(tmp_dir, "ch0_text.wav")
             system = _make_audio_file(tmp_dir, "ch1_noise.wav")
 
-            def fake_backend(path, *_):
+            def fake_backend(path, language, recording):
                 return ok_backend if path == mic else empty_backend
 
             with patch.object(transcriber, "_split_stereo_to_channels",

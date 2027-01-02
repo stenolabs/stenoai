@@ -181,7 +181,7 @@ class WhisperSilenceTests(unittest.TestCase):
         model = FakeWhisper()
         noise = (np.random.default_rng(1).normal(size=60 * RATE) * 10).astype("<i2")
         with patch.object(model, "auto_detect_language", side_effect=answers) as asked:
-            result = self.run_on(model, noise, *[speech()] * 5, noise[:5 * RATE + 7])
+            result = self.run_on(model, noise, speech(), noise, *[speech()] * 3, noise[:35 * RATE + 7])
         return (result["detected_language"], result["detected_language_probability"]), asked.call_args_list
 
     def test_an_unsure_language_is_told_from_where_most_is_said(self):
@@ -189,7 +189,9 @@ class WhisperSilenceTests(unittest.TestCase):
         self.assertEqual(language, ("en", .98))
         heard = asked.kwargs["media"]
         self.assertEqual(len(heard), 30 * RATE)
-        self.assertGreater(np.sqrt(np.mean(heard ** 2)), .03)
+        # The three sentences in a row are in it, not the single one before.
+        said = 3 * np.sum((speech() / 32768) ** 2)
+        self.assertAlmostEqual(np.sum(heard ** 2) / said, 1, delta=.01)
 
     def test_the_surer_language_counts(self):
         self.assertEqual(self.unsure((("en", .6), {}), (("nl", .5), {}))[0], ("en", .6))
