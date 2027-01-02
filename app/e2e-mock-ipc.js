@@ -1899,9 +1899,13 @@ function install({ ipcMain, noteWrites }) {
       if (state.provider === 'local') state.summariesDeferred = false;
       return { success: true, model: name };
     },
-    // The chosen model, as set-model left it; the catalog stays in DEFAULTS.
+    // The chosen model, as set-model left it, and the provider, as
+    // set-ai-provider left it, so Settings > AI takes the same branch as with
+    // the backend (no memory badges or "Set up notes later" off local). The
+    // catalog stays the local one in DEFAULTS: a remote server's models are
+    // not mocked.
     'get-current-model': async () => ({ success: true, model: state.model }),
-    'list-models': async () => ({ ...DEFAULTS['list-models'], current_model: state.model }),
+    'list-models': async () => ({ ...DEFAULTS['list-models'], current_model: state.model, provider: state.provider }),
 
     // Caller recognition row: macOS-shaped and stateful like the toggle above.
     // set answers with the whole settings shape, as main does, since the

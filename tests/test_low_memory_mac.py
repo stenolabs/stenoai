@@ -184,9 +184,12 @@ class SummariesDeferredTests(unittest.TestCase):
         from simple_recorder import cli
         self.config.set_model("gemma4:e2b-it-qat")
         self.config.set_summaries_deferred(True)
-        with mock.patch.object(self.config, "_save", return_value=False):
+        before = self.config.config_path.read_bytes()
+        # The write itself fails, as in AtomicSaveTests, so the real save runs.
+        with mock.patch("src.config.json.dump", side_effect=OSError("disk full")):
             result = CliRunner().invoke(cli, ["set-model", "qwen3.5:9b"])
         self.assertNotEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.config.config_path.read_bytes(), before)
         on_disk = Config(config_path=self.config.config_path)
         self.assertEqual(on_disk.get_model(), "gemma4:e2b-it-qat")
         self.assertTrue(on_disk.get_summaries_deferred())

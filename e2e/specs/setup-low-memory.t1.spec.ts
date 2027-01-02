@@ -46,6 +46,7 @@ test('a Mac with 8 GB suggests Cloud and can set up notes later', async ({ launc
   await app.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0]!.setContentSize(1188, 844);
   });
+  await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(844);
   await toEngineStep(page);
 
   await expect(page.locator('[data-setup-low-memory]')).toContainText('This Mac has 8 GB of memory');
@@ -71,9 +72,14 @@ test('a Mac with 8 GB suggests Cloud and can set up notes later', async ({ launc
   await app.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0]!.setContentSize(1024, 680);
   });
+  // Only once the page has the new size, as resizeWindow in onboarding-flow.
+  await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(680);
   const begin = page.getByRole('button', { name: 'Begin setup' });
-  await begin.scrollIntoViewIfNeeded();
+  // To the middle: scrolled only as far as needed, it can end on a fractional
+  // position a fifth of a pixel past the window's edge (seen under xvfb).
+  await begin.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await expect(begin).toBeInViewport({ ratio: 1 });
+  // Nothing covers it (a trial click checks what receives the click).
   await begin.click({ trial: true });
   await begin.click();
   await expect(page.getByRole('heading', { name: "You're ready" })).toBeVisible();
