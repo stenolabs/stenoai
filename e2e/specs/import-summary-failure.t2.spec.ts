@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import type { ElectronApplication, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/electron';
 import { startMockOllama } from '../fixtures/mock-ollama';
 import { makeWav } from '../fixtures/make-wav';
@@ -11,8 +12,9 @@ import { writeUserConfig } from '../fixtures/user-config';
 
 /**
  * T2 - an import whose automatic summary fails keeps its full transcript and
- * its audio, says why on the note (also when it is opened again), and
- * "Generate notes" then works. Drives the real queue and backend.
+ * its audio, says why in the notification and on the note (also when it is
+ * opened again), and "Generate notes" then works. Drives the real queue,
+ * backend and notification.
  *
  * Model-free: a local server plays the OpenAI-compatible transcription service,
  * and the summary fails because the cloud provider has no API key. The dummy
@@ -21,6 +23,11 @@ import { writeUserConfig } from '../fixtures/user-config';
 
 const TRANSCRIPT = 'The synthetic release ships on Friday and the budget review is on Monday.';
 const SUMMARY = 'The release ships on Friday.';
+
+const toasts = (app: ElectronApplication): Page[] =>
+  app.windows().filter((w) => !w.isClosed() && w.url().includes('#/notification'));
+const toastText = async (app: ElectronApplication) =>
+  (await Promise.all(toasts(app).map((w) => w.locator('body').innerText().catch(() => '')))).join('\n');
 
 test('a failed automatic summary keeps the transcript, names the cause and can be retried', async ({
   launchApp,
@@ -67,11 +74,14 @@ test('a failed automatic summary keeps the transcript, names the cause and can b
     expect(queued.success).toBe(true);
     await page.evaluate(() => { window.location.hash = '#/meetings/processing'; });
     await expect(page).toHaveURL(/#\/meetings\/processing$/);
+    // As when another app is in front: no notification to someone who is watching.
+    await page.evaluate(() => { document.hasFocus = () => false; });
     transcribe();
 
     // The note opens by itself and names the cause.
     const failure = page.getByTestId('reprocess-retry');
     await expect(failure).toContainText('The AI service is not configured.', { timeout: 60_000 });
+    await expect.poll(() => toastText(app)).toContain('Notes weren’t generated');
     const note = path.join(userDataDir, 'output', 'planning_summary.md');
     expect(readFileSync(note, 'utf8')).toContain(TRANSCRIPT);
     expect(existsSync(path.join(userDataDir, 'recordings', 'planning.wav'))).toBe(true);

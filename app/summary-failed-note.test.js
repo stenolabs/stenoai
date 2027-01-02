@@ -49,6 +49,7 @@ async function run(summarizationStreamError, { list = async () => '[]', jobFile 
     classifySummarizationStreamError, classifyReprocessError,
     summarizationStreamError,
     summarizationCompleted: !summarizationStreamError,
+    summaryDiscarded: Boolean(summarizationStreamError),
     savedSummaryFile: NOTE,
     transcriptionFailedMsg: null,
     stderrBuf: '',
@@ -82,6 +83,7 @@ test('the cause waits for the list of notes, and comes also when that fails', as
   const failed = await run('boom', { list: async () => { throw new Error('no list'); } });
   assert.deepEqual(failed.order, ['summary-complete', 'processing-complete']);
   assert.equal(failed.sent['summary-complete'].error_code, 'generation_failed');
+  assert.equal(failed.sent['processing-complete'].summaryFailed, true);
 });
 
 test('an import, whose job has no note yet, reports the cause for the saved note', async () => {

@@ -763,6 +763,7 @@ export function useRecordingProcessingEffects() {
             notesAlreadyExist: meetingAlreadyHasNotes(data.meetingData),
             transcriptionFailed: data.transcriptionFailed,
             meetingTranscriptionFailed: data.meetingData?.session_info.transcription_failed,
+            summaryFailed: data.summaryFailed,
           });
           // Note: no `notifications_enabled` pre-check here — the IPC
           // handlers in main.js gate internally via `notificationsEnabled()`
@@ -788,6 +789,17 @@ export function useRecordingProcessingEffects() {
               .catch(() => {
                 // Notification failure isn't fatal — the note is still
                 // visible in Home + sidebar. Don't bubble up.
+              });
+          } else if (kind === 'summary-failed') {
+            // Opens the note, which names a known cause and offers "Generate notes".
+            void ipc()
+              .settings.showNoteReadyNotification({
+                title,
+                summaryFile: finishedSummaryFile,
+                summaryFailed: true,
+              })
+              .catch(() => {
+                // Notification failure isn't fatal.
               });
           } else {
             // Transcript-only note (auto_summarize off → no notes generated).

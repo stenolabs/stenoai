@@ -32,7 +32,7 @@ const sameNote = file.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name.text === 'isSameNoteFile');
 const isSameNoteFile = vm.runInNewContext(`(${sameNote.getText(file)})`, { fs, path });
 
-function complete(meetings, savedSummaryFile) {
+function complete(meetings, savedSummaryFile, summaryDiscarded = false) {
   const sent = [];
   const callback = vm.runInNewContext(`(${lookup.getText(file)})`, {
     isSameNoteFile,
@@ -43,6 +43,7 @@ function complete(meetings, savedSummaryFile) {
     summarizationCompleted: true,
     sendSummaryFailure() {},
     summaryErrorCode: undefined,
+    summaryDiscarded,
     mainWindow: { isDestroyed: () => false, webContents: { send: (channel, data) => sent.push({ channel, data }) } },
   });
   callback(JSON.stringify(meetings));
@@ -83,4 +84,9 @@ test('the saved note is found under its resolved path', async (t) => {
   const data = complete([note(123), note(other), note(listed)], saved);
   assert.equal(data.meetingData?.session_info.summary_file, listed);
   assert.ok(!complete([note(other)], saved).meetingData, 'a file of the same name elsewhere is another note');
+});
+
+test('a summary that failed or was cut off is reported, also without an error code', () => {
+  assert.equal(complete([note('/n/a.md')], '/n/a.md', true).summaryFailed, true);
+  assert.equal(complete([note('/n/a.md')], '/n/a.md').summaryFailed, false);
 });

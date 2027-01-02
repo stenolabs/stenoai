@@ -1312,6 +1312,9 @@ export interface ProcessingCompleteEvent {
   /** Fixed reprocess failure code; never raw backend diagnostics. Also set with
    *  success: true when the note was saved but its automatic summary failed. */
   error_code?: string;
+  /** The note holds its transcript, but the automatic summary failed or was cut
+   *  off. A cut-off one has no error_code. */
+  summaryFailed?: boolean;
   sessionName: string;
   message: string;
   meetingData?: Meeting;
@@ -1883,6 +1886,8 @@ export interface StenoaiBridge {
           title: string;
           failed?: boolean;
           hardFailure?: boolean;
+          /** The transcript is saved, its automatic summary failed. */
+          summaryFailed?: boolean;
           summaryFile?: string | null;
           actionItemCount?: number;
         },

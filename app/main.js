@@ -169,7 +169,7 @@ const { readSnapshot, captureSnapshot, markEdited, editedFieldNames } = require(
 const { updateReportInSidecar } = require('./report-body');
 const {
   buildNoteReadyNotificationOptions,
-  buildTranscriptReadyBody,
+  buildTranscriptReadyNotificationOptions,
   buildCaptureErrorBody,
   buildMicOnlyBody,
   buildMicrophoneChangedNotificationOptions,
@@ -7156,6 +7156,13 @@ function loadSummarizationContext() {
   }
 }
 
+// "Set up notes later" in setup, while the provider is the local one: nothing
+// can write notes yet. The same rule as _notes_generated_automatically.
+function summariesSetUpLater() {
+  return loadSummarizationContext().provider === 'local'
+    && readConfigFlag(configJsonPath(), 'summaries_deferred');
+}
+
 // Sync config.json flag reads (no Python subprocess just to read a boolean).
 // Defaults live in config-flags.js, mirrored from src/config.py.
 function loadAutoDetectMeetingsEnabled() {
@@ -7571,6 +7578,8 @@ async function processNextInQueue() {
   // "Note ready" only when notes really exist, and a "Transcript ready —
   // generate notes?" prompt otherwise (#bug2/#bug3).
   let summarizationCompleted = false;
+  // The automatic summary failed or ended mid-way; the transcript is saved.
+  let summaryDiscarded = false;
 
   try {
     // process-streaming does BOTH transcription (needs the ASR key) and
@@ -7698,6 +7707,7 @@ async function processNextInQueue() {
               });
             }
           } else if (line === 'SUMMARY_DISCARDED') {
+            summaryDiscarded = true;
             // The summary failed or stopped at the model's length limit, so the
             // streamed text is not kept. Not 'note-updated': the job still owns
             // the note (it may write a template report), so the view has to stay
@@ -7864,6 +7874,7 @@ async function processNextInQueue() {
                   meetingData: processedMeeting,
                   notesGenerated: summarizationCompleted,
                   error_code: summaryErrorCode,
+                  summaryFailed: summaryDiscarded,
                   transcriptionFailed: Boolean(transcriptionFailedMsg),
                   transcriptionError: transcriptionFailedMsg || undefined
                 });
@@ -7885,6 +7896,7 @@ async function processNextInQueue() {
                     : 'Processing completed successfully',
                   notesGenerated: summarizationCompleted,
                   error_code: summaryErrorCode,
+                  summaryFailed: summaryDiscarded,
                   transcriptionFailed: Boolean(transcriptionFailedMsg),
                   transcriptionError: transcriptionFailedMsg || undefined
                 });
@@ -12111,24 +12123,23 @@ async function showTranscriptReadyNotification(payload) {
   // `shown` = passed the notifications_enabled gate (see show-note-ready).
   if (!(await notificationsEnabled())) return { success: true, shown: false };
   const { title, summaryFile, name } = payload || {};
-  const notif = new Notification({
-    title: 'Transcript ready',
-    body: buildTranscriptReadyBody(title),
-    actions: [{ type: 'button', text: 'Summarise' }],
-    iconType: 'success',
-  });
+  const canSummarise = !summariesSetUpLater();
+  const notif = new Notification(buildTranscriptReadyNotificationOptions(title, canSummarise));
   // The whole notification means "yes, summarise": a body tap AND the "Summarise"
   // button both open the note and start generation there, so the user watches it
   // stream in-place ("Note ready" still fires on completion). Wiring both to the
   // same action is what makes it one-click (like "Take Notes") — a body tap that
   // only navigated was the source of the two-click ("first click opens, second
   // click summarises"). Bring the window forward, navigate to the note, THEN
-  // kick off generation.
+  // kick off generation. Without a model to summarise with, only open the note.
   const startSummarise = () => {
     if (mainWindow && !mainWindow.isDestroyed() && summaryFile) {
       exposeMainWindow();
       mainWindow.webContents.send('navigate-to-meeting', { summaryFile });
-      mainWindow.webContents.send('generate-notes-requested', { summaryFile, name });
+      // The provider can have changed since the notification was shown.
+      if (canSummarise && !summariesSetUpLater()) {
+        mainWindow.webContents.send('generate-notes-requested', { summaryFile, name });
+      }
     }
   };
   notif.on('action', () => startSummarise());

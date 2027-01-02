@@ -166,3 +166,15 @@ describe('countActionItems', () => {
     expect(countActionItems([{}, { description: '' }, { description: 'Ship it', owner: 'Ann' }])).toBe(1);
   });
 });
+
+describe('a failed automatic summary', () => {
+  it('is no "generate notes?" prompt', () => {
+    expect(classifyCompletionNotification({ notesGenerated: false, summaryFailed: true })).toBe('summary-failed');
+    expect(classifyCompletionNotification({ notesGenerated: false })).toBe('transcript-ready');
+  });
+
+  it('does not hide a failed transcription or notes that exist', () => {
+    expect(classifyCompletionNotification({ summaryFailed: true, transcriptionFailed: true })).toBe('note-ready');
+    expect(classifyCompletionNotification({ summaryFailed: true, notesAlreadyExist: true })).toBe('note-ready');
+  });
+});

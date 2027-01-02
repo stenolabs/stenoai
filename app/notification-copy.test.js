@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const {
   buildNoteReadyNotificationOptions,
   buildTranscriptReadyBody,
+  buildTranscriptReadyNotificationOptions,
   buildCaptureErrorBody,
   buildMicOnlyBody,
   buildMicrophoneChangedNotificationOptions,
@@ -47,6 +48,26 @@ test('transcript-ready prompt quotes the note title', () => {
   assert.strictEqual(buildTranscriptReadyBody('Weekly 1:1'), 'Summarise "Weekly 1:1"?');
   assert.strictEqual(buildTranscriptReadyBody(''), 'Summarise?');
   assert.strictEqual(buildTranscriptReadyBody(undefined), 'Summarise?');
+});
+
+test('a failed automatic summary is no success, and its transcript is named as saved', () => {
+  const opts = buildNoteReadyNotificationOptions({ title: 'Weekly', summaryFailed: true });
+  assert.strictEqual(opts.title, 'Notes weren’t generated');
+  assert.strictEqual(opts.body, 'Transcript saved. Open "Weekly" to try again.');
+  assert.strictEqual(opts.iconType, 'alert');
+  assert.strictEqual(opts.outcome, 'failed');
+  assert.ok(buildNoteReadyNotificationOptions({ summaryFailed: true }).body.includes('the note'));
+});
+
+test('transcript-ready offers "Summarise" only when something can summarise', () => {
+  const ready = buildTranscriptReadyNotificationOptions('Weekly', true);
+  assert.strictEqual(ready.body, 'Summarise "Weekly"?');
+  assert.deepStrictEqual(ready.actions, [{ type: 'button', text: 'Summarise' }]);
+
+  const notSetUp = buildTranscriptReadyNotificationOptions('Weekly', false);
+  assert.strictEqual(notSetUp.title, 'Transcript ready');
+  assert.strictEqual(notSetUp.body, 'Weekly');
+  assert.deepStrictEqual(notSetUp.actions, []);
 });
 
 // --- capture-error copy -----------------------------------------------------
