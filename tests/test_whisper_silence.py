@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src.transcriber import WhisperTranscriber
-from src.whisper_silence import Part, misses_speech, read_first_sounds, read_part, split_at_silence
+from src.whisper_silence import Part, misses_speech, most_speech, read_first_sounds, read_from, read_part, split_at_silence
 
 SPEECH = Path(__file__).resolve().parents[1] / "src" / "data" / "lead_in_de.wav"
 RATE = 16000
@@ -175,6 +175,88 @@ class WhisperSilenceTests(unittest.TestCase):
         model = FakeWhisper()
         self.run_on(model, silence(40), np.full(10, 1000, dtype="<i2"))
         self.assertEqual(model.told_from, 1)
+
+    def unsure(self, *answers):
+        """The language and its probability when whisper.cpp answers this, and what it was asked about."""
+        model = FakeWhisper()
+        noise = (np.random.default_rng(1).normal(size=60 * RATE) * 10).astype("<i2")
+        with patch.object(model, "auto_detect_language", side_effect=answers) as asked:
+            result = self.run_on(model, noise, *[speech()] * 5, noise[:5 * RATE + 7])
+        return (result["detected_language"], result["detected_language_probability"]), asked.call_args_list
+
+    def test_an_unsure_language_is_told_from_where_most_is_said(self):
+        language, (_, asked) = self.unsure((("ja", .44), {}), (("en", .98), {}))
+        self.assertEqual(language, ("en", .98))
+        heard = asked.kwargs["media"]
+        self.assertEqual(len(heard), 30 * RATE)
+        self.assertGreater(np.sqrt(np.mean(heard ** 2)), .03)
+
+    def test_the_surer_language_counts(self):
+        self.assertEqual(self.unsure((("en", .6), {}), (("nl", .5), {}))[0], ("en", .6))
+        language, asked = self.unsure((("en", .9), {}))
+        self.assertEqual((language, len(asked)), (("en", .9), 1))
+
+    def test_the_first_language_stays_if_the_second_check_fails(self):
+        with self.assertLogs("src.transcriber", "WARNING"):
+            self.assertEqual(self.unsure((("en", .6), {}), RuntimeError("gone"))[0], ("en", .6))
+
+    def test_most_is_said_in_a_short_or_silent_file(self):
+        for seconds in (0, .5, 12.34):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = write(tmp, silence(seconds))
+                self.assertIsNone(most_speech(path))
+                self.assertEqual(len(read_from(path, 0)), max(RATE, int(seconds * RATE)))
+                self.assertEqual(len(read_from(path, 60 * RATE)), RATE)
+
+    def test_the_first_language_stays_if_nothing_is_loud(self):
+        quiet = (speech() * .003).astype("<i2")
+        model = FakeWhisper()
+        with patch.object(model, "auto_detect_language", return_value=(("de", .3), {})) as asked:
+            result = self.run_on(model, silence(40), quiet)
+        self.assertEqual((result["detected_language"], asked.call_count), ("de", 1))
+
+    def test_the_recording_is_passed_on(self):
+        for crash in (False, True):
+            transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+            transcriber.backend = "parakeet-tdt-v3" if crash else "whisper.cpp"
+            with tempfile.TemporaryDirectory() as tmp:
+                path = write(tmp, speech())
+                raised = Path(tmp) / "raised.wav"
+                with patch.object(transcriber, "_preprocess_audio", return_value=(raised, False)), \
+                    patch.object(transcriber, "_run_parakeet", side_effect=RuntimeError("gone")), \
+                    patch.object(transcriber, "_build_whisper_fallback", return_value=True), \
+                    patch.object(transcriber, "_run_whisper_cpp", return_value={"text": "a"}) as run:
+                    transcriber.transcribe_audio(path, "auto")
+                self.assertEqual(run.call_args.args, (raised, "auto", path))
+
+    def test_whisper_gets_the_surer_language(self):
+        model = FakeWhisper()
+        noise = (np.random.default_rng(1).normal(size=60 * RATE) * 10).astype("<i2")
+        with patch.object(model, "auto_detect_language", side_effect=[(("en", .4), {}), (("he", .97), {})]), \
+            patch.object(model, "transcribe", return_value=[]) as transcribe, \
+            patch.object(WhisperTranscriber, "_whisper_decoder_for", return_value=model), \
+            tempfile.TemporaryDirectory() as tmp:
+            transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+            transcriber.model = model
+            transcriber._run_whisper_cpp(write(tmp, noise, speech()), "auto")
+            transcriber._whisper_decoder_for.assert_called_once_with("he")
+        self.assertEqual(transcribe.call_args.kwargs["language"], "he")
+
+    def test_where_most_is_said_is_looked_up_in_the_recording(self):
+        transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+        transcriber.model = model = FakeWhisper()
+        noise = (np.random.default_rng(1).normal(size=60 * RATE) * 50).astype("<i2")
+        with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(model, "auto_detect_language", return_value=(("en", .98), {})) as asked:
+            raised = Path(tmp) / "raised.wav"
+            write(tmp, noise * 20, *[speech()] * 5).rename(raised)
+            path = write(tmp, noise, *[speech()] * 5)
+            self.assertEqual(transcriber._surer_language(raised, path, "ja", .44), ("en", .98))
+            self.assertEqual(sorted(Path(tmp).iterdir()), [raised, path])
+            self.assertGreater(most_speech(path), 55 * RATE)
+            self.assertEqual(most_speech(raised), 0)
+            expected = read_from(raised, most_speech(path))
+        np.testing.assert_array_equal(asked.call_args.kwargs["media"], expected)
 
     def test_a_file_that_cannot_be_read_goes_to_whisper_as_it_is(self):
         model = FakeWhisper()

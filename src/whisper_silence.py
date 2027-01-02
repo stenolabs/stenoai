@@ -168,6 +168,27 @@ def _levels(source: Path) -> Any:
     return np.array(levels)
 
 
+def most_speech(source: Path) -> Optional[int]:
+    """Where the 30 seconds start in which most is said, if anything is."""
+    import numpy as np
+
+    levels = _levels(source)
+    heard = levels[levels >= _NOTHING]
+    noise = min(float(np.percentile(heard, 10)), _MAX_NOISE) if len(heard) else 0.0
+    count = np.concatenate([[0], np.cumsum(levels >= max(_SOUND, 3 * noise))])
+    if not count[-1]:
+        return None
+    length = min(300, len(levels))
+    return int(np.argmax(count[length:] - count[:len(count) - length])) * _WINDOW
+
+
+def read_from(source: Path, start: int) -> Any:
+    """Up to 30 seconds from there."""
+    with wave.open(str(source), 'rb') as wav:
+        length = wav.getnframes()
+    return _read(source, [(min(start, length), min(start + 30 * SAMPLE_RATE, length))])
+
+
 def _speech_starts(levels: Any, sound: float) -> Any:
     """The windows where speech starts or goes on, which a click or a cough does not."""
     import numpy as np
