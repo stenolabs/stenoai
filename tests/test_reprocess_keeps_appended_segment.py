@@ -196,6 +196,18 @@ class ReprocessKeepsAppendedSegmentTests(unittest.TestCase):
             self.assertIn("Our big release", data["transcript"])
             self.assertTrue(data["session_info"]["notes_stale"])
 
+    def test_a_gap_found_or_filled_meanwhile_is_taken_over(self):
+        gap = "transcript_gaps: true\n"
+        for found in (True, False):
+            with self.subTest(found=found), tempfile.TemporaryDirectory() as tmp:
+                meeting = _Meeting(tmp)
+                note = meeting.output / "mtg001_summary.md"
+                without = note.read_text()
+                marked = without.replace("---\n", "---\n" + gap, 1)
+                note.write_text(without if found else marked)
+                self._reprocess(meeting, note, lambda: note.write_text(marked if found else without))
+                self.assertEqual(gap in note.read_text(), found)
+
     def test_nothing_appended_clears_the_stale_flag_as_before(self):
         with tempfile.TemporaryDirectory() as tmp:
             meeting = _Meeting(tmp)

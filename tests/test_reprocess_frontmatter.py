@@ -78,6 +78,14 @@ class ReprocessFrontmatterTests(unittest.TestCase):
             reparsed = simple_recorder._parse_meeting_markdown(summary)
             self.assertTrue(reparsed["session_info"].get("is_live_transcript"))
 
+    def test_transcript_gaps_preserved_across_reprocess(self):
+        """New notes from the same transcript do not fill its gaps."""
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = _write_summary(tmp, extra_frontmatter="transcript_gaps: true\n")
+            res = _run_reprocess(tmp, summary)
+            self.assertEqual(res.exit_code, 0, res.output)
+            self.assertTrue(simple_recorder._parse_meeting_markdown(summary)["session_info"]["transcript_gaps"])
+
     def test_no_folders_key_writes_empty_list(self):
         """A meeting with no folders key must reprocess cleanly to folders: []."""
         with tempfile.TemporaryDirectory() as tmp:

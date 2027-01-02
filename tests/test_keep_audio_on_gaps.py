@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from simple_recorder import _SILENCE_SENTINEL, _batch_has_gaps
+from simple_recorder import _SILENCE_SENTINEL, _batch_has_gaps, _parse_meeting_markdown
 from src.live_snapshot import LIVE_SNAPSHOT_FORMAT
 
 
@@ -91,6 +91,9 @@ class ProcessStreamingKeepsAudioTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output + repr(result.exception))
         self.assertIn("SAVED:", result.output)
         self.assertNotIn("EARLY_S", result.output)
+        # The note says so, unless it holds the complete live text instead.
+        note = _parse_meeting_markdown(root / "meeting_summary.md")
+        self.assertEqual(bool(note["session_info"].get("transcript_gaps")), audio.exists())
         return audio.exists()
 
     def test_recording_is_kept_when_windows_were_skipped(self):

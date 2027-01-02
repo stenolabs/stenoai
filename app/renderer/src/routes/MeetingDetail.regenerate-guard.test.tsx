@@ -89,6 +89,7 @@ vi.mock('@/hooks/useMeetings', () => ({
   useReprocessMeeting: () => h.reprocess,
   useRetranscribeMeeting: () => h.retranscribe,
   useRecordingAvailable: () => h.recordingAvailable,
+  useKeptRecordings: () => ({ data: h.recordingAvailable.data ? 'all' : 'none' }),
   useDeleteMeeting: () => ({ mutate: vi.fn(), mutateAsync: h.deleteMeeting, isPending: false }),
   useGenerateReport: () => ({ mutate: vi.fn(), isPending: false }),
   useSetActiveReport: () => ({ mutate: vi.fn() }),

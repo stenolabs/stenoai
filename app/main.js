@@ -89,6 +89,7 @@ const pendingRecordings = require('./pending-recordings');
 const { syncInstantNoteNotes } = require('./instant-note-notes');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
+const { noteRecordings } = require('./note-recordings');
 const { compareVersions } = require('./version-compare');
 const { registerSettingsIpc } = require('./settings-ipc');
 const { registerMeetingTransferIpc, copyRegularFile } = require('./meeting-transfer-ipc');
@@ -4320,31 +4321,7 @@ ipcMain.handle('recording-available', async (event, summaryFile) => {
     if (validated.error) {
       return { success: false, error: validated.error };
     }
-    // Derive the recording stem from the note filename: <stem>_summary.{md,json}.
-    const base = path.basename(validated.realPath).replace(/\.(md|json)$/, '');
-    const stem = base.endsWith('_summary') ? base.slice(0, -'_summary'.length) : base;
-    // The recording keeps the note's stem with an arbitrary extension (native
-    // .wav, system-audio .webm, imported .m4a/.mp3), so match on stem, not glob.
-    const recordingsDir = resolveRecordingsDir();
-    let available = false;
-    try {
-      for (const dirent of fs.readdirSync(recordingsDir, { withFileTypes: true })) {
-        // Require a regular file — matches the Python _find_recording_for_stem
-        // is_file() check, so a directory named e.g. `<stem>.wav` doesn't offer
-        // a re-transcribe that then fails with RETRANSCRIBE_NO_AUDIO (#266).
-        if (!dirent.isFile()) continue;
-        const name = dirent.name;
-        const dot = name.lastIndexOf('.');
-        const nameStem = dot > 0 ? name.slice(0, dot) : name;
-        if (nameStem === stem) {
-          available = true;
-          break;
-        }
-      }
-    } catch {
-      available = false; // recordings dir may not exist yet
-    }
-    return { success: true, available };
+    return { success: true, ...noteRecordings(resolveRecordingsDir(), validated.realPath) };
   } catch (error) {
     return { success: false, error: error.message };
   }

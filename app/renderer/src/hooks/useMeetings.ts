@@ -391,13 +391,19 @@ export function useRetranscribeMeeting() {
 
 /** Whether the source recording for a note still exists on disk, so the UI can
  *  offer "Re-transcribe" only when re-running ASR is possible (#266). */
+const noteRecordingsQuery = (summaryFile: string | null | undefined) => ({
+  queryKey: [...meetingsKeys.detail(summaryFile ?? ''), 'recording-available'],
+  queryFn: async () => unwrap(await ipc().meetings.recordingAvailable(summaryFile as string)),
+  enabled: Boolean(summaryFile),
+});
+
 export function useRecordingAvailable(summaryFile: string | null | undefined) {
-  return useQuery({
-    queryKey: [...meetingsKeys.detail(summaryFile ?? ''), 'recording-available'],
-    queryFn: async () =>
-      unwrap(await ipc().meetings.recordingAvailable(summaryFile as string)).available,
-    enabled: Boolean(summaryFile),
-  });
+  return useQuery({ ...noteRecordingsQuery(summaryFile), select: (found) => found.available });
+}
+
+/** Whether all, some or none of the recordings of a note are still there. */
+export function useKeptRecordings(summaryFile: string | null | undefined) {
+  return useQuery({ ...noteRecordingsQuery(summaryFile), select: (found) => found.kept });
 }
 
 export function useGenerateReport() {

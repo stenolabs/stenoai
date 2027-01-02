@@ -43,6 +43,7 @@ import {
   useMeeting,
   useReprocessMeeting,
   useRetranscribeMeeting,
+  useKeptRecordings,
   useRecordingAvailable,
   useDeleteMeeting,
   useGenerateReport,
@@ -317,6 +318,7 @@ function DetailContent({
   // Re-transcribe (#266) is only offered when the source recording still exists
   // on disk (keep-recordings was on) — otherwise re-running ASR is impossible.
   const recordingAvailable = useRecordingAvailable(summaryFile);
+  const keptRecordings = useKeptRecordings(summaryFile);
   // Whether this processing note will get notes generated after transcription.
   // Defaults to true (config default) while the setting loads, so the copy
   // doesn't flash the transcript-only wording for the common auto-on case.
@@ -1469,6 +1471,16 @@ function DetailContent({
     // The same test for a transcript as the no-notes-yet card, so never both.
     !meeting.transcript &&
     recordingAvailable.data === true;
+  // Steno noticed that words may be missing and kept the recording for it.
+  const transcriptGaps =
+    meeting.session_info.transcript_gaps === true &&
+    !transcriptionFailed &&
+    !backgroundWriterActive &&
+    !isRecordingThisNote &&
+    !untranscribedRecording &&
+    // As for the card above: trying again would be refused the same way.
+    !(reprocessFailed && isRetranscribeError(reprocessErrorCode)) &&
+    (keptRecordings.data === 'all' || keptRecordings.data === 'some');
   const untranscribedHeadingId = React.useId();
   const reprocessStreaming = reprocess.isPending || streamPhase !== 'idle';
   const startReprocessRef = React.useRef(startReprocess);
@@ -1883,7 +1895,7 @@ function DetailContent({
                 {/* Re-transcribe (#266): only when the source recording still
                     exists (keep-recordings was on). Disabled while a stream is on
                     screen or a recording is live on this note. */}
-                {recordingAvailable.data === true && (
+                {keptRecordings.data === 'all' && (
                   <button
                     type="button"
                     className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-[color:var(--surface-hover)] disabled:opacity-50"
@@ -1898,7 +1910,8 @@ function DetailContent({
                       retranscribe.isPending ||
                       streamPhase !== 'idle' ||
                       isRecordingThisNote ||
-                      backgroundWriterActive
+                      backgroundWriterActive ||
+                      reprocessingThisNote
                     }
                   >
                     <Mic className="size-[13px] shrink-0" style={{ color: 'var(--fg-2)' }} />
@@ -2229,6 +2242,32 @@ function DetailContent({
               {lockedHint}
             </p>
           )}
+          {transcriptGaps && streamPhase === 'idle' && (
+            <div className="flex flex-col items-start gap-2" data-testid="transcript-gaps">
+              <p
+                className="text-[13px] leading-[1.5]"
+                style={{ color: 'var(--fg-2)', maxWidth: '64ch' }}
+              >
+                {keptRecordings.data === 'all'
+                  ? t('meeting.transcriptGaps')
+                  : t('meeting.transcriptGapsPartlyKept')}
+              </p>
+              {keptRecordings.data === 'all' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={(e) => {
+                    retranscribeReturnRef.current = e.currentTarget;
+                    setRetranscribeOpen(true);
+                  }}
+                  disabled={reprocess.isPending || retranscribe.isPending || reprocessingThisNote}
+                >
+                  {t('meeting.retranscribeAction')}
+                </Button>
+              )}
+
+            </div>
+          )}
           {streamPhase !== 'idle' ? (
             <StreamingView text={streamText} phase={streamPhase} chunkProgress={chunkProgress} />
           ) : activeReport ? (
@@ -2367,7 +2406,7 @@ function DetailContent({
                   // Not while a card above offers the next step (the tip
                   // would sit on its button), nor over an empty note. It
                   // comes with the first notes.
-                  tipAnchor={!notesNotGenerated && hasStructuredNote}
+                  tipAnchor={!notesNotGenerated && hasStructuredNote && !meeting.session_info.transcript_gaps}
                 />
               ) : summary ? (
                 <section className="flex flex-col gap-3">
