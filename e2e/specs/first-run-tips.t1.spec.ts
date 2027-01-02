@@ -73,8 +73,10 @@ test('a note with notes shows the editing tip at its body', async ({ launchApp }
   await expect(tip).toBeVisible();
 });
 
+type Page = import('@playwright/test').Page;
+
 // Whether the point at the middle of each control is the control itself.
-async function reachable(page: import('@playwright/test').Page, ids: string[]) {
+async function reachable(page: Page, ids: string[]) {
   return page.evaluate((list) => list.map((id) => {
     const el = document.querySelector(`[data-testid="${id}"]`);
     if (!el) return false;
@@ -82,6 +84,30 @@ async function reachable(page: import('@playwright/test').Page, ids: string[]) {
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return !!hit && el.contains(hit);
   }), ids);
+}
+
+// Where the tip is placed: its style, not its box, which eases into a new
+// place for a moment.
+function placement(page: Page) {
+  return page.evaluate(() => {
+    const card = document.querySelector('[data-testid="first-run-tip"]') as HTMLElement | null;
+    return card && card.style.visibility !== 'hidden' ? `${card.style.top} ${card.style.left}` : 'hidden';
+  });
+}
+
+// Waits until the tip shows and its place stayed the same over two readings
+// (its anchor poll runs every 400 ms), other than `not`; returns that place.
+async function settledPlacement(page: Page, not?: string) {
+  let last = '';
+  let settled = '';
+  await expect.poll(async () => {
+    const now = await placement(page);
+    const stable = now === last && now !== 'hidden' && now !== not;
+    last = now;
+    if (stable) settled = now;
+    return stable;
+  }, { intervals: [450], timeout: 15_000 }).toBe(true);
+  return settled;
 }
 
 // Right above the note body sit the My notes / Summary toggle and its menu
@@ -103,27 +129,26 @@ for (const [width, height] of [[1000, 600], [1024, 680], [1188, 844]] as const) 
     await page.addStyleTag({ content: '[data-tip-anchor="note-body"] { min-height: 1200px; }' });
     const tip = page.getByTestId('first-run-tip');
     await expect(tip).toHaveAttribute('data-tip-id', 'note-edit');
-    await expect(tip).toBeVisible();
+    await settledPlacement(page);
     await expect(tip).toBeInViewport({ ratio: 1 });
-    const toggle = page.getByTestId('note-view-toggle');
-    const overlaps = () => page.evaluate(() => {
+    // Nothing lies over the toggle or its arrow where they are now: no click
+    // here, since Playwright's would scroll first.
+    await expect.poll(() => reachable(page, ['tab-notes', 'tab-summary', 'note-view-menu-trigger']))
+      .toEqual([true, true, true]);
+    // Not even an edge of the toggle is covered.
+    await expect.poll(() => page.evaluate(() => {
       const a = document.querySelector('[data-testid="first-run-tip"]')!.getBoundingClientRect();
       const b = document.querySelector('[data-testid="note-view-toggle"]')!.getBoundingClientRect();
       return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-    });
-    // Let the tip settle (its anchor poll runs every 400 ms).
-    await page.waitForTimeout(900);
-    expect(await overlaps()).toBe(false);
-    // Nothing lies over either control where it is now: no click here, since
-    // Playwright's would scroll first.
-    expect(await reachable(page, ['tab-notes', 'tab-summary', 'note-view-menu-trigger'])).toEqual([true, true, true]);
-    await page.getByTestId('tab-summary').click();
-    await expect(page.getByTestId('tab-summary')).toHaveAttribute('aria-selected', 'true');
-    await expect(toggle).toBeVisible();
+    })).toBe(false);
+    await expect(tip).toBeVisible();
+    // Summary is open: switching to My notes works with the tip showing.
+    await page.getByTestId('tab-notes').click();
+    await expect(page.getByTestId('tab-notes')).toHaveAttribute('aria-selected', 'true');
   });
 }
 
-test('a scrolled note keeps the editing tip off the toolbar', async ({ launchApp }) => {
+test('a scrolled note moves the editing tip along, below the toolbar', async ({ launchApp }) => {
   const { app, page } = await launchApp({
     mockIpc: true,
     env: { ...env, STENOAI_E2E_SEED_MEETING: '1', STENOAI_E2E_EDIT_MARKDOWN: '1' },
@@ -132,24 +157,21 @@ test('a scrolled note keeps the editing tip off the toolbar', async ({ launchApp
   await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(680);
   await page.evaluate(() => { window.location.hash = `#/meetings/${encodeURIComponent('epsilon_summary.md')}`; });
   await page.addStyleTag({ content: '[data-tip-anchor="note-body"] { min-height: 1200px; }' });
-  const tip = page.getByTestId('first-run-tip');
-  await expect(tip).toBeVisible();
+  const before = await settledPlacement(page);
   // Scroll the note's top well under the toolbar.
-  const [visibility, scrolled, bodyTop, tipTop, areaTop] = await page.evaluate(async () => {
+  const [scrolled, bodyTop, areaTop] = await page.evaluate(() => {
     const body = document.querySelector('[data-tip-anchor="note-body"]')!;
     let area = body.parentElement;
     while (area && !['auto', 'scroll'].includes(getComputedStyle(area).overflowY)) area = area.parentElement;
     area!.scrollTop = 500;
-    await new Promise((done) => setTimeout(done, 900));
-    const card = document.querySelector('[data-testid="first-run-tip"]') as HTMLElement;
-    // Where it is placed (its style): the card eases into a new place, so its
-    // box can still be on the way.
-    return [card.style.visibility, area!.scrollTop, body.getBoundingClientRect().top,
-      parseFloat(card.style.top), area!.getBoundingClientRect().top] as const;
+    return [area!.scrollTop, body.getBoundingClientRect().top, area!.getBoundingClientRect().top];
   });
-  // The note really scrolled under the toolbar, and the tip still shows.
   expect(scrolled).toBe(500);
   expect(bodyTop).toBeLessThan(areaTop);
-  expect(visibility).toBe('visible');
-  expect(tipTop).toBeGreaterThanOrEqual(areaTop);
+  // It follows the note to a new place, at the top of what is visible of it,
+  // not over the toolbar.
+  const after = await settledPlacement(page, before);
+  const top = parseFloat(after);
+  expect(top).toBeGreaterThanOrEqual(areaTop);
+  expect(top).toBeLessThan(areaTop + 40);
 });
