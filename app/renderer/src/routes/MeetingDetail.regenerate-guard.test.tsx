@@ -89,6 +89,7 @@ vi.mock('@/hooks/useMeetings', () => ({
   useReprocessMeeting: () => h.reprocess,
   useRetranscribeMeeting: () => h.retranscribe,
   useRecordingAvailable: () => h.recordingAvailable,
+  useKeptRecordings: () => ({ data: h.recordingAvailable.data ? 'all' : 'none' }),
   useDeleteMeeting: () => ({ mutate: vi.fn(), mutateAsync: h.deleteMeeting, isPending: false }),
   useGenerateReport: () => ({ mutate: vi.fn(), isPending: false }),
   useSetActiveReport: () => ({ mutate: vi.fn() }),
@@ -789,6 +790,16 @@ describe('the first-run editing tip', () => {
 
   test('not at an empty note', () => {
     renderDetail(makeMeeting({ summary: '', key_points: [], action_items: [], discussion_areas: [] }));
+    expect(anchor()).toBeNull();
+  });
+
+  test('not under the card of a failed attempt', () => {
+    const meeting = makeMeeting();
+    renderDetail(meeting);
+    act(() => h.processingComplete?.({
+      summaryFile: meeting.session_info.summary_file, success: false, error_code: 'generation_connection_failed',
+    }));
+    expect(screen.getByTestId('reprocess-retry')).toBeTruthy();
     expect(anchor()).toBeNull();
   });
 });

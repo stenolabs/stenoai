@@ -59,6 +59,10 @@ export interface SessionInfo {
    *  was rescued from the live capture instead (#207). Both parsers surface it;
    *  the UI can note that no batch transcript exists. */
   is_live_transcript?: boolean;
+  /** Part of the audio may be missing from the transcript, so the recording
+   *  was kept. The detail view says so and offers Re-transcribe, which clears
+   *  it when the new transcript is complete. */
+  transcript_gaps?: boolean;
 }
 
 export interface Meeting {
@@ -1622,7 +1626,7 @@ export interface StenoaiBridge {
     retranscribe: RequestFn<[summaryFile: string, name: string], Result<{ message: string }>>;
     /** Whether the source recording for a note still exists on disk, gating the
      *  re-transcribe action (available only when keep-recordings was on). */
-    recordingAvailable: RequestFn<[summaryFile: string], Result<{ available: boolean }>>;
+    recordingAvailable: RequestFn<[summaryFile: string], Result<{ available: boolean; kept: 'all' | 'some' | 'none' }>>;
     saveNotes: RequestFn<[name: string, notes: string], SaveMeetingNotesResponse>;
     exportTranscript: RequestFn<
       [defaultFilename: string, content: string],

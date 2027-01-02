@@ -140,6 +140,21 @@ const UNTRANSCRIBED_MEETING = {
   participants: [],
 };
 
+// A note whose transcript may miss part of the audio; its recording was kept.
+// Seeded only when STENOAI_E2E_SEED_GAPS_NOTE=1.
+const GAPS_MEETING = {
+  ...UNTRANSCRIBED_MEETING,
+  session_info: {
+    name: 'Quiet start',
+    summary_file: 'quiet-start_summary.md',
+    processed_at: '2026-07-05T10:00:00Z',
+    duration_seconds: 60,
+    transcript_gaps: true,
+  },
+  transcript: 'Thank you.',
+  summary: 'A short synthetic summary.',
+};
+
 // A note imported from a .stenomeeting package. Swift-authored notes carry
 // their body as user_notes and have no generated summary, so the detail view
 // should open directly on My notes. Opt-in to keep every existing T1 seed
@@ -1393,7 +1408,10 @@ function install({ ipcMain, noteWrites }) {
     'recording-available': async () => {
       // Counted so a spec can wait until the check has answered.
       global.__stenoaiE2eRecordingAvailableCalls = (global.__stenoaiE2eRecordingAvailableCalls || 0) + 1;
-      return { success: true, available: process.env.STENOAI_E2E_RECORDING_AVAILABLE === '1' };
+      const available = process.env.STENOAI_E2E_RECORDING_AVAILABLE === '1';
+      // 'some': a part of a continued note lost its recording.
+      const kept = process.env.STENOAI_E2E_RECORDINGS_KEPT || (available ? 'all' : 'none');
+      return { success: true, available, kept };
     },
     // Record every call for the editor guards, including requests held open
     // so the generation-error specs can inject a failure and retry.
@@ -1957,6 +1975,9 @@ function install({ ipcMain, noteWrites }) {
       if (process.env.STENOAI_E2E_SEED_UNTRANSCRIBED_NOTE === '1') {
         return { success: true, meetings: [UNTRANSCRIBED_MEETING] };
       }
+      if (process.env.STENOAI_E2E_SEED_GAPS_NOTE === '1') {
+        return { success: true, meetings: [GAPS_MEETING] };
+      }
       if (process.env.STENOAI_E2E_SEED_STALE_NOTE === '1') {
         return { success: true, meetings: [STALE_MEETING] };
       }
@@ -2036,6 +2057,9 @@ function install({ ipcMain, noteWrites }) {
       }
       if (process.env.STENOAI_E2E_SEED_UNTRANSCRIBED_NOTE === '1') {
         return { success: true, meeting: applyOverlay(UNTRANSCRIBED_MEETING) };
+      }
+      if (process.env.STENOAI_E2E_SEED_GAPS_NOTE === '1') {
+        return { success: true, meeting: applyOverlay(GAPS_MEETING) };
       }
       if (process.env.STENOAI_E2E_SEED_STALE_NOTE === '1') {
         return { success: true, meeting: applyOverlay(STALE_MEETING) };

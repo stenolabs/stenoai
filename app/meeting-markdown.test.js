@@ -215,21 +215,22 @@ test('transcription failure markers surface only when flagged', () => {
   assert.ok(!('reprocessable' in r3.session_info));
 });
 
-test('notes_generated, notes_stale, is_live_transcript, processing markers', () => {
+test('notes_generated, notes_stale, is_live_transcript, transcript_gaps, processing markers', () => {
   const on = parseMeetingMarkdown(
-    '---\nnotes_generated: false\nnotes_stale: true\nis_live_transcript: true\nprocessing: true\n---\n',
+    '---\nnotes_generated: false\nnotes_stale: true\nis_live_transcript: true\ntranscript_gaps: true\nprocessing: true\n---\n',
     MD_PATH,
   );
   assert.strictEqual(on.session_info.notes_generated, false);
   assert.strictEqual(on.session_info.notes_stale, true);
   assert.strictEqual(on.session_info.is_live_transcript, true);
+  assert.strictEqual(on.session_info.transcript_gaps, true);
   assert.strictEqual(on.session_info.processing, true);
 
   const off = parseMeetingMarkdown(
     '---\nnotes_generated: true\nnotes_stale: false\nprocessing: false\n---\n',
     MD_PATH,
   );
-  for (const k of ['notes_generated', 'notes_stale', 'is_live_transcript', 'processing']) {
+  for (const k of ['notes_generated', 'notes_stale', 'is_live_transcript', 'transcript_gaps', 'processing']) {
     assert.ok(!(k in off.session_info), k);
   }
 });

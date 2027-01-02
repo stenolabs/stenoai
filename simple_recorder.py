@@ -1775,7 +1775,8 @@ def _append_typed_notes(target: Path, notes_text: str) -> None:
 
 def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
                             recording_stem: Optional[str] = None,
-                            notes_text: Optional[str] = None):
+                            notes_text: Optional[str] = None,
+                            has_gaps: bool = False):
     """Fold a continue-recording segment into an existing note.
 
     Appends `new_text` (with a resumed-at separator) to the note's Transcript
@@ -1788,7 +1789,7 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
     the note's `continued_recordings` list, so re-transcribe can find every
     segment's audio: the note's own stem only matches the first recording.
     `notes_text`, typed during the continuation, goes to the end of My notes in
-    the same write.
+    the same write. ``has_gaps`` marks the note ``transcript_gaps: true``.
     """
     if not target.exists():
         raise FileNotFoundError(f"append target not found: {target}")
@@ -1819,6 +1820,7 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
             fm_lines = [
                 ln for ln in mid.strip().split('\n')
                 if _frontmatter_key(ln) not in ('notes_stale', 'continued_recordings')
+                and not (has_gaps and _frontmatter_key(ln) == 'transcript_gaps')
             ]
             continued = _parse_continued_recordings(mid)
             # The last duration key, the one the readers see.
@@ -1832,6 +1834,8 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
                         pass
                     break
             fm_lines.append('notes_stale: true')
+            if has_gaps:
+                fm_lines.append('transcript_gaps: true')
             # Written back even without a new stem: the filter above removed it.
             if recording_stem or continued:
                 stems = continued + [recording_stem] if recording_stem else continued
@@ -1864,6 +1868,8 @@ def _append_segment_to_note(target: Path, new_text: str, duration_seconds,
         _add_to_json_notes(data, notes_text)
         si = data.setdefault('session_info', {})
         si['notes_stale'] = True
+        if has_gaps:
+            si['transcript_gaps'] = True
         if recording_stem:
             data['continued_recordings'] = (
                 list(data.get('continued_recordings') or []) + [recording_stem]
@@ -1976,12 +1982,21 @@ def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
         # a speaker renamed meanwhile changed only this one.
         existing_data['diarised_text'] = current['diarised_text']
         existing_data['is_diarised'] = current.get('is_diarised', False)
+    session_info = existing_data.setdefault('session_info', {})
+    has_gaps = current.get('session_info', {}).get('transcript_gaps')
+    if not retranscribed:
+        # Another run may have found or filled a gap without changing a word.
+        session_info.pop('transcript_gaps', None)
+        if has_gaps:
+            session_info['transcript_gaps'] = True
     if now.strip() == transcript_at_start.strip():
         return False
 
     known = len(_RESUMED_SEPARATOR_RE.findall(transcript_at_start))
     separators = list(_RESUMED_SEPARATOR_RE.finditer(now))
     appended = stale = len(separators) > known
+    if appended and has_gaps:
+        session_info['transcript_gaps'] = True
     if not retranscribed:
         # Appended to, a speaker was renamed, or the recording was transcribed
         # again: either way the newer text.
@@ -2521,6 +2536,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
                 duration_seconds,
                 recording_stem=Path(audio_file).stem,
                 notes_text=notes_text,
+                has_gaps=batch_has_gaps and not is_live_transcript,
             )
             audio_path = Path(audio_file)
             if not (is_live_transcript or batch_has_gaps) and not _get_config().get_keep_recordings():
@@ -2563,6 +2579,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
             }
             if is_live_transcript:
                 md_meta['is_live_transcript'] = True
+            elif batch_has_gaps:
+                md_meta['transcript_gaps'] = True
             # A space the user moved the note into while this ran lives only in
             # its frontmatter, so carry it over.
             carried_folders = _read_note_edits(summary_path).get('folders')
@@ -2742,6 +2760,8 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
         # transcript came from the live capture, not a batch transcription.
         if is_live_transcript:
             md_meta['is_live_transcript'] = True
+        elif batch_has_gaps:
+            md_meta['transcript_gaps'] = True
         if notes_stale:
             md_meta['notes_stale'] = True
         # The early note was readable for the whole refine pass: a space the
@@ -4654,6 +4674,10 @@ def _parse_meeting_markdown(md_path):
     # tell the user no batch transcript exists.
     if meta.get('is_live_transcript'):
         session_info['is_live_transcript'] = True
+    # The transcript is missing part of the audio (see _batch_has_gaps), and the
+    # recording was kept: the UI says so and offers Re-transcribe.
+    if meta.get('transcript_gaps'):
+        session_info['transcript_gaps'] = True
     # A transcript-only meeting (#258): auto-summarize was off, so this note has
     # a transcript but no summary yet. Surface the flag so the UI can offer a
     # "Generate notes" CTA instead of a blank/"no summary" state.
@@ -5159,6 +5183,14 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # A full re-transcribe replaces any live-sourced transcript, so the
             # live-transcript flag (#207) no longer applies to this note.
             _si.pop('is_live_transcript', None)
+            # A part that stays silent fills no gap the note already had.
+            had_gaps = _si.pop('transcript_gaps', None)
+            if any(
+                _batch_has_gaps(r)
+                or had_gaps and (_segment_text(r).strip() or _SILENCE_SENTINEL) == _SILENCE_SENTINEL
+                for r in results
+            ):
+                _si['transcript_gaps'] = True
 
             # This re-transcribe just re-ran diarization at full cost on the
             # original audio, so the new clusters describe the transcript
@@ -5472,6 +5504,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # "only set when true, never explicit false" pattern used elsewhere.
             if existing_data.get('session_info', {}).get('is_live_transcript'):
                 md_meta['is_live_transcript'] = True
+            if existing_data.get('session_info', {}).get('transcript_gaps'):
+                md_meta['transcript_gaps'] = True
             # Keep the continued segments' recordings findable for a later
             # re-transcribe; only written for a continued note.
             if existing_data.get('continued_recordings'):
