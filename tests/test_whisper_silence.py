@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src.transcriber import WhisperTranscriber
-from src.whisper_silence import Part, misses_speech, read_first_sounds, read_part, split_at_silence
+from src.whisper_silence import Part, misses_speech, most_speech, read_first_sounds, read_from, read_part, split_at_silence
 
 SPEECH = Path(__file__).resolve().parents[1] / "src" / "data" / "lead_in_de.wav"
 RATE = 16000
@@ -176,6 +176,90 @@ class WhisperSilenceTests(unittest.TestCase):
         self.run_on(model, silence(40), np.full(10, 1000, dtype="<i2"))
         self.assertEqual(model.told_from, 1)
 
+    def unsure(self, *answers):
+        """The language and its probability when whisper.cpp answers this, and what it was asked about."""
+        model = FakeWhisper()
+        noise = (np.random.default_rng(1).normal(size=60 * RATE) * 10).astype("<i2")
+        with patch.object(model, "auto_detect_language", side_effect=answers) as asked:
+            result = self.run_on(model, noise, speech(), noise, *[speech()] * 3, noise[:35 * RATE + 7])
+        return (result["detected_language"], result["detected_language_probability"]), asked.call_args_list
+
+    def test_an_unsure_language_is_told_from_where_most_is_said(self):
+        language, (_, asked) = self.unsure((("ja", .44), {}), (("en", .98), {}))
+        self.assertEqual(language, ("en", .98))
+        heard = asked.kwargs["media"]
+        self.assertEqual(len(heard), 30 * RATE)
+        # The three sentences in a row are in it, not the single one before.
+        said = 3 * np.sum((speech() / 32768) ** 2)
+        self.assertAlmostEqual(np.sum(heard ** 2) / said, 1, delta=.01)
+
+    def test_the_surer_language_counts(self):
+        self.assertEqual(self.unsure((("en", .6), {}), (("nl", .5), {}))[0], ("en", .6))
+        language, asked = self.unsure((("en", .9), {}))
+        self.assertEqual((language, len(asked)), (("en", .9), 1))
+
+    def test_the_first_language_stays_if_the_second_check_fails(self):
+        with self.assertLogs("src.transcriber", "WARNING"):
+            self.assertEqual(self.unsure((("en", .6), {}), RuntimeError("gone"))[0], ("en", .6))
+
+    def test_most_is_said_in_a_short_or_silent_file(self):
+        for seconds in (0, .5, 12.34):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = write(tmp, silence(seconds))
+                self.assertIsNone(most_speech(path))
+                self.assertEqual(len(read_from(path, 0)), max(RATE, int(seconds * RATE)))
+                self.assertEqual(len(read_from(path, 60 * RATE)), RATE)
+
+    def test_the_first_language_stays_if_nothing_is_loud(self):
+        quiet = (speech() * .003).astype("<i2")
+        model = FakeWhisper()
+        with patch.object(model, "auto_detect_language", return_value=(("de", .3), {})) as asked:
+            result = self.run_on(model, silence(40), quiet)
+        self.assertEqual((result["detected_language"], asked.call_count), ("de", 1))
+
+    def test_the_recording_is_passed_on(self):
+        for crash in (False, True):
+            transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+            transcriber.backend = "parakeet-tdt-v3" if crash else "whisper.cpp"
+            with tempfile.TemporaryDirectory() as tmp:
+                path = write(tmp, speech())
+                raised = Path(tmp) / "raised.wav"
+                with patch.object(transcriber, "_preprocess_audio", return_value=(raised, False)), \
+                    patch.object(transcriber, "_run_parakeet", side_effect=RuntimeError("gone")), \
+                    patch.object(transcriber, "_build_whisper_fallback", return_value=True), \
+                    patch.object(transcriber, "_run_whisper_cpp", return_value={"text": "a"}) as run:
+                    transcriber.transcribe_audio(path, "auto")
+                self.assertEqual(run.call_args.args, (raised, "auto", path))
+
+    def test_whisper_gets_the_surer_language(self):
+        model = FakeWhisper()
+        noise = (np.random.default_rng(1).normal(size=60 * RATE) * 10).astype("<i2")
+        with patch.object(model, "auto_detect_language", side_effect=[(("en", .4), {}), (("he", .97), {})]), \
+            patch.object(model, "transcribe", return_value=[]) as transcribe, \
+            patch.object(WhisperTranscriber, "_whisper_decoder_for", return_value=model), \
+            tempfile.TemporaryDirectory() as tmp:
+            transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+            transcriber.model = model
+            transcriber._run_whisper_cpp(write(tmp, noise, speech()), "auto")
+            transcriber._whisper_decoder_for.assert_called_once_with("he")
+        self.assertEqual(transcribe.call_args.kwargs["language"], "he")
+
+    def test_where_most_is_said_is_looked_up_in_the_recording(self):
+        transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+        transcriber.model = model = FakeWhisper()
+        noise = (np.random.default_rng(1).normal(size=60 * RATE) * 50).astype("<i2")
+        with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(model, "auto_detect_language", return_value=(("en", .98), {})) as asked:
+            raised = Path(tmp) / "raised.wav"
+            write(tmp, noise * 20, *[speech()] * 5).rename(raised)
+            path = write(tmp, noise, *[speech()] * 5)
+            self.assertEqual(transcriber._surer_language(raised, path, "ja", .44), ("en", .98))
+            self.assertEqual(sorted(Path(tmp).iterdir()), [raised, path])
+            self.assertGreater(most_speech(path), 55 * RATE)
+            self.assertEqual(most_speech(raised), 0)
+            expected = read_from(raised, most_speech(path))
+        np.testing.assert_array_equal(asked.call_args.kwargs["media"], expected)
+
     def test_a_file_that_cannot_be_read_goes_to_whisper_as_it_is(self):
         model = FakeWhisper()
         with patch("src.whisper_silence._sounds", side_effect=OSError("gone")), \
@@ -229,19 +313,172 @@ class MissesSpeechTests(unittest.TestCase):
     def test_a_chinese_sentence_is_shorter(self):
         self.assertFalse(self.unheard("警方正在寻找这辆汽车的司机请联系我们", self.noise(40), speech()))
 
+    def after_talking(self, *texts):
+        """With these texts, for ten sentences, a noisy pause and ten more sentences."""
+        talk = [speech()] * 10
+        length = sum(map(len, talk)) / RATE
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, *talk, self.noise(40), *talk)
+            spoken = {"text": self.SENTENCE * 10, "start": 0, "end": length}
+            return misses_speech(path, [
+                spoken, *({"text": text, "start": length + 40, "end": 2 * length + 40} for text in texts)
+            ])
+
+    def test_a_noisy_pause_in_the_middle(self):
+        self.assertTrue(self.after_talking())
+        self.assertTrue(self.after_talking("Vielen Dank."))
+        self.assertFalse(self.after_talking("Der Rat stimmt morgen über den neuen Haushalt ab. " * 10))
+
+    def test_what_was_written_before_the_pause_does_not_count(self):
+        self.assertTrue(self.after_talking(f" {self.SENTENCE * 10}".upper()))
+
+    def test_every_noisy_pause_is_looked_at(self):
+        talk = [speech()] * 10
+        length = sum(map(len, talk)) / RATE
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, *talk, self.noise(40), *talk, self.noise(40), *talk)
+            heard = [
+                {"text": f"{number} {self.SENTENCE * 10}", "start": at, "end": at + length}
+                for number, at in enumerate((0, length + 40, 2 * length + 80))
+            ]
+            self.assertFalse(misses_speech(path, heard))
+            self.assertTrue(misses_speech(path, heard[:2]))
+
+    def test_louder_noise_or_quiet_speech_before_does_not_hide_a_pause(self):
+        quiet = (speech() * .05).astype("<i2")
+        for before in (self.noise(60, level=150), np.concatenate([quiet] * 8)):
+            start = len(before) / RATE + 60
+            parts = (before, self.noise(60), *[quiet] * 3)
+            self.assertTrue(self.unheard("Vielen Dank.", *parts, start=start))
+            self.assertFalse(self.unheard(self.SENTENCE * 3, *parts, start=start))
+
+    def test_noise_that_drops_shortly_before_the_speech(self):
+        parts = (self.noise(100, level=60), self.noise(15), *[speech()] * 3)
+        self.assertTrue(self.unheard("", *parts, start=115))
+        self.assertFalse(self.unheard(self.SENTENCE * 3, *parts, start=115))
+
+    def test_speech_that_starts_quietly_is_one_start(self):
+        quiet = (np.concatenate([speech()] * 3) * .05).astype("<i2")
+        louder = [speech()] * 3
+        start, middle = 40, 40 + len(quiet) / RATE
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, self.noise(40), quiet, *louder)
+            self.assertFalse(misses_speech(path, [
+                {"text": self.SENTENCE * 3, "start": start, "end": middle},
+                {"text": self.SENTENCE * 3, "start": middle, "end": middle + len(quiet) / RATE},
+            ]))
+            self.assertTrue(misses_speech(path, []))
+
+    def test_a_quiet_first_sound_does_not_hide_a_pause(self):
+        for shift in range(10):
+            sound = (np.random.default_rng(2).normal(size=RATE // 2) * 40).astype("<i2")
+            parts = (self.noise(40 + shift / 10), sound, *[speech()] * 3)
+            self.assertTrue(self.unheard("", *parts), shift)
+
+    def test_noise_that_drops_at_the_start_does_not_use_up_the_pause(self):
+        parts = (self.noise(25.4, level=100), self.noise(20, level=210), self.noise(10.2), speech())
+        self.assertTrue(self.unheard("Vielen Dank.", *parts, start=55.6))
+        self.assertFalse(self.unheard(self.SENTENCE, *parts, start=55.6))
+
+    def test_quiet_speech_after_noise_that_rises_at_the_start(self):
+        quiet = (np.concatenate([speech()] * 3) * .03).astype("<i2")
+        parts = (self.noise(25), self.noise(15, level=30), quiet, *[speech()] * 3)
+        loud = 40 + len(quiet) / RATE
+        self.assertTrue(self.unheard(self.SENTENCE * 3, *parts, start=loud))  # the quiet part is missing
+        self.assertFalse(self.unheard(self.SENTENCE * 6, *parts, start=40))
+
+    def test_talking_at_a_medium_level_is_no_pause(self):
+        medium = (np.concatenate([speech()] * 5) * .15).astype("<i2")
+        start = len(medium) / RATE + 5
+        self.assertFalse(self.unheard("Ja.", medium, self.noise(5), *[speech()] * 3, start=start))
+
+    def test_a_sentence_may_come_again_later(self):
+        talk = [speech()] * 12
+        length = sum(map(len, talk)) / RATE
+        again = {"text": self.SENTENCE, "start": length + 40, "end": length + 40 + SECONDS}
+        for first, missed in ((1, False), (length - 8, True)):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = write(tmp, *talk, self.noise(40), speech())
+                said = {"text": self.SENTENCE, "start": first, "end": first + 7}
+                self.assertEqual(misses_speech(path, [said, again]), missed)
+
+    def test_a_pause_of_up_to_twenty_seconds_is_not_checked(self):
+        for seconds, checked in ((18, False), (22, True)):
+            self.assertEqual(self.unheard("", speech(), self.noise(seconds), *[speech()] * 3), checked)
+
     def test_other_recordings_are_not_kept(self):
         for parts in (
             (speech(),),
             (self.noise(15), speech()),
             (self.noise(60),),
-            (speech(), self.noise(40), speech()),
+            (speech(), self.noise(15), speech()),
             (silence(40), speech()),
             (self.noise(40, level=400), speech()),  # not faint
         ):
             self.assertFalse(self.unheard("Vielen Dank.", *parts))
-        typing = np.full(10 * RATE, 1000, dtype="<i2")
-        parts = (self.noise(40), *[speech()] * 2, self.noise(30), typing)
-        self.assertFalse(self.unheard(self.SENTENCE * 2, *parts, end=46))
+
+    def test_one_sentence_again_and_again_instead_of_what_was_said(self):
+        with wave.open(str(SPEECH.with_name("lead_in_en.wav")), "rb") as wf:
+            fluent = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2")
+        talk = np.concatenate([speech()] * 3)
+        fan = self.noise(60, level=300)
+        keys = np.concatenate([np.append(np.full(800, 3000, dtype="<i2"), self.noise(.95))] * 60)
+        whole = (0, 60)
+        loud = np.full(4 * RATE, 3000, dtype="<i2")
+        short = [loud[:int(1.9 * RATE)], self.noise(12)] * 20
+        yes = [loud[:int(.6 * RATE)], self.noise(3)] * 10
+        for parts, dropped, missed in (
+            ((talk, silence(60)), [whole], True),
+            ((talk // 10, silence(60)), [whole], True),
+            ([fluent] * 4, [(0, 4 * len(fluent) / RATE)], True),
+            ([fluent // 10] * 4, [(0, 4 * len(fluent) / RATE)], True),
+            ((talk // 10, fan), [(0, len(talk) / RATE), (len(talk) / RATE, len(talk) / RATE + 60)], True),
+            ((silence(15), fan), [(0, 15), (15, 75)], False),
+            ((talk,), [(0, 5)], False),  # "Yes" five times
+            ((self.noise(60),), [whole], False),
+            ((silence(60),), [whole], False),
+            ((fan,), [whole], False),
+            ((keys,), [whole], False),
+            ([loud[:3 * RATE], self.noise(5)] * 8, [(0, 64)], True),
+            (short, [(0, 278)], True),
+            (yes, [(0, 36)], False),
+            ((talk,), [], False),
+            ((talk,), [(500, 600)], False),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(misses_speech(write(tmp, *parts), [{
+                    "text": self.SENTENCE * 9, "start": 0, "end": 75,
+                }], dropped), missed)
+
+    def test_dropped_text_is_told_to_the_check(self):
+        transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+        transcriber.backend = "whisper.cpp"
+        model = FakeWhisper()
+        # The gaps between the repeated segments belong to them.
+        said = [("Guten Tag", 0, 2), *[("Noch einmal", at, at + .5) for at in range(2, 24, 2)]]
+        segments = [SimpleNamespace(text=text, t0=start * 100, t1=end * 100) for text, start, end in said]
+        with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(model, "transcribe", side_effect=lambda **_: segments), \
+            patch.object(transcriber, "_whisper_decoder_for", return_value=model), \
+            patch.object(transcriber, "_preprocess_audio", side_effect=lambda path, *_a, **_k: (path, False)), \
+            self.assertLogs("src.transcriber", "WARNING"):
+            result = transcriber.transcribe_audio(write(tmp, *[speech()] * 3), "de")
+        self.assertEqual(result["text"], "Guten Tag")
+        self.assertTrue(result["unheard_audio"])
+        self.assertNotIn("dropped", result)
+
+    def test_left_out_silence_is_no_part_of_the_dropped_text(self):
+        model = FakeWhisper(t0=5, t1=5 + SECONDS)
+        transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
+        with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(transcriber, "_whisper_decoder_for", return_value=model), \
+            self.assertLogs("src.transcriber", "WARNING"):
+            result = transcriber._run_whisper_cpp(write(tmp, *[silence(40), speech()] * 5), "de")
+        self.assertIsNone(result["text"])
+        self.assertEqual(len(result["dropped"]), 5)
+        for number, (start, end) in enumerate(result["dropped"]):
+            self.assertAlmostEqual(start, 40 + number * (40 + SECONDS), delta=1)
+            self.assertAlmostEqual(end, start + SECONDS, delta=1)
 
     def test_a_failed_check_costs_no_transcript(self):
         transcriber = WhisperTranscriber.__new__(WhisperTranscriber)

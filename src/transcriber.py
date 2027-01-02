@@ -45,6 +45,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
@@ -56,7 +57,7 @@ from src.speaker_suggestions import (
     determine_recording_type,
 )
 from src.subprocess_env import credential_free_env
-from src.whisper_silence import misses_speech, read_first_sounds, read_part, split_at_silence
+from src.whisper_silence import misses_speech, most_speech, read_first_sounds, read_from, read_part, split_at_silence
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +134,11 @@ MIN_RMS_THRESHOLD = 0.0003
 # or noise-only channels detect at well under 0.5 (one measured at en 0.27),
 # so those stay on the main model, as they did before language models.
 LANGUAGE_MODEL_MIN_DETECTION_PROBABILITY = 0.5
+
+# Below this, the language is also told from where most is said, and the surer
+# one counts. English meetings that started with hardly any speech were
+# detected at 0.40 to 0.58, one of them as Japanese. Most are above 0.97.
+SURE_LANGUAGE_PROBABILITY = 0.8
 
 # Guards lazy loading of the main and language-specific whisper.cpp models,
 # so two callers on one transcriber never load the same 1.6 GB model twice.
@@ -2705,13 +2711,13 @@ class WhisperTranscriber:
     # Core: run Parakeet on a WAV path, return our normalised dict shape.
     # ------------------------------------------------------------------
 
-    def _run_backend(self, audio_filepath: Path, language: str) -> dict:
+    def _run_backend(self, audio_filepath: Path, language: str, recording: Optional[Path] = None) -> dict:
         """Dispatch to whichever ASR backend is active for this instance."""
         if self.backend == "openai-asr":
             return self._run_openai_asr(audio_filepath, language)
         if self.backend == "parakeet-tdt-v3":
             return self._run_parakeet(audio_filepath, language)
-        return self._run_whisper_cpp(audio_filepath, language)
+        return self._run_whisper_cpp(audio_filepath, language, recording)
 
     # ------------------------------------------------------------------
     # OpenAI-compatible Speech-to-Text REST backend
@@ -3582,9 +3588,10 @@ class WhisperTranscriber:
         """``misses_speech`` for the recording as it was before pre-processing,
         which can make the noise as loud as the speech."""
         path = audio_filepath
+        dropped = result.pop("dropped", [])
         try:
             path, _duration = self._convert_to_16khz(audio_filepath)
-            return misses_speech(path, result.get("segments") or [])
+            return misses_speech(path, result.get("segments") or [], dropped)
         except Exception as e:  # the transcript is there, and must not be lost
             logger.warning("Could not check for missing speech: %s", e)
             return False
@@ -3592,7 +3599,30 @@ class WhisperTranscriber:
             if path != audio_filepath:
                 _unlink_temporary_audio(path, "16 kHz")
 
-    def _run_whisper_cpp(self, audio_filepath: Path, language: str) -> dict:
+    def _surer_language(self, path: Path, recording: Path, language: str, probability: float) -> Tuple[str, float]:
+        """This language, or the one where most is said if that is surer.
+
+        Hardly anybody may speak in the first 30 seconds. Where most is said is
+        looked up in the recording, as pre-processing can make noise as loud.
+        """
+        converted = recording
+        try:
+            if recording != path:
+                converted, _duration = self._convert_to_16khz(recording)
+            start = most_speech(converted)
+            if start is None:
+                return language, probability
+            (other, its_probability), _ = self.model.auto_detect_language(media=read_from(path, start))
+            if its_probability > probability:
+                return other, float(its_probability)
+        except Exception as e:
+            logger.warning("Could not check the language again: %s", e)
+        finally:
+            if converted != recording:
+                _unlink_temporary_audio(converted, "16 kHz")
+        return language, probability
+
+    def _run_whisper_cpp(self, audio_filepath: Path, language: str, recording: Optional[Path] = None) -> dict:
         """Call into pywhispercpp on the converted 16 kHz mono WAV.
 
         Same return shape as ``_run_parakeet``. ``language="auto"`` uses
@@ -3601,7 +3631,8 @@ class WhisperTranscriber:
         of 5+ identical segments) preserved from the whisper-era code —
         whisper.cpp is known to emit canned phrases like ``"Thank you."``
         repeatedly on silent input. Long silence is therefore left out,
-        see ``src.whisper_silence``.
+        see ``src.whisper_silence``. ``recording`` is the same audio before
+        pre-processing.
         """
         # Detection always runs on the main model; a pinned language may not
         # need it at all (#660), so it is loaded only on this path or as the
@@ -3633,6 +3664,12 @@ class WhisperTranscriber:
                         resolved_language = detected_language
                         if len(detection_result) >= 2:
                             detected_language_probability = float(detection_result[1])
+                            if detected_language_probability < SURE_LANGUAGE_PROBABILITY:
+                                # Without pre-processing, it is the same file.
+                                source = converted_path if recording in (None, audio_filepath) else recording
+                                detected_language, detected_language_probability = self._surer_language(
+                                    converted_path, source, detected_language, detected_language_probability)
+                                resolved_language = detected_language
                 except Exception as e:
                     logger.warning("Failed to auto-detect language; using whisper default: %s", e)
                     resolved_language = None
@@ -3670,6 +3707,11 @@ class WhisperTranscriber:
                     transcribe_kwargs["new_segment_callback"] = _on_segment
             except (TypeError, ValueError):
                 pass
+
+            def times(segment, part):
+                start, end = segment.t0 / 100.0, segment.t1 / 100.0
+                return part.original_times(start, end) if part else (start, end)
+
             # Each segment with the part it is from.
             segments: list = []
             for part in parts or [None]:
@@ -3681,6 +3723,7 @@ class WhisperTranscriber:
 
             # Dedup whisper.cpp loop hallucinations: 5+ consecutive identical
             # segments. Preserved from the historical whisper code path.
+            dropped: list = []  # from when to when, in seconds
             if segments:
                 deduped: list = []
                 i = 0
@@ -3693,19 +3736,18 @@ class WhisperTranscriber:
                         # Log the count, not the text: dropped segments are
                         # transcript content and must not reach the debug log.
                         logger.warning("Dropped %d repeated whisper segments (%d chars each)", run_end - i, len(text))
+                        for _, same in groupby(segments[i:run_end], key=lambda one: one[1]):
+                            spans = [times(*one) for one in same]
+                            dropped.append((min(span[0] for span in spans), max(span[1] for span in spans)))
                     else:
                         deduped.extend(segments[i:run_end])
                     i = run_end
                 segments = deduped
 
             if not segments:
-                return {"text": None, "segments": [], "duration_seconds": duration_seconds,
+                return {"text": None, "segments": [], "dropped": dropped, "duration_seconds": duration_seconds,
                         "detected_language": detected_language,
                         "detected_language_probability": detected_language_probability}
-
-            def times(segment, part):
-                start, end = segment.t0 / 100.0, segment.t1 / 100.0
-                return part.original_times(start, end) if part else (start, end)
 
             transcript = " ".join(s.text.strip() for s, _ in segments)
             return {
@@ -3715,6 +3757,7 @@ class WhisperTranscriber:
                     for s, part in segments if s.text.strip()
                     for start, end in [times(s, part)]
                 ],
+                "dropped": dropped,
                 "duration_seconds": duration_seconds,
                 "detected_language": detected_language,
                 "detected_language_probability": detected_language_probability,
@@ -3811,7 +3854,7 @@ class WhisperTranscriber:
                     preprocess_temp = transcribe_path
 
             try:
-                result = self._run_backend(transcribe_path, language)
+                result = self._run_backend(transcribe_path, language, audio_filepath)
                 result.setdefault("engine", self.backend)
             except Exception as primary_error:
                 # A mid-inference crash (e.g. an MLX metal abort) on the
@@ -3825,7 +3868,7 @@ class WhisperTranscriber:
                     "Primary engine crashed (%s); retrying once on whisper.cpp",
                     primary_error,
                 )
-                result = self._run_whisper_cpp(transcribe_path, language)
+                result = self._run_whisper_cpp(transcribe_path, language, audio_filepath)
                 result["engine"] = "whisper.cpp-fallback"
 
             if result.get("engine") in ("whisper.cpp", "whisper.cpp-fallback"):
@@ -4348,7 +4391,7 @@ class WhisperTranscriber:
                 ),
                 # The provider heard nothing in part of the audio, or on one
                 # whole channel, although it is not silent, or Whisper hardly
-                # anything after a long, noisy start.
+                # anything after a long, noisy pause or only the same sentence again and again.
                 "unheard_audio": any(
                     r and (r.get("unheard_audio") or r.get("empty_despite_signal"))
                     for r in (mic_result, sys_result)
