@@ -126,6 +126,10 @@ export interface ListedModel {
   mlxInstalled?: boolean;
   mlxSizeGb?: number;
   ggufInstalled?: boolean;
+  /** An NVFP4 build left from an earlier version on a Mac with too little
+   * memory for it: not used or offered there, only deletable. */
+  unusedMlxTag?: string;
+  unusedMlxSizeGb?: number;
 }
 
 export interface CalendarEvent {
@@ -772,6 +776,10 @@ export interface RawSupportedModel {
   // The NVFP4 blob's own size -- a different (often larger) download than
   // this entry's `size`, which describes the GGUF variant only.
   mlx_size?: string;
+  // On a Mac with too little memory for NVFP4: an NVFP4 build that is
+  // installed but not used (the GGUF build runs), so it can be deleted.
+  unused_mlx_tag?: string;
+  unused_mlx_size?: string;
 }
 
 export type ListModelsResponse = Result<{

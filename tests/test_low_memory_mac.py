@@ -128,6 +128,152 @@ class LowMemoryCliTests(unittest.TestCase):
             self.assertNotIn("mlx_tag", entry)
 
 
+    def _listed(self, gb, installed):
+        from simple_recorder import cli
+        a, b = _low(gb)
+        models = mock.Mock(models=[mock.Mock(model=name) for name in installed])
+        with a, b, mock.patch("ollama.list", return_value=models):
+            result = CliRunner().invoke(cli, ["list-models"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        return json.loads(result.output)["supported_models"]
+
+    def test_list_models_reports_an_unused_nvfp4_build_for_deleting(self):
+        entry = self._listed(8.0, ["gemma4:e4b-nvfp4"])["gemma4:e4b-it-qat"]
+        self.assertEqual(entry["unused_mlx_tag"], "gemma4:e4b-nvfp4")
+        self.assertEqual(entry["unused_mlx_size"], "9.5GB")
+        # Not installed, not offered to run: Select pulls the GGUF build.
+        self.assertFalse(entry["installed"])
+        self.assertNotIn("mlx_tag", entry)
+        self.assertNotIn("mlx_installed", entry)
+
+    def test_the_only_build_of_the_configured_model_is_not_unused(self):
+        # It is what runs (_low_memory_runtime_tag), so it is not offered for deleting.
+        with mock.patch("src.config.Config.get_model", return_value="gemma4:e4b-it-qat"):
+            entry = self._listed(8.0, ["gemma4:e4b-nvfp4"])["gemma4:e4b-it-qat"]
+        self.assertNotIn("unused_mlx_tag", entry)
+
+    def _listed_with(self, configured, installed):
+        with mock.patch("src.config.Config.get_model", return_value=configured):
+            return self._listed(8.0, installed)["gemma4:e4b-it-qat"]
+
+    def test_the_nvfp4_build_next_to_the_gguf_one_of_the_configured_model_is_unused(self):
+        # Select pulled the GGUF build, which now runs: the NVFP4 one can go.
+        entry = self._listed_with("gemma4:e4b-it-qat", ["gemma4:e4b-it-qat", "gemma4:e4b-nvfp4"])
+        self.assertEqual(entry["unused_mlx_tag"], "gemma4:e4b-nvfp4")
+
+    def test_the_build_that_runs_is_never_offered_for_deleting(self):
+        # Each case as the summarizer resolves it (_low_memory_runtime_tag):
+        # the NVFP4 build runs, so it is not unused.
+        for configured, installed in (
+            # The NVFP4 tag itself in config.json.
+            ("gemma4:e4b-nvfp4", ["gemma4:e4b-nvfp4"]),
+            # A GGUF build only under a longer name: the summarizer matches
+            # exactly, so it runs the NVFP4 one.
+            ("gemma4:e4b-it-qat", ["gemma4:e4b-it-qat-custom", "gemma4:e4b-nvfp4"]),
+        ):
+            with self.subTest(configured=configured, installed=installed):
+                self.assertNotIn("unused_mlx_tag", self._listed_with(configured, installed))
+
+    def test_no_combination_offers_the_tag_the_summarizer_runs(self):
+        import itertools
+        from src.config import resolve_runtime_tag
+        from src.summarizer import OllamaSummarizer
+        tags = ["gemma4:e4b-it-qat", "gemma4:e4b-it-qat-custom", "gemma4:e4b-nvfp4"]
+        for configured in ("gemma4:e4b-it-qat", "gemma4:e4b-nvfp4"):
+            for n in range(len(tags) + 1):
+                for installed in itertools.combinations(tags, n):
+                    with self.subTest(configured=configured, installed=installed):
+                        entry = self._listed_with(configured, list(installed))
+                        a, b = _low(8.0)
+                        summarizer = OllamaSummarizer.__new__(OllamaSummarizer)
+                        with a, b:
+                            summarizer.model_name = resolve_runtime_tag(configured)
+                            models = mock.Mock(models=[mock.Mock(model=t) for t in installed])
+                            with mock.patch("src.summarizer.ollama.list", return_value=models), \
+                                    mock.patch("src.summarizer.ollama.pull"):
+                                summarizer._ensure_model_available()
+                        self.assertNotEqual(entry.get("unused_mlx_tag"), summarizer.model_name)
+
+    def test_with_the_nvfp4_tag_configured_and_gguf_installed_the_nvfp4_build_is_unused(self):
+        entry = self._listed_with("gemma4:e4b-nvfp4", ["gemma4:e4b-it-qat", "gemma4:e4b-nvfp4"])
+        self.assertEqual(entry["unused_mlx_tag"], "gemma4:e4b-nvfp4")
+
+    def _delete(self, tag, configured, installed, deferred=False, list_error=False):
+        from click.testing import CliRunner
+        from simple_recorder import cli
+        a, b = _low(8.0)
+        models = mock.Mock(models=[mock.Mock(model=t) for t in installed])
+        with a, b, mock.patch("src.config.Config.get_model", return_value=configured), \
+                mock.patch("src.config.Config.get_ai_provider", return_value="local"), \
+                mock.patch("src.config.Config.get_summaries_deferred", return_value=deferred), \
+                mock.patch("ollama.list", return_value=models,
+                           side_effect=ConnectionError("connection refused") if list_error else None), \
+                mock.patch("ollama.delete") as delete:
+            result = CliRunner().invoke(cli, ["delete-model", tag])
+        return json.loads(result.output), delete
+
+    def test_delete_refuses_the_build_that_runs(self):
+        data, delete = self._delete("gemma4:e4b-it-qat", "gemma4:e4b-nvfp4",
+                                    ["gemma4:e4b-it-qat", "gemma4:e4b-nvfp4"])
+        self.assertFalse(data["success"])
+        delete.assert_not_called()
+
+    def test_delete_takes_the_unused_build(self):
+        data, delete = self._delete("gemma4:e4b-nvfp4", "gemma4:e4b-it-qat",
+                                    ["gemma4:e4b-it-qat", "gemma4:e4b-nvfp4"])
+        self.assertTrue(data["success"])
+        delete.assert_called_once_with(model="gemma4:e4b-nvfp4")
+
+    def test_delete_of_another_model_does_not_ask_ollama(self):
+        data, delete = self._delete("gemma4:12b-it-qat", "gemma4:e4b-it-qat", [], list_error=True)
+        self.assertTrue(data["success"])
+        delete.assert_called_once_with(model="gemma4:12b-it-qat")
+
+    def test_delete_without_ollama_reports_the_error(self):
+        data, delete = self._delete("gemma4:e4b-nvfp4", "gemma4:e4b-it-qat", [], list_error=True)
+        self.assertFalse(data["success"])
+        self.assertIn("connection refused", data["error"])
+        delete.assert_not_called()
+
+    def test_delete_takes_the_default_after_set_up_notes_later(self):
+        data, delete = self._delete("gemma4:e4b-it-qat", "gemma4:e4b-it-qat",
+                                    ["gemma4:e4b-it-qat"], deferred=True)
+        self.assertTrue(data["success"])
+        delete.assert_called_once_with(model="gemma4:e4b-it-qat")
+
+    def test_after_set_up_notes_later_the_default_models_only_nvfp4_build_is_unused(self):
+        # Nothing runs yet, so the old NVFP4 build can go (delete-model agrees).
+        with mock.patch("src.config.Config.get_summaries_deferred", return_value=True):
+            entry = self._listed_with("gemma4:e4b-it-qat", ["gemma4:e4b-nvfp4"])
+        self.assertEqual(entry["unused_mlx_tag"], "gemma4:e4b-nvfp4")
+        data, delete = self._delete("gemma4:e4b-nvfp4", "gemma4:e4b-it-qat",
+                                    ["gemma4:e4b-nvfp4"], deferred=True)
+        self.assertTrue(data["success"])
+        delete.assert_called_once_with(model="gemma4:e4b-nvfp4")
+
+    def test_without_set_up_notes_later_the_only_nvfp4_build_stays_protected(self):
+        with mock.patch("src.config.Config.get_summaries_deferred", return_value=False):
+            entry = self._listed_with("gemma4:e4b-it-qat", ["gemma4:e4b-nvfp4"])
+        self.assertNotIn("unused_mlx_tag", entry)
+        data, delete = self._delete("gemma4:e4b-nvfp4", "gemma4:e4b-it-qat", ["gemma4:e4b-nvfp4"])
+        self.assertFalse(data["success"])
+        delete.assert_not_called()
+
+    def test_a_longer_tag_is_not_taken_for_the_nvfp4_build(self):
+        entry = self._listed(8.0, ["gemma4:e4b-nvfp4-extra"])["gemma4:e4b-it-qat"]
+        self.assertNotIn("unused_mlx_tag", entry)
+
+    def test_list_models_reports_no_unused_build_that_is_not_there(self):
+        for entry in self._listed(8.0, ["gemma4:e4b-it-qat"]).values():
+            self.assertNotIn("unused_mlx_tag", entry)
+
+    def test_with_enough_memory_an_nvfp4_build_is_used_as_before(self):
+        entry = self._listed(16.0, ["gemma4:e4b-nvfp4"])["gemma4:e4b-it-qat"]
+        self.assertNotIn("unused_mlx_tag", entry)
+        self.assertEqual(entry["mlx_tag"], "gemma4:e4b-nvfp4")
+        self.assertTrue(entry["installed"])
+
+
 class SummariesDeferredTests(unittest.TestCase):
     def setUp(self):
         from src.config import Config

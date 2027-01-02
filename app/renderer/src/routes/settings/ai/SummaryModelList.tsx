@@ -123,6 +123,11 @@ export function ModelList() {
     // before.
     const pullTarget = m.mlxTag ?? m.name;
     const isFasterBuildActive = fasterBuild.activeTag === m.mlxTag;
+    // The selected model keeps what runs: only its unused build goes. It is
+    // this card's also when config.json names one of its other builds.
+    const selected = isCurrent || current.data === m.mlxTag || current.data === m.unusedMlxTag;
+    // What the delete button removes is only the unused build.
+    const deletesOnlyUnused = Boolean(m.unusedMlxTag) && (selected || !m.ggufInstalled) && !(m.mlxInstalled && m.mlxTag);
     // A "switch to faster build" pulls the SAME -nvfp4 tag a general "Select"
     // would, and usePullModel's progress listener is a global (unfiltered) IPC
     // subscription -- so it records that tag's progress too. Without this guard
@@ -173,23 +178,32 @@ export function ModelList() {
       // GGUF blob itself installed, and ollama.delete() on a tag that was
       // never pulled throws. Blindly including m.name here caused exactly
       // that: a stuck confirm dialog on a model with no GGUF blob.
+      // Until the configured model is known, any card could be it.
+      if (current.data === undefined) return;
       const tags: string[] = [];
-      if (m.ggufInstalled) tags.push(m.name);
-      if (m.mlxInstalled && m.mlxTag) tags.push(m.mlxTag);
+      if (m.ggufInstalled && !selected) tags.push(m.name);
+      if (m.mlxInstalled && m.mlxTag && !selected) tags.push(m.mlxTag);
+      if (m.unusedMlxTag) tags.push(m.unusedMlxTag);
       if (tags.length === 0) return;
       const label =
         tags.length > 1 ? t('settings.ai.deleteModel.multiLabel', { name: m.name }) : tags[0];
+      // With the unused NVFP4 build, its own size counts too: sizeLabel is
+      // the GGUF one's there.
+      const deleteSizeLabel =
+        m.unusedMlxTag && m.unusedMlxSizeGb !== undefined
+          ? formatModelSize(m.unusedMlxSizeGb + (tags.includes(m.name) ? (m.size_gb ?? 0) : 0))
+          : sizeLabel;
       setDeleteCandidate({
         tags,
         description:
           tags.length > 1
             ? t('settings.ai.deleteModel.description.other', {
                 label,
-                size: sizeLabel ?? t('settings.ai.unknownSize'),
+                size: deleteSizeLabel ?? t('settings.ai.unknownSize'),
               })
             : t('settings.ai.deleteModel.description.one', {
                 label,
-                size: sizeLabel ?? t('settings.ai.unknownSize'),
+                size: deleteSizeLabel ?? t('settings.ai.unknownSize'),
               }),
       });
     };
@@ -210,11 +224,19 @@ export function ModelList() {
         downloadBytesPerSecond={pull.bytesPerSecond[pullTarget]}
         onSelect={onSelect}
         onCancelDownload={() => pull.cancel(pullTarget)}
-        isInstalled={Boolean(m.installed)}
+        // An unused NVFP4 build only needs its delete button and the "MLX
+        // model" badge: Select still pulls the GGUF build, and no faster-build
+        // switch is offered.
+        isInstalled={Boolean(m.installed) || Boolean(m.unusedMlxTag)}
         onDeleteModel={onDeleteModel}
+        deleteWhileCurrent={Boolean(m.unusedMlxTag) && selected}
+        deletesOnlyUnused={deletesOnlyUnused}
         ggufInstalled={Boolean(m.ggufInstalled)}
-        fasterBuildTag={m.installed ? m.mlxTag : undefined}
-        fasterBuildInstalled={Boolean(m.mlxInstalled)}
+        // An unused build shows too, beside the GGUF one that runs: it is
+        // what the delete button removes.
+        fasterBuildTag={m.unusedMlxTag ?? (m.installed ? m.mlxTag : undefined)}
+        fasterBuildUnused={Boolean(m.unusedMlxTag)}
+        fasterBuildInstalled={Boolean(m.mlxInstalled) || Boolean(m.unusedMlxTag)}
         fasterBuildState={isFasterBuildActive ? fasterBuild.state : 'idle'}
         fasterBuildProgress={isFasterBuildActive ? fasterBuild.progress : undefined}
         fasterBuildBytesPerSecond={isFasterBuildActive ? fasterBuild.bytesPerSecond : undefined}
