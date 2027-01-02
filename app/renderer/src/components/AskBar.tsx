@@ -30,6 +30,8 @@ import { boundedChatHistory } from '@/lib/chat';
 import type { ChatRequest } from '@/lib/ipc';
 import { buildTranscriptBundle } from '@/lib/transcriptBundle';
 import { aiErrorCode, aiErrorSavedText } from '@/lib/aiError';
+import { ProviderRequiredBanner } from '@/components/chat/ProviderRequiredBanner';
+import { useLocalAiNotSetUp } from '@/hooks/useModels';
 import { AiErrorNotice } from '@/components/chat/AiErrorNotice';
 import { isComposingKey } from '@/lib/ime';
 
@@ -264,7 +266,10 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
   };
   const hasMessages = (session?.messages.length ?? 0) > 0;
   const hidden = !activeSummaryFile && !activeOrgMeeting && !recordingActive;
-  const canSend = input.trim().length > 0 && !isStreaming && !submitting && !disabled;
+  // Shared notes are answered by the organisation, not by the local model.
+  const orgAnswers = scope === ORG_SHARED_SCOPE || (Boolean(activeOrgMeeting) && scope === MEETING_SCOPE);
+  const notSetUp = useLocalAiNotSetUp() && !orgAnswers;
+  const canSend = input.trim().length > 0 && !isStreaming && !submitting && !disabled && !notSetUp;
 
   React.useEffect(() => {
     if (recordingActive) setTranscriptOpen(false);
@@ -331,7 +336,7 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
     const q = raw.trim();
     const all = session?.messages ?? [];
     const prior = retry ? all.slice(0, all.map((m) => m.role).lastIndexOf('user')) : all;
-    if (!q || isStreaming || disabled) return;
+    if (!q || isStreaming || disabled || notSetUp) return;
     if (!sessionKey) return;
     if (submittingRef.current) return;
     if (activeStreamId) streaming.clearStream(activeStreamId);
@@ -470,7 +475,7 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
               messages={session?.messages ?? []}
               liveText={showStream ? (activeStream?.text ?? '') : ''}
               streaming={showStream}
-              onRetry={isStreaming || submitting ? undefined : () => {
+              onRetry={isStreaming || submitting || notSetUp ? undefined : () => {
                 const last = [...(session?.messages ?? [])].reverse().find((m) => m.role === 'user');
                 if (last) void submitPrompt(last.content, { retry: true });
               }}
@@ -488,7 +493,7 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
       )}
 
       {/* Suggestion chips — appear when ask bar is focused with empty conversation */}
-      {!disabled && expanded && !hasMessages && !isStreaming && (
+      {!disabled && !notSetUp && expanded && !hasMessages && !isStreaming && (
         <div
           className="mv-chat flex flex-wrap items-center gap-2"
           style={{ padding: '10px 14px' }}
@@ -507,6 +512,7 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
         </div>
       )}
 
+      {notSetUp && expanded && <ProviderRequiredBanner id="ask-bar-not-set-up" notSetUp />}
       {submitError && <p role="alert" className="text-xs" style={{ color: 'var(--danger)' }}>{submitError}</p>}
       {/* Chat composer */}
       <form
@@ -543,6 +549,7 @@ export function AskBar({ visible = true }: { visible?: boolean }) {
           }}
           placeholder={t('chat.general.placeholder')}
           aria-label={t('chat.general.placeholder')}
+          aria-describedby={notSetUp && expanded ? 'ask-bar-not-set-up' : undefined}
         />
 
         {/* Send / stop */}

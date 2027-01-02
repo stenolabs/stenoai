@@ -12,10 +12,11 @@ export const aiKeys = {
 
 const readAiProvider = async () => unwrap(await ipc().ai.getProvider());
 
-export function useAiProvider() {
+export function useAiProvider({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: aiKeys.provider(),
     queryFn: readAiProvider,
+    enabled,
   });
 }
 

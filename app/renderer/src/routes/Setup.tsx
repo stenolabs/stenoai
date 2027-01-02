@@ -1022,6 +1022,8 @@ export function Setup() {
         // transcripts out.
         await setAiProvider.mutateAsync('local');
         const res = await ipc().settings.deferSummaries();
+        // At once, so that chat opened next does not still take a question.
+        if (res.success) queryClient.setQueryData(modelsKeys.summariesDeferred(), true);
         void queryClient.invalidateQueries({ queryKey: modelsKeys.summariesDeferred() });
         if (!res.success) throw new Error(t('setup.stepFailed'));
         setStatus('ollama', 'done', t('setup.ollama.later'));
@@ -1032,6 +1034,10 @@ export function Setup() {
         ipc().analytics.track('ai_provider_selected', { provider: 'local' });
         setStatus('ollama', 'running', t('setup.ollama.downloading', { size: localModelSize }));
         await ollamaStep.mutateAsync();
+        // It chose the model, which also ends an earlier "Set up notes later".
+        queryClient.setQueryData(modelsKeys.summariesDeferred(), false);
+        void queryClient.invalidateQueries({ queryKey: modelsKeys.all });
+        void queryClient.invalidateQueries({ queryKey: aiKeys.provider() });
         setOllamaProgress(null);
         setStatus('ollama', 'done', t('setup.ollama.installed'));
       }

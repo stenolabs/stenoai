@@ -2466,6 +2466,8 @@ function install({ ipcMain, noteWrites }) {
         }
         return new Promise(() => {});
       }
+      // It chooses the model, as the real one does, which ends "Set up notes later".
+      if (state.provider === 'local') state.summariesDeferred = false;
       return { success: true, message: 'Ollama and AI model ready' };
     },
 
