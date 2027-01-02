@@ -25,8 +25,10 @@ test('a note with a gap in its transcript offers Re-transcribe', async ({ launch
   const hint = page.getByTestId('transcript-gaps');
   await expect(hint).toContainText('Parts of this recording may be missing from the transcript.');
   await expect(page.getByText('A short synthetic summary.')).toBeVisible();
-  // It would cover the button.
-  await expect(page.getByText('Edit right in the note')).not.toBeVisible();
+  // It would cover the button: the note body offers no anchor for it. Checked
+  // on the anchor, since the tip itself only shows after the anchor poll.
+  await expect(page.getByTestId('inline-note')).toBeVisible();
+  await expect(page.getByTestId('inline-note')).not.toHaveAttribute('data-tip-anchor', 'note-body');
   await hint.getByRole('button', { name: 'Re-transcribe recording' }).click();
   const dialog = page.getByRole('dialog', { name: 'Re-transcribe this recording?' });
   await dialog.getByRole('button', { name: 'Re-transcribe', exact: true }).click();
