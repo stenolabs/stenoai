@@ -123,3 +123,32 @@ test('setup pulls the NVFP4 tag on Apple Silicon, but still persists the canonic
 
   expect(fileSig(realUserDataDir())).toBe(realDirBefore);
 });
+
+test('setup on a Mac with 8 GB pulls the GGUF build, which fits its memory', async ({
+  launchApp,
+  userDataDir,
+}) => {
+  test.skip(!ollamaBinaryExists(), 'bundled bin/ollama unavailable on this runner');
+  test.skip(process.platform !== 'darwin' || process.arch !== 'arm64', 'only Apple Silicon has an NVFP4 build');
+
+  const realDirBefore = fileSig(realUserDataDir());
+  killOllama();
+  const mock = await startMockOllama({ installedModels: [] });
+  try {
+    const { page } = await launchApp({ env: { STENOAI_E2E_TOTAL_MEMORY_GB: '8' } });
+
+    const res = await page.evaluate(() =>
+      (window as StenoWindow).stenoai.setup.ollamaAndModel(),
+    );
+    expect(res.success).toBe(true);
+
+    // The NVFP4 build needs more memory than an 8 GB Mac gives the graphics
+    // chip, so setup pulls the GGUF build instead.
+    expect(mock.lastPulledModel()).toBe('gemma4:e2b-it-qat');
+    await expect.poll(() => readUserConfig(userDataDir).model).toBe('gemma4:e2b-it-qat');
+  } finally {
+    await mock.close();
+  }
+
+  expect(fileSig(realUserDataDir())).toBe(realDirBefore);
+});

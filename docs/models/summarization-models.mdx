@@ -15,7 +15,7 @@ After transcription, Steno passes the transcript to a language model to generate
 | `gemma4:12b-it-qat` | ~7.2GB (~7.7GB on Apple Silicon) | 256K context, best for long meetings. |
 | `gpt-oss:20b` | ~14GB | Highest quality, reasoning. |
 
-On Apple Silicon, the three Gemma 4 models are automatically pulled as MLX/NVFP4 builds instead of the base GGUF -- a meaningful speed win, at a larger download size (shown above).
+On Apple Silicon with 16GB or more, the three Gemma 4 models are automatically pulled as MLX/NVFP4 builds instead of the base GGUF -- a meaningful speed win, at a larger download size (shown above).
 
 `gemma4:e2b-it-qat` (Gemma 4 E2B) is the default and handles most meetings well. `llama3.2:3b` is still available for existing users pinned to it, but is deprecated in favor of the Gemma 4 lineup and hidden from the default model picker. Larger models produce better-structured, more detailed notes; the trade-off is processing time and disk space.
 
@@ -55,7 +55,7 @@ Cloud models are off by default. If you work with confidential recordings, use a
 </Accordion>
 
 <Accordion title="How much disk space do the models require?">
-The default setup (Parakeet + `gemma4:e2b-it-qat`) requires approximately 7GB. The largest model (`gpt-oss:20b`) requires ~14GB. Ollama models are stored in `~/.ollama/models/`.
+The default setup on Apple Silicon (Parakeet + `gemma4:e2b-it-qat`) requires approximately 10GB: about 2.5GB for Parakeet and 7.5GB for the summary model. The largest model (`gpt-oss:20b`) requires ~14GB. Ollama models are stored in `~/.ollama/models/`.
 </Accordion>
 
 <Accordion title="Can I delete models I no longer use?">
@@ -63,5 +63,5 @@ Yes. Run `ollama rm [model-name]` in Terminal to remove a model and free the dis
 </Accordion>
 
 <Accordion title="My Mac has 8GB RAM -- which model should I use?">
-Stick with `gemma4:e2b-it-qat` (the default) -- it has the smallest footprint of the curated lineup. The larger models need more RAM to hold the model weights, so on an 8GB Mac they are more likely to cause swapping, which slows both summarization and the rest of your system.
+Use a cloud provider or your own Ollama server for notes. macOS gives the graphics chip only part of the memory, and on an 8GB Mac the default model does not fit, so summaries can fail. On such a Mac Steno uses the smaller GGUF build of a model instead of the faster one, and shows a notice in Settings > AI. If only the faster build is installed, Steno keeps using it rather than download 4.3GB unasked; select the model in Settings > AI to download the smaller build. Transcription still runs on the Mac. For local notes, 16GB is recommended.
 </Accordion>

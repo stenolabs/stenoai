@@ -10,7 +10,7 @@ import logging
 import re
 import time
 from functools import partial
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from .models import MeetingTranscript, ActionItem, Decision
 from .config import Config, resolve_runtime_tag, BEDROCK_REGION_RE
 from . import ollama_manager
@@ -428,6 +428,31 @@ def resolve_num_ctx(model_name: str) -> int:
     return max(OLLAMA_NUM_CTX_FLOOR, min(base, OLLAMA_NUM_CTX_CEILING))
 
 
+def _low_memory_runtime_tag(model_name: str, installed: List[str]) -> str:
+    """On a Mac with too little memory for NVFP4, the GGUF build to run.
+
+    ``model_name`` is the runtime tag (resolve_runtime_tag). Its GGUF build
+    runs where the NVFP4 one does not fit, so that is used when it is
+    installed or neither is. A Mac that has only the NVFP4 build keeps it:
+    switching would download about 4 GB unasked; its summaries fail with the
+    memory message instead, which points to Settings > AI. Everything else,
+    Macs with more memory included, is left as it is.
+    """
+    from .config import is_low_memory_mac
+    gguf = Config._MLX_TO_GGUF.get(model_name)
+    if gguf is None or not is_low_memory_mac():
+        return model_name
+
+    # Exactly as _ensure_model_available matches, so a tag counted here as
+    # installed is not then downloaded again.
+    def present(tag):
+        return tag in installed
+
+    if present(model_name) and not present(gguf):
+        return model_name
+    return gguf
+
+
 class OllamaSummarizer:
     # What the recorder knows about this meeting beyond its transcript,
     # prefixed to every summary, report and title prompt. Today: who a phone
@@ -560,6 +585,13 @@ class OllamaSummarizer:
                     model_name = config.DEFAULT_MODEL
 
             self.model_name = resolve_runtime_tag(model_name)
+            if config.get_summaries_deferred() is True:
+                # "Set up notes later": no model was chosen, so nothing may be
+                # downloaded unasked. The message reads as not configured.
+                raise ModelNotAvailableError(
+                    "The summary model is not configured. Choose a model or a "
+                    "provider in Settings > AI."
+                )
             self._ensure_ollama_ready()
             self.client = ollama.Client()
     
@@ -1334,6 +1366,7 @@ class OllamaSummarizer:
             response = ollama.list()
             models = getattr(response, 'models', []) or []
             model_names = [getattr(m, 'model', '') for m in models]
+            self.model_name = _low_memory_runtime_tag(self.model_name, model_names)
 
             if self.model_name in model_names:
                 logger.info(f"Model {self.model_name} is already available")

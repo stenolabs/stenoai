@@ -493,6 +493,50 @@ def is_apple_silicon() -> bool:
     return sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64")
 
 
+# Below this much memory a Mac cannot hold the NVFP4 builds of the summary
+# models: macOS gives the graphics chip only part of it, and an 8 GB Mac failed
+# with "model requires 6.9 GiB but only 4.8 GiB are available". Apple Silicon
+# Macs come with 8 GB or 16 GB and more, so 12 sits safely between them. The
+# renderer uses the same figure (lib/systemMemory.ts).
+LOW_MEMORY_GIB = 12
+
+
+def total_memory_gib() -> Optional[float]:
+    """This computer's memory in GiB, or None when it cannot be read.
+
+    Under e2e (STENOAI_E2E=1), STENOAI_E2E_TOTAL_MEMORY_GB stands in for it, as
+    it does for the main process.
+    """
+    if os.environ.get("STENOAI_E2E") == "1":
+        override = os.environ.get("STENOAI_E2E_TOTAL_MEMORY_GB")
+        if override:
+            try:
+                value = float(override)
+            except ValueError:
+                return None
+            return value if math.isfinite(value) and value > 0 else None
+    try:
+        page_size, pages = os.sysconf("SC_PAGE_SIZE"), os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
+        return None
+    # sysconf answers -1 when it cannot tell.
+    if page_size <= 0 or pages <= 0:
+        return None
+    return page_size * pages / 1024 ** 3
+
+
+def is_low_memory_mac() -> bool:
+    """An Apple Silicon Mac with too little memory for the NVFP4 builds.
+
+    On such a Mac a summary model runs from its smaller GGUF build instead.
+    Unknown memory counts as enough, which is how it behaved before.
+    """
+    if not is_apple_silicon():
+        return False
+    total = total_memory_gib()
+    return total is not None and total < LOW_MEMORY_GIB
+
+
 class _AnyDiarizationRun:
     """The "no run scope at all" default of `remove_speaker_evidence`.
 
@@ -1440,6 +1484,10 @@ class Config:
             "storage_path": "",
             "keep_recordings": False,
             "auto_summarize_enabled": False,
+            # "Set up notes later" in first-run setup (Macs up to 8 GB): no
+            # summary model was chosen, so the local provider must not download
+            # one unasked. Cleared when a local model is chosen (set-model).
+            "summaries_deferred": False,
             # Obsidian vault sync (#413). Off by default — a note only ever
             # leaves the app's own store when the user opts in and picks a
             # vault folder. One-way (Steno -> vault); see app/obsidian-sync.js.
@@ -1532,12 +1580,13 @@ class Config:
         """Get the configured model name."""
         return self._config.get("model", self.DEFAULT_MODEL)
 
-    def set_model(self, model_name: str) -> bool:
+    def set_model(self, model_name: str, end_deferred: bool = False) -> bool:
         """
         Set the model to use for summarization.
 
         Args:
             model_name: Name of the model (e.g., "llama3.1:8b")
+            end_deferred: Also clear "notes set up later", in the same save.
 
         Returns:
             True if saved successfully, False otherwise
@@ -1547,6 +1596,8 @@ class Config:
             logger.warning(f"Model {model_name} not in supported list, but allowing anyway")
 
         self._config["model"] = model_name
+        if end_deferred:
+            self._config["summaries_deferred"] = False
         return self._save()
 
     # --- Report templates ---------------------------------------------------
@@ -2679,6 +2730,16 @@ class Config:
     def set_auto_summarize_enabled(self, enabled: bool) -> bool:
         """Set whether notes are generated automatically after transcription."""
         self._config["auto_summarize_enabled"] = enabled
+        return self._save()
+
+    def get_summaries_deferred(self) -> bool:
+        """Whether notes were left to be set up later (first-run setup on a Mac
+        with little memory). Only a JSON true counts."""
+        return self._config.get("summaries_deferred") is True
+
+    def set_summaries_deferred(self, deferred: bool) -> bool:
+        """Set or clear "notes set up later"."""
+        self._config["summaries_deferred"] = deferred is True
         return self._save()
 
     def get_obsidian_sync_enabled(self) -> bool:

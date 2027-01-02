@@ -18,6 +18,9 @@ export const modelsKeys = {
   list: () => [...modelsKeys.all, 'list'] as const,
   current: () => [...modelsKeys.all, 'current'] as const,
   ollama: () => [...modelsKeys.all, 'ollama'] as const,
+  // Choosing a model ends "set up notes later", so it sits under the
+  // models key that every choice refreshes.
+  summariesDeferred: () => [...modelsKeys.all, 'summariesDeferred'] as const,
 };
 
 export const whisperKeys = {
@@ -135,6 +138,14 @@ function saveSummaryModel(name: string) {
   const write = lastModelWrite.then(() => ipc().models.set(name));
   lastModelWrite = write.catch(() => {});
   return write;
+}
+
+/** Whether notes were left to be set up later in first-run setup. */
+export function useSummariesDeferred() {
+  return useQuery({
+    queryKey: modelsKeys.summariesDeferred(),
+    queryFn: async () => unwrap(await ipc().settings.getSummariesDeferred()).summaries_deferred,
+  });
 }
 
 export function useSetCurrentModel() {

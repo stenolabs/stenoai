@@ -45,9 +45,10 @@ const CHANNELS = [
   'get-language', 'set-language',
   'get-microphone', 'set-microphone',
   'get-user-name', 'set-user-name',
+  'get-system-memory', 'get-summaries-deferred', 'defer-summaries',
 ];
 
-test('registers exactly the 21 settings-toggle handlers', () => {
+test('registers exactly the 24 settings-toggle handlers', () => {
   const { handlers } = harness();
   assert.deepStrictEqual(Object.keys(handlers).sort(), [...CHANNELS].sort());
 });
@@ -60,6 +61,7 @@ const SPREAD_GETTERS = [
   'get-identity-matching-enabled',
   'get-silence-auto-stop',
   'get-user-name', 'get-system-audio', 'get-language', 'get-microphone',
+  'get-summaries-deferred',
 ];
 
 test('every spread getter reads its own subcommand silently and spreads the parsed result', async () => {
@@ -193,4 +195,21 @@ test('backend failures surface as { success:false, error } and log via the injec
   // A handler with no error logging (keep-recordings) still fails soft.
   const r2 = await handlers['get-keep-recordings']();
   assert.deepStrictEqual(r2, { success: false, error: 'backend exploded' });
+});
+
+test('defer-summaries runs its subcommand and reports only success', async () => {
+  const { handlers, calls } = harness({ pyResult: '{"success": true}' });
+  assert.deepStrictEqual(await handlers['defer-summaries'](), { success: true });
+  assert.deepStrictEqual(calls.py[0].args, ['defer-summaries']);
+  const failed = harness({ pyResult: '{"success": false}' });
+  assert.deepStrictEqual(await failed.handlers['defer-summaries'](), { success: false });
+});
+
+test('get-system-memory answers with the memory in GiB', async () => {
+  const { handlers, calls } = harness();
+  const res = await handlers['get-system-memory']();
+  assert.strictEqual(res.success, true);
+  assert.ok(res.total_gb > 0);
+  assert.strictEqual(res.apple_silicon, process.platform === 'darwin' && process.arch === 'arm64');
+  assert.strictEqual(calls.py.length, 0);
 });

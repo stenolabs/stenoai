@@ -90,6 +90,12 @@ class ResolveNumCtxTests(unittest.TestCase):
 
 
 class LocalProviderModelResolutionTests(unittest.TestCase):
+    def setUp(self):
+        # A Mac with enough memory for the NVFP4 builds, whatever runs the test.
+        patcher = mock.patch("src.config.total_memory_gib", return_value=16.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _make_config(self, model_id):
         cfg = mock.Mock()
         cfg.get_ai_provider.return_value = "local"

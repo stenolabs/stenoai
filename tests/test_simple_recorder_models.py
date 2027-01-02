@@ -8,6 +8,12 @@ from click.testing import CliRunner
 
 
 class ListModelsMlxEnrichmentTests(unittest.TestCase):
+    def setUp(self):
+        # A Mac with enough memory for the NVFP4 builds, whatever runs the test.
+        patcher = mock.patch("src.config.total_memory_gib", return_value=16.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_apple_silicon_gemma_entries_gain_mlx_fields(self):
         # Exercises the real Config.SUPPORTED_MODELS + list_supported_models(),
         # only mocking the Ollama HTTP call and the platform gate.
@@ -91,6 +97,12 @@ class ListModelsMlxEnrichmentTests(unittest.TestCase):
 
 
 class ResolveSetupModelPullTargetTests(unittest.TestCase):
+    def setUp(self):
+        # A Mac with enough memory for the NVFP4 builds, whatever runs the test.
+        patcher = mock.patch("src.config.total_memory_gib", return_value=16.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_pull_target_is_nvfp4_on_apple_silicon(self):
         from simple_recorder import cli
 

@@ -19,6 +19,7 @@ import {
   AudioLines,
   Check,
   ChevronDown,
+  Clock,
   Cloud,
   ExternalLink,
   HardDrive,
@@ -57,9 +58,11 @@ import {
   useSetLaunchOnLogin,
   useSetTelemetry,
   useSetUserName,
+  useSystemMemory,
   useTelemetrySetting,
   useUserName,
 } from '@/hooks/useSettings';
+import { LOW_MEMORY_SUMMARY_MODEL_SIZE, lowMemoryMac, memoryLabelGb } from '@/lib/systemMemory';
 import {
   aiKeys,
   useSetupAiProvider,
@@ -99,7 +102,7 @@ import {
   useSetupSpeech,
 } from '@/routes/setup/SetupSpeech';
 import { CloudAsrConsentDialog } from '@/routes/settings/ai/OpenAiAsrConfig';
-import { whisperKeys } from '@/hooks/useModels';
+import { modelsKeys, whisperKeys } from '@/hooks/useModels';
 import { parsePullPercent } from '@/routes/settings/model-card';
 import { canSeparateSpeakers, cn, isMac, SPEAKER_MODELS_SIZE, SUMMARY_MODEL_SIZE } from '@/lib/utils';
 
@@ -429,8 +432,12 @@ function EngineCard({
   tone,
   className,
   hidden,
+  compact = false,
   ...rest
 }: {
+  // A lesser choice: no cover and less padding, so a third card still lets
+  // the step fit the default window.
+  compact?: boolean;
   selected: boolean;
   onSelect: () => void;
   icon: React.ComponentType<{ className?: string }>;
@@ -450,7 +457,8 @@ function EngineCard({
       className={cn(
         'group flex flex-col overflow-hidden rounded-[16px] border text-left',
         'motion-safe:transition-[box-shadow,border-color,transform] motion-safe:duration-200',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        // An outline, not a ring: the inline shadow below would hide a ring.
+        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
         selected ? 'border-foreground' : 'border-[color:var(--border-subtle)] hover:border-[color:var(--border-strong)]',
         className,
       )}
@@ -460,8 +468,8 @@ function EngineCard({
       }}
       {...rest}
     >
-      <CookbookCover seedId={seed} category="everyday" tone={tone} shape="wide" className="h-16 w-full" />
-      <div className="flex flex-1 flex-col gap-1 p-4">
+      {!compact && <CookbookCover seedId={seed} category="everyday" tone={tone} shape="wide" className="h-16 w-full" />}
+      <div className={cn('flex flex-1 flex-col gap-1', compact ? 'px-4 py-3' : 'p-4')}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-[15px] font-medium text-foreground">
             <Icon className="size-4" />
@@ -670,7 +678,9 @@ export function Setup() {
   // Summarization-engine choice. 'local' downloads the bundled model
   // (privacy + free, slower); 'cloud' wires up an API key (no download)
   // and the third install step only saves the choice.
-  type SummaryMode = 'local' | 'cloud';
+  // 'later' (a Mac with little memory only) records and transcribes now and
+  // leaves notes to Settings > AI: nothing is downloaded.
+  type SummaryMode = 'local' | 'cloud' | 'later';
   // Setup also opens for an existing install whose transcription is not ready.
   // Its cloud, remote or organisation provider is kept ('keep') and can be
   // switched in Settings. Otherwise the user chooses here. Null until the saved
@@ -679,6 +689,18 @@ export function Setup() {
   const saved = savedAi.isSuccess && savedAi.isFetchedAfterMount ? savedAi.data : undefined;
   const [engineStep, setEngineStep] = React.useState<'keep' | 'choose' | null>(null);
   const [chosenMode, setChosenMode] = React.useState<SummaryMode | null>('local');
+  // A Mac with too little memory for a local model: nothing is preselected,
+  // cloud is suggested and "Set up notes later" is offered. The choices wait
+  // for the memory to be read, so local cannot be begun before that.
+  const systemMemory = useSystemMemory();
+  const lowMemory = lowMemoryMac(systemMemory.data);
+  const memoryPending = isMac && systemMemory.isPending;
+  const [memoryChecked, setMemoryChecked] = React.useState(false);
+  if (!memoryChecked && !memoryPending) {
+    setMemoryChecked(true);
+    if (lowMemory && chosenMode === 'local') setChosenMode(null);
+  }
+  const localModelSize = lowMemory ? LOW_MEMORY_SUMMARY_MODEL_SIZE : SUMMARY_MODEL_SIZE;
   const signedIn = useOrgSession().data?.signedIn === true;
   const unreadable = savedAi.isError && savedAi.isFetchedAfterMount;
   const [sawOrg, setSawOrg] = React.useState(false);
@@ -694,13 +716,15 @@ export function Setup() {
     // The organisation sets the provider, so any other choice would be refused.
     setEngineStep('keep');
   }
-  const summaryMode = engineStep === 'choose' ? chosenMode : engineStep;
+  // Nothing shows as chosen until the memory is known: on a Mac with too
+  // little, local is not preselected.
+  const summaryMode = engineStep === 'choose' ? (memoryPending ? null : chosenMode) : engineStep;
   const setSummaryMode = (mode: SummaryMode) => {
     setEngineStep('choose');
     setChosenMode(mode);
   };
   const readFailed = engineStep === null && unreadable;
-  const choicesPending = engineStep === null && (!unreadable || savedAi.isFetching);
+  const choicesPending = (engineStep === null && (!unreadable || savedAi.isFetching)) || memoryPending;
   const keptProviderName =
     signedIn || savedAi.data?.ai_provider === 'adapter'
       ? t('settings.ai.provider.organisation.label')
@@ -759,7 +783,7 @@ export function Setup() {
     if (cloudProvider === 'custom') return apiUrl.trim().length > 0;
     return true;
   })();
-  const canBegin = summaryMode === 'cloud' ? connected : summaryMode !== null;
+  const canBegin = !memoryPending && (summaryMode === 'cloud' ? connected : summaryMode !== null);
 
   const setStatus = (id: StepId, s: StepStatus, detail?: string) => {
     statusRef.current = { ...statusRef.current, [id]: s };
@@ -991,12 +1015,22 @@ export function Setup() {
         // after the test must not slip through untested.
         if (!connected) throw new Error(t('setup.ollama.connectFirst'));
         setStatus('ollama', 'done', t('setup.ollama.connectedTo', { provider: PROVIDER_NAME[cloudProvider] }));
+      } else if (summaryMode === 'later') {
+        // Local, so no note is written and nothing is downloaded until a
+        // model or provider is chosen. A cloud key connected on the Cloud
+        // card, or a provider that could not be read, must not keep sending
+        // transcripts out.
+        await setAiProvider.mutateAsync('local');
+        const res = await ipc().settings.deferSummaries();
+        void queryClient.invalidateQueries({ queryKey: modelsKeys.summariesDeferred() });
+        if (!res.success) throw new Error(t('setup.stepFailed'));
+        setStatus('ollama', 'done', t('setup.ollama.later'));
       } else {
         // Make sure provider is local in case the user previously had cloud
         // configured and is re-running the wizard to switch back.
         await setAiProvider.mutateAsync('local');
         ipc().analytics.track('ai_provider_selected', { provider: 'local' });
-        setStatus('ollama', 'running', t('setup.ollama.downloading', { size: SUMMARY_MODEL_SIZE }));
+        setStatus('ollama', 'running', t('setup.ollama.downloading', { size: localModelSize }));
         await ollamaStep.mutateAsync();
         setOllamaProgress(null);
         setStatus('ollama', 'done', t('setup.ollama.installed'));
@@ -1068,7 +1102,10 @@ export function Setup() {
         (googleStatus.success && googleStatus.connected) ||
         (outlookStatus.success && outlookStatus.connected);
       ipc().analytics.track('onboarding_completed', {
-        ai_provider: summaryMode === 'keep' ? (savedAi.data?.ai_provider ?? 'adapter') : (summaryMode ?? 'local'),
+        // Notes set up later have no provider to report.
+        ...(summaryMode === 'later'
+          ? {}
+          : { ai_provider: summaryMode === 'keep' ? (savedAi.data?.ai_provider ?? 'adapter') : (summaryMode ?? 'local') }),
         calendar_connected: Boolean(calendarConnected),
       });
 
@@ -1127,8 +1164,12 @@ export function Setup() {
       id: 'ollama',
       title: t('setup.ollama.title'),
       description:
-        summaryMode === 'cloud' ? t('setup.ollama.descriptionCloud') : t('setup.ollama.descriptionLocal', { size: SUMMARY_MODEL_SIZE }),
-      icon: summaryMode === 'cloud' ? Cloud : Zap,
+        summaryMode === 'cloud'
+          ? t('setup.ollama.descriptionCloud')
+          : summaryMode === 'later'
+            ? t('setup.ollama.descriptionLater')
+            : t('setup.ollama.descriptionLocal', { size: localModelSize }),
+      icon: summaryMode === 'cloud' ? Cloud : summaryMode === 'later' ? Clock : Zap,
       status: statuses.ollama,
       detail: details.ollama,
       progressNode:
@@ -1215,7 +1256,14 @@ export function Setup() {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     if (engineStep === 'keep' || choicesPending) return;
     e.preventDefault();
-    const next: SummaryMode = summaryMode === 'local' ? 'cloud' : 'local';
+    const modes: SummaryMode[] = lowMemory ? ['local', 'cloud', 'later'] : ['local', 'cloud'];
+    // From the chosen card, or with none chosen from the focused one (Tab
+    // lands on Local), as radio buttons move.
+    const focused = (document.activeElement as HTMLElement | null)?.dataset.engine as SummaryMode | undefined;
+    const from = summaryMode !== null && summaryMode !== 'keep' ? summaryMode : focused;
+    const at = from ? modes.indexOf(from) : -1;
+    const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+    const next = modes[at === -1 ? 0 : (at + step + modes.length) % modes.length];
     setSummaryMode(next);
     const target = e.currentTarget.querySelector<HTMLButtonElement>(`[data-engine="${next}"]`);
     target?.focus();
@@ -1247,7 +1295,10 @@ export function Setup() {
       >
         <div className={cn(
           'mx-auto my-auto w-full px-4 sm:px-8',
-          stage === 'you' ? 'max-w-[760px] py-3' : 'max-w-[640px] py-6',
+          stage === 'you'
+            ? 'max-w-[760px] py-3'
+            : // The third choice on a Mac with little memory needs the room.
+              cn('max-w-[640px]', stage === 'engine' && lowMemory ? 'py-3' : 'py-6'),
         )}>
           <header className={cn('text-center', stage === 'you' ? 'mb-3' : 'mb-6')}>
             {stage === 'you' ? (
@@ -1387,6 +1438,16 @@ export function Setup() {
                       </Button>
                     </div>
                   )}
+                  {lowMemory && engineStep !== 'keep' && systemMemory.data != null && (
+                    <p
+                      role="note"
+                      data-setup-low-memory
+                      className="mb-4 rounded-[12px] border px-4 py-3 text-[13px] leading-[1.5] text-foreground"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-sunken)' }}
+                    >
+                      {t('setup.engine.lowMemory', { gb: memoryLabelGb(systemMemory.data) })}
+                    </p>
+                  )}
                   <div
                     role="radiogroup"
                     aria-label={t('setup.engine.groupLabel')}
@@ -1417,7 +1478,11 @@ export function Setup() {
                       icon={HardDrive}
                       title={t('setup.engine.local.title')}
                       line={t('setup.engine.local.line')}
-                      meta={t('setup.engine.local.meta', { size: SUMMARY_MODEL_SIZE })}
+                      meta={
+                        lowMemory
+                          ? t('setup.engine.local.metaLowMemory', { size: localModelSize })
+                          : t('setup.engine.local.meta', { size: localModelSize })
+                      }
                       seed="setup-local"
                       tone="sage"
                     />
@@ -1431,9 +1496,25 @@ export function Setup() {
                       icon={Cloud}
                       title={t('setup.engine.cloud.title')}
                       line={t('setup.engine.cloud.line')}
-                      meta={t('setup.engine.cloud.meta')}
+                      meta={lowMemory ? t('setup.engine.cloud.metaSuggested') : t('setup.engine.cloud.meta')}
                       seed="setup-cloud"
                       tone="sky"
+                    />
+                    <EngineCard
+                      data-engine="later"
+                      className="sm:col-span-2"
+                      hidden={engineStep === 'keep' || !lowMemory}
+                      disabled={choicesPending}
+                      tabIndex={summaryMode === 'later' ? 0 : -1}
+                      selected={summaryMode === 'later'}
+                      onSelect={() => setSummaryMode('later')}
+                      icon={Clock}
+                      title={t('setup.engine.later.title')}
+                      line={t('setup.engine.later.line')}
+                      meta={t('setup.engine.later.meta')}
+                      seed="setup-later"
+                      tone="sage"
+                      compact
                     />
                   </div>
 
@@ -1796,7 +1877,9 @@ export function Setup() {
                 {done && (
                   <Panel className="mb-4 p-6 text-center" data-setup-done>
                     <div className="mb-1 font-serif text-[20px] text-foreground">{t('setup.done.cardTitle')}</div>
-                    <Muted className="mx-auto mb-5 max-w-[420px] text-[13px]">{t('setup.done.cardBody')}</Muted>
+                    <Muted className="mx-auto mb-5 max-w-[420px] text-[13px]">
+                      {summaryMode === 'later' ? t('setup.done.cardBodyLater') : t('setup.done.cardBody')}
+                    </Muted>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <Button size="lg" onClick={() => void startFirstNote()}>
                         <Mic aria-hidden="true" />

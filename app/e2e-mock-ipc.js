@@ -40,6 +40,12 @@ const { NOTE_WRITE_CHANNELS } = require('./note-write-drain');
 const SILENT_WAV_SECONDS = 5;
 const SILENT_WAV_SAMPLE_RATE = 8000;
 
+// The mocked Mac's memory: 16 GB unless STENOAI_E2E_TOTAL_MEMORY_GB says otherwise.
+function mockTotalMemoryGb() {
+  const value = Number(process.env.STENOAI_E2E_TOTAL_MEMORY_GB);
+  return Number.isFinite(value) && value > 0 ? value : 16;
+}
+
 function buildSilentWavBase64(seconds, sampleRate) {
   const bytesPerSample = 2; // 16-bit
   const dataBytes = seconds * sampleRate * bytesPerSample;
@@ -576,6 +582,7 @@ function install({ ipcMain, noteWrites }) {
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
     callerIdEnabled: false, // caller recognition (opt-in, macOS)
+    summariesDeferred: false, // "Set up notes later" in setup (config summaries_deferred)
     obsidianEnabled: !!process.env.STENOAI_E2E_OBSIDIAN_VAULT,
     obsidianVaultPath: process.env.STENOAI_E2E_OBSIDIAN_VAULT || '',
     transcriptionEngine: process.env.STENOAI_E2E_MOCK_ENGINE || 'parakeet',
@@ -1877,6 +1884,29 @@ function install({ ipcMain, noteWrites }) {
       return { success: true, auto_install_when_idle: state.autoInstallWhenIdle };
     },
 
+    // Memory for the low-memory Mac notices; STENOAI_E2E_TOTAL_MEMORY_GB sets
+    // it, as for the real handler (system-memory.js).
+    'get-system-memory': async () => ({ success: true, total_gb: mockTotalMemoryGb(), apple_silicon: true }),
+    'get-summaries-deferred': async () => ({ success: true, summaries_deferred: state.summariesDeferred }),
+    'defer-summaries': async () => {
+      state.summariesDeferred = true;
+      return { success: true };
+    },
+    // Choosing a local model ends "Set up notes later", as the backend's
+    // set-model does; one on the user's own server does not.
+    'set-model': async (_event, name) => {
+      state.model = name;
+      if (state.provider === 'local') state.summariesDeferred = false;
+      return { success: true, model: name };
+    },
+    // The chosen model, as set-model left it, and the provider, as
+    // set-ai-provider left it, so Settings > AI takes the same branch as with
+    // the backend (no memory badges or "Set up notes later" off local). The
+    // catalog stays the local one in DEFAULTS: a remote server's models are
+    // not mocked.
+    'get-current-model': async () => ({ success: true, model: state.model }),
+    'list-models': async () => ({ ...DEFAULTS['list-models'], current_model: state.model, provider: state.provider }),
+
     // Caller recognition row: macOS-shaped and stateful like the toggle above.
     // set answers with the whole settings shape, as main does, since the
     // renderer caches that answer as the row's data. No iMCP under mock IPC,
@@ -2893,7 +2923,7 @@ function install({ ipcMain, noteWrites }) {
       provider: 'local',
       // A 16 GB Mac: enough for the small models but not gemma4:12b / gpt-oss:20b,
       // which drives the "May exceed memory" badge (see model-memory.ts, #248).
-      total_ram_gb: 16,
+      total_ram_gb: mockTotalMemoryGb(),
       supported_models: {
         'gemma4:e2b-it-qat': {
           name: 'Gemma 4 E2B (QAT)',
@@ -2952,6 +2982,7 @@ function install({ ipcMain, noteWrites }) {
         },
       },
     },
+    // get-current-model lives in MOCKS (reads what set-model stored).
     'get-current-model': { success: true, model: 'gemma4:e2b-it-qat' },
     // get-queue-status lives in MOCKS (stateful recording machine) — its idle
     // shape is identical to the static default that used to sit here.

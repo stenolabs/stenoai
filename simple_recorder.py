@@ -641,6 +641,16 @@ def _find_recording_for_stem(recordings_dir, stem: str):
 _RECORDING_START_STEM = re.compile(r'^sysaudio-(\d{13})-')
 
 
+def _notes_generated_automatically(config) -> bool:
+    """Whether a note is written after transcription: auto-summarize is on,
+    and notes were not left to be set up later ("Set up notes later" in
+    setup) while the provider is the local one, which would download a model
+    unasked. Any other provider writes notes as before."""
+    if not config.get_auto_summarize_enabled():
+        return False
+    return not (config.get_ai_provider() == "local" and config.get_summaries_deferred() is True)
+
+
 def _meeting_start_iso(summary_path: Path) -> str:
     """The ``date:`` to write for a note: when its meeting started (#596).
 
@@ -1252,7 +1262,7 @@ Summary output language: {config.get_language_name(output_language)}
         # path so this method stays consistent even though it has no live caller.
         from src.config import get_config
         gate_config = get_config()
-        if not gate_config.get_auto_summarize_enabled():
+        if not _notes_generated_automatically(gate_config):
             output_language = self._resolve_output_language(
                 gate_config.get_language(),
                 transcript_data.get("detected_language"),
@@ -2065,7 +2075,7 @@ def _write_early_note(recorder, audio_path, name, snapshot, refresh_notes,
     """
     from src.config import get_config
     config = get_config()
-    if not config.get_auto_summarize_enabled():
+    if not _notes_generated_automatically(config):
         return None
     configured_language = config.get_language()
     text = snapshot.text_for_note
@@ -2594,7 +2604,7 @@ def process_streaming(audio_file, name, notes, live_transcript, append_to, early
 
         # An early note already has a summary, so a toggle flipped mid-run must
         # not strip it back to a transcript-only note.
-        if early is None and not gate_config.get_auto_summarize_enabled():
+        if early is None and not _notes_generated_automatically(gate_config):
             _save_transcript_only_note()
             return
 
@@ -3334,6 +3344,26 @@ def set_identity_matching_enabled_cmd(enabled: bool):
         print(json.dumps({"success": True, "identity_matching_enabled": enabled}))
     else:
         print(json.dumps({"success": False, "error": "Failed to persist setting"}))
+
+
+@cli.command(name='get-summaries-deferred')
+def get_summaries_deferred_cmd():
+    """Whether notes were left to be set up later."""
+    from src.config import get_config
+    print(json.dumps({"summaries_deferred": get_config().get_summaries_deferred()}))
+
+
+@cli.command(name='defer-summaries')
+def defer_summaries_cmd():
+    """"Set up notes later" in first-run setup: record and transcribe now,
+    choose where notes are written in Settings. Downloads nothing and keeps
+    the provider; while it is the local one, no note is written (see
+    _notes_generated_automatically)."""
+    from src.config import get_config
+    ok = get_config().set_summaries_deferred(True)
+    print(json.dumps({"success": bool(ok)}))
+    if not ok:
+        sys.exit(1)
 
 
 @cli.command(name='get-auto-summarize')
@@ -7135,8 +7165,10 @@ def list_models():
             # (import or HTTP/connection errors) — treat nothing as installed
             # rather than failing the model-status listing.
             installed_names = set()
-        from src.config import is_apple_silicon, Config
-        apple_silicon = provider == "local" and is_apple_silicon()
+        from src.config import is_apple_silicon, is_low_memory_mac, Config
+        # With too little memory for NVFP4 the GGUF build is what runs, so
+        # Settings offers and downloads that one.
+        apple_silicon = provider == "local" and is_apple_silicon() and not is_low_memory_mac()
         for model_id, info in models.items():
             # Match exactly, or where Ollama appended extra detail after the tag
             # e.g. "deepseek-r1:14b" matches "deepseek-r1:14b-qwen-distill-q4_K_M"
@@ -7212,7 +7244,14 @@ def set_model(model_name):
         print(f"Supported models: {', '.join(config.SUPPORTED_MODELS.keys())}")
         print(f"Setting anyway (make sure it's installed with 'ollama pull {model_name}')")
 
-    success = config.set_model(model_name)
+    # Choosing a local model ends "notes set up later": setup and Settings
+    # call this once the model is there. A model on the user's own Ollama
+    # server does not: switching back to local would then download unasked.
+    # Both are written in one save, so a failure leaves neither changed.
+    success = config.set_model(
+        model_name,
+        end_deferred=config.get_ai_provider() == "local" and config.get_summaries_deferred(),
+    )
 
     if success:
         print(f"SUCCESS: Model set to {model_name}")
@@ -12248,7 +12287,7 @@ def resolve_setup_model():
     """
     from src.config import get_config, Config
     from src.ollama_manager import start_ollama_server
-    from src.config import is_apple_silicon
+    from src.config import is_apple_silicon, is_low_memory_mac
 
     result = {"installed": None, "pull_target": Config.DEFAULT_MODEL}
     try:
@@ -12281,7 +12320,12 @@ def resolve_setup_model():
                     return gguf_id
             return name
 
-        canonical_installed = {_canonicalize_mlx_tag(name) for name in installed}
+        # A Mac with too little memory runs the GGUF build (see
+        # is_low_memory_mac): an NVFP4 build there does not count as installed.
+        low_memory = is_low_memory_mac()
+        canonical_installed = (
+            installed if low_memory else {_canonicalize_mlx_tag(name) for name in installed}
+        )
         result["installed"] = pick_installed_supported_model(
             installed_names=canonical_installed,
             preferred=[config.get_model(), Config.DEFAULT_MODEL],
@@ -12290,7 +12334,7 @@ def resolve_setup_model():
         )
         result["pull_target"] = (
             Config._MLX_EQUIVALENTS.get(Config.DEFAULT_MODEL, Config.DEFAULT_MODEL)
-            if is_apple_silicon()
+            if is_apple_silicon() and not low_memory
             else Config.DEFAULT_MODEL
         )
     except Exception as e:

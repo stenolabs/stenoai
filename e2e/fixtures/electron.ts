@@ -227,6 +227,10 @@ export const test = base.extend<Fixtures>({
         // Until the i18n foundation reads this variable it is inert — written down here
         // first so the contract exists before anything depends on it.
         STENOAI_UI_LANGUAGE: 'en',
+        // A Mac with enough memory for the NVFP4 builds, whatever the runner has
+        // (GitHub's macOS runners have 7 GB, which would read as a low-memory
+        // Mac). A spec for the low-memory case sets 8 via `opts.env`.
+        STENOAI_E2E_TOTAL_MEMORY_GB: '16',
         ...(opts.mockIpc ? { STENOAI_E2E_MOCK_IPC: '1' } : {}),
         ...(opts.env ?? {}),
       };

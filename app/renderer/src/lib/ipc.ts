@@ -934,6 +934,8 @@ export type GetWhisperModelResponse = Result<{ whisper_model: string; supported_
 export type GetKeepRecordingsResponse = Result<{ keep_recordings: boolean }>;
 
 export type GetAutoSummarizeResponse = Result<{ auto_summarize_enabled: boolean }>;
+export type GetSystemMemoryResponse = Result<{ total_gb: number; apple_silicon: boolean }>;
+export type GetSummariesDeferredResponse = Result<{ summaries_deferred: boolean }>;
 
 // `supported` is false where an update asks for the administrator password (a
 // Linux .deb or .rpm).
@@ -1836,6 +1838,9 @@ export interface StenoaiBridge {
     getKeepRecordings: RequestFn<[], GetKeepRecordingsResponse>;
     setKeepRecordings: RequestFn<[v: boolean], Result<Record<string, never>>>;
     getAutoSummarize: RequestFn<[], GetAutoSummarizeResponse>;
+    getSystemMemory: RequestFn<[], GetSystemMemoryResponse>;
+    getSummariesDeferred: RequestFn<[], GetSummariesDeferredResponse>;
+    deferSummaries: RequestFn<[], Result<Record<string, never>>>;
     setAutoSummarize: RequestFn<[v: boolean], Result<Record<string, never>>>;
     getAutoInstallWhenIdle: RequestFn<[], GetAutoInstallWhenIdleResponse>;
     setAutoInstallWhenIdle: RequestFn<[v: boolean], Result<Record<string, never>>>;

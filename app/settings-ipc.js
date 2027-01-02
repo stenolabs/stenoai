@@ -24,6 +24,8 @@
  *   - updatesComeFromSystem  whether something else updates it, not Steno
  */
 
+const { totalMemoryGb, isAppleSilicon } = require('./system-memory');
+
 function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstallUnattended, updatesComeFromSystem }) {
   ipcMain.handle('get-keep-recordings', async () => {
     try {
@@ -54,6 +56,31 @@ function registerSettingsIpc({ ipcMain, runPythonScript, sendDebugLog, canInstal
       const result = await runPythonScript('simple_recorder.py', ['set-auto-summarize', enabled.toString()]);
       const jsonData = JSON.parse(result.trim());
       return { success: true, ...jsonData };
+    } catch (e) { return { success: false, error: e.message }; }
+  });
+
+  // Memory for the low-memory Mac notices (setup, Settings > AI).
+  ipcMain.handle('get-system-memory', async () => {
+    const totalGb = totalMemoryGb();
+    return totalGb === null
+      ? { success: false, error: 'unknown' }
+      : { success: true, total_gb: totalGb, apple_silicon: isAppleSilicon() };
+  });
+
+  ipcMain.handle('get-summaries-deferred', async () => {
+    try {
+      const result = await runPythonScript('simple_recorder.py', ['get-summaries-deferred'], true);
+      const jsonData = JSON.parse(result.trim());
+      return { success: true, ...jsonData };
+    } catch (e) { return { success: false, error: e.message }; }
+  });
+
+  // "Set up notes later" in first-run setup.
+  ipcMain.handle('defer-summaries', async () => {
+    try {
+      const result = await runPythonScript('simple_recorder.py', ['defer-summaries']);
+      const jsonData = JSON.parse(result.trim());
+      return { success: jsonData.success === true };
     } catch (e) { return { success: false, error: e.message }; }
   });
 
