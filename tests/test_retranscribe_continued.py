@@ -50,6 +50,12 @@ def _fake_transcribe(texts):
     return fake
 
 
+def _read(note):
+    if note.suffix == ".json":
+        return json.loads(note.read_text())
+    return simple_recorder._parse_meeting_markdown(note)
+
+
 class AppendRecordsRecordingTests(unittest.TestCase):
     def test_md_append_lists_each_continued_recording(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -62,6 +68,16 @@ class AppendRecordsRecordingTests(unittest.TestCase):
             self.assertEqual(meeting["continued_recordings"], ["second", "third"])
             self.assertIn("second part", meeting["transcript"])
             self.assertTrue(meeting["session_info"]["notes_stale"])
+
+    def test_append_marks_a_gap_and_never_clears_one(self):
+        for name, content in (("first_summary.md", _MD), ("first_summary.json", '{"transcript": "first part"}')):
+            with tempfile.TemporaryDirectory() as tmp:
+                note = Path(tmp) / name
+                note.write_text(content)
+                for has_gaps in (True, True, False):
+                    simple_recorder._append_segment_to_note(note, "more", 60, has_gaps=has_gaps)
+                self.assertEqual(note.read_text().count("transcript_gaps"), 1)
+                self.assertIs(_read(note)["session_info"]["transcript_gaps"], True)
 
     def test_json_append_lists_continued_recording(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,6 +129,27 @@ class RetranscribeContinuedNoteTests(unittest.TestCase):
             )
             # A later re-transcribe must still find the continued segment.
             self.assertEqual(meeting["continued_recordings"], ["second"])
+
+    def test_the_note_says_whether_the_new_transcript_has_a_gap(self):
+        for suffix in (".md", ".json"):
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.dict(os.environ, {"STENOAI_USER_DATA_DIR": tmp}):
+                note = self._setup(tmp, ["first.webm"], suffix=suffix)
+                for gap in (True, False):
+                    with mock.patch.object(simple_recorder, "_batch_has_gaps", return_value=gap):
+                        res = self._invoke(note, {"first": "new first"})
+                    self.assertEqual(res.exit_code, 0, res.output)
+                    self.assertIs(_read(note)["session_info"].get("transcript_gaps", False), gap)
+
+    def test_silence_fills_no_gap(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"STENOAI_USER_DATA_DIR": tmp}):
+            note = self._setup(tmp, ["first.webm"])
+            note.write_text(_MD.replace("folders: []", "folders: []\ntranscript_gaps: true").replace(
+                "first part", simple_recorder._SILENCE_SENTINEL))
+            res = self._invoke(note, {"first": simple_recorder._SILENCE_SENTINEL})
+            self.assertEqual(res.exit_code, 0, res.output)
+            self.assertIn("transcript_gaps: true", note.read_text())
 
     def test_json_note_is_retranscribed_and_keeps_its_list(self):
         with tempfile.TemporaryDirectory() as tmp, \

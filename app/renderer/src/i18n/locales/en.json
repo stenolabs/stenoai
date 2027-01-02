@@ -908,6 +908,8 @@
   "meeting.summary": "Summary",
   "meeting.noNotesYet": "No notes yet",
   "meeting.notTranscribedYet": "This recording was not transcribed. It is still on this computer, so you can transcribe it now.",
+  "meeting.transcriptGaps": "Parts of this recording may be missing from the transcript. Steno kept the audio, so you can transcribe it again. If that does not help, choose another transcription model in Settings first.",
+  "meeting.transcriptGapsPartlyKept": "Parts of this recording may be missing from the transcript. Some of its audio is no longer there, so Steno cannot transcribe the whole note again. You can import what is left from the recordings folder as a new note.",
   "meeting.noNotesAuto.beforeAction": "This recording was transcribed but notes were not generated automatically. Use the",
   "meeting.noNotesAuto.actionName": "Generate notes",
   "meeting.noNotesAuto.afterAction": "button below to create them, or copy or save the transcript from the actions above.",

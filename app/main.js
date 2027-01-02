@@ -89,6 +89,7 @@ const pendingRecordings = require('./pending-recordings');
 const { syncInstantNoteNotes } = require('./instant-note-notes');
 const { registerFoldersIpc } = require('./folders-ipc');
 const { parseMeetingMarkdown } = require('./meeting-markdown');
+const { noteRecordings } = require('./note-recordings');
 const { compareVersions } = require('./version-compare');
 const { registerSettingsIpc } = require('./settings-ipc');
 const { registerMeetingTransferIpc, copyRegularFile } = require('./meeting-transfer-ipc');
@@ -4083,8 +4084,19 @@ ipcMain.handle('clear-state', async () => {
 ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, regenerateTitle, sessionName, retranscribe) => {
   let errorCode = 'generation_failed';
   let endNoteJob = null;
+  // While a re-transcription runs speech recognition and saves the
+  // meeting's files (until the backend prints TRANSCRIPTION_COMPLETE, right
+  // before the summary), and once recognition failed, nothing that goes
+  // wrong is the AI service's: a network error there is the speech model's
+  // download or the disk's, a crash or a hang is theirs too. Only the fixed
+  // re-transcribe refusals are classified then; anything else keeps the
+  // general code.
+  let inTranscription = Boolean(retranscribe);
+  const RECOGNITION_DONE = 'STENOAI_RECOGNITION_DONE';
+  let transcriptionFailed = false;
   const rememberError = (error) => {
     const classified = classifyReprocessError(error);
+    if ((inTranscription || transcriptionFailed) && !classified.startsWith('retranscribe_')) return;
     if (classified !== 'generation_failed') errorCode = classified;
   };
   try {
@@ -4131,6 +4143,7 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
       }));
 
       let stderrBuf = '';
+      let stderrTail = '';
       // Mirrors the main pipeline: true only if summarization actually ran
       // (STREAM_COMPLETE). "Generate notes" reprocess always summarises; a
       // retranscribe with auto_summarize off wouldn't, so track it rather than
@@ -4153,7 +4166,9 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
       proc.stdout.on('data', (data) => {
         watchdog.reset();
         for (const line of stdoutReader.feed(data)) {
-          if (line.startsWith('CHUNK:')) {
+          if (line.startsWith('TRANSCRIPTION_COMPLETE:')) {
+            inTranscription = false;
+          } else if (line.startsWith('CHUNK:')) {
             try {
               const encoded = line.slice(6);
               const chunk = Buffer.from(encoded, 'base64').toString('utf-8');
@@ -4179,6 +4194,7 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
             const errMsg = line.slice('STREAM_ERROR:'.length);
             streamFailed = true;
             rememberError(errMsg);
+            if (errMsg.startsWith('Transcription failed: ')) transcriptionFailed = true;
             sendDebugLog(`❌ Reprocess stream error: ${errMsg}`);
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('summary-complete', { success: false, sessionName, summaryFile, error_code: errorCode });
@@ -4195,10 +4211,26 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
 
       proc.stderr.on('data', (data) => {
         watchdog.reset();
-        const msg = data.toString().trim();
+        const raw = data.toString();
+        const msg = raw.trim();
         if (msg) {
           stderrBuf += msg + '\n';
           sendDebugLog(`STDERR: ${msg}`);
+        }
+        // What recognition logged (a retried download, a fallback to
+        // Whisper) says nothing about a later failure of the notes. The
+        // backend marks the end of recognition on stderr itself
+        // (simple_recorder.py), since the two pipes are read in no fixed
+        // order. Searched in the raw text with the previous chunk's tail, so
+        // a marker split between two chunks is found too.
+        if (retranscribe) {
+          const seen = stderrTail + raw;
+          const mark = seen.lastIndexOf(RECOGNITION_DONE);
+          if (mark !== -1) {
+            const after = seen.slice(mark + RECOGNITION_DONE.length).trim();
+            stderrBuf = after ? after + '\n' : '';
+          }
+          stderrTail = seen.slice(-(RECOGNITION_DONE.length - 1));
         }
       });
 
@@ -4250,7 +4282,9 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
         } else {
           // A STREAM_ERROR is more specific than a generic exit or trailing
           // diagnostic. Keep it through both terminal events and the result.
-          if (errorCode === 'generation_failed' && watchdog.timedOut) errorCode = 'generation_timeout';
+          if (errorCode === 'generation_failed' && watchdog.timedOut && !inTranscription && !transcriptionFailed) {
+            errorCode = 'generation_timeout';
+          }
           if (errorCode === 'generation_failed') rememberError(stderrBuf);
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('processing-complete', {
@@ -4287,31 +4321,7 @@ ipcMain.handle('recording-available', async (event, summaryFile) => {
     if (validated.error) {
       return { success: false, error: validated.error };
     }
-    // Derive the recording stem from the note filename: <stem>_summary.{md,json}.
-    const base = path.basename(validated.realPath).replace(/\.(md|json)$/, '');
-    const stem = base.endsWith('_summary') ? base.slice(0, -'_summary'.length) : base;
-    // The recording keeps the note's stem with an arbitrary extension (native
-    // .wav, system-audio .webm, imported .m4a/.mp3), so match on stem, not glob.
-    const recordingsDir = resolveRecordingsDir();
-    let available = false;
-    try {
-      for (const dirent of fs.readdirSync(recordingsDir, { withFileTypes: true })) {
-        // Require a regular file — matches the Python _find_recording_for_stem
-        // is_file() check, so a directory named e.g. `<stem>.wav` doesn't offer
-        // a re-transcribe that then fails with RETRANSCRIBE_NO_AUDIO (#266).
-        if (!dirent.isFile()) continue;
-        const name = dirent.name;
-        const dot = name.lastIndexOf('.');
-        const nameStem = dot > 0 ? name.slice(0, dot) : name;
-        if (nameStem === stem) {
-          available = true;
-          break;
-        }
-      }
-    } catch {
-      available = false; // recordings dir may not exist yet
-    }
-    return { success: true, available };
+    return { success: true, ...noteRecordings(resolveRecordingsDir(), validated.realPath) };
   } catch (error) {
     return { success: false, error: error.message };
   }

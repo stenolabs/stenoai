@@ -151,6 +151,10 @@ function parseMeetingMarkdown(content, mdPath) {
   if (meta.is_live_transcript) {
     sessionInfo.is_live_transcript = true;
   }
+  // The transcript misses part of the audio, and the recording was kept.
+  if (meta.transcript_gaps) {
+    sessionInfo.transcript_gaps = true;
+  }
   if (meta.processing) {
     sessionInfo.processing = true;
   }
