@@ -12137,9 +12137,15 @@ def delete_model(model_name):
         # selected model's unused build: never the one the summarizer runs,
         # whatever it asked for (a dialog opened before the selected model
         # was known, say). After "Set up notes later" nothing runs yet.
+        # Only a build of the configured model can be the one that runs, so
+        # Ollama is asked only for those. If it cannot answer, it cannot
+        # delete either: the same error is reported.
         from src.config import is_low_memory_mac
         config = get_config()
-        if (is_low_memory_mac() and not config.get_summaries_deferred()
+        configured = config.get_model()
+        builds = {configured, Config._MLX_EQUIVALENTS.get(configured), Config._MLX_TO_GGUF.get(configured)}
+        if (model_name in builds and is_low_memory_mac()
+                and not config.get_summaries_deferred()
                 and _local_runtime_tag(config) == model_name):
             print(json.dumps({"success": False, "error": f"Refusing to delete the model in use: {model_name}"}))
             return

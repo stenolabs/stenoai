@@ -248,6 +248,13 @@ class PullModelCommandTests(unittest.TestCase):
 
 
 class DeleteModelCommandTests(unittest.TestCase):
+    def setUp(self):
+        # Not the machine's own memory: on a Mac under 12 GiB delete-model
+        # asks Ollama first (tests/test_low_memory_mac.py covers that).
+        patcher = mock.patch("src.config.is_low_memory_mac", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_delete_model_success(self):
         from simple_recorder import cli
 

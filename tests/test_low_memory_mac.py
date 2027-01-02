@@ -198,7 +198,7 @@ class LowMemoryCliTests(unittest.TestCase):
         entry = self._listed_with("gemma4:e4b-nvfp4", ["gemma4:e4b-it-qat", "gemma4:e4b-nvfp4"])
         self.assertEqual(entry["unused_mlx_tag"], "gemma4:e4b-nvfp4")
 
-    def _delete(self, tag, configured, installed, deferred=False):
+    def _delete(self, tag, configured, installed, deferred=False, list_error=False):
         from click.testing import CliRunner
         from simple_recorder import cli
         a, b = _low(8.0)
@@ -206,7 +206,8 @@ class LowMemoryCliTests(unittest.TestCase):
         with a, b, mock.patch("src.config.Config.get_model", return_value=configured), \
                 mock.patch("src.config.Config.get_ai_provider", return_value="local"), \
                 mock.patch("src.config.Config.get_summaries_deferred", return_value=deferred), \
-                mock.patch("ollama.list", return_value=models), \
+                mock.patch("ollama.list", return_value=models,
+                           side_effect=ConnectionError("connection refused") if list_error else None), \
                 mock.patch("ollama.delete") as delete:
             result = CliRunner().invoke(cli, ["delete-model", tag])
         return json.loads(result.output), delete
@@ -222,6 +223,17 @@ class LowMemoryCliTests(unittest.TestCase):
                                     ["gemma4:e4b-it-qat", "gemma4:e4b-nvfp4"])
         self.assertTrue(data["success"])
         delete.assert_called_once_with(model="gemma4:e4b-nvfp4")
+
+    def test_delete_of_another_model_does_not_ask_ollama(self):
+        data, delete = self._delete("gemma4:12b-it-qat", "gemma4:e4b-it-qat", [], list_error=True)
+        self.assertTrue(data["success"])
+        delete.assert_called_once_with(model="gemma4:12b-it-qat")
+
+    def test_delete_without_ollama_reports_the_error(self):
+        data, delete = self._delete("gemma4:e4b-nvfp4", "gemma4:e4b-it-qat", [], list_error=True)
+        self.assertFalse(data["success"])
+        self.assertIn("connection refused", data["error"])
+        delete.assert_not_called()
 
     def test_delete_takes_the_default_after_set_up_notes_later(self):
         data, delete = self._delete("gemma4:e4b-it-qat", "gemma4:e4b-it-qat",
