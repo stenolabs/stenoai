@@ -1639,6 +1639,31 @@ def _worse_than_existing(result: dict, existing: str) -> Optional[str]:
     return reason
 
 
+def _much_shorter_than(text: str, existing: str) -> bool:
+    """True when ``text`` holds less than half the letters and digits of a
+    transcript part the note already has.
+
+    Only for a re-transcription whose summary failed: it keeps the note as it
+    was rather than trade a transcript for a fragment ("Yes, okay.", or
+    "Thank you." that Whisper hears in silence) that also has no notes to
+    show for it. The time and speaker in front of a line are not speech.
+    """
+    def speech(transcript: str) -> str:
+        # Neither a "Resumed" separator nor a silent part is speech.
+        return '\n'.join(
+            line for line in (raw.strip() for raw in transcript.splitlines())
+            if line and line != _SILENCE_SENTINEL and not _RESUMED_SEPARATOR_RE.match(line)
+        )
+
+    existing = speech(existing)
+    if not existing:
+        return False
+    found, known = (
+        sum(ch.isalnum() for ch in _without_labels(t)) for t in (speech(text), existing)
+    )
+    return found * 2 < known
+
+
 def _keep_transcript_if_worse(result: dict, existing: str) -> None:
     """End a re-transcription that would trade ``existing`` for less."""
     worse = _worse_than_existing(result, existing)
@@ -1898,6 +1923,17 @@ def _read_note_edits(summary_path: Path) -> dict:
         'is_diarised': bool(data.get('is_diarised')),
         'is_live_transcript': bool(data.get('session_info', {}).get('is_live_transcript')),
     }
+
+
+def _without_md_section(markdown: str, heading: str) -> str:
+    """``markdown`` without its ``## <heading>`` section (up to the next ``## ``)."""
+    kept, skipping = [], False
+    for line in markdown.split('\n'):
+        if line.startswith('## '):
+            skipping = line[3:].strip().lower() == heading.lower()
+        if not skipping:
+            kept.append(line)
+    return '\n'.join(kept).strip()
 
 
 def _take_over_newer_transcript(existing_data: dict, summary_path: Path,
@@ -4936,6 +4972,11 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 print(f"STREAM_ERROR:The current summary could not be backed up: {e}", flush=True)
                 sys.exit(1)
 
+        # Set by a re-transcription whose text is much shorter than the note's:
+        # if its summary fails too, nothing is saved (below).
+        much_shorter = False
+        # The safety copies this re-transcription makes before its first write.
+        retranscribe_backups = []
         # Re-transcribe (#266): re-run ASR on the ORIGINAL recording with the
         # CURRENT global engine/model/language settings, then fall through into
         # the normal summarise+rewrite path below so the rewritten note carries a
@@ -5034,21 +5075,25 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 # shorter fragment.
                 if len(old_parts) == 1 + len(continued):
                     _keep_transcript_if_worse(segment_result, old_parts[len(results)])
+                    much_shorter = much_shorter or _much_shorter_than(
+                        segment_result.get("transcript_text") or "", old_parts[len(results)])
                 results.append(segment_result)
             if len(old_parts) != 1 + len(continued):
                 # A separator is missing, so the parts can only be compared
                 # as a whole.
                 coverages = [r["window_coverage"] for r in results if r.get("window_coverage") is not None]
+                whole = "\n".join(
+                    t for t in ((r.get("transcript_text") or "").strip() for r in results)
+                    if t != _SILENCE_SENTINEL
+                )
                 _keep_transcript_if_worse(
                     {
-                        "transcript_text": "\n".join(
-                            t for t in ((r.get("transcript_text") or "").strip() for r in results)
-                            if t != _SILENCE_SENTINEL
-                        ),
+                        "transcript_text": whole,
                         "window_coverage": min(coverages) if coverages else None,
                     },
                     existing_data.get('transcript') or '',
                 )
+                much_shorter = _much_shorter_than(whole, existing_data.get('transcript') or '')
             transcribe_result = results[0]
 
             # Mirror process_streaming's `## Transcript` content exactly:
@@ -5124,7 +5169,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # finds copies by that stem only, and the note itself (copied
             # here) holds every continued segment's text.
             try:
-                _backup_meeting_files(
+                retranscribe_backups = _backup_meeting_files(
                     (summary_path, _output_dir / f"{stem}_speakers.json",
                      recorder._transcript_file_path(recording))
                 )
@@ -5178,43 +5223,77 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             existing_session_info, transcript, get_config().get_language()
         )
 
-        # Use streaming summarization (same as new recordings)
+        # Use streaming summarization (same as new recordings). Creating the
+        # summarizer already fails when the AI service is not set up: after a
+        # re-transcription that is a failed summary like any other (below).
+        _stream_error = None
         if recorder.summarizer is None:
-            from src.summarizer import OllamaSummarizer
-            recorder.summarizer = OllamaSummarizer()
-        _set_call_context(recorder.summarizer, summary_path.parent, _summary_stem(summary_path))
+            try:
+                from src.summarizer import OllamaSummarizer
+                recorder.summarizer = OllamaSummarizer()
+            except Exception as e:
+                if not retranscribe:
+                    raise
+                _stream_error = e
+        if _stream_error is None:
+            _set_call_context(recorder.summarizer, summary_path.parent, _summary_stem(summary_path))
 
         print("Generating summary...", flush=True)
         streamed_chunks = []
         # Same watchdog-liveness cover as process_streaming: model load +
         # prompt eval is silent until the first streamed token.
         summary_heartbeat = _start_summary_heartbeat()
-        _stream_error = None
         try:
-            for chunk in recorder.summarizer.summarize_transcript_streaming(
-                transcript, duration_minutes, output_language, notes_text,
-                progress_callback=_emit_progress,
-            ):
-                summary_heartbeat.set()
-                encoded = base64.b64encode(chunk.encode('utf-8')).decode('ascii')
-                sys.stdout.write(f"CHUNK:{encoded}\n")
-                sys.stdout.flush()
-                streamed_chunks.append(chunk)
-            streamed_md = _summary_from_model(streamed_chunks)
+            if _stream_error is None:
+                for chunk in recorder.summarizer.summarize_transcript_streaming(
+                    transcript, duration_minutes, output_language, notes_text,
+                    progress_callback=_emit_progress,
+                ):
+                    summary_heartbeat.set()
+                    encoded = base64.b64encode(chunk.encode('utf-8')).decode('ascii')
+                    sys.stdout.write(f"CHUNK:{encoded}\n")
+                    sys.stdout.flush()
+                    streamed_chunks.append(chunk)
+                streamed_md = _summary_from_model(streamed_chunks)
         except Exception as e:
             _stream_error = e
         finally:
             summary_heartbeat.set()
 
+        # After a re-transcription whose summary failed, the fresh transcript
+        # is saved anyway, as process-streaming does: transcribing again may
+        # have taken many minutes, and a note that had no transcript (its
+        # processing never finished) has no other way to get one. The note
+        # keeps the summary it had, marked stale, or stays without notes.
+        summary_failed = False
         if _stream_error is not None:
             logger.error(f"Summarization failed: {_stream_error}")
             # The renderer's parser reads STREAM_ERROR line-by-line, so a
             # message containing newlines (tracebacks can) would be truncated
             # to its first line. Flatten newlines into spaces so the whole
             # message survives on one line.
-            err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ')
-            print(f"STREAM_ERROR:{err_msg}", flush=True)
-            sys.exit(1)
+            err_msg = error_text(_stream_error).replace('\n', ' ').replace('\r', ' ').strip()
+            # Some errors (a bare TimeoutError) have no text.
+            stream_error_line = f"STREAM_ERROR:{err_msg or type(_stream_error).__name__}"
+            # A re-transcription that found much less than the note holds is
+            # not saved without notes either: the note stays as it was, as
+            # after any failed summary. Its transcript may be the better one.
+            # That holds for a note whose transcription had failed too: its
+            # message is under Summary, never in the transcript, and what
+            # transcript it has is the live text or a continuation. Without
+            # one it has no speech, and a fragment is saved (_much_shorter_than).
+            if not retranscribe or much_shorter:
+                if much_shorter:
+                    logger.info("Re-transcription not saved: its summary failed and it is much shorter than the current transcript")
+                    # Nothing was written, so a copy that still matches its
+                    # file byte for byte backs up nothing; one that does not
+                    # (the file changed meanwhile) stays.
+                    for backup in retranscribe_backups:
+                        _discard_unneeded_backup(Path(backup))
+                print(stream_error_line, flush=True)
+                sys.exit(1)
+            # Printed once the note is saved, as STREAM_COMPLETE is.
+            summary_failed = True
 
         # Regenerate the title when explicitly forced OR when the note still has
         # an auto/placeholder name. The latter is the common case now that the
@@ -5228,7 +5307,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # `not session_name` guards a note whose title is null/empty: it should
         # be named (treat as auto), and it must short-circuit before the regex
         # since re.match(None) raises.
-        if regenerate_title or not session_name or _AUTO_NAMED_PATTERN.match(session_name):
+        if not summary_failed and (
+                regenerate_title or not session_name or _AUTO_NAMED_PATTERN.match(session_name)):
             # generate_title logs its own failure detail and returns None rather
             # than raising, so a failure just leaves the current name standing.
             generated_title = recorder.summarizer.generate_title(
@@ -5250,7 +5330,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # once for BOTH .md and .json meetings (above the format branch below).
         # Only snapshot an existing file — a brand-new meeting has nothing to
         # back up.
-        if summary_path.exists():
+        # Not when the summary failed: the note keeps the one it has.
+        if summary_path.exists() and not summary_failed:
             from src import reports as _reports
             _backup_md = report_store.read_meeting(summary_path)["summary_markdown"]
             if _backup_md.strip():
@@ -5273,9 +5354,12 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 report_store.save_sidecar(summary_path, _sidecar)
 
         # Read now, so nothing slow stands between re-reading My notes and the write.
-        parsed = recorder._parse_streamed_markdown(streamed_md)
-        listed = _listed_participants(streamed_md) if summary_path.suffix == '.md' else parsed["participants"]
-        people = _people_to_restore(summary_path.parent, _summary_stem(summary_path), listed)
+        if summary_failed:
+            parsed, people = None, []
+        else:
+            parsed = recorder._parse_streamed_markdown(streamed_md)
+            listed = _listed_participants(streamed_md) if summary_path.suffix == '.md' else parsed["participants"]
+            people = _people_to_restore(summary_path.parent, _summary_stem(summary_path), listed)
 
         # The note stayed readable while the summary streamed: re-read the
         # title, folders and My notes right before the write (the same idea as
@@ -5290,6 +5374,37 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         notes_stale = _take_over_newer_transcript(
             existing_data, summary_path, transcript_at_start, retranscribe)
         notes_text = existing_data.get('user_notes')
+        # Without a new summary the note keeps what it holds now (it stayed
+        # readable while this ran): notes it had no longer cover the new
+        # transcript, and a note without notes stays so ("Generate notes" is
+        # offered for both). A failed transcription's message is no summary.
+        no_notes = False
+        if summary_failed:
+            if summary_path.suffix == '.md':
+                current = _parse_meeting_markdown(summary_path)
+            else:
+                current = json.loads(summary_path.read_text(encoding='utf-8'))
+            current_info = current.get('session_info') or {}
+            was_failed = bool(current_info.get('transcription_failed'))
+            # A note without notes may still list its participants (confirmed
+            # speakers, a caller): they stay, the failure message does not.
+            streamed_md = report_store.read_meeting(summary_path)["summary_markdown"].strip()
+            if was_failed:
+                streamed_md = _without_md_section(streamed_md, 'Summary')
+            no_notes = (was_failed or current_info.get('notes_generated') is False
+                        or not _without_md_section(streamed_md, 'Participants'))
+            if not no_notes:
+                notes_stale = True
+            if summary_path.suffix != '.md':
+                for key in ('summary', 'participants', 'discussion_areas', 'key_points', 'action_items'):
+                    # A field removed meanwhile stays removed.
+                    existing_data[key] = current.get(key, '' if key == 'summary' else [])
+                if was_failed:
+                    existing_data['summary'] = ''
+                    for key in ('discussion_areas', 'key_points', 'action_items'):
+                        existing_data[key] = []
+                    for key in ('transcription_failed', 'reprocessable', 'error'):
+                        existing_data.setdefault('session_info', {}).pop(key, None)
 
         # Save updated summary
         if summary_path.suffix == '.md':
@@ -5333,6 +5448,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 md_meta['continued_recordings'] = existing_data['continued_recordings']
             if notes_stale:
                 md_meta['notes_stale'] = True
+            if no_notes:
+                md_meta['notes_generated'] = False
             for k, v in md_meta.items():
                 if v is None:
                     md_lines.append(f'{k}: null')
@@ -5361,16 +5478,20 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, '\n'.join(md_lines))
             )
-            _write_original_snapshot(summary_path)
+            # The snapshot is the model's own text: none was written this time.
+            if not summary_failed:
+                _write_original_snapshot(summary_path)
         else:
             # JSON format: parse streamed markdown into structured fields
-            existing_data.update({
-                "summary": parsed.get("summary", "") or "",
-                "participants": people or parsed["participants"],
-                "discussion_areas": parsed.get("discussion_areas", []) or [],
-                "key_points": parsed.get("key_points", []) or [],
-                "action_items": parsed.get("action_items", []) or [],
-            })
+            # (a failed summary leaves the fields the note has).
+            if not summary_failed:
+                existing_data.update({
+                    "summary": parsed.get("summary", "") or "",
+                    "participants": people or parsed["participants"],
+                    "discussion_areas": parsed.get("discussion_areas", []) or [],
+                    "key_points": parsed.get("key_points", []) or [],
+                    "action_items": parsed.get("action_items", []) or [],
+                })
             # The regenerated summary covers the full transcript, unless that
             # changed meanwhile. Clear both cues that tell the UI to
             # offer Generate notes; the .md branch does the same by omitting
@@ -5380,6 +5501,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             session_info.pop("notes_stale", None)
             if notes_stale:
                 session_info["notes_stale"] = True
+            if no_notes:
+                session_info["notes_generated"] = False
             recorder.save_note_with_transcripts(
                 lambda: _atomic_write_text(summary_path, json.dumps(existing_data, indent=2))
             )
@@ -5400,6 +5523,12 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                 _persist_speaker_sidecar(*_pending_sidecar)
             except Exception as sidecar_err:
                 logger.warning(f"Could not update the speaker analysis: {sidecar_err}")
+
+        if summary_failed:
+            # The transcript is saved, the notes are not: still a failure for
+            # the app, which names the cause and offers Generate notes.
+            print(stream_error_line, flush=True)
+            sys.exit(1)
 
         print("STREAM_COMPLETE", flush=True)
 
