@@ -14351,8 +14351,11 @@ function getOllamaEnv() {
     if (key.toUpperCase() === 'OLLAMA_HOST') delete env[key];
   }
   env.OLLAMA_HOST = '127.0.0.1:11434';
-  // No requests to ollama.com for model recommendations (as on the backend).
-  env.OLLAMA_NO_CLOUD ??= '1';
+  // Ollama asks ollama.com for its cloud models and recommendations on its own.
+  // Steno uses neither (as on the backend). What the user set stays.
+  const noCloudSet = Object.keys(env).some((key) =>
+    (process.platform === 'win32' ? key.toUpperCase() : key) === 'OLLAMA_NO_CLOUD');
+  if (!noCloudSet) env.OLLAMA_NO_CLOUD = '1';
   if (process.platform === 'darwin') {
     const existing = env.DYLD_LIBRARY_PATH || '';
     env.DYLD_LIBRARY_PATH = existing ? `${ollamaDir}:${existing}` : ollamaDir;

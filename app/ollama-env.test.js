@@ -30,16 +30,25 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   });
 }
 
-for (const [set, expected] of [[{}, '1'], [{ OLLAMA_NO_CLOUD: '0' }, '0']]) {
-  test(`ollama serve does not use Ollama's cloud unless the user says so (${JSON.stringify(set)})`, () => {
+for (const [platform, set, expected] of [
+  ['darwin', {}, { OLLAMA_NO_CLOUD: '1' }],
+  ['linux', {}, { OLLAMA_NO_CLOUD: '1' }],
+  ['win32', {}, { OLLAMA_NO_CLOUD: '1' }],
+  ['linux', { OLLAMA_NO_CLOUD: '0' }, { OLLAMA_NO_CLOUD: '0' }],
+  // Names are case-insensitive on Windows only.
+  ['win32', { ollama_no_cloud: '0' }, { ollama_no_cloud: '0' }],
+  ['linux', { ollama_no_cloud: '0' }, { ollama_no_cloud: '0', OLLAMA_NO_CLOUD: '1' }],
+]) {
+  test(`ollama serve does not use Ollama's cloud unless the user says so (${platform}, ${JSON.stringify(set)})`, () => {
     const sandbox = {
       app: { isPackaged: false },
       path,
       __dirname,
-      process: { platform: 'linux', resourcesPath: '/r' },
+      process: { platform, resourcesPath: '/r' },
       getBackendEnv: () => ({ ...set }),
     };
     vm.runInNewContext(`${fn.getText(file)}\nresult = getOllamaEnv();`, sandbox);
-    assert.equal(sandbox.result.OLLAMA_NO_CLOUD, expected);
+    const found = Object.entries(sandbox.result).filter(([key]) => key.toUpperCase() === 'OLLAMA_NO_CLOUD');
+    assert.deepEqual(Object.fromEntries(found), expected);
   });
 }
