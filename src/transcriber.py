@@ -56,7 +56,7 @@ from src.speaker_suggestions import (
     determine_recording_type,
 )
 from src.subprocess_env import credential_free_env
-from src.whisper_silence import read_first_sounds, read_part, split_at_silence
+from src.whisper_silence import misses_speech, read_first_sounds, read_part, split_at_silence
 
 logger = logging.getLogger(__name__)
 
@@ -3575,12 +3575,22 @@ class WhisperTranscriber:
         except Exception as e:
             logger.error("Audio conversion error: %s", e)
         # Clean up the (empty or partial) temp output before falling back.
-        try:
-            if converted_path.exists():
-                converted_path.unlink()
-        except OSError:
-            pass
+        _unlink_temporary_audio(converted_path, "16 kHz")
         return audio_filepath, None
+
+    def _whisper_missed_speech(self, audio_filepath: Path, result: dict) -> bool:
+        """``misses_speech`` for the recording as it was before pre-processing,
+        which can make the noise as loud as the speech."""
+        path = audio_filepath
+        try:
+            path, _duration = self._convert_to_16khz(audio_filepath)
+            return misses_speech(path, result.get("segments") or [])
+        except Exception as e:  # the transcript is there, and must not be lost
+            logger.warning("Could not check for missing speech: %s", e)
+            return False
+        finally:
+            if path != audio_filepath:
+                _unlink_temporary_audio(path, "16 kHz")
 
     def _run_whisper_cpp(self, audio_filepath: Path, language: str) -> dict:
         """Call into pywhispercpp on the converted 16 kHz mono WAV.
@@ -3817,6 +3827,10 @@ class WhisperTranscriber:
                 )
                 result = self._run_whisper_cpp(transcribe_path, language)
                 result["engine"] = "whisper.cpp-fallback"
+
+            if result.get("engine") in ("whisper.cpp", "whisper.cpp-fallback"):
+                # The caller then keeps the recording (see _batch_has_gaps in simple_recorder).
+                result["unheard_audio"] = self._whisper_missed_speech(audio_filepath, result)
 
             transcript = result.get("text")
             logger.info(f"Transcription completed. Length: {len(transcript) if transcript else 0} characters")
@@ -4333,7 +4347,8 @@ class WhisperTranscriber:
                     sys_result if system_segments else None,
                 ),
                 # The provider heard nothing in part of the audio, or on one
-                # whole channel, although it is not silent.
+                # whole channel, although it is not silent, or Whisper hardly
+                # anything after a long, noisy start.
                 "unheard_audio": any(
                     r and (r.get("unheard_audio") or r.get("empty_despite_signal"))
                     for r in (mic_result, sys_result)
