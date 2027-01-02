@@ -4348,7 +4348,7 @@ class WhisperTranscriber:
                 ),
                 # The provider heard nothing in part of the audio, or on one
                 # whole channel, although it is not silent, or Whisper hardly
-                # anything after a long, noisy start.
+                # anything after a long, noisy pause.
                 "unheard_audio": any(
                     r and (r.get("unheard_audio") or r.get("empty_despite_signal"))
                     for r in (mic_result, sys_result)

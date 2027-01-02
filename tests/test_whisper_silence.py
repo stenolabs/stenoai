@@ -229,19 +229,109 @@ class MissesSpeechTests(unittest.TestCase):
     def test_a_chinese_sentence_is_shorter(self):
         self.assertFalse(self.unheard("警方正在寻找这辆汽车的司机请联系我们", self.noise(40), speech()))
 
+    def after_talking(self, *texts):
+        """With these texts, for ten sentences, a noisy pause and ten more sentences."""
+        talk = [speech()] * 10
+        length = sum(map(len, talk)) / RATE
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, *talk, self.noise(40), *talk)
+            spoken = {"text": self.SENTENCE * 10, "start": 0, "end": length}
+            return misses_speech(path, [
+                spoken, *({"text": text, "start": length + 40, "end": 2 * length + 40} for text in texts)
+            ])
+
+    def test_a_noisy_pause_in_the_middle(self):
+        self.assertTrue(self.after_talking())
+        self.assertTrue(self.after_talking("Vielen Dank."))
+        self.assertFalse(self.after_talking("Der Rat stimmt morgen über den neuen Haushalt ab. " * 10))
+
+    def test_what_was_written_before_the_pause_does_not_count(self):
+        self.assertTrue(self.after_talking(f" {self.SENTENCE * 10}".upper()))
+
+    def test_every_noisy_pause_is_looked_at(self):
+        talk = [speech()] * 10
+        length = sum(map(len, talk)) / RATE
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, *talk, self.noise(40), *talk, self.noise(40), *talk)
+            heard = [
+                {"text": f"{number} {self.SENTENCE * 10}", "start": at, "end": at + length}
+                for number, at in enumerate((0, length + 40, 2 * length + 80))
+            ]
+            self.assertFalse(misses_speech(path, heard))
+            self.assertTrue(misses_speech(path, heard[:2]))
+
+    def test_louder_noise_or_quiet_speech_before_does_not_hide_a_pause(self):
+        quiet = (speech() * .05).astype("<i2")
+        for before in (self.noise(60, level=150), np.concatenate([quiet] * 8)):
+            start = len(before) / RATE + 60
+            parts = (before, self.noise(60), *[quiet] * 3)
+            self.assertTrue(self.unheard("Vielen Dank.", *parts, start=start))
+            self.assertFalse(self.unheard(self.SENTENCE * 3, *parts, start=start))
+
+    def test_noise_that_drops_shortly_before_the_speech(self):
+        parts = (self.noise(100, level=60), self.noise(15), *[speech()] * 3)
+        self.assertTrue(self.unheard("", *parts, start=115))
+        self.assertFalse(self.unheard(self.SENTENCE * 3, *parts, start=115))
+
+    def test_speech_that_starts_quietly_is_one_start(self):
+        quiet = (np.concatenate([speech()] * 3) * .05).astype("<i2")
+        louder = [speech()] * 3
+        start, middle = 40, 40 + len(quiet) / RATE
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, self.noise(40), quiet, *louder)
+            self.assertFalse(misses_speech(path, [
+                {"text": self.SENTENCE * 3, "start": start, "end": middle},
+                {"text": self.SENTENCE * 3, "start": middle, "end": middle + len(quiet) / RATE},
+            ]))
+            self.assertTrue(misses_speech(path, []))
+
+    def test_a_quiet_first_sound_does_not_hide_a_pause(self):
+        for shift in range(10):
+            sound = (np.random.default_rng(2).normal(size=RATE // 2) * 40).astype("<i2")
+            parts = (self.noise(40 + shift / 10), sound, *[speech()] * 3)
+            self.assertTrue(self.unheard("", *parts), shift)
+
+    def test_noise_that_drops_at_the_start_does_not_use_up_the_pause(self):
+        parts = (self.noise(25.4, level=100), self.noise(20, level=210), self.noise(10.2), speech())
+        self.assertTrue(self.unheard("Vielen Dank.", *parts, start=55.6))
+        self.assertFalse(self.unheard(self.SENTENCE, *parts, start=55.6))
+
+    def test_quiet_speech_after_noise_that_rises_at_the_start(self):
+        quiet = (np.concatenate([speech()] * 3) * .03).astype("<i2")
+        parts = (self.noise(25), self.noise(15, level=30), quiet, *[speech()] * 3)
+        loud = 40 + len(quiet) / RATE
+        self.assertTrue(self.unheard(self.SENTENCE * 3, *parts, start=loud))  # the quiet part is missing
+        self.assertFalse(self.unheard(self.SENTENCE * 6, *parts, start=40))
+
+    def test_talking_at_a_medium_level_is_no_pause(self):
+        medium = (np.concatenate([speech()] * 5) * .15).astype("<i2")
+        start = len(medium) / RATE + 5
+        self.assertFalse(self.unheard("Ja.", medium, self.noise(5), *[speech()] * 3, start=start))
+
+    def test_a_sentence_may_come_again_later(self):
+        talk = [speech()] * 12
+        length = sum(map(len, talk)) / RATE
+        again = {"text": self.SENTENCE, "start": length + 40, "end": length + 40 + SECONDS}
+        for first, missed in ((1, False), (length - 8, True)):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = write(tmp, *talk, self.noise(40), speech())
+                said = {"text": self.SENTENCE, "start": first, "end": first + 7}
+                self.assertEqual(misses_speech(path, [said, again]), missed)
+
+    def test_a_pause_of_up_to_twenty_seconds_is_not_checked(self):
+        for seconds, checked in ((18, False), (22, True)):
+            self.assertEqual(self.unheard("", speech(), self.noise(seconds), *[speech()] * 3), checked)
+
     def test_other_recordings_are_not_kept(self):
         for parts in (
             (speech(),),
             (self.noise(15), speech()),
             (self.noise(60),),
-            (speech(), self.noise(40), speech()),
+            (speech(), self.noise(15), speech()),
             (silence(40), speech()),
             (self.noise(40, level=400), speech()),  # not faint
         ):
             self.assertFalse(self.unheard("Vielen Dank.", *parts))
-        typing = np.full(10 * RATE, 1000, dtype="<i2")
-        parts = (self.noise(40), *[speech()] * 2, self.noise(30), typing)
-        self.assertFalse(self.unheard(self.SENTENCE * 2, *parts, end=46))
 
     def test_a_failed_check_costs_no_transcript(self):
         transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
