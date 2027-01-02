@@ -72,3 +72,84 @@ test('a note with notes shows the editing tip at its body', async ({ launchApp }
   await expect(tip).toHaveAttribute('data-tip-id', 'note-edit');
   await expect(tip).toBeVisible();
 });
+
+// Whether the point at the middle of each control is the control itself.
+async function reachable(page: import('@playwright/test').Page, ids: string[]) {
+  return page.evaluate((list) => list.map((id) => {
+    const el = document.querySelector(`[data-testid="${id}"]`);
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && el.contains(hit);
+  }), ids);
+}
+
+// Right above the note body sit the My notes / Summary toggle and its menu
+// arrow: the tip must leave both reachable, in the smallest window (1000x600,
+// app/main.js), a small one and the usual one, where a long note leaves no
+// room below it.
+for (const [width, height] of [[1000, 600], [1024, 680], [1188, 844]] as const) {
+  test(`the editing tip leaves the note view toggle free at ${width}x${height}`, async ({ launchApp }) => {
+    const { app, page } = await launchApp({
+      mockIpc: true,
+      env: { ...env, STENOAI_E2E_SEED_MEETING: '1', STENOAI_E2E_EDIT_MARKDOWN: '1' },
+    });
+    await app.evaluate(({ BrowserWindow }, [w, h]) => {
+      BrowserWindow.getAllWindows()[0]!.setContentSize(w, h);
+    }, [width, height]);
+    await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(height);
+    await page.evaluate(() => { window.location.hash = `#/meetings/${encodeURIComponent('epsilon_summary.md')}`; });
+    // A long note, as most are: no room below it in either window.
+    await page.addStyleTag({ content: '[data-tip-anchor="note-body"] { min-height: 1200px; }' });
+    const tip = page.getByTestId('first-run-tip');
+    await expect(tip).toHaveAttribute('data-tip-id', 'note-edit');
+    await expect(tip).toBeVisible();
+    await expect(tip).toBeInViewport({ ratio: 1 });
+    const toggle = page.getByTestId('note-view-toggle');
+    const overlaps = () => page.evaluate(() => {
+      const a = document.querySelector('[data-testid="first-run-tip"]')!.getBoundingClientRect();
+      const b = document.querySelector('[data-testid="note-view-toggle"]')!.getBoundingClientRect();
+      return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    });
+    // Let the tip settle (its anchor poll runs every 400 ms).
+    await page.waitForTimeout(900);
+    expect(await overlaps()).toBe(false);
+    // Nothing lies over either control where it is now: no click here, since
+    // Playwright's would scroll first.
+    expect(await reachable(page, ['tab-notes', 'tab-summary', 'note-view-menu-trigger'])).toEqual([true, true, true]);
+    await page.getByTestId('tab-summary').click();
+    await expect(page.getByTestId('tab-summary')).toHaveAttribute('aria-selected', 'true');
+    await expect(toggle).toBeVisible();
+  });
+}
+
+test('a scrolled note keeps the editing tip off the toolbar', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { ...env, STENOAI_E2E_SEED_MEETING: '1', STENOAI_E2E_EDIT_MARKDOWN: '1' },
+  });
+  await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.setContentSize(1024, 680); });
+  await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(680);
+  await page.evaluate(() => { window.location.hash = `#/meetings/${encodeURIComponent('epsilon_summary.md')}`; });
+  await page.addStyleTag({ content: '[data-tip-anchor="note-body"] { min-height: 1200px; }' });
+  const tip = page.getByTestId('first-run-tip');
+  await expect(tip).toBeVisible();
+  // Scroll the note's top well under the toolbar.
+  const [visibility, scrolled, bodyTop, tipTop, areaTop] = await page.evaluate(async () => {
+    const body = document.querySelector('[data-tip-anchor="note-body"]')!;
+    let area = body.parentElement;
+    while (area && !['auto', 'scroll'].includes(getComputedStyle(area).overflowY)) area = area.parentElement;
+    area!.scrollTop = 500;
+    await new Promise((done) => setTimeout(done, 900));
+    const card = document.querySelector('[data-testid="first-run-tip"]') as HTMLElement;
+    // Where it is placed (its style): the card eases into a new place, so its
+    // box can still be on the way.
+    return [card.style.visibility, area!.scrollTop, body.getBoundingClientRect().top,
+      parseFloat(card.style.top), area!.getBoundingClientRect().top] as const;
+  });
+  // The note really scrolled under the toolbar, and the tip still shows.
+  expect(scrolled).toBe(500);
+  expect(bodyTop).toBeLessThan(areaTop);
+  expect(visibility).toBe('visible');
+  expect(tipTop).toBeGreaterThanOrEqual(areaTop);
+});

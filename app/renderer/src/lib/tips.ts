@@ -13,6 +13,9 @@ export interface TipDefinition {
   matches: (route: string) => boolean;
   /** CSS selector of the element the tip points at. */
   anchor: string;
+  /** False when the space above the anchor holds controls of its own, which
+   *  the tip must not cover: it then goes below the anchor or inside it. */
+  above?: boolean;
   title: () => string;
   body: () => string;
 }
@@ -41,6 +44,8 @@ export const TIPS: readonly TipDefinition[] = [
     id: 'note-edit',
     matches: (route) => route.startsWith('/meetings/') && route !== '/meetings/processing',
     anchor: '[data-tip-anchor="note-body"]',
+    // Right above the body sit the My notes / Summary toggle and its menu.
+    above: false,
     title: () => t('tips.noteEdit.title'),
     body: () => t('tips.noteEdit.body'),
   },

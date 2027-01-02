@@ -17,16 +17,31 @@ interface Placement {
   side: 'above' | 'below' | 'inside';
 }
 
-function place(anchor: DOMRect, height: number): Placement {
+/** Where the anchor's scrolling area starts: above it sits the toolbar
+ *  (New note, Recording options), which a tip must not cover either. */
+function scrollAreaTop(el: Element): number {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === 'auto' || overflowY === 'scroll') return node.getBoundingClientRect().top;
+  }
+  return 0;
+}
+
+function place(anchor: DOMRect, height: number, above = true, areaTop = 0): Placement | null {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const width = Math.min(WIDTH, vw - 2 * MARGIN);
   const clampLeft = (x: number) => Math.max(MARGIN, Math.min(x, vw - MARGIN - width));
+  const minTop = Math.max(MARGIN, areaTop);
   const fitsBelow = anchor.bottom + GAP + height <= vh - MARGIN;
-  const fitsAbove = anchor.top - GAP - height >= MARGIN;
+  const fitsAbove = above && anchor.top - GAP - height >= minTop;
   if (!fitsBelow && !fitsAbove) {
+    const top = Math.max(anchor.top, minTop) + 12;
+    // A tip kept off the space above its anchor waits for a scroll rather
+    // than run off the bottom of the window.
+    if (!above && top + height > vh - MARGIN) return null;
     return {
-      top: Math.max(anchor.top, MARGIN) + 12,
+      top,
       left: clampLeft(anchor.right - width - 12),
       arrowX: 0,
       side: 'inside',
@@ -69,11 +84,13 @@ export function FirstRunTips({ route, blocked }: { route: string; blocked: boole
         if (!anchor || dialogOpen) { setPlacement(null); return; }
         const rect = anchor.getBoundingClientRect();
         // Only beside an anchor the viewer can see: off-screen, it waits for a scroll.
-        if ((rect.width === 0 && rect.height === 0) || rect.bottom < 0 || rect.top > window.innerHeight) {
+        const areaTop = scrollAreaTop(anchor);
+        if ((rect.width === 0 && rect.height === 0) || rect.bottom <= areaTop || rect.top > window.innerHeight) {
           setPlacement(null);
           return;
         }
-        const next = place(rect, cardRef.current?.offsetHeight ?? 110);
+        const next = place(rect, cardRef.current?.offsetHeight ?? 110, tip.above !== false, areaTop);
+        if (!next) { setPlacement(null); return; }
         setPlacement((prev) =>
           prev && prev.top === next.top && prev.left === next.left && prev.side === next.side && prev.arrowX === next.arrowX ? prev : next);
       });
