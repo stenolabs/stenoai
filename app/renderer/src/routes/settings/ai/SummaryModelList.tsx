@@ -123,6 +123,11 @@ export function ModelList() {
     // before.
     const pullTarget = m.mlxTag ?? m.name;
     const isFasterBuildActive = fasterBuild.activeTag === m.mlxTag;
+    // The selected model keeps what runs: only its unused build goes. It is
+    // this card's also when config.json names one of its other builds.
+    const selected = isCurrent || current.data === m.mlxTag || current.data === m.unusedMlxTag;
+    // What the delete button removes is only the unused build.
+    const deletesOnlyUnused = Boolean(m.unusedMlxTag) && (selected || !m.ggufInstalled) && !(m.mlxInstalled && m.mlxTag);
     // A "switch to faster build" pulls the SAME -nvfp4 tag a general "Select"
     // would, and usePullModel's progress listener is a global (unfiltered) IPC
     // subscription -- so it records that tag's progress too. Without this guard
@@ -175,9 +180,6 @@ export function ModelList() {
       // that: a stuck confirm dialog on a model with no GGUF blob.
       // Until the configured model is known, any card could be it.
       if (current.data === undefined) return;
-      // The selected model keeps what runs: only its unused build goes. It is
-      // this card's also when config.json names one of its other builds.
-      const selected = isCurrent || current.data === m.mlxTag || current.data === m.unusedMlxTag;
       const tags: string[] = [];
       if (m.ggufInstalled && !selected) tags.push(m.name);
       if (m.mlxInstalled && m.mlxTag && !selected) tags.push(m.mlxTag);
@@ -227,9 +229,13 @@ export function ModelList() {
         // switch is offered.
         isInstalled={Boolean(m.installed) || Boolean(m.unusedMlxTag)}
         onDeleteModel={onDeleteModel}
-        deleteWhileCurrent={Boolean(m.unusedMlxTag)}
+        deleteWhileCurrent={Boolean(m.unusedMlxTag) && selected}
+        deletesOnlyUnused={deletesOnlyUnused}
         ggufInstalled={Boolean(m.ggufInstalled)}
-        fasterBuildTag={m.installed ? m.mlxTag : m.unusedMlxTag}
+        // An unused build shows too, beside the GGUF one that runs: it is
+        // what the delete button removes.
+        fasterBuildTag={m.unusedMlxTag ?? (m.installed ? m.mlxTag : undefined)}
+        fasterBuildUnused={Boolean(m.unusedMlxTag)}
         fasterBuildInstalled={Boolean(m.mlxInstalled) || Boolean(m.unusedMlxTag)}
         fasterBuildState={isFasterBuildActive ? fasterBuild.state : 'idle'}
         fasterBuildProgress={isFasterBuildActive ? fasterBuild.progress : undefined}

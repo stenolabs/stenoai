@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Check, Loader2, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { t } from '@/i18n';
 
 // Shared formatters used by both ModelList (Ollama) and WhisperModelList.
 // Without these the two lists drift on cosmetic details (size units,
@@ -148,6 +149,11 @@ interface ModelCardProps {
   // build on a Mac with too little memory for it): then the delete button
   // is shown next to "Selected" too, and onDeleteModel deletes only that.
   deleteWhileCurrent?: boolean;
+  // onDeleteModel removes only that unused build: the button says so.
+  deletesOnlyUnused?: boolean;
+  // The MLX build shown by the badge is not used (a Mac with too little
+  // memory for it runs the GGUF build) and can only be deleted.
+  fasterBuildUnused?: boolean;
   // Whether the GGUF id itself was ever actually pulled -- false when
   // "Select" resolved straight to the NVFP4 tag on Apple Silicon, in which
   // case there's nothing to have "switched" from (see the MLX badge tooltip).
@@ -190,6 +196,8 @@ export function ModelCard({
   isInstalled = false,
   onDeleteModel,
   deleteWhileCurrent = false,
+  deletesOnlyUnused = false,
+  fasterBuildUnused = false,
   ggufInstalled = false,
   fasterBuildTag,
   fasterBuildInstalled = false,
@@ -205,8 +213,8 @@ export function ModelCard({
     <button
       type="button"
       onClick={onDeleteModel}
-      aria-label="Delete model"
-      title="Delete this model to free up disk space"
+      aria-label={deletesOnlyUnused ? t('settings.ai.unusedMlx.deleteAria') : 'Delete model'}
+      title={deletesOnlyUnused ? t('settings.ai.unusedMlx.deleteTitle') : 'Delete this model to free up disk space'}
       className="flex size-[28px] cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent"
       style={{ color: 'var(--fg-muted)' }}
     >
@@ -285,7 +293,9 @@ export function ModelCard({
             <span
               className="rounded-[3px] px-1.5 py-px text-[11px]"
               title={
-                ggufInstalled
+                fasterBuildUnused
+                  ? t('settings.ai.unusedMlx.badgeTitle', { tag: fasterBuildTag })
+                  : ggufInstalled
                   ? `Running the MLX build (${fasterBuildTag}) instead of ${name}`
                   : `Downloaded directly as the MLX build (${fasterBuildTag}) -- ${name} was never pulled`
               }

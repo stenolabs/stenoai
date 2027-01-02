@@ -239,6 +239,7 @@ class LowMemoryCliTests(unittest.TestCase):
         data, delete = self._delete("gemma4:e4b-it-qat", "gemma4:e4b-it-qat",
                                     ["gemma4:e4b-it-qat"], deferred=True)
         self.assertTrue(data["success"])
+        delete.assert_called_once_with(model="gemma4:e4b-it-qat")
 
     def test_after_set_up_notes_later_the_default_models_only_nvfp4_build_is_unused(self):
         # Nothing runs yet, so the old NVFP4 build can go (delete-model agrees).
@@ -248,6 +249,7 @@ class LowMemoryCliTests(unittest.TestCase):
         data, delete = self._delete("gemma4:e4b-nvfp4", "gemma4:e4b-it-qat",
                                     ["gemma4:e4b-nvfp4"], deferred=True)
         self.assertTrue(data["success"])
+        delete.assert_called_once_with(model="gemma4:e4b-nvfp4")
 
     def test_without_set_up_notes_later_the_only_nvfp4_build_stays_protected(self):
         with mock.patch("src.config.Config.get_summaries_deferred", return_value=False):

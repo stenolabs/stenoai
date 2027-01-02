@@ -160,16 +160,16 @@ test('on 8 GB an unused NVFP4 build can be deleted, and is not offered to run', 
   // A model without a leftover build has no delete button.
   const other = aiSection.locator('div.rounded-\\[8px\\]', { hasText: 'gemma4:12b-it-qat' });
   await expect(other).toBeVisible();
-  await expect(other.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+  await expect(other.getByRole('button', { name: /Delete/ })).toHaveCount(0);
 
-  await card.getByRole('button', { name: 'Delete model' }).click();
+  await card.getByRole('button', { name: 'Delete unused MLX build' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('gemma4:e4b-nvfp4 (9.5 GB)');
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect
     .poll(() => app.evaluate(() => (global as unknown as { __mockDeletedModels?: string[] }).__mockDeletedModels ?? []))
     .toEqual(['gemma4:e4b-nvfp4']);
-  await expect(card.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: /Delete/ })).toHaveCount(0);
   await expect(card.getByText('MLX model')).toHaveCount(0);
 
   // Select downloads the GGUF build, never the NVFP4 one.
@@ -190,14 +190,18 @@ test('on 8 GB the selected model\'s unused NVFP4 build can be deleted, never the
   const aiSection = page.locator('[data-settings-tab="ai"]');
   const card = aiSection.locator('div.rounded-\\[8px\\]', { hasText: 'gemma4:e2b-it-qat' });
   await expect(card.getByText('Selected', { exact: true })).toBeVisible();
-  await card.getByRole('button', { name: 'Delete model' }).click();
+  // The badge and the button name what goes: the unused build, not the model.
+  await expect(card.getByText('MLX model')).toHaveAttribute('title', 'The MLX build (gemma4:e2b-nvfp4) is not used on this Mac and can be deleted to free up disk space.');
+  await expect(card.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+  await card.getByRole('button', { name: 'Delete unused MLX build' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('gemma4:e2b-nvfp4 (9.5 GB)');
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect
     .poll(() => app.evaluate(() => (global as unknown as { __mockDeletedModels?: string[] }).__mockDeletedModels ?? []))
     .toEqual(['gemma4:e2b-nvfp4']);
-  await expect(card.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: /Delete/ })).toHaveCount(0);
+  await expect(card.getByText('MLX model')).toHaveCount(0);
   await expect(card.getByText('Selected', { exact: true })).toBeVisible();
 });
 
@@ -219,7 +223,7 @@ test('after "Set up notes later" on 8 GB the default model\'s only NVFP4 build c
   // The default is not a choice yet, so the card is not "Selected".
   await expect(card.getByRole('button', { name: 'Select', exact: true })).toBeVisible();
   await expect(card.getByText('Selected', { exact: true })).toHaveCount(0);
-  await card.getByRole('button', { name: 'Delete model' }).click();
+  await card.getByRole('button', { name: 'Delete unused MLX build' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('gemma4:e4b-nvfp4 (9.5 GB)');
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
@@ -240,7 +244,7 @@ test('the selected model has no delete button without an unused build', async ({
   });
   const card = page.locator('[data-settings-tab="ai"] div.rounded-\\[8px\\]', { hasText: 'gemma4:e2b-it-qat' });
   await expect(card.getByText('Selected', { exact: true })).toBeVisible();
-  await expect(card.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: /Delete/ })).toHaveCount(0);
 });
 
 test('a Mac with 16 GB keeps local preselected, with no notice', async ({ launchApp }) => {
