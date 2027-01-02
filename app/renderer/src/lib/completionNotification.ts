@@ -20,19 +20,25 @@
  * regenerate), so `notesGenerated` is false — but the note it appended to
  * already has notes (now stale). Prompting "generate notes?" for a note that
  * already has them is wrong, so a note that already has notes is `note-ready`.
+ *
+ * `summaryFailed`: a transcript-only note because the automatic summary failed.
+ * It is no "generate notes?" prompt, whose click would start the next attempt
+ * and drop the cause unread.
  */
-export type CompletionNotificationKind = 'note-ready' | 'transcript-ready';
+export type CompletionNotificationKind = 'note-ready' | 'transcript-ready' | 'summary-failed';
 
 export function classifyCompletionNotification(input: {
   notesGenerated?: boolean;
   notesAlreadyExist?: boolean;
   transcriptionFailed?: boolean;
   meetingTranscriptionFailed?: boolean;
+  summaryFailed?: boolean;
 }): CompletionNotificationKind {
   const isFailed =
     Boolean(input.transcriptionFailed) || Boolean(input.meetingTranscriptionFailed);
   const hasNotes = Boolean(input.notesGenerated) || Boolean(input.notesAlreadyExist);
-  return hasNotes || isFailed ? 'note-ready' : 'transcript-ready';
+  if (hasNotes || isFailed) return 'note-ready';
+  return input.summaryFailed ? 'summary-failed' : 'transcript-ready';
 }
 
 /**

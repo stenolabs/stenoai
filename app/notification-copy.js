@@ -8,14 +8,26 @@
  * Window options (minus the click wiring) for the note-ready / failure
  * notification. `outcome` feeds the analytics lifecycle tag.
  *
- * Three honest states:
+ * Four honest states:
  *  - hardFailure: processing crashed (or an import never enqueued) so no note was
  *    written — nothing to open; keep the copy neutral.
  *  - failed: a graceful transcription failure DID write a marked note.
+ *  - summaryFailed: the transcript is saved, but its automatic summary failed.
+ *    The note offers "Generate notes" and names the cause if it is known.
  *  - otherwise: the note is genuinely ready — the body IS the note title.
  */
 function buildNoteReadyNotificationOptions(payload) {
-  const { title, failed, hardFailure, actionItemCount } = payload || {};
+  const { title, failed, hardFailure, summaryFailed, actionItemCount } = payload || {};
+  if (summaryFailed && !hardFailure && !failed) {
+    return {
+      title: 'Notes weren’t generated',
+      // One line, cut at the end: what matters comes before the title.
+      body: `Transcript saved. Open ${title ? `"${title}"` : 'the note'} to try again.`,
+      detail: undefined,
+      iconType: 'alert',
+      outcome: 'failed',
+    };
+  }
   return {
     title: hardFailure ? 'Processing failed' : failed ? 'Transcription failed' : 'Note ready',
     body: hardFailure
@@ -34,6 +46,19 @@ function buildNoteReadyNotificationOptions(payload) {
 /** Body text for the transcript-ready "Summarise?" prompt. */
 function buildTranscriptReadyBody(title) {
   return title ? `Summarise "${title}"?` : 'Summarise?';
+}
+
+/**
+ * The transcript-ready notification. Without a configured summary model
+ * ("Set up notes later" in setup) it offers no "Summarise", which could only fail.
+ */
+function buildTranscriptReadyNotificationOptions(title, canSummarise) {
+  return {
+    title: 'Transcript ready',
+    body: canSummarise ? buildTranscriptReadyBody(title) : (title || 'Your note has finished processing'),
+    actions: canSummarise ? [{ type: 'button', text: 'Summarise' }] : [],
+    iconType: 'success',
+  };
 }
 
 /**
@@ -149,6 +174,7 @@ function buildMicrophoneChangedNotificationOptions({ label = null, systemAudio =
 module.exports = {
   buildNoteReadyNotificationOptions,
   buildTranscriptReadyBody,
+  buildTranscriptReadyNotificationOptions,
   buildCaptureErrorBody,
   buildMicOnlyBody,
   buildMicrophoneChangedNotificationOptions,

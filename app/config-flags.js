@@ -25,6 +25,7 @@ const CONFIG_FLAG_DEFAULTS = Object.freeze({
   caller_id_enabled: false,
   keep_running_enabled: false,
   spellcheck_enabled: false,
+  summaries_deferred: false,
 });
 
 // Non-boolean values main reads straight from config.json, with the default
