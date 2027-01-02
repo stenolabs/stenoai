@@ -50,6 +50,12 @@ def _fake_transcribe(texts):
     return fake
 
 
+def _read(note):
+    if note.suffix == ".json":
+        return json.loads(note.read_text())
+    return simple_recorder._parse_meeting_markdown(note)
+
+
 class AppendRecordsRecordingTests(unittest.TestCase):
     def test_md_append_lists_each_continued_recording(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -70,8 +76,8 @@ class AppendRecordsRecordingTests(unittest.TestCase):
                 note.write_text(content)
                 for has_gaps in (True, True, False):
                     simple_recorder._append_segment_to_note(note, "more", 60, has_gaps=has_gaps)
-                text = note.read_text()
-                self.assertEqual(text.count("transcript_gaps"), 1)
+                self.assertEqual(note.read_text().count("transcript_gaps"), 1)
+                self.assertIs(_read(note)["session_info"]["transcript_gaps"], True)
 
     def test_json_append_lists_continued_recording(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -133,7 +139,7 @@ class RetranscribeContinuedNoteTests(unittest.TestCase):
                     with mock.patch.object(simple_recorder, "_batch_has_gaps", return_value=gap):
                         res = self._invoke(note, {"first": "new first"})
                     self.assertEqual(res.exit_code, 0, res.output)
-                    self.assertEqual("transcript_gaps" in note.read_text(), gap)
+                    self.assertIs(_read(note)["session_info"].get("transcript_gaps", False), gap)
 
     def test_silence_fills_no_gap(self):
         with tempfile.TemporaryDirectory() as tmp, \

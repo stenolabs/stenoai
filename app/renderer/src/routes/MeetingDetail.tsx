@@ -2406,7 +2406,10 @@ function DetailContent({
                   // Not while a card above offers the next step (the tip
                   // would sit on its button), nor over an empty note. It
                   // comes with the first notes.
-                  tipAnchor={!notesNotGenerated && hasStructuredNote && !meeting.session_info.transcript_gaps}
+                  tipAnchor={
+                    !notesNotGenerated && hasStructuredNote && !reprocessFailed &&
+                    !(meeting.session_info.transcript_gaps && keptRecordings.data !== 'none')
+                  }
                 />
               ) : summary ? (
                 <section className="flex flex-col gap-3">

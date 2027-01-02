@@ -18,16 +18,20 @@ test('a note with a gap in its transcript offers Re-transcribe', async ({ launch
       STENOAI_E2E_SEED_GAPS_NOTE: '1',
       STENOAI_E2E_RECORDING_AVAILABLE: '1',
       STENOAI_E2E_REPROCESS_PENDING: '1',
+      STENOAI_E2E_TIPS: '1',
     },
   });
   await open(page);
   const hint = page.getByTestId('transcript-gaps');
   await expect(hint).toContainText('Parts of this recording may be missing from the transcript.');
   await expect(page.getByText('A short synthetic summary.')).toBeVisible();
+  // It would cover the button.
+  await expect(page.getByText('Edit right in the note')).not.toBeVisible();
   await hint.getByRole('button', { name: 'Re-transcribe recording' }).click();
   const dialog = page.getByRole('dialog', { name: 'Re-transcribe this recording?' });
   await dialog.getByRole('button', { name: 'Re-transcribe', exact: true }).click();
-  await expect.poll(() => app.evaluate(() => (globalThis as any).__reprocessTest.calls)).toBe(1);
+  await expect.poll(() => app.evaluate(() =>
+    (globalThis as any).__stenoaiE2eReprocessCalls.map((call: any) => call.retranscribe))).toEqual([true]);
   await expect(hint).toHaveCount(0);
 });
 
@@ -66,9 +70,14 @@ test('a refused attempt takes the place of the hint', async ({ launchApp }) => {
 });
 
 test('without its recording the note offers nothing', async ({ launchApp }) => {
-  const { app, page } = await launchApp({ mockIpc: true, env: { STENOAI_E2E_SEED_GAPS_NOTE: '1' } });
+  const { app, page } = await launchApp({
+    mockIpc: true,
+    env: { STENOAI_E2E_SEED_GAPS_NOTE: '1', STENOAI_E2E_TIPS: '1' },
+  });
   await open(page);
   await expect(page.getByText('A short synthetic summary.')).toBeVisible();
   await expect.poll(() => app.evaluate(() => (globalThis as any).__stenoaiE2eRecordingAvailableCalls ?? 0)).toBeGreaterThan(0);
   await expect(page.getByTestId('transcript-gaps')).toHaveCount(0);
+  // Nothing for the tip to cover.
+  await expect(page.getByText('Edit right in the note')).toBeVisible();
 });
