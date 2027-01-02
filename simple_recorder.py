@@ -4931,6 +4931,22 @@ def _backup_meeting_files(paths, stamp=None):
     return backed_up
 
 
+def _discard_unchanged_backups(backups):
+    """Remove each copy from `_backup_meeting_files` that is still byte for
+    byte the file it was made from. Best effort: a copy that cannot be compared
+    or removed stays."""
+    import filecmp
+
+    for backup in backups:
+        backup = Path(backup)
+        original = backup.with_name(backup.name.rsplit('.bak-', 1)[0])
+        try:
+            if filecmp.cmp(original, backup, shallow=False):
+                backup.unlink()
+        except OSError as err:
+            logger.warning(f"Kept the safety copy {backup.name}: {err}")
+
+
 @cli.command()
 @click.argument('summary_file', required=True)
 @click.option('--regenerate-title', is_flag=True, default=False, help='Also regenerate the meeting title')
@@ -4975,6 +4991,8 @@ def reprocess(summary_file, regenerate_title, retranscribe):
         # Set by a re-transcription whose text is much shorter than the note's:
         # if its summary fails too, nothing is saved (below).
         much_shorter = False
+        # The safety copies this re-transcription makes before its first write.
+        retranscribe_backups = []
         # Re-transcribe (#266): re-run ASR on the ORIGINAL recording with the
         # CURRENT global engine/model/language settings, then fall through into
         # the normal summarise+rewrite path below so the rewritten note carries a
@@ -5164,7 +5182,7 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             # finds copies by that stem only, and the note itself (copied
             # here) holds every continued segment's text.
             try:
-                _backup_meeting_files(
+                retranscribe_backups = _backup_meeting_files(
                     (summary_path, _output_dir / f"{stem}_speakers.json",
                      recorder._transcript_file_path(recording))
                 )
@@ -5269,6 +5287,10 @@ def reprocess(summary_file, regenerate_title, retranscribe):
             if not retranscribe or much_shorter:
                 if much_shorter:
                     logger.info("Re-transcription not saved: its summary failed and it is much shorter than the current transcript")
+                    # Nothing was written, so a copy that still matches its
+                    # file byte for byte backs up nothing; one that does not
+                    # (the file changed meanwhile) stays.
+                    _discard_unchanged_backups(retranscribe_backups)
                 print(stream_error_line, flush=True)
                 sys.exit(1)
             # Printed once the note is saved, as STREAM_COMPLETE is.

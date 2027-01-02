@@ -254,6 +254,10 @@ class RetranscribeWithoutNotesTests(unittest.TestCase):
 LONG_TRANSCRIPT = " ".join(f"word{i}" for i in range(100))
 
 
+def _backups(meeting):
+    return sorted(Path(meeting.tmp).rglob("*.bak-*"))
+
+
 class _Saying(FakeTranscriber):
     """Hears ``texts[stem]`` instead of the usual fresh words."""
 
@@ -294,15 +298,52 @@ class MuchShorterRetranscriptionTests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 1, result.output)
                 self.assertIn("STREAM_ERROR:No route to host", result.output)
                 self.assertEqual(self._snapshot(meeting), before)
+                # Nothing was replaced, so no safety copy is left either.
+                self.assertEqual(_backups(meeting), [])
+
+    def test_a_copy_of_a_file_changed_meanwhile_stays(self):
+        from tests.test_reprocess_keeps_meeting_on_failure import _failing_summarizer
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, note = self._meeting(tmp, LONG_TRANSCRIPT)
+            unedited = note.read_text(encoding="utf-8")
+            summarizer = _failing_summarizer()
+            failing = summarizer.summarize_transcript_streaming.side_effect
+
+            def edited_then_failing(*args, **kwargs):
+                # The user edits the note while its summary is written.
+                note.write_text(note.read_text(encoding="utf-8") + "\nEdited.\n", encoding="utf-8")
+                yield from failing(*args, **kwargs)
+
+            summarizer.summarize_transcript_streaming.side_effect = edited_then_failing
+            result = _run(meeting, summarizer=summarizer, transcriber=_Saying({"mtg001": "Yes, okay."}))
+            self.assertEqual(result.exit_code, 1, result.output)
+            kept = _backups(meeting)
+            self.assertEqual([p.name.split(".bak-")[0] for p in kept], ["mtg001_summary.md"])
+            self.assertEqual(kept[0].read_text(encoding="utf-8"), unedited)
+
+    # 21 letters and digits. "[00:00] [Speaker 1] Yes, okay." has 19 with its
+    # labels, which is more than half, and 7 without them, which is not.
+    SHORT_OLD = "Yes okay that works for me"
 
     def test_a_fragment_with_labels_is_compared_without_them(self):
-        old = "\n".join(f"[00:{i:02d}] [Speaker 1] sentence number {i} of the call" for i in range(20))
         with tempfile.TemporaryDirectory() as tmp:
-            meeting, _ = self._meeting(tmp, old)
+            meeting, _ = self._meeting(tmp, self.SHORT_OLD)
             before = self._snapshot(meeting)
             result = _run(meeting, transcriber=_Saying({"mtg001": "[00:00] [Speaker 1] Yes, okay."}))
             self.assertEqual(result.exit_code, 1, result.output)
             self.assertEqual(self._snapshot(meeting), before)
+
+    def test_labelled_words_of_at_least_half_the_length_are_saved(self):
+        # 16 letters and digits without the labels: not much shorter than 21.
+        heard = "[00:00] [Speaker 1] Yes okay that works"
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting, note = self._meeting(tmp, self.SHORT_OLD)
+            result = _run(meeting, transcriber=_Saying({"mtg001": heard}))
+            self.assertEqual(result.exit_code, 1, result.output)
+            text = note.read_text(encoding="utf-8")
+            self.assertIn("Yes okay that works", text)
+            self.assertNotIn("works for me", text)
+            self.assertIn("notes_stale: true", text)
 
     def test_separators_and_silent_parts_are_not_speech(self):
         old = (f"{simple_recorder._SILENCE_SENTINEL}\n\n--- Resumed 10:30 ---\n\nYes.")
@@ -322,6 +363,9 @@ class MuchShorterRetranscriptionTests(unittest.TestCase):
             text = note.read_text(encoding="utf-8")
             self.assertIn("term99", text)
             self.assertIn("notes_stale: true", text)
+            # A saved re-transcription keeps its safety copies, one per file.
+            self.assertEqual(sorted(p.name.split(".bak-")[0] for p in _backups(meeting)),
+                             sorted(p.name for p in self._snapshot(meeting)))
 
     def test_a_fragment_replaces_an_empty_transcript(self):
         with tempfile.TemporaryDirectory() as tmp:
