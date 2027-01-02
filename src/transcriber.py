@@ -45,6 +45,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
@@ -3582,9 +3583,10 @@ class WhisperTranscriber:
         """``misses_speech`` for the recording as it was before pre-processing,
         which can make the noise as loud as the speech."""
         path = audio_filepath
+        dropped = result.pop("dropped", [])
         try:
             path, _duration = self._convert_to_16khz(audio_filepath)
-            return misses_speech(path, result.get("segments") or [])
+            return misses_speech(path, result.get("segments") or [], dropped)
         except Exception as e:  # the transcript is there, and must not be lost
             logger.warning("Could not check for missing speech: %s", e)
             return False
@@ -3670,6 +3672,11 @@ class WhisperTranscriber:
                     transcribe_kwargs["new_segment_callback"] = _on_segment
             except (TypeError, ValueError):
                 pass
+
+            def times(segment, part):
+                start, end = segment.t0 / 100.0, segment.t1 / 100.0
+                return part.original_times(start, end) if part else (start, end)
+
             # Each segment with the part it is from.
             segments: list = []
             for part in parts or [None]:
@@ -3681,6 +3688,7 @@ class WhisperTranscriber:
 
             # Dedup whisper.cpp loop hallucinations: 5+ consecutive identical
             # segments. Preserved from the historical whisper code path.
+            dropped: list = []  # from when to when, in seconds
             if segments:
                 deduped: list = []
                 i = 0
@@ -3693,19 +3701,18 @@ class WhisperTranscriber:
                         # Log the count, not the text: dropped segments are
                         # transcript content and must not reach the debug log.
                         logger.warning("Dropped %d repeated whisper segments (%d chars each)", run_end - i, len(text))
+                        for _, same in groupby(segments[i:run_end], key=lambda one: one[1]):
+                            spans = [times(*one) for one in same]
+                            dropped.append((min(span[0] for span in spans), max(span[1] for span in spans)))
                     else:
                         deduped.extend(segments[i:run_end])
                     i = run_end
                 segments = deduped
 
             if not segments:
-                return {"text": None, "segments": [], "duration_seconds": duration_seconds,
+                return {"text": None, "segments": [], "dropped": dropped, "duration_seconds": duration_seconds,
                         "detected_language": detected_language,
                         "detected_language_probability": detected_language_probability}
-
-            def times(segment, part):
-                start, end = segment.t0 / 100.0, segment.t1 / 100.0
-                return part.original_times(start, end) if part else (start, end)
 
             transcript = " ".join(s.text.strip() for s, _ in segments)
             return {
@@ -3715,6 +3722,7 @@ class WhisperTranscriber:
                     for s, part in segments if s.text.strip()
                     for start, end in [times(s, part)]
                 ],
+                "dropped": dropped,
                 "duration_seconds": duration_seconds,
                 "detected_language": detected_language,
                 "detected_language_probability": detected_language_probability,
@@ -4348,7 +4356,7 @@ class WhisperTranscriber:
                 ),
                 # The provider heard nothing in part of the audio, or on one
                 # whole channel, although it is not silent, or Whisper hardly
-                # anything after a long, noisy pause.
+                # anything after a long, noisy pause or only the same sentence again and again.
                 "unheard_audio": any(
                     r and (r.get("unheard_audio") or r.get("empty_despite_signal"))
                     for r in (mic_result, sys_result)

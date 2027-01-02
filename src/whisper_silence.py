@@ -18,7 +18,7 @@ import logging
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Sequence
 
 from src._heartbeat import _emit_heartbeat
 
@@ -39,6 +39,8 @@ _MAX_NOISE = 184
 _MIN_TEXT = 5
 # In windows, like the levels: a minute.
 _JUST_WRITTEN = 600
+# Somebody may really say the same word a few times.
+_MAX_REPEATED = 10 * SAMPLE_RATE
 _WINDOW = SAMPLE_RATE // 10
 _READ_FRAMES = 300 * _WINDOW
 
@@ -205,17 +207,40 @@ def _speech_after_noise(levels: Any) -> Iterator[tuple[int, int, float]]:
         talked = int(np.searchsorted(heard, starts[-1])) + 10
 
 
-def misses_speech(source: Path, segments: list[dict]) -> bool:
+def _repeats_over_speech(levels: Any, dropped: Sequence[tuple[float, float]]) -> bool:
+    """Whether whisper.cpp wrote one sentence again and again while somebody spoke.
+
+    It also does that for silence and noise, where no text is missing.
+    """
+    import numpy as np
+
+    spoken = 0
+    for start, end in dropped:
+        there = levels[round(start * 10):round(end * 10)]
+        if len(there):
+            # Even fast speech has short pauses, and steady noise has none.
+            noise = min(float(np.percentile(there, 10)), _MAX_NOISE)
+            loud = there >= max(_SOUND, 3 * noise)
+            # A key stroke is alone, a word is not: half of the second around it is loud.
+            count = np.concatenate([np.zeros(5), np.cumsum(loud), np.full(5, loud.sum())])
+            spoken += int((loud & (count[10:] - count[:-10] >= 5)).sum())
+    return spoken * _WINDOW > _MAX_REPEATED
+
+
+def misses_speech(source: Path, segments: list[dict], dropped: Sequence[tuple[float, float]] = ()) -> bool:
     """Whether hardly any text came for what follows a long, faintly noisy pause.
 
     The text can also come late, so this is about the first 15 and the first 30 seconds.
-    It may be no speech, such as typing.
+    It may be no speech, such as typing. ``dropped`` is where the text was left out,
+    because it was the same again and again.
     """
     texts = [
         (one["start"] * 10, one["end"] * 10, "".join(filter(str.isalnum, one["text"].lower())))
         for one in segments
     ]
     levels = _levels(source)
+    if _repeats_over_speech(levels, dropped):
+        return True
     for pause, start, sound in _speech_after_noise(levels):
         # whisper.cpp may repeat what it just wrote, and repeats what it makes up.
         before = {
