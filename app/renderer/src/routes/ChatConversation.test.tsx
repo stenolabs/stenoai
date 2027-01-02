@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   handlers: null as Handlers | null,
   provider: 'local',
   orgSignedIn: false,
+  notSetUp: false,
 }));
 vi.mock('@/lib/ipc', () => ({
   ipc: () => ({
@@ -31,6 +32,7 @@ vi.mock('@tanstack/react-virtual', () => ({
   }),
 }));
 vi.mock('@/hooks/useAi', () => ({ useAiProvider: () => ({ data: { ai_provider: h.provider } }) }));
+vi.mock('@/hooks/useModels', () => ({ useLocalAiNotSetUp: () => h.notSetUp }));
 vi.mock('@/hooks/useOrg', () => ({ useOrgSession: () => ({ data: { signedIn: h.orgSignedIn } }) }));
 vi.mock('@/hooks/useRecipes', () => ({ useRecipes: () => [] }));
 vi.mock('@/components/MeetingsShell', () => ({
@@ -53,6 +55,7 @@ afterEach(() => {
   cleanup();
   h.provider = 'local';
   h.orgSignedIn = false;
+  h.notSetUp = false;
 });
 
 const ANSWER = 'The team ships on Friday.';
@@ -171,4 +174,22 @@ test('a signed-out organisation user cannot follow up outside the shared notes',
 
   await screen.findByText('First question');
   expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(true);
+});
+
+test('after "Set up notes later" the chat says so instead of taking a question', async () => {
+  h.notSetUp = true;
+  renderConversation('s-not-set-up', null);
+
+  await screen.findByText('First question');
+  expect(screen.getByTestId('chat-provider-required').textContent).toContain('not set up yet');
+  expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(true);
+});
+
+test('shared notes are still answered by the organisation after "Set up notes later"', async () => {
+  h.notSetUp = true;
+  renderConversation('s-not-set-up-org', '__org_shared__');
+
+  await screen.findByText('First question');
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(false));
+  expect(screen.queryByTestId('chat-provider-required')).toBeNull();
 });

@@ -425,6 +425,7 @@
   "chat.home.showLess": "Show less",
   "chat.home.seeAll": "See all",
   "chat.home.noPastChats": "Your past chats will show up here.",
+  "chat.notSetUp.beforeLink": "Steno’s AI is not set up yet. Choose a model or another provider in",
   "chat.home.providerNotReady.beforeLink": "Your AI provider isn't ready for chat yet — add a cloud API key, sign in to your Organisation, or set your remote Ollama URL in",
   "chat.home.providerNotReady.link": "Settings → AI",
   "folder.loading": "Loading space…",

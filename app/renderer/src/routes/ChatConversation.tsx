@@ -32,6 +32,8 @@ const EMPTY_MESSAGES: ChatMessage[] = [];
 import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { AgentRecord, LiveAgentTrail } from '@/components/chat/ChatAgentTrail';
 import { chatTurnInMessages, setChatTurnSaveFailed, trackChatTurn, untrackChatTurn, useChatTurn } from '@/lib/chatTurns';
+import { useLocalAiNotSetUp } from '@/hooks/useModels';
+import { ProviderRequiredBanner } from '@/components/chat/ProviderRequiredBanner';
 import { useAiProvider } from '@/hooks/useAi';
 import { useOrgSession } from '@/hooks/useOrg';
 import { navigate } from '@/lib/router';
@@ -93,7 +95,8 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
 
   // Same rule as the Chat tab; local/remote answer over a context-capped,
   // most-recent slice (see hint).
-  const providerReady = chatComposerReady(provider.data, orgSession.data?.signedIn === true);
+  const notSetUp = useLocalAiNotSetUp();
+  const providerReady = !notSetUp && chatComposerReady(provider.data, orgSession.data?.signedIn === true);
   // Org-scoped follow-ups go through the adapter and don't need the local
   // cloud provider configured — the cloud-key gate becomes irrelevant.
   const isOrgScope = (s: string | null | undefined) => s === ORG_SHARED_SCOPE;
@@ -472,7 +475,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
                         <div className="max-w-[85%]">
                           <AiErrorNotice
                             code={msgError}
-                            onRetry={virtualRow.index === messages.length - 1 && !isStreaming ? retry : undefined}
+                            onRetry={virtualRow.index === messages.length - 1 && !isStreaming && ready ? retry : undefined}
                           />
                         </div>
                       </>
@@ -540,6 +543,7 @@ export function ChatConversation({ sessionId }: ChatConversationProps) {
               {submitError}
             </div>
           )}
+          {notSetUp && !ready && <ProviderRequiredBanner notSetUp />}
           <Popover open={slash.open} onOpenChange={(next) => !next && slash.close()}>
             <PopoverAnchor asChild>
           <form

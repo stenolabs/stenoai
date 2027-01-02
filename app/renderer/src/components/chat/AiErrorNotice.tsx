@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { AlertCircle, ArrowUpRight, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useLocalAiNotSetUp } from '@/hooks/useModels';
 import { useAiProvider } from '@/hooks/useAi';
 import { aiErrorCopy, type AiErrorCode } from '@/lib/aiError';
 import { ipc } from '@/lib/ipc';
@@ -24,6 +25,7 @@ export function AiErrorNotice({
   compact?: boolean;
 }) {
   const provider = useAiProvider();
+  const notSetUp = useLocalAiNotSetUp();
   const copy = aiErrorCopy(code, provider.data);
   const [restart, setRestart] = React.useState<'idle' | 'starting' | 'failed'>('idle');
 
@@ -42,7 +44,8 @@ export function AiErrorNotice({
   const action = copy.action;
   let button: React.ReactNode = null;
   if (action.kind === 'restart-ollama') {
-    button = restart === 'failed' ? (
+    // Restarting also sets the model up, which "Set up notes later" put off.
+    button = restart === 'failed' || notSetUp ? (
       <Button size="sm" variant="outline" className="h-7 rounded-full px-3 text-[12.5px]" onClick={() => navigate('/settings?tab=ai')}>
         {t('aiError.action.openAiSettings')}
       </Button>

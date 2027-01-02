@@ -19,6 +19,7 @@ import {
 } from '@/hooks/useChatSessions';
 import { useGlobalStreaming } from '@/hooks/useStreamingQuery';
 import { useAiProvider } from '@/hooks/useAi';
+import { useLocalAiNotSetUp } from '@/hooks/useModels';
 import { useUserName } from '@/hooks/useSettings';
 import { useOrgSession } from '@/hooks/useOrg';
 import { GLOBAL_SCOPE, bucketKey, collectRequestAttachments, deriveSessionName, toBucketLabel, chatComposerReady } from '@/lib/chat';
@@ -32,6 +33,7 @@ import {
 import type { ChatAttachment } from '@/lib/ipc';
 import { BUILTIN_RECIPES, PresetGlyph, PRESET_COLORS, type Recipe } from '@/lib/recipes';
 import { Mascot } from '@/components/Mascot';
+import { ProviderRequiredBanner } from '@/components/chat/ProviderRequiredBanner';
 import { ModelIndicator } from '@/components/ModelIndicator';
 import { RecipeMenu } from '@/components/RecipeMenu';
 import { useRecipes } from '@/hooks/useRecipes';
@@ -137,7 +139,8 @@ export function Chat() {
 
   // Local/remote answer over a context-capped, most-recent slice (the backend
   // sizes the corpus to the model's window) — see the hint below.
-  const providerReady = chatComposerReady(provider.data, orgSession.data?.signedIn === true);
+  const notSetUp = useLocalAiNotSetUp();
+  const providerReady = !notSetUp && chatComposerReady(provider.data, orgSession.data?.signedIn === true);
   const orgScopeActive = scopeFolderId === ORG_SHARED_SCOPE;
   const ready = providerReady || orgScopeActive;
   // Documents attached to the question being written (cards above the input).
@@ -291,7 +294,7 @@ export function Chat() {
           )}
         </h1>
 
-        {!providerReady && !orgScopeActive && provider.isFetched && <ProviderRequiredBanner />}
+        {!providerReady && !orgScopeActive && provider.isFetched && <ProviderRequiredBanner notSetUp={notSetUp} />}
         {submitError && (
           <div
             role="alert"
@@ -510,33 +513,6 @@ export function consumePendingNewChat(sessionId: string): PendingNewChat | null 
   if (!out) return null;
   pendingNewChats.delete(sessionId);
   return out;
-}
-
-function ProviderRequiredBanner() {
-  return (
-    <div
-      className="mb-4 flex items-start gap-3 rounded-md border px-3 py-2.5 text-[13px]"
-      style={{
-        borderColor: 'var(--border-subtle)',
-        background: 'var(--surface-sunken)',
-        color: 'var(--fg-2)',
-      }}
-    >
-      <Sparkles className="mt-0.5 size-[14px] flex-shrink-0" style={{ color: 'var(--fg-2)' }} />
-      <div className="flex-1">
-        {t('chat.home.providerNotReady.beforeLink')}{' '}
-        <button
-          type="button"
-          className="underline transition-colors hover:text-[color:var(--fg-1)]"
-          onClick={() => navigate('/settings')}
-          style={{ color: 'var(--fg-1)' }}
-        >
-          {t('chat.home.providerNotReady.link')}
-        </button>
-        .
-      </div>
-    </div>
-  );
 }
 
 function SectionHead({

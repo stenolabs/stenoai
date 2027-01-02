@@ -9,7 +9,7 @@ import {
   type SpeakerModelsProgressEvent,
 } from '@/lib/ipc';
 import { unwrap } from '@/lib/result';
-import { aiKeys } from '@/hooks/useAi';
+import { aiKeys, useAiProvider } from '@/hooks/useAi';
 import { speakerModelsStatusKey } from '@/hooks/useSpeakerModels';
 import { PARAKEET_LANGUAGE_CODES } from '@/lib/transcription-languages';
 
@@ -148,6 +148,17 @@ export function useSummariesDeferred() {
     queryKey: modelsKeys.summariesDeferred(),
     queryFn: async () => unwrap(await ipc().settings.getSummariesDeferred()).summaries_deferred,
   });
+}
+
+/**
+ * "Set up notes later" was chosen and the local provider is still the active
+ * one: no model may answer or be downloaded until one is chosen in Settings,
+ * so chat would fail every question. Any other provider answers as usual.
+ */
+export function useLocalAiNotSetUp(): boolean {
+  const deferred = useSummariesDeferred().data === true;
+  const provider = useAiProvider({ enabled: deferred });
+  return deferred && provider.data?.ai_provider === 'local';
 }
 
 export function useSetCurrentModel() {
