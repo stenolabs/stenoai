@@ -201,6 +201,38 @@ test('on 8 GB the selected model\'s unused NVFP4 build can be deleted, never the
   await expect(card.getByText('Selected', { exact: true })).toBeVisible();
 });
 
+test('after "Set up notes later" on 8 GB the default model\'s only NVFP4 build can be deleted', async ({ launchApp }) => {
+  const env = {
+    ...mac('8').env,
+    STENOAI_E2E_MOCK_MODEL: 'gemma4:e4b-it-qat',
+    STENOAI_E2E_MOCK_SUMMARIES_DEFERRED: '1',
+    STENOAI_E2E_MOCK_UNUSED_NVFP4: 'gemma4:e4b-it-qat',
+  };
+  // Whether the build is offered is the backend's call, tested with and
+  // without the flag in tests/test_low_memory_mac.py; this checks the card
+  // and the dialog for that state.
+  const { app, page } = await launchApp({ ...mac('8'), env });
+  await page.evaluate(() => {
+    window.location.hash = '#/settings?tab=ai';
+  });
+  const card = page.locator('[data-settings-tab="ai"] div.rounded-\\[8px\\]', { hasText: 'gemma4:e4b-it-qat' });
+  // The default is not a choice yet, so the card is not "Selected".
+  await expect(card.getByRole('button', { name: 'Select', exact: true })).toBeVisible();
+  await expect(card.getByText('Selected', { exact: true })).toHaveCount(0);
+  await card.getByRole('button', { name: 'Delete model' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('gemma4:e4b-nvfp4 (9.5 GB)');
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect
+    .poll(() => app.evaluate(() => (global as unknown as { __mockDeletedModels?: string[] }).__mockDeletedModels ?? []))
+    .toEqual(['gemma4:e4b-nvfp4']);
+  // Choosing it afterwards downloads the GGUF build, as for any model.
+  await card.getByRole('button', { name: 'Select', exact: true }).click();
+  await expect
+    .poll(() => app.evaluate(() => (global as unknown as { __mockPulledModels?: string[] }).__mockPulledModels ?? []))
+    .toEqual(['gemma4:e4b-it-qat']);
+});
+
 test('the selected model has no delete button without an unused build', async ({ launchApp }) => {
   const { page } = await launchApp(mac('8'));
   await page.evaluate(() => {

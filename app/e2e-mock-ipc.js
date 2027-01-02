@@ -574,7 +574,8 @@ function install({ ipcMain, noteWrites }) {
     provider: 'local', // 'local' | 'remote' | 'cloud' | 'adapter'
     orgSession: null, // { adapterUrl, email, name, orgId, exp } when signed in
     everSignedIn: false,
-    model: 'gemma4:e2b-it-qat', // local/remote Ollama model (config.model)
+    // local/remote Ollama model (config.model); STENOAI_E2E_MOCK_MODEL sets it.
+    model: process.env.STENOAI_E2E_MOCK_MODEL || 'gemma4:e2b-it-qat',
     cloudProvider: 'openai',
     cloudApiUrl: '', // the custom endpoint's address
     litellmUrl: '', // the LiteLLM gateway's own address
@@ -582,7 +583,9 @@ function install({ ipcMain, noteWrites }) {
     remoteUrl: '', // remote Ollama URL (empty = not configured)
     autoInstallWhenIdle: true, // idle auto-install toggle (config default on)
     callerIdEnabled: false, // caller recognition (opt-in, macOS)
-    summariesDeferred: false, // "Set up notes later" in setup (config summaries_deferred)
+    // "Set up notes later" in setup (config summaries_deferred), or set by
+    // STENOAI_E2E_MOCK_SUMMARIES_DEFERRED=1.
+    summariesDeferred: process.env.STENOAI_E2E_MOCK_SUMMARIES_DEFERRED === '1',
     // STENOAI_E2E_MOCK_UNUSED_NVFP4=<model id>: that model's NVFP4 build is
     // installed but unused, as list-models reports it on a Mac with too
     // little memory for it. delete-model removes it.

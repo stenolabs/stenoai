@@ -6950,6 +6950,17 @@ def _local_runtime_tag(config, installed=None):
     return _low_memory_runtime_tag(tag, list(installed))
 
 
+def _protected_low_memory_tag(config, installed=None):
+    """On a Mac with too little memory for NVFP4, the tag Settings must not
+    offer for deleting (list-models) and delete-model refuses: the one the
+    summarizer runs. None elsewhere, and after "Set up notes later", when
+    nothing runs yet and the default model may go."""
+    from src.config import is_low_memory_mac
+    if not is_low_memory_mac() or config.get_summaries_deferred():
+        return None
+    return _local_runtime_tag(config, installed)
+
+
 @cli.command()
 def list_models():
     """List all supported models with metadata"""
@@ -7049,7 +7060,7 @@ def list_models():
         apple_silicon = provider == "local" and is_apple_silicon() and not low_memory
         # The tag the summarizer would run, worked out exactly as it does
         # (_ensure_model_available), so that one is never offered for deleting.
-        runtime_tag = _local_runtime_tag(config, installed_names) if low_memory else None
+        runtime_tag = _protected_low_memory_tag(config, installed_names) if low_memory else None
         for model_id, info in models.items():
             # Match exactly, or where Ollama appended extra detail after the tag
             # e.g. "deepseek-r1:14b" matches "deepseek-r1:14b-qwen-distill-q4_K_M"
@@ -12140,13 +12151,10 @@ def delete_model(model_name):
         # Only a build of the configured model can be the one that runs, so
         # Ollama is asked only for those. If it cannot answer, it cannot
         # delete either: the same error is reported.
-        from src.config import is_low_memory_mac
         config = get_config()
         configured = config.get_model()
         builds = {configured, Config._MLX_EQUIVALENTS.get(configured), Config._MLX_TO_GGUF.get(configured)}
-        if (model_name in builds and is_low_memory_mac()
-                and not config.get_summaries_deferred()
-                and _local_runtime_tag(config) == model_name):
+        if model_name in builds and _protected_low_memory_tag(config) == model_name:
             print(json.dumps({"success": False, "error": f"Refusing to delete the model in use: {model_name}"}))
             return
         ollama.delete(model=model_name)

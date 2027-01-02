@@ -240,6 +240,23 @@ class LowMemoryCliTests(unittest.TestCase):
                                     ["gemma4:e4b-it-qat"], deferred=True)
         self.assertTrue(data["success"])
 
+    def test_after_set_up_notes_later_the_default_models_only_nvfp4_build_is_unused(self):
+        # Nothing runs yet, so the old NVFP4 build can go (delete-model agrees).
+        with mock.patch("src.config.Config.get_summaries_deferred", return_value=True):
+            entry = self._listed_with("gemma4:e4b-it-qat", ["gemma4:e4b-nvfp4"])
+        self.assertEqual(entry["unused_mlx_tag"], "gemma4:e4b-nvfp4")
+        data, delete = self._delete("gemma4:e4b-nvfp4", "gemma4:e4b-it-qat",
+                                    ["gemma4:e4b-nvfp4"], deferred=True)
+        self.assertTrue(data["success"])
+
+    def test_without_set_up_notes_later_the_only_nvfp4_build_stays_protected(self):
+        with mock.patch("src.config.Config.get_summaries_deferred", return_value=False):
+            entry = self._listed_with("gemma4:e4b-it-qat", ["gemma4:e4b-nvfp4"])
+        self.assertNotIn("unused_mlx_tag", entry)
+        data, delete = self._delete("gemma4:e4b-nvfp4", "gemma4:e4b-it-qat", ["gemma4:e4b-nvfp4"])
+        self.assertFalse(data["success"])
+        delete.assert_not_called()
+
     def test_a_longer_tag_is_not_taken_for_the_nvfp4_build(self):
         entry = self._listed(8.0, ["gemma4:e4b-nvfp4-extra"])["gemma4:e4b-it-qat"]
         self.assertNotIn("unused_mlx_tag", entry)
