@@ -4083,8 +4083,19 @@ ipcMain.handle('clear-state', async () => {
 ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, regenerateTitle, sessionName, retranscribe) => {
   let errorCode = 'generation_failed';
   let endNoteJob = null;
+  // While a re-transcription runs speech recognition and saves the
+  // meeting's files (until the backend prints TRANSCRIPTION_COMPLETE, right
+  // before the summary), and once recognition failed, nothing that goes
+  // wrong is the AI service's: a network error there is the speech model's
+  // download or the disk's, a crash or a hang is theirs too. Only the fixed
+  // re-transcribe refusals are classified then; anything else keeps the
+  // general code.
+  let inTranscription = Boolean(retranscribe);
+  const RECOGNITION_DONE = 'STENOAI_RECOGNITION_DONE';
+  let transcriptionFailed = false;
   const rememberError = (error) => {
     const classified = classifyReprocessError(error);
+    if ((inTranscription || transcriptionFailed) && !classified.startsWith('retranscribe_')) return;
     if (classified !== 'generation_failed') errorCode = classified;
   };
   try {
@@ -4131,6 +4142,7 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
       }));
 
       let stderrBuf = '';
+      let stderrTail = '';
       // Mirrors the main pipeline: true only if summarization actually ran
       // (STREAM_COMPLETE). "Generate notes" reprocess always summarises; a
       // retranscribe with auto_summarize off wouldn't, so track it rather than
@@ -4153,7 +4165,9 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
       proc.stdout.on('data', (data) => {
         watchdog.reset();
         for (const line of stdoutReader.feed(data)) {
-          if (line.startsWith('CHUNK:')) {
+          if (line.startsWith('TRANSCRIPTION_COMPLETE:')) {
+            inTranscription = false;
+          } else if (line.startsWith('CHUNK:')) {
             try {
               const encoded = line.slice(6);
               const chunk = Buffer.from(encoded, 'base64').toString('utf-8');
@@ -4179,6 +4193,7 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
             const errMsg = line.slice('STREAM_ERROR:'.length);
             streamFailed = true;
             rememberError(errMsg);
+            if (errMsg.startsWith('Transcription failed: ')) transcriptionFailed = true;
             sendDebugLog(`❌ Reprocess stream error: ${errMsg}`);
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('summary-complete', { success: false, sessionName, summaryFile, error_code: errorCode });
@@ -4195,10 +4210,26 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
 
       proc.stderr.on('data', (data) => {
         watchdog.reset();
-        const msg = data.toString().trim();
+        const raw = data.toString();
+        const msg = raw.trim();
         if (msg) {
           stderrBuf += msg + '\n';
           sendDebugLog(`STDERR: ${msg}`);
+        }
+        // What recognition logged (a retried download, a fallback to
+        // Whisper) says nothing about a later failure of the notes. The
+        // backend marks the end of recognition on stderr itself
+        // (simple_recorder.py), since the two pipes are read in no fixed
+        // order. Searched in the raw text with the previous chunk's tail, so
+        // a marker split between two chunks is found too.
+        if (retranscribe) {
+          const seen = stderrTail + raw;
+          const mark = seen.lastIndexOf(RECOGNITION_DONE);
+          if (mark !== -1) {
+            const after = seen.slice(mark + RECOGNITION_DONE.length).trim();
+            stderrBuf = after ? after + '\n' : '';
+          }
+          stderrTail = seen.slice(-(RECOGNITION_DONE.length - 1));
         }
       });
 
@@ -4250,7 +4281,9 @@ ipcMain.handle('reprocess-meeting', storageGate.work(async (event, summaryFile, 
         } else {
           // A STREAM_ERROR is more specific than a generic exit or trailing
           // diagnostic. Keep it through both terminal events and the result.
-          if (errorCode === 'generation_failed' && watchdog.timedOut) errorCode = 'generation_timeout';
+          if (errorCode === 'generation_failed' && watchdog.timedOut && !inTranscription && !transcriptionFailed) {
+            errorCode = 'generation_timeout';
+          }
           if (errorCode === 'generation_failed') rememberError(stderrBuf);
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('processing-complete', {

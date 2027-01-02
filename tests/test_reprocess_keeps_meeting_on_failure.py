@@ -630,7 +630,7 @@ class RetranscribeFailureTests(unittest.TestCase):
                 FakeTranscriber(failing={"mtg002"}),
             )
             self.assertEqual(result.exit_code, 1, result.output)
-            self.assertIn("STREAM_ERROR:synthetic engine crash", result.output)
+            self.assertIn("STREAM_ERROR:Transcription failed: synthetic engine crash", result.output)
             meeting.assert_untouched(self)
 
     def test_failed_summary_keeps_the_transcript_and_sidecar(self):

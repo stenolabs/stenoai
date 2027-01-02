@@ -5017,7 +5017,10 @@ def reprocess(summary_file, regenerate_title, retranscribe):
                     err_msg = str(
                         segment_result.get("error") or "transcription failed"
                     ).replace('\n', ' ').replace('\r', ' ')
-                    print(f"STREAM_ERROR:{err_msg}", flush=True)
+                    # The prefix tells the app that speech recognition failed,
+                    # not the AI service: a network error here is the speech
+                    # model's download (reprocess-error.js).
+                    print(f"STREAM_ERROR:Transcription failed: {err_msg}", flush=True)
                     sys.exit(1)
                 if segment_result.get("audio_too_small"):
                     # The "transcript" would be the transcriber's message.
@@ -5150,6 +5153,16 @@ def reprocess(summary_file, regenerate_title, retranscribe):
 
         # Load user notes from the meeting data
         notes_text = existing_data.get('user_notes')
+
+        if retranscribe:
+            # Recognition and the meeting's own files are done: from here on
+            # a failure is the notes', and the app may name the AI service
+            # as its cause. Before this, a network error or a hang is the
+            # speech model's or the disk's (main.js, reprocess-meeting). Also
+            # on stderr, since the app reads the two pipes in no fixed order
+            # and drops what was logged before the marker.
+            print("STENOAI_RECOGNITION_DONE", file=sys.stderr, flush=True)
+            print(f"TRANSCRIPTION_COMPLETE:{len(transcript)}", flush=True)
 
         print(f"Reprocessing summary for: {session_name}")
         print(f"Transcript length: {len(transcript)} characters")
