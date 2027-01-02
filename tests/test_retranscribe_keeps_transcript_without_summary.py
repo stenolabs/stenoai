@@ -376,6 +376,38 @@ class MuchShorterRetranscriptionTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 1, result.output)
             self.assertIn("Yes, okay.", note.read_text(encoding="utf-8"))
 
+    # A note whose transcription failed, as _handle_transcription_failure
+    # writes it: the message under Summary, the live text (if any) under
+    # Transcript.
+    FAILED = (
+        "---\ntitle: \"Note\"\ndate: \"2026-07-17T10:00:00\"\ntranscription_failed: true\n"
+        "reprocessable: true\nerror: \"synthetic engine crash\"\n---\n\n## Summary\n\n"
+        "Transcription failed, so no notes were generated for this recording. "
+        "Your audio was preserved (not deleted), so nothing was lost.\n"
+    )
+
+    def test_a_fragment_keeps_the_live_text_of_a_failed_transcription(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp)
+            note = meeting.output / "mtg001_summary.md"
+            note.write_text(self.FAILED + f"\n## Transcript\n\n{LONG_TRANSCRIPT}\n", encoding="utf-8")
+            before = self._snapshot(meeting)
+            result = _run(meeting, transcriber=_Saying({"mtg001": "Yes, okay."}))
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertEqual(self._snapshot(meeting), before)
+
+    def test_a_fragment_replaces_a_failed_transcription_without_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = _Meeting(tmp)
+            note = meeting.output / "mtg001_summary.md"
+            note.write_text(self.FAILED, encoding="utf-8")
+            result = _run(meeting, transcriber=_Saying({"mtg001": "Yes, okay."}))
+            self.assertEqual(result.exit_code, 1, result.output)
+            text = note.read_text(encoding="utf-8")
+            self.assertIn("Yes, okay.", text)
+            self.assertNotIn("Transcription failed", text)
+            self.assertNotIn("transcription_failed", text)
+
     def test_a_fragment_with_working_notes_is_saved_as_before(self):
         from tests.test_reprocess_keeps_meeting_on_failure import _working_summarizer
         with tempfile.TemporaryDirectory() as tmp:
