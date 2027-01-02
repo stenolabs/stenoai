@@ -120,6 +120,9 @@ def get_ollama_env() -> dict:
     # Cloud-ASR, cloud-LLM, and org-adapter credentials are injected only for
     # the short-lived backend CLI. Ollama is detached and may outlive that
     # process, so never copy those credentials into its server or runners.
+    # Ollama asks ollama.com for model recommendations at start and every few
+    # hours. Steno does not use them, nor Ollama's cloud models.
+    env.setdefault('OLLAMA_NO_CLOUD', '1')
 
     bundled_dir = get_bundled_ollama_dir()
     if bundled_dir:

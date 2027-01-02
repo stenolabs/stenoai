@@ -14351,6 +14351,8 @@ function getOllamaEnv() {
     if (key.toUpperCase() === 'OLLAMA_HOST') delete env[key];
   }
   env.OLLAMA_HOST = '127.0.0.1:11434';
+  // No requests to ollama.com for model recommendations (as on the backend).
+  env.OLLAMA_NO_CLOUD ??= '1';
   if (process.platform === 'darwin') {
     const existing = env.DYLD_LIBRARY_PATH || '';
     env.DYLD_LIBRARY_PATH = existing ? `${ollamaDir}:${existing}` : ollamaDir;

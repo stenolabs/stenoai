@@ -86,6 +86,13 @@ class GetOllamaEnvMLXMetalPathTests(unittest.TestCase):
                 self.assertEqual(env["LD_LIBRARY_PATH"], expected)
                 self.assertNotIn("LD_LIBRARY_PATH_ORIG", env)
 
+    def test_does_not_use_ollamas_cloud_unless_the_user_says_so(self):
+        for variables, expected in (({}, "1"), ({"OLLAMA_NO_CLOUD": "0"}, "0")):
+            with self.subTest(variables=variables), \
+                 patch.dict(os.environ, variables, clear=True), \
+                 patch("src.ollama_manager.get_bundled_ollama_dir", return_value=None):
+                self.assertEqual(get_ollama_env()["OLLAMA_NO_CLOUD"], expected)
+
 
 
 

@@ -29,3 +29,17 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.deepEqual(Object.keys(sandbox.result).filter((k) => k.toUpperCase() === 'OLLAMA_HOST'), ['OLLAMA_HOST']);
   });
 }
+
+for (const [set, expected] of [[{}, '1'], [{ OLLAMA_NO_CLOUD: '0' }, '0']]) {
+  test(`ollama serve does not use Ollama's cloud unless the user says so (${JSON.stringify(set)})`, () => {
+    const sandbox = {
+      app: { isPackaged: false },
+      path,
+      __dirname,
+      process: { platform: 'linux', resourcesPath: '/r' },
+      getBackendEnv: () => ({ ...set }),
+    };
+    vm.runInNewContext(`${fn.getText(file)}\nresult = getOllamaEnv();`, sandbox);
+    assert.equal(sandbox.result.OLLAMA_NO_CLOUD, expected);
+  });
+}
