@@ -179,6 +179,38 @@ test('on 8 GB an unused NVFP4 build can be deleted, and is not offered to run', 
     .toEqual(['gemma4:e4b-it-qat']);
 });
 
+test('on 8 GB the selected model\'s unused NVFP4 build can be deleted, never the model', async ({ launchApp }) => {
+  const { app, page } = await launchApp({
+    ...mac('8'),
+    env: { ...mac('8').env, STENOAI_E2E_MOCK_UNUSED_NVFP4: 'gemma4:e2b-it-qat' },
+  });
+  await page.evaluate(() => {
+    window.location.hash = '#/settings?tab=ai';
+  });
+  const aiSection = page.locator('[data-settings-tab="ai"]');
+  const card = aiSection.locator('div.rounded-\\[8px\\]', { hasText: 'gemma4:e2b-it-qat' });
+  await expect(card.getByText('Selected', { exact: true })).toBeVisible();
+  await card.getByRole('button', { name: 'Delete model' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('gemma4:e2b-nvfp4 (9.5 GB)');
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect
+    .poll(() => app.evaluate(() => (global as unknown as { __mockDeletedModels?: string[] }).__mockDeletedModels ?? []))
+    .toEqual(['gemma4:e2b-nvfp4']);
+  await expect(card.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+  await expect(card.getByText('Selected', { exact: true })).toBeVisible();
+});
+
+test('the selected model has no delete button without an unused build', async ({ launchApp }) => {
+  const { page } = await launchApp(mac('8'));
+  await page.evaluate(() => {
+    window.location.hash = '#/settings?tab=ai';
+  });
+  const card = page.locator('[data-settings-tab="ai"] div.rounded-\\[8px\\]', { hasText: 'gemma4:e2b-it-qat' });
+  await expect(card.getByText('Selected', { exact: true })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Delete model' })).toHaveCount(0);
+});
+
 test('a Mac with 16 GB keeps local preselected, with no notice', async ({ launchApp }) => {
   const { page } = await launchApp(mac('16'));
   await toEngineStep(page);

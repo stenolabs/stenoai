@@ -144,6 +144,10 @@ interface ModelCardProps {
   // selection (deleting it would break the app until another is chosen).
   isInstalled?: boolean;
   onDeleteModel?: () => void;
+  // The selected model can still have a build that is not used (an NVFP4
+  // build on a Mac with too little memory for it): then the delete button
+  // is shown next to "Selected" too, and onDeleteModel deletes only that.
+  deleteWhileCurrent?: boolean;
   // Whether the GGUF id itself was ever actually pulled -- false when
   // "Select" resolved straight to the NVFP4 tag on Apple Silicon, in which
   // case there's nothing to have "switched" from (see the MLX badge tooltip).
@@ -185,6 +189,7 @@ export function ModelCard({
   onCancelDownload,
   isInstalled = false,
   onDeleteModel,
+  deleteWhileCurrent = false,
   ggufInstalled = false,
   fasterBuildTag,
   fasterBuildInstalled = false,
@@ -196,6 +201,18 @@ export function ModelCard({
   onCancelFasterBuild,
   memoryWarning = false,
 }: ModelCardProps) {
+  const deleteButton = onDeleteModel && !isDownloading && (
+    <button
+      type="button"
+      onClick={onDeleteModel}
+      aria-label="Delete model"
+      title="Delete this model to free up disk space"
+      className="flex size-[28px] cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent"
+      style={{ color: 'var(--fg-muted)' }}
+    >
+      <Trash2 size={14} />
+    </button>
+  );
   return (
     <div
       // flex-wrap + gap-y lets the wide faster-build row (badge + progress bar
@@ -314,27 +331,19 @@ export function ModelCard({
         <PullProgressBar progress={downloadProgress} bytesPerSecond={downloadBytesPerSecond} onCancel={undefined} />
       )}
       {isCurrent ? (
-        <span
-          className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium"
-          style={{ color: 'var(--fg-1)' }}
-        >
-          <Check size={13} />
-          Selected
-        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {deleteWhileCurrent && deleteButton}
+          <span
+            className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium"
+            style={{ color: 'var(--fg-1)' }}
+          >
+            <Check size={13} />
+            Selected
+          </span>
+        </div>
       ) : !deprecated ? (
         <div className="flex shrink-0 items-center gap-1.5">
-          {isInstalled && !isDownloading && onDeleteModel && (
-            <button
-              type="button"
-              onClick={onDeleteModel}
-              aria-label="Delete model"
-              title="Delete this model to free up disk space"
-              className="flex size-[28px] cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent"
-              style={{ color: 'var(--fg-muted)' }}
-            >
-              <Trash2 size={14} />
-            </button>
-          )}
+          {isInstalled && deleteButton}
           <Button
             variant="outline"
             size="sm"

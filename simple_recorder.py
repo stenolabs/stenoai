@@ -6931,6 +6931,25 @@ def setup_check(as_json):
     return {"success": all_good, "checks": checks}
 
 
+def _local_runtime_tag(config, installed=None):
+    """The Ollama tag the summarizer runs for the configured model, resolved as
+    OllamaSummarizer._ensure_model_available does; None off the local provider.
+    `installed` is what Ollama lists; it is asked only where it matters (a Mac
+    with too little memory for NVFP4)."""
+    from src.config import resolve_runtime_tag, is_low_memory_mac
+    from src.summarizer import _low_memory_runtime_tag
+
+    if config.get_ai_provider() != "local":
+        return None
+    tag = resolve_runtime_tag(config.get_model())
+    if not is_low_memory_mac():
+        return tag
+    if installed is None:
+        import ollama
+        installed = [getattr(m, 'model', '') for m in (getattr(ollama.list(), 'models', []) or [])]
+    return _low_memory_runtime_tag(tag, list(installed))
+
+
 @cli.command()
 def list_models():
     """List all supported models with metadata"""
@@ -7028,6 +7047,9 @@ def list_models():
         # Settings offers and downloads that one.
         low_memory = provider == "local" and is_low_memory_mac()
         apple_silicon = provider == "local" and is_apple_silicon() and not low_memory
+        # The tag the summarizer would run, worked out exactly as it does
+        # (_ensure_model_available), so that one is never offered for deleting.
+        runtime_tag = _local_runtime_tag(config, installed_names) if low_memory else None
         for model_id, info in models.items():
             # Match exactly, or where Ollama appended extra detail after the tag
             # e.g. "deepseek-r1:14b" matches "deepseek-r1:14b-qwen-distill-q4_K_M"
@@ -7064,12 +7086,11 @@ def list_models():
                 # An NVFP4 build an earlier version pulled here is not used
                 # (the GGUF build runs), but it takes space: reported apart,
                 # so Settings can delete it and never selects or pulls it.
-                # Not the configured model's when it is the only build: that
-                # one still runs (_low_memory_runtime_tag). Matched exactly,
-                # as it is deleted by that name.
+                # Never the one that runs (runtime_tag), for instance the
+                # configured model's only build. Matched exactly, as it is
+                # deleted by that name.
                 mlx_tag = Config._MLX_EQUIVALENTS.get(model_id)
-                in_use = model_id == current_model and not gguf_installed
-                if mlx_tag and mlx_tag in installed_names and not in_use:
+                if mlx_tag and mlx_tag in installed_names and mlx_tag != runtime_tag:
                     info['unused_mlx_tag'] = mlx_tag
                     unused_size = Config._MLX_SIZES.get(mlx_tag)
                     if unused_size:
@@ -12112,6 +12133,16 @@ def delete_model(model_name):
         return
     try:
         import ollama
+        # On a Mac with too little memory for NVFP4, Settings offers the
+        # selected model's unused build: never the one the summarizer runs,
+        # whatever it asked for (a dialog opened before the selected model
+        # was known, say). After "Set up notes later" nothing runs yet.
+        from src.config import is_low_memory_mac
+        config = get_config()
+        if (is_low_memory_mac() and not config.get_summaries_deferred()
+                and _local_runtime_tag(config) == model_name):
+            print(json.dumps({"success": False, "error": f"Refusing to delete the model in use: {model_name}"}))
+            return
         ollama.delete(model=model_name)
         print(json.dumps({"success": True, "error": None}))
     except Exception as e:

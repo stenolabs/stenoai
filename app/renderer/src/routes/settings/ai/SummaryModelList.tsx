@@ -173,9 +173,14 @@ export function ModelList() {
       // GGUF blob itself installed, and ollama.delete() on a tag that was
       // never pulled throws. Blindly including m.name here caused exactly
       // that: a stuck confirm dialog on a model with no GGUF blob.
+      // Until the configured model is known, any card could be it.
+      if (current.data === undefined) return;
+      // The selected model keeps what runs: only its unused build goes. It is
+      // this card's also when config.json names one of its other builds.
+      const selected = isCurrent || current.data === m.mlxTag || current.data === m.unusedMlxTag;
       const tags: string[] = [];
-      if (m.ggufInstalled) tags.push(m.name);
-      if (m.mlxInstalled && m.mlxTag) tags.push(m.mlxTag);
+      if (m.ggufInstalled && !selected) tags.push(m.name);
+      if (m.mlxInstalled && m.mlxTag && !selected) tags.push(m.mlxTag);
       if (m.unusedMlxTag) tags.push(m.unusedMlxTag);
       if (tags.length === 0) return;
       const label =
@@ -184,7 +189,7 @@ export function ModelList() {
       // the GGUF one's there.
       const deleteSizeLabel =
         m.unusedMlxTag && m.unusedMlxSizeGb !== undefined
-          ? formatModelSize(m.unusedMlxSizeGb + (m.ggufInstalled ? (m.size_gb ?? 0) : 0))
+          ? formatModelSize(m.unusedMlxSizeGb + (tags.includes(m.name) ? (m.size_gb ?? 0) : 0))
           : sizeLabel;
       setDeleteCandidate({
         tags,
@@ -222,6 +227,7 @@ export function ModelList() {
         // switch is offered.
         isInstalled={Boolean(m.installed) || Boolean(m.unusedMlxTag)}
         onDeleteModel={onDeleteModel}
+        deleteWhileCurrent={Boolean(m.unusedMlxTag)}
         ggufInstalled={Boolean(m.ggufInstalled)}
         fasterBuildTag={m.installed ? m.mlxTag : m.unusedMlxTag}
         fasterBuildInstalled={Boolean(m.mlxInstalled) || Boolean(m.unusedMlxTag)}

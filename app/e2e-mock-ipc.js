@@ -1917,7 +1917,7 @@ function install({ ipcMain, noteWrites }) {
         ...listed,
         supported_models: {
           ...listed.supported_models,
-          [state.unusedNvfp4]: { ...unused, unused_mlx_tag: state.unusedNvfp4.replace(/-it-qat$/, '-nvfp4'), unused_mlx_size: '9.5GB' },
+          [state.unusedNvfp4]: { ...unused, gguf_installed: Boolean(unused.installed), unused_mlx_tag: state.unusedNvfp4.replace(/-it-qat$/, '-nvfp4'), unused_mlx_size: '9.5GB' },
         },
       };
     },
